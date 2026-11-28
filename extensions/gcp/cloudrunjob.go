@@ -64,7 +64,7 @@ func lowerJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 		timeout = ir.DefaultJobTimeoutSeconds
 	}
 	task := w.template
-	task["containers"] = []any{w.container}
+	task["containers"] = w.containers()
 	task["timeout"] = fmt.Sprintf("%ds", timeout)
 	// Cloud Run's default is 3 retries, so none is written as 0.
 	task["maxRetries"] = run.Retries

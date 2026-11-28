@@ -61,6 +61,11 @@ func (r *resolver) order(out *ir.ResolvedEnvironment) {
 				}
 			}
 		}
+		if res.Provider != "" {
+			if ps := slotOf(graph.Resource(res.Provider)); ps.after(s) {
+				s = ps
+			}
+		}
 		for _, dep := range res.DependsOn {
 			if ds := slotOf(graph.Resource(dep)); ds.after(s) {
 				s = ds

@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/resolvers"
+	"github.com/parable-work/superschematic/extensions/tailscale"
 )
 
 // Extensions lists the official extensions, in the order a binary passes
@@ -30,11 +31,13 @@ func Extensions() []registry.Extension {
 	return []registry.Extension{
 		gcp.Extension{},
 		cloudflare.Extension{},
+		tailscale.Extension{},
 		embedded.Extension{},
 		resolvers.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{
 			"gcp":              gcp.ProviderVersion,
 			cloudflare.Package: cloudflare.ProviderVersion,
+			tailscale.Package:  tailscale.ProviderVersion,
 			// The generic connector's key node (D63), which the core
 			// emits for an http edge between two providers.
 			stack.GenericKeyPackage: stack.GenericKeyProviderVersion,

@@ -103,9 +103,19 @@ type Resource struct {
 	// database instance the members share (section 5.4).
 	Inherited bool `json:"inherited,omitempty"`
 
+	// Provider names an explicit provider node in the same resource graph
+	// (such as a `pulumi:providers:tailscale` resource) that owns this node.
+	// Empty uses the package's default provider.
+	Provider string `json:"provider,omitempty"`
+
+	// SecretOutputs lists output names on this node that carry sensitive
+	// values (such as an OAuth client secret) and must never be exported as
+	// plain stack outputs or written to outputs.json.
+	SecretOutputs []string `json:"secretOutputs,omitempty"`
+
 	// Owners name what produced the node: a deployable's name, an edge's
-	// ID, or "dns". Two producers that return the same node share it.
-	// Resolution sets it. Sorted.
+	// ID, a network's ID, or "dns". Two producers that return the same node
+	// share it. Resolution sets it. Sorted.
 	Owners []string `json:"owners,omitempty"`
 }
 
@@ -133,6 +143,15 @@ func (p Parameter) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"$parameter": string(p)})
 }
 
+// Config references a secret platform credential config key supplied to the
+// provisioner at run time (for explicit multi-instance provider resources).
+type Config string
+
+// MarshalJSON writes {"$config": key}.
+func (c Config) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{"$config": string(c)})
+}
+
 // Concat joins strings and references into one string, such as a name
 // suffixed with a parameter's value.
 type Concat []any
@@ -147,7 +166,7 @@ func (c Concat) MarshalJSON() ([]byte, error) {
 }
 
 // DecodeValue turns the JSON form of a value, as encoding/json decodes it
-// into any, back into one that holds Output, Parameter and Concat values.
+// into any, back into one that holds Output, Parameter, Config and Concat values.
 // It returns an error for a malformed reference.
 func DecodeValue(v any) (any, error) {
 	switch v := v.(type) {
@@ -163,6 +182,12 @@ func DecodeValue(v any) (any, error) {
 						return nil, fmt.Errorf("$parameter must be a parameter name")
 					}
 					return Parameter(name), nil
+				case "$config":
+					name, ok := inner.(string)
+					if !ok || name == "" {
+						return nil, fmt.Errorf("$config must be a config key name")
+					}
+					return Config(name), nil
 				case "$concat":
 					return decodeConcat(inner)
 				}
@@ -216,13 +241,49 @@ func decodeConcat(v any) (Concat, error) {
 			return nil, fmt.Errorf("$concat[%d]: %w", i, err)
 		}
 		switch decoded.(type) {
-		case string, Output, Parameter:
+		case string, Output, Parameter, Config:
 		default:
-			return nil, fmt.Errorf("$concat[%d] must be a string, an $output or a $parameter", i)
+			return nil, fmt.Errorf("$concat[%d] must be a string, an $output, a $parameter or a $config", i)
 		}
 		out[i] = decoded
 	}
 	return out, nil
+}
+
+// ConfigRefs returns the secret config keys v references, in the order each
+// first appears.
+func ConfigRefs(v any) []string {
+	seen := map[string]bool{}
+	var configs []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case Config:
+			if !seen[string(v)] {
+				seen[string(v)] = true
+				configs = append(configs, string(v))
+			}
+		case Concat:
+			for _, part := range v {
+				walk(part)
+			}
+		case map[string]any:
+			keys := make([]string, 0, len(v))
+			for key := range v {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				walk(v[key])
+			}
+		case []any:
+			for _, inner := range v {
+				walk(inner)
+			}
+		}
+	}
+	walk(v)
+	return configs
 }
 
 // ValueRefs returns the outputs and the parameters a value references,

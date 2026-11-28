@@ -362,8 +362,10 @@ func (r *resolver) bindField(d *deployable, f *field) *ir.Binding {
 			return nil
 		}
 		return &ir.Binding{Field: f.name, Source: ir.BindingSecret, Secret: ir.SecretID(f.declaring, f.name)}
-	case set && value.Parameter != "" && value.Value != nil:
-		fail(CodeInvalidSettings, "environment %s sets %s on %s %s to both a value and parameter %s", d.settings.envFrom[f.name], f.name, d.res.Kind, d.res.Name, value.Parameter)
+	case set && ((value.Parameter != "" && value.Value != nil) || (value.Peer != nil && (value.Value != nil || value.Parameter != ""))):
+		fail(CodeInvalidSettings, "environment %s sets %s on %s %s to more than one of value, parameter and peer", d.settings.envFrom[f.name], f.name, d.res.Kind, d.res.Name)
+	case set && value.Peer != nil:
+		return r.resolvePeerBinding(d, f, value.Peer, fail)
 	case set && value.Parameter != "":
 		if !slices.Contains(r.env.parameters, value.Parameter) {
 			fail(CodeUnknownParameter, "environment %s binds %s on %s %s to parameter %s, which environment %s does not declare", d.settings.envFrom[f.name], f.name, d.res.Kind, d.res.Name, value.Parameter, r.envName())
