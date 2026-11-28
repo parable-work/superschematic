@@ -99,6 +99,7 @@ const caller = {
   actingForKind: 'user',
   agent: 'triage',
   assurance: { signedInAt: 1000, userVerified: true },
+  channel: 'sms',
 } as const satisfies Full<Caller>;
 const rowImage = { own: { title: 'Desk' }, owned } as const satisfies Full<RowImage>;
 const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage } as const satisfies Full<RowChange>;
@@ -188,7 +189,7 @@ export const CONTRACT = {
     { kind: 'rows', type: 'Order', equal: { status: 'open' }, tables: [tableRef], after: 'o1', limit: 500 },
     { kind: 'sharedRow', type: 'Order', useId: 'Numbering', table: 'counts', key: '2026' },
     { kind: 'composing', behavior: 'Approvals' },
-    { kind: 'permissions', subjects: ['alice', 'bob'] },
+    { kind: 'permissions', subjects: ['alice', 'bob'], agents: ['triage'] },
   ],
   TableRef: [tableRef],
   Row: [row],
