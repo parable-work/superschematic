@@ -3,33 +3,42 @@
 //! its tool results to.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 
 use super::super::inbound::{SendInput, SendOutcome};
-use super::super::parties::PartyRef;
+use super::super::parties::{same_uuid, PartyRef};
 use super::super::rowfeatures::RowRef;
 use super::super::search_tables::search_mcp_tool;
 use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
+use super::actions::ActionSpec;
 use super::dispatcher::{
     as_number, number, obj, opt, string, targets_of, AgentRunRequest, AgentToolContext, Agents,
     AgentsError, GateOutcome,
 };
-use super::{params_hash, Autonomy, OperationClass};
+use super::{is_tool_allowed, params_hash, Autonomy, OperationClass};
 use crate::auth::{covers, Principal};
-use crate::mcp::{CallOutcome, Tool, ToolError, ToolSet};
+use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
 use crate::orm::routes::acting;
 use crate::providers::{ModelMessage, ModelRole, ModelTool, ModelToolCall, ModelTurn};
 
 /// What a tool of the run's set is.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum Kind {
     App(String),
     Search,
     MessageParty,
     AskPrincipal,
+    RequestAction,
+    Bridged {
+        set: Arc<dyn ToolSet>,
+        class: OperationClass,
+        mode: Option<Autonomy>,
+    },
+    SearchTools,
 }
 
 struct Offered {
@@ -38,11 +47,15 @@ struct Offered {
 }
 
 /// The MCP tool set a run's principal is served: the app's tools its
-/// definition and role allow, search, `message_party` and `ask_principal`.
+/// definition and role allow, search, `message_party`, `ask_principal`,
+/// `request_action`, any bridged generated API CRUD tools, and lazy `search_tools`.
 pub(super) struct RunTools {
     agents: Agents,
     principal: Principal,
     run: Values,
+    /// Tools advertised in `tools/list` (curated subset when lazy discovery is active).
+    listed: Vec<Tool>,
+    /// All callable tools permitted for this run.
     offered: Vec<Offered>,
 }
 
@@ -54,10 +67,17 @@ fn problem(status: u16, code: &str, detail: &str, approval: Option<&str>) -> Cal
     CallOutcome::Problem(problem)
 }
 
-fn allowed(definition: &Values, name: &str) -> bool {
+pub(super) fn allowed(definition: &Values, name: &str) -> bool {
     match definition.get("tools").and_then(Value::as_array) {
         None => true,
-        Some(list) => list.iter().any(|t| t.as_str() == Some(name)),
+        Some(list) => {
+            let patterns: Vec<String> = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            is_tool_allowed(&patterns, name)
+        }
     }
 }
 
@@ -169,17 +189,126 @@ impl Agents {
                 kind: Kind::AskPrincipal,
             });
         }
+        if allowed(&definition, "request_action") {
+            offered.push(Offered {
+                tool: tool_of(
+                    "request_action",
+                    "Generates a short ephemeral secure UI link (/a/<id>) to collect structured input, approvals, and one-shot sealed secrets (card/OTP) from an authenticated user.",
+                    json!({
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["spec"],
+                        "properties": {
+                            "spec": { "type": "object" },
+                            "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 86400 },
+                            "waitForSubmission": { "type": "boolean" }
+                        }
+                    }),
+                    false,
+                ),
+                kind: Kind::RequestAction,
+            });
+        }
+        // Merge attached generated API MCP CRUD tools, filtered by per-agent allowlists.
+        if let Some(bridge) = self.inner.mcp.get() {
+            let bridged_set = bridge
+                .tools_for(principal)
+                .await
+                .map_err(AgentsError::failed)?;
+            let bridged_tools = bridged_set.list().await.map_err(AgentsError::failed)?;
+            let existing: BTreeSet<String> = offered.iter().map(|o| o.tool.name.clone()).collect();
+            for tool in bridged_tools {
+                if existing.contains(&tool.name) || !allowed(&definition, &tool.name) {
+                    continue;
+                }
+                let (class, mode) = tool
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("autonomy"))
+                    .and_then(Value::as_object)
+                    .map(|auto| {
+                        let class = auto
+                            .get("class")
+                            .and_then(Value::as_str)
+                            .and_then(OperationClass::parse)
+                            .unwrap_or(OperationClass::InternalWrite);
+                        let mode = auto
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .and_then(Autonomy::parse);
+                        (class, mode)
+                    })
+                    .unwrap_or_else(|| {
+                        let method = tool
+                            .meta
+                            .as_ref()
+                            .and_then(|m| m.get("method"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_ascii_uppercase();
+                        let class = if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+                            OperationClass::Read
+                        } else {
+                            OperationClass::InternalWrite
+                        };
+                        (class, None)
+                    });
+                offered.push(Offered {
+                    tool,
+                    kind: Kind::Bridged {
+                        set: bridged_set.clone(),
+                        class,
+                        mode,
+                    },
+                });
+            }
+        }
+        let threshold = self.inner.lazy_tool_threshold;
+        let listed = if threshold > 0 && offered.len() > threshold {
+            let search_tool = tool_of(
+                "search_tools",
+                "Searches the full catalog of allowed platform tools by keyword or area prefix and returns their full input schemas for immediate calling.",
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                    }
+                }),
+                false,
+            );
+            let mut core: Vec<Tool> = offered
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o.tool.name.as_str(),
+                        "search" | "message_party" | "ask_principal" | "request_action"
+                    )
+                })
+                .map(|o| o.tool.clone())
+                .collect();
+            core.push(search_tool.clone());
+            offered.push(Offered {
+                tool: search_tool,
+                kind: Kind::SearchTools,
+            });
+            core
+        } else {
+            offered.iter().map(|o| o.tool.clone()).collect()
+        };
         Ok(RunTools {
             agents: self.clone(),
             principal: principal.clone(),
             run,
+            listed,
             offered,
         })
     }
 
     /// Records a call on the run: its counters, and the call in the
-    /// transcript.
-    async fn record(
+    /// transcript. Deduplicates consecutive identical `approval_required` polls.
+    pub(super) async fn record(
         &self,
         run: &str,
         name: &str,
@@ -209,6 +338,24 @@ impl Agents {
             }
             tx.commit().await?;
         }
+        if outcome == "approval_required" {
+            if let Ok(Some(row)) = self.run_row(run).await {
+                if let Some(last) = row
+                    .get("transcript")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.last())
+                {
+                    if last.get("kind").and_then(Value::as_str) == Some("call")
+                        && last.get("tool").and_then(Value::as_str) == Some(name)
+                        && last.get("outcome").and_then(Value::as_str) == Some("approval_required")
+                        && canonical_json(last.get("args").unwrap_or(&Value::Null))
+                            == canonical_json(&Value::Object(args.clone()))
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.append(
             run,
             vec![json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome })],
@@ -226,8 +373,7 @@ impl Agents {
         let set = self.mcp_tools(principal).await?;
         let mut untrusted = BTreeSet::new();
         let mut list = Vec::new();
-        for offered in &set.offered {
-            let tool = &offered.tool;
+        for tool in &set.listed {
             if tool
                 .meta
                 .as_ref()
@@ -341,7 +487,11 @@ impl Agents {
                     .collect()
             })
             .unwrap_or_default();
-        let incoming = incoming_of(body, &untrusted_calls);
+        let mut incoming = Vec::new();
+        if let Some(compaction) = body.get("compaction").filter(|v| !v.is_null()) {
+            incoming.push(json!({ "kind": "compaction", "compaction": compaction }));
+        }
+        incoming.extend(incoming_of(body, &untrusted_calls));
         self.append(&run_id, incoming.clone()).await?;
         let outside = incoming
             .iter()
@@ -371,10 +521,23 @@ impl Agents {
         let completion = match provider.complete(&turn).await {
             Ok(completion) => completion,
             Err(err) => {
-                return Ok((
-                    502,
-                    refusal_body(502, "model_failed", &self.redact_text(&err.to_string())),
-                ));
+                let detail = self.redact_text(&err.to_string());
+                let _ = self
+                    .append(
+                        &run_id,
+                        vec![
+                            json!({ "kind": "note", "content": format!("model_failed: {detail}") }),
+                        ],
+                    )
+                    .await;
+                let short: String = format!("model_failed: {detail}")
+                    .chars()
+                    .take(2000)
+                    .collect();
+                let _ = self
+                    .update(&self.parts().runs, &run_id, json!({ "detail": short }))
+                    .await;
+                return Ok((502, refusal_body(502, "model_failed", &detail)));
             }
         };
         for call in &completion.tool_calls {
@@ -383,55 +546,100 @@ impl Agents {
             }
         }
         let spent = (self.inner.cost_of)(&completion.usage);
+        self.record_turn_usage(&run_id, &slot, &completion.usage, spent, &untrusted_calls)
+            .await?;
+        let response = self
+            .finalize_turn_completion(&run_id, &agent, &definition, &completion, spent)
+            .await?;
+        Ok((200, response))
+    }
+
+    async fn record_turn_usage(
+        &self,
+        run_id: &str,
+        slot: &str,
+        usage: &crate::providers::ModelUsage,
+        spent: i64,
+        untrusted_calls: &BTreeSet<String>,
+    ) -> Result<(), AgentsError> {
+        let mut client = self.store().client().await?;
+        let tx = client.transaction().await?;
         {
-            let mut client = self.store().client().await?;
-            let tx = client.transaction().await?;
-            {
-                let repositories = self.sys_tx(tx.db(), None)?;
-                let runs = repositories.table(&self.parts().runs)?;
-                let current = runs
-                    .find_one(
-                        Some(&obj(json!({ "id": { "eq": run_id } }))),
-                        &FindOptions::default(),
-                    )
-                    .await?
-                    .unwrap_or_default();
-                runs.update_one(
-                    &json!(run_id),
-                    &obj(json!({
-                        "turns": number(&current, "turns") + 1,
-                        "inputTokens": number(&current, "inputTokens") + i64::try_from(completion.usage.input_tokens).unwrap_or(0),
-                        "outputTokens": number(&current, "outputTokens") + i64::try_from(completion.usage.output_tokens).unwrap_or(0),
-                        "cost": number(&current, "cost") + spent,
-                        "untrustedCalls": untrusted_calls.iter().collect::<Vec<_>>(),
-                        "modelSlot": slot,
-                    })),
-                    &WriteOptions::default(),
+            let repositories = self.sys_tx(tx.db(), None)?;
+            let runs = repositories.table(&self.parts().runs)?;
+            let current = runs
+                .find_one(
+                    Some(&obj(json!({ "id": { "eq": run_id } }))),
+                    &FindOptions::default(),
                 )
-                .await?;
-            }
-            tx.commit().await?;
+                .await?
+                .unwrap_or_default();
+            runs.update_one(
+                &json!(run_id),
+                &obj(json!({
+                    "turns": number(&current, "turns") + 1,
+                    "inputTokens": number(&current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
+                    "outputTokens": number(&current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
+                    "cost": number(&current, "cost") + spent,
+                    "untrustedCalls": untrusted_calls.iter().collect::<Vec<_>>(),
+                    "modelSlot": slot,
+                })),
+                &WriteOptions::default(),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn finalize_turn_completion(
+        &self,
+        run_id: &str,
+        agent: &str,
+        definition: &Values,
+        completion: &crate::providers::ModelCompletion,
+        spent: i64,
+    ) -> Result<Value, AgentsError> {
+        let answered_model = completion
+            .model
+            .clone()
+            .or_else(|| completion.usage.model.clone())
+            .or_else(|| opt(definition, "model"));
+        let mut usage = completion.usage.clone();
+        if usage.model.is_none() {
+            usage.model = answered_model.clone();
         }
         let mut entry = json!({
             "kind": "completion",
             "role": "assistant",
             "content": completion.content,
             "toolCalls": completion.tool_calls,
+            "usage": usage,
         });
+        if let Some(model) = &answered_model {
+            entry["model"] = json!(model);
+        }
+        if let Some(thinking) = &completion.thinking {
+            entry["thinking"] = json!(thinking);
+        }
         if let Some(state) = &completion.provider_state {
             entry["providerState"] = state.clone();
         }
-        self.append(&run_id, vec![entry]).await?;
-        self.meter_usage(&agent, spent).await?;
-        Ok((
-            200,
-            json!({
-                "content": self.redact_text(&completion.content),
-                "toolCalls": self.redact(&json!(completion.tool_calls)),
-                "stop": completion.stop,
-                "usage": completion.usage,
-            }),
-        ))
+        self.append(run_id, vec![entry]).await?;
+        self.meter_usage(agent, spent).await?;
+        let mut response = json!({
+            "content": self.redact_text(&completion.content),
+            "toolCalls": self.redact(&json!(completion.tool_calls)),
+            "stop": completion.stop,
+            "usage": usage,
+        });
+        if let Some(model) = answered_model {
+            response["model"] = json!(model);
+        }
+        if let Some(thinking) = &completion.thinking {
+            response["thinking"] = json!(self.redact_text(thinking));
+        }
+        Ok(response)
     }
 }
 
@@ -462,7 +670,19 @@ fn incoming_of(body: &Value, untrusted_calls: &BTreeSet<String>) -> Vec<Value> {
         if let Some(call) = call {
             entry["toolCallId"] = json!(call);
         }
-        if call.is_some_and(|c| untrusted_calls.contains(c)) || role == "user" {
+        if let Some(tool_name) = message
+            .get("toolName")
+            .or_else(|| message.get("tool"))
+            .and_then(Value::as_str)
+        {
+            entry["tool"] = json!(tool_name);
+        }
+        let explicit_untrusted = message
+            .get("untrusted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if call.is_some_and(|c| untrusted_calls.contains(c)) || role == "user" || explicit_untrusted
+        {
             entry["untrusted"] = json!(true);
         }
         incoming.push(entry);
@@ -503,6 +723,7 @@ fn messages_of(instructions: Option<String>, history: &[Value]) -> Vec<ModelMess
                     .get("toolCallId")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                m.tool_name = entry.get("tool").and_then(Value::as_str).map(str::to_owned);
                 m
             }
             Some("completion") => {
@@ -534,6 +755,7 @@ fn message_of(role: ModelRole, content: String) -> ModelMessage {
         role,
         content,
         tool_call_id: None,
+        tool_name: None,
         tool_calls: Vec::new(),
         provider_state: None,
         untrusted: false,
@@ -819,7 +1041,10 @@ impl RunTools {
                 .to_owned()
         };
         let row = RowRef::new(text("table"), text("key"));
-        if !targets_of(&self.run).contains(&row) {
+        let in_scope = targets_of(&self.run)
+            .iter()
+            .any(|t| t.table == row.table && (t.key == row.key || same_uuid(&t.key, &row.key)));
+        if !in_scope {
             agents
                 .record(&run_id, "ask_principal", args, "forbidden", &[])
                 .await?;
@@ -905,12 +1130,146 @@ impl RunTools {
             json!({ "asked": true, "message": message, "deadlineSeconds": delay }),
         ))
     }
+
+    async fn call_request_action(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<CallOutcome, AgentsError> {
+        let run_id = string(&self.run, "id");
+        let Some(raw_spec) = args.get("spec") else {
+            return Ok(problem(
+                400,
+                "invalid_action_spec",
+                "spec is required",
+                None,
+            ));
+        };
+        let spec: ActionSpec = match serde_json::from_value(raw_spec.clone()) {
+            Ok(s) => s,
+            Err(err) => {
+                return Ok(problem(
+                    400,
+                    "invalid_action_spec",
+                    &format!("spec is malformed: {err}"),
+                    None,
+                ));
+            }
+        };
+        let ttl = args.get("ttlSeconds").and_then(Value::as_u64);
+        let wait_for_submission = args
+            .get("waitForSubmission")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        match self.agents.request_action(&self.run, spec, ttl).await {
+            Ok((rec, url)) => {
+                let mut rec_args = Map::new();
+                rec_args.insert("actionId".to_owned(), json!(rec.id));
+                let _ = self
+                    .agents
+                    .record(
+                        &run_id,
+                        "request_action",
+                        &rec_args,
+                        "created",
+                        &[("writes", 1)],
+                    )
+                    .await;
+                Ok(CallOutcome::Result(json!({
+                    "actionId": rec.id,
+                    "url": url,
+                    "state": rec.state,
+                    "expiresAt": rec.expires_at,
+                    "waitForSubmission": wait_for_submission,
+                })))
+            }
+            Err(err) => Ok(problem(err.status, &err.code, &err.message, None)),
+        }
+    }
+
+    async fn call_bridged(
+        &self,
+        name: &str,
+        set: &Arc<dyn ToolSet>,
+        class: OperationClass,
+        mode: Option<Autonomy>,
+        args: &Map<String, Value>,
+    ) -> Result<CallOutcome, AgentsError> {
+        let run_id = string(&self.run, "id");
+        let gated = self
+            .agents
+            .gate(
+                &self.principal,
+                name,
+                &Value::Object(args.clone()),
+                Some(class),
+                mode,
+            )
+            .await?;
+        if let GateOutcome::Refused {
+            status,
+            code,
+            detail,
+            approval,
+        } = &gated
+        {
+            self.agents.record(&run_id, name, args, code, &[]).await?;
+            return Ok(problem(*status, code, detail, approval.as_deref()));
+        }
+        let outcome = set.call(name, args).await.map_err(AgentsError::failed)?;
+        match &outcome {
+            CallOutcome::Problem(p) => {
+                let code = p.get("code").and_then(Value::as_str).unwrap_or("failed");
+                self.agents.record(&run_id, name, args, code, &[]).await?;
+            }
+            _ => {
+                self.agents
+                    .record(&run_id, name, args, "done", &[(counter(class), 1)])
+                    .await?;
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn call_search_tools(&self, args: &Map<String, Value>) -> CallOutcome {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 50) as usize;
+        let matches: Vec<&Tool> = self
+            .offered
+            .iter()
+            .filter(|o| o.tool.name != "search_tools")
+            .filter(|o| {
+                query.is_empty()
+                    || o.tool.name.to_ascii_lowercase().contains(&query)
+                    || o.tool
+                        .description
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .contains(&query)
+            })
+            .take(limit)
+            .map(|o| &o.tool)
+            .collect();
+        CallOutcome::Result(json!({
+            "total": self.offered.len().saturating_sub(1),
+            "matches": matches,
+        }))
+    }
 }
 
 #[async_trait]
 impl ToolSet for RunTools {
     async fn list(&self) -> Result<Vec<Tool>, ToolError> {
-        Ok(self.offered.iter().map(|o| o.tool.clone()).collect())
+        Ok(self.listed.clone())
     }
 
     async fn call(
@@ -918,7 +1277,14 @@ impl ToolSet for RunTools {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
-        let Some(offered) = self.offered.iter().find(|o| o.tool.name == name) else {
+        let mut offered_hit = self.offered.iter().find(|o| o.tool.name == name);
+        if offered_hit.is_none() && (name == "discover_tools" || name == "search_tools") {
+            offered_hit = self
+                .offered
+                .iter()
+                .find(|o| matches!(o.kind, Kind::SearchTools));
+        }
+        let Some(offered) = offered_hit else {
             return Ok(problem(404, "not_found", &format!("no tool {name}"), None));
         };
         let answer = match &offered.kind {
@@ -926,6 +1292,11 @@ impl ToolSet for RunTools {
             Kind::Search => self.call_search(arguments).await,
             Kind::MessageParty => self.call_message_party(arguments).await,
             Kind::AskPrincipal => self.call_ask_principal(arguments).await,
+            Kind::RequestAction => self.call_request_action(arguments).await,
+            Kind::Bridged { set, class, mode } => {
+                self.call_bridged(name, set, *class, *mode, arguments).await
+            }
+            Kind::SearchTools => Ok(self.call_search_tools(arguments)),
         };
         answer.map_err(|err| ToolError::Failed(Box::new(err)))
     }

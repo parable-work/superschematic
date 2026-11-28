@@ -144,4 +144,90 @@ describe('runAgentInstance', () => {
     });
     expect(refused).toContain('no credential provider');
   });
+
+  test('honors AGENT_MAX_TURNS past 20, reports failed with error detail on 502, and parses SSE turn streams', async () => {
+    let turns = 0;
+    let finishBody: any;
+    const seenMessages: any[] = [];
+    const fetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url.pathname === '/api/agents/turn') {
+        seenMessages.push(...(body?.messages ?? []));
+        turns++;
+        if (turns <= 22) {
+          return new Response(
+            `event: start\ndata: {}\n\nevent: done\ndata: ${JSON.stringify({
+              content: '',
+              stop: 'toolUse',
+              toolCalls: [{ id: `c-${turns}`, name: 'ping', input: {} }],
+            })}\n\n`,
+            { status: 200, headers: { 'content-type': 'text/event-stream' } }
+          );
+        }
+        return Response.json({ content: 'completed turn 23', stop: 'end', toolCalls: [] });
+      }
+      if (url.pathname === '/api/agents/mcp') {
+        return Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: '{"ok":true}' }] } });
+      }
+      if (url.pathname === '/api/agents/finish') {
+        finishBody = body;
+      }
+      return Response.json({ recorded: true });
+    }) as typeof globalThis.fetch;
+
+    const done = await runAgentInstance({
+      env: {
+        AGENT_ENDPOINT: 'http://app.test/api/agents',
+        AGENT_RUN_TOKEN: 'grant_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+        AGENT_CREDENTIALS: '[]',
+        AGENT_MAX_TURNS: '25',
+      },
+      fetch,
+    });
+    expect(done).toEqual({ outcome: 'done', turns: 23, summary: 'completed turn 23' });
+    expect(seenMessages[0]?.toolName).toBe('ping');
+    expect(finishBody?.outcome).toBe('done');
+
+    let finish502: any;
+    const failFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url.pathname === '/api/agents/turn') {
+        return Response.json({ type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: 'upstream 502 rate limit' }, { status: 502 });
+      }
+      if (url.pathname === '/api/agents/finish') finish502 = body;
+      return Response.json({ recorded: true });
+    }) as typeof globalThis.fetch;
+
+    const failed = await runAgentInstance({
+      env: { AGENT_ENDPOINT: 'http://app.test/api/agents', AGENT_RUN_TOKEN: 'grant_x', AGENT_CREDENTIALS: '[]' },
+      fetch: failFetch,
+    });
+    expect(failed.outcome).toBe('failed');
+    expect(failed.summary).toContain('upstream 502 rate limit');
+    expect(finish502?.summary).toContain('upstream 502 rate limit');
+
+    // Exhausting maxTurns reports failed instead of done.
+    let exhaustedFinish: any;
+    const loopFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url.pathname === '/api/agents/turn') {
+        return Response.json({ content: 'still working', stop: 'toolUse', toolCalls: [{ id: 'loop', name: 'ping', input: {} }] });
+      }
+      if (url.pathname === '/api/agents/mcp') {
+        return Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'ok' }] } });
+      }
+      if (url.pathname === '/api/agents/finish') exhaustedFinish = body;
+      return Response.json({ recorded: true });
+    }) as typeof globalThis.fetch;
+    const exhausted = await runAgentInstance({
+      env: { AGENT_ENDPOINT: 'http://app.test/api/agents', AGENT_RUN_TOKEN: 'grant_x', AGENT_CREDENTIALS: '[]', AGENT_MAX_TURNS: '3' },
+      fetch: loopFetch,
+    });
+    expect(exhausted.outcome).toBe('failed');
+    expect(exhausted.turns).toBe(3);
+    expect(exhaustedFinish?.outcome).toBe('failed');
+  });
 });

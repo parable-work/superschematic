@@ -1124,6 +1124,25 @@ function routerTools<E extends Env>(
   ctx: RequestContext,
   gate?: McpCallGate
 ): McpToolSet {
+  return buildRouterToolSet(app, byName, runtime, mount, c.req.raw, c.env, ctx, gate);
+}
+
+function defaultAutonomyForSpec(spec: OperationSpec): { readonly class: 'read' | 'internalWrite' | 'messageParty' | 'moneyMovement' } {
+  const method = spec.method.toUpperCase();
+  return { class: method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'internalWrite' };
+}
+
+function buildRouterToolSet<E extends Env>(
+  app: Hono<E>,
+  byName: ReadonlyMap<string, { tool: McpRouteTool; spec: OperationSpec }>,
+  runtime: RouterRuntimeOptions,
+  mount: McpMount,
+  rawRequest: Request,
+  env: E['Bindings'],
+  ctx: RequestContext,
+  gate?: McpCallGate,
+  includeAutonomyMeta = false
+): McpToolSet {
   // A tool whose route the caller may call: its auth requirement, by the
   // router's permission matcher, admits the caller the gate established.
   const offered = (spec: OperationSpec): boolean => {
@@ -1138,14 +1157,20 @@ function routerTools<E extends Env>(
     list: () =>
       [...byName.values()]
         .filter(({ spec }) => offered(spec))
-        .map(({ tool, spec }) => ({
-          name: tool.name,
-          ...(tool.title !== undefined ? { title: tool.title } : {}),
-          ...(tool.description !== undefined ? { description: tool.description } : {}),
-          inputSchema: listedSchema(tool, spec),
-          ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
-          ...(tool._meta !== undefined ? { _meta: tool._meta } : {}),
-        })),
+        .map(({ tool, spec }) => {
+          const autonomy = tool.autonomy ?? defaultAutonomyForSpec(spec);
+          const meta = includeAutonomyMeta
+            ? { ...(tool._meta ?? {}), autonomy, method: spec.method, operation: tool.operation }
+            : tool._meta;
+          return {
+            name: tool.name,
+            ...(tool.title !== undefined ? { title: tool.title } : {}),
+            ...(tool.description !== undefined ? { description: tool.description } : {}),
+            inputSchema: listedSchema(tool, spec),
+            ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
+            ...(meta !== undefined ? { _meta: meta } : {}),
+          };
+        }),
     confirms: name => {
       const entry = byName.get(name);
       return entry?.tool.confirm && offered(entry.spec) ? entry.tool : undefined;
@@ -1156,21 +1181,122 @@ function routerTools<E extends Env>(
     check: async (name, args) => {
       const entry = byName.get(name);
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
-      const request = toolRequest(entry.tool, entry.spec, args, c.req.raw, ctx);
+      const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
       if (request instanceof HttpProblem) return problemBody(request, ctx.requestId);
-      const refused = await checkRoute(app, request, c.env);
+      const refused = await checkRoute(app, request, env);
       return refused ? problemOf(refused, ctx.requestId) : undefined;
     },
     call: async (name, args) => {
       const entry = byName.get(name);
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
-      const request = toolRequest(entry.tool, entry.spec, args, c.req.raw, ctx);
+      const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
       if (request instanceof HttpProblem) return { problem: problemBody(request, ctx.requestId) };
       const gated = gate ? await gate(ctx, entry.tool, args) : undefined;
       if (gated) return { problem: gated };
-      return outcomeOf(await app.fetch(request, c.env), ctx.requestId, new URL(request.url).pathname);
+      return outcomeOf(await app.fetch(request, env), ctx.requestId, new URL(request.url).pathname);
     },
   };
+}
+
+/** Configuration for bridging a generated service's MCP CRUD catalog directly into createAgents({ mcp }). */
+export interface RouterMcpBridgeOptions<E extends Env = any> {
+  readonly app: Hono<E>;
+  readonly operations: Readonly<Record<string, OperationSpec>>;
+  readonly tools: readonly McpRouteTool[];
+  readonly runtime: RouterRuntimeOptions;
+  readonly mount?: Partial<McpMount>;
+  readonly env?: E['Bindings'];
+  readonly baseUrl?: string;
+  readonly served?: readonly McpServedTool[];
+  readonly gate?: McpCallGate;
+}
+
+/** Per-invocation context passed to a RouterMcpBridge factory (e.g., from createAgents). */
+export interface RouterMcpBridgeContext {
+  readonly principal: Principal | null;
+  readonly request?: Request;
+  readonly headers?: HeadersInit;
+  readonly requestId?: string;
+  readonly gate?: McpCallGate;
+}
+
+/**
+ * Builds a reusable factory that delegates generated API CRUD MCP tools (`schemas/dist/api/<service>/mcp.ts`)
+ * directly into an in-process Hono router (`app.fetch`), preserving RBAC (`authorize`), `@autonomy` metadata,
+ * row-level `Grant` reach, and `@audience` enforcement.
+ */
+export function createRouterMcpBridge<E extends Env = any>(
+  options: RouterMcpBridgeOptions<E>
+): (context: RouterMcpBridgeContext) => McpToolSet {
+  const byName = toolOperations(options.operations, options.tools);
+  const served = new Map<string, McpServedTool>();
+  for (const extra of options.served ?? []) {
+    if (byName.has(extra.tool.name) || served.has(extra.tool.name)) {
+      throw new Error(`createRouterMcpBridge: two tools are named ${extra.tool.name}`);
+    }
+    served.set(extra.tool.name, extra);
+  }
+  const mount: McpMount = {
+    api: options.mount?.api ?? 'api',
+    version: options.mount?.version ?? '1.0.0',
+    requiresAuth: options.mount?.requiresAuth ?? true,
+  };
+  const baseUrl = options.baseUrl ?? 'http://mcp.internal/';
+  return context => {
+    const rawRequest = context.request ?? new Request(baseUrl, { headers: context.headers });
+    const parsedUrl = new URL(rawRequest.url);
+    const requestId = context.requestId ?? rawRequest.headers.get('x-request-id') ?? crypto.randomUUID();
+    const bridgeOp: OperationSpec = {
+      name: '$mcpBridge',
+      namespace: 'mcp',
+      method: 'POST',
+      path: parsedUrl.pathname,
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: !mount.requiresAuth, required: mount.requiresAuth, permissions: [] },
+      manual: true,
+    };
+    const ctx: RequestContext = {
+      requestId,
+      operation: bridgeOp,
+      method: rawRequest.method,
+      path: parsedUrl.pathname,
+      headers: rawRequest.headers,
+      raw: rawRequest,
+      signal: rawRequest.signal,
+      pathParams: {},
+      query: parsedUrl.searchParams,
+      principal: context.principal,
+      serviceCaller: null,
+    };
+    const set = buildRouterToolSet(
+      options.app,
+      byName,
+      options.runtime,
+      mount,
+      rawRequest,
+      options.env as E['Bindings'],
+      ctx,
+      context.gate ?? options.gate,
+      true
+    );
+    return withServedTools(set, served, ctx);
+  };
+}
+
+/** Convenience wrapper creating a single-use McpToolSet over a generated Hono router. */
+export function createRouterMcpToolSet<E extends Env = any>(
+  options: RouterMcpBridgeOptions<E> & RouterMcpBridgeContext
+): McpToolSet {
+  const bridge = createRouterMcpBridge(options);
+  return bridge({
+    principal: options.principal,
+    ...(options.request ? { request: options.request } : {}),
+    ...(options.headers ? { headers: options.headers } : {}),
+    ...(options.requestId ? { requestId: options.requestId } : {}),
+    ...(options.gate ? { gate: options.gate } : {}),
+  });
 }
 
 /**

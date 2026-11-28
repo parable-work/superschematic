@@ -93,6 +93,8 @@ export interface RuntimeOptions {
   readonly inbound?: Partial<Omit<InboundOptions, 'orm' | 'notifier' | 'runs'>>;
   /** Search's (D155), for its route, its MCP tool and its indexing queue's handler: each table's permission, embeddings. */
   readonly search?: SearchOptions & { readonly base?: string };
+  /** The ephemeral action UI routes (actionRoutes): /a/:id unless set. */
+  readonly actionRoutes?: { readonly prefix?: string };
 }
 
 /**

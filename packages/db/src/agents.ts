@@ -1,5 +1,5 @@
 /** The parts of the agent orchestration (D158), each a class the build fills. */
-export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "approvals" | "controls";
+export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "approvals" | "controls" | "actions";
 
 /**
  * Marks a class as one of the agent orchestration's tables (D158). The
@@ -17,6 +17,8 @@ export type AgentsPart = "definitions" | "runs" | "requests" | "policies" | "app
  * - `approvals`: what an ask holds: the exact parameters and their hash.
  * - `controls`: one row per agent and one for every agent: the stop
  *   switch and the budget.
+ * - `actions` (optional): ephemeral dynamic secure UI links (`/a/<id>`)
+ *   persisted durably in Postgres/D1 for multi-replica deployments.
  *
  * ```ts
  * @versioned @agents("definitions") export abstract class Agent {}

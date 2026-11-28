@@ -12,6 +12,50 @@ import (
 // provider for a container platform, a VM service or a local process
 // implements it.
 
+// Capability profiles for an agent sandbox instance.
+const (
+	ProfileMCPOnly      = "mcp-only"
+	ProfileReadOnly     = "readonly"
+	ProfileAppOnly      = "app-only"
+	ProfileCoding       = "coding"
+	ProfileBrowser      = "browser"
+	ProfileCredentialed = "credentialed"
+	ProfileCodeDev      = "code-dev"
+	ProfileFull         = "full"
+)
+
+// Container sizing tiers for an agent sandbox instance.
+const (
+	SandboxSizeLite      = "lite"
+	SandboxSizeStandard1 = "standard-1"
+	SandboxSizeStandard2 = "standard-2"
+)
+
+// SandboxSizePreset returns the default resource limits for a named sizing tier.
+func SandboxSizePreset(size string) (SandboxLimits, bool) {
+	switch size {
+	case SandboxSizeLite:
+		return SandboxLimits{WallSeconds: 300, CPUSeconds: 60, MemoryMB: 512}, true
+	case SandboxSizeStandard1:
+		return SandboxLimits{WallSeconds: 1800, CPUSeconds: 600, MemoryMB: 4096}, true
+	case SandboxSizeStandard2:
+		return SandboxLimits{WallSeconds: 3600, CPUSeconds: 1200, MemoryMB: 8192}, true
+	default:
+		return SandboxLimits{}, false
+	}
+}
+
+// DefaultInternetForProfile reports whether a capability profile enables
+// outbound internet egress by default.
+func DefaultInternetForProfile(profile string) bool {
+	return profile == ProfileBrowser || profile == ProfileCredentialed || profile == ProfileFull
+}
+
+// ProfileAllowsBash reports whether a capability profile allows local shell execution.
+func ProfileAllowsBash(profile string) bool {
+	return profile == ProfileCoding || profile == ProfileCodeDev || profile == ProfileFull
+}
+
 // SandboxLimits are the limits a provider enforces on an instance.
 type SandboxLimits struct {
 	WallSeconds int `json:"wallSeconds,omitempty"`
@@ -33,6 +77,13 @@ type SandboxSpec struct {
 	// which the provider passes without logging.
 	Secrets map[string]SecretValue `json:"secrets,omitempty"`
 	Limits  *SandboxLimits         `json:"limits,omitempty"`
+	// CapabilityProfile selects the sandbox tool capability envelope
+	// (readonly, app-only, browser, code-dev, full).
+	CapabilityProfile string `json:"capabilityProfile,omitempty"`
+	// EnableInternet controls container egress; when nil, defaults from CapabilityProfile.
+	EnableInternet *bool `json:"enableInternet,omitempty"`
+	// Size selects a container resource sizing tier (lite, standard-1, standard-2).
+	Size string `json:"size,omitempty"`
 }
 
 // SandboxInstance is a started instance.

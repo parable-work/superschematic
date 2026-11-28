@@ -34,6 +34,9 @@ pub struct ModelMessage {
     /// For a tool message: the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// For a tool message: the tool name it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
     /// For an assistant message: the tool calls its completion made, in
     /// order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +90,12 @@ pub struct ModelUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<Amount>,
 }
 
@@ -107,6 +116,12 @@ pub struct ModelCompletion {
     pub tool_calls: Vec<ModelToolCall>,
     pub stop: ModelStop,
     pub usage: ModelUsage,
+    /// Concrete model ID that answered the turn (for fallback tracking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Redacted thinking/reasoning summary returned by the model, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// The provider's own record of the turn, as JSON, which no one but the
     /// provider reads: the content blocks a model API returned, its signed
     /// reasoning blocks among them. The dispatcher keeps it with the

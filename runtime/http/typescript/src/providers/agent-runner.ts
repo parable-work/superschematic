@@ -22,12 +22,35 @@ When the model ends its turns, the runner reports the outcome at
 Nothing here imports pg or Hono: it runs in any sandbox with fetch.
 */
 
+/** Request executed out-of-process by the dispatcher's credential broker. */
+export interface BrokeredFetchRequest {
+  readonly ref: string;
+  readonly url: string;
+  readonly method?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly headerName?: string;
+  readonly toolCallId?: string;
+}
+
+/** Redacted response returned by the out-of-process credential broker. */
+export interface BrokeredFetchResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly untrusted: true;
+}
+
 /** What a tool the sandbox runs is given. */
 export interface SandboxToolContext {
   /** Resolves a reference the run holds into target and hands the value to runner, recording the use with the run. */
   useCredential(ref: string, target: InjectionTarget, runner: InjectionRunner): Promise<CredentialUse>;
+  /** Executes a credentialed HTTP request out-of-process via the dispatcher's broker so secret values never enter the sandbox. */
+  brokeredFetch?(request: BrokeredFetchRequest): Promise<BrokeredFetchResponse>;
   /** The run's credential references, as AGENT_CREDENTIALS gave them. */
   readonly credentials: readonly { readonly ref: string; readonly site?: string; readonly header?: string; readonly selector?: string }[];
+  /** Whether outbound internet egress is permitted for this run. */
+  readonly enableInternet?: boolean;
 }
 
 /** A tool the sandbox runs in process. */
@@ -46,15 +69,19 @@ export interface AgentInstanceOptions {
   readonly approvalWaitMs?: number;
   /** How often a waiting call is tried again, in milliseconds; 1000 unless set. */
   readonly pollMs?: number;
-  /** The most turns it takes; 20 unless set. */
+  /** The most turns it takes; AGENT_MAX_TURNS or 50 unless set. */
   readonly maxTurns?: number;
 }
 
 /** What a run of the instance came to. */
 export interface AgentInstanceResult {
-  readonly outcome: 'done' | 'failed' | 'stopped';
+  readonly outcome: 'done' | 'failed' | 'stopped' | 'waiting';
   readonly turns: number;
   readonly summary: string;
+  /** Approval ID awaiting a decision when outcome is 'waiting' (durably suspended). */
+  readonly approvalId?: string;
+  /** Ephemeral Action ID awaiting submission when outcome is 'waiting' (durably suspended). */
+  readonly actionId?: string;
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -69,19 +96,59 @@ function rpcBody(text: string): unknown {
   return JSON.parse(data || text);
 }
 
+async function readProblemDetail(response: Response, fallbackPrefix: string): Promise<string> {
+  const text = await response.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(text) as { detail?: string; message?: string; title?: string };
+    const detail = parsed.detail || parsed.message || parsed.title;
+    if (detail) return `${fallbackPrefix}: ${detail}`;
+  } catch {
+    // Response is not JSON.
+  }
+  return text ? `${fallbackPrefix}: ${text.slice(0, 500)}` : fallbackPrefix;
+}
+
+async function readTurnCompletion(response: Response): Promise<{ content: string; toolCalls: ModelToolCall[]; stop: string; error?: string }> {
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (!contentType.includes('text/event-stream')) {
+    return (await response.json()) as { content: string; toolCalls: ModelToolCall[]; stop: string };
+  }
+  const text = await response.text();
+  let eventName = '';
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim();
+    else if (line.startsWith('data:')) {
+      const raw = line.slice(5).trim();
+      if (!raw) continue;
+      if (eventName === 'done') return JSON.parse(raw) as { content: string; toolCalls: ModelToolCall[]; stop: string };
+      if (eventName === 'error') {
+        const err = JSON.parse(raw) as { detail?: string; message?: string };
+        return { content: '', toolCalls: [], stop: 'end', error: err.detail ?? err.message ?? 'model_failed' };
+      }
+    } else if (line.trim() === '') {
+      eventName = '';
+    }
+  }
+  throw new Error('SSE turn stream ended without a done event');
+}
+
 /** Runs an agent run's turns inside its sandbox instance until the model ends them or the run is stopped. */
 export async function runAgentInstance(options: AgentInstanceOptions): Promise<AgentInstanceResult> {
   const env = options.env;
   const endpoint = (env.AGENT_ENDPOINT ?? '').replace(/\/+$/u, '');
   const token = env.AGENT_RUN_TOKEN ?? '';
   if (!endpoint || !token) throw new Error('runAgentInstance: AGENT_ENDPOINT and AGENT_RUN_TOKEN are the instance\'s');
+  const envMaxTurns = env.AGENT_MAX_TURNS !== undefined ? Number(env.AGENT_MAX_TURNS) : NaN;
+  const maxTurns = options.maxTurns ?? (Number.isFinite(envMaxTurns) && envMaxTurns > 0 ? Math.floor(envMaxTurns) : 50);
   const call = options.fetch ?? globalThis.fetch;
   const credentials = JSON.parse(env.AGENT_CREDENTIALS ?? '[]') as SandboxToolContext['credentials'];
   const post = async (path: string, body: unknown): Promise<Response> =>
     call(`${endpoint}/${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
 
+  const enableInternet = env.AGENT_ENABLE_INTERNET === '0' ? false : env.AGENT_ENABLE_INTERNET === '1' ? true : undefined;
   const ctx: SandboxToolContext = {
     credentials,
+    ...(enableInternet !== undefined ? { enableInternet } : {}),
     async useCredential(ref, target, runner) {
       if (!options.credentials) throw new Error('the instance has no credential provider');
       if (!credentials.some(c => c.ref === ref)) throw new Error(`the run holds no credential ${ref}`);
@@ -95,6 +162,11 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
           await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
         },
       });
+    },
+    async brokeredFetch(request) {
+      const response = await post('credential-fetch', request);
+      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fetch failed (${response.status})`));
+      return (await response.json()) as BrokeredFetchResponse;
     },
   };
 
@@ -115,12 +187,44 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
     return { text, problem };
   };
 
+  const gateLocal = async (name: string, args: unknown, toolCallId: string): Promise<{ allowed: boolean; strictGate: boolean; text?: string }> => {
+    const until = Date.now() + (options.approvalWaitMs ?? 60_000);
+    for (;;) {
+      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId });
+      const text = await response.text().catch(() => '');
+      let parsed: { allowed?: boolean; status?: number; code?: string } = {};
+      try {
+        parsed = JSON.parse(text) as typeof parsed;
+      } catch {
+        // Non-JSON body.
+      }
+      if (response.status === 428) {
+        if (Date.now() > until) return { allowed: false, strictGate: true, text: text || JSON.stringify({ status: 428, code: 'approval_required' }) };
+        await sleep(options.pollMs ?? 1000);
+        continue;
+      }
+      if (!response.ok || parsed.allowed === false) {
+        return { allowed: false, strictGate: true, text: text || JSON.stringify({ status: response.status, code: parsed.code ?? 'forbidden' }) };
+      }
+      return { allowed: true, strictGate: parsed.allowed === true };
+    }
+  };
+
   const runTool = async (toolCall: ModelToolCall): Promise<string> => {
     const local = options.tools?.[toolCall.name];
     if (local) {
+      const gated = await gateLocal(toolCall.name, toolCall.input, toolCall.id);
+      if (!gated.allowed) return gated.text ?? JSON.stringify({ status: 403, code: 'forbidden' });
       try {
-        return JSON.stringify(await local((toolCall.input ?? {}) as Record<string, unknown>, ctx));
+        const result = await local((toolCall.input ?? {}) as Record<string, unknown>, ctx);
+        if (gated.strictGate) {
+          await post('gate', { tool: toolCall.name, input: toolCall.input ?? {}, phase: 'post', toolCallId: toolCall.id, outcome: 'done' });
+        }
+        return JSON.stringify(result);
       } catch (err) {
+        if (gated.strictGate) {
+          await post('gate', { tool: toolCall.name, input: toolCall.input ?? {}, phase: 'post', toolCallId: toolCall.id, outcome: 'failed' });
+        }
         return JSON.stringify({ error: err instanceof Error ? err.message : String(err) });
       }
     }
@@ -134,24 +238,33 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
 
   const messages: ModelMessage[] = [];
   let summary = '';
-  for (let turn = 1; turn <= (options.maxTurns ?? 20); turn++) {
+  for (let turn = 1; turn <= maxTurns; turn++) {
     const response = await post('turn', { messages });
     messages.length = 0;
     if (response.status === 409 || response.status === 401) return { outcome: 'stopped', turns: turn - 1, summary };
     if (!response.ok) {
-      await post('finish', { outcome: 'failed', summary: `the turn answered ${response.status}` });
-      return { outcome: 'failed', turns: turn, summary };
+      const failureSummary = await readProblemDetail(response, `the turn answered ${response.status}`);
+      await post('finish', { outcome: 'failed', summary: failureSummary });
+      return { outcome: 'failed', turns: turn, summary: failureSummary };
     }
-    const completion = (await response.json()) as { content: string; toolCalls: ModelToolCall[]; stop: string };
+    const completion = await readTurnCompletion(response);
+    if (completion.error) {
+      const failureSummary = `model_failed: ${completion.error}`;
+      await post('finish', { outcome: 'failed', summary: failureSummary });
+      return { outcome: 'failed', turns: turn, summary: failureSummary };
+    }
     summary = completion.content;
     if (completion.toolCalls.length === 0) {
       await post('finish', { outcome: 'done', summary });
       return { outcome: 'done', turns: turn, summary };
     }
     for (const toolCall of completion.toolCalls) {
-      messages.push({ role: 'tool', toolCallId: toolCall.id, content: await runTool(toolCall) });
+      messages.push({ role: 'tool', toolCallId: toolCall.id, toolName: toolCall.name, content: await runTool(toolCall) });
     }
   }
-  await post('finish', { outcome: 'done', summary });
-  return { outcome: 'done', turns: options.maxTurns ?? 20, summary };
+  const exhaustedSummary = summary
+    ? `${summary}\nstopped after reaching maxTurns (${maxTurns})`
+    : `stopped after reaching maxTurns (${maxTurns})`;
+  await post('finish', { outcome: 'failed', summary: exhaustedSummary });
+  return { outcome: 'failed', turns: maxTurns, summary: exhaustedSummary };
 }

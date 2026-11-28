@@ -2,7 +2,6 @@ package registry
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -23,12 +22,12 @@ func agentDecorators() []DecoratorSpec {
 				if n.Type.Agents != nil {
 					return fmt.Errorf("a class takes one @agents")
 				}
-				shape := fmt.Sprintf("@agents(part), part one of %s", strings.Join(ir.AgentParts, ", "))
+				shape := fmt.Sprintf("@agents(part), part one of %s", strings.Join(ir.AllAgentParts, ", "))
 				if len(args) != 1 {
 					return fmt.Errorf("@agents on %s takes one argument: %s", n.Type.Name, shape)
 				}
 				part, ok := args[0].(string)
-				if !ok || !slices.Contains(ir.AgentParts, part) {
+				if !ok || !ir.IsAgentPart(part) {
 					return ArgErrorf(0, "@agents on %s: %v is no part of the agent orchestration: %s", n.Type.Name, args[0], shape)
 				}
 				n.Type.Agents = &ir.AgentsDef{Part: part}

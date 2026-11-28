@@ -78,6 +78,7 @@ import (
 const (
 	Reply    = "reply"
 	Run      = "run"
+	Steered  = "steered"
 	Timeline = "timeline"
 	Unknown  = "unknown"
 	Lapsed   = "lapsed"
@@ -110,10 +111,12 @@ const (
 // acts for, the message row that asked for it, and the party's grant the
 // run acts under, each key in base62.
 type RunRequest struct {
-	Trigger string                 `json:"trigger"`
-	Party   orchestration.PartyRef `json:"party"`
-	Message string                 `json:"message"`
-	Grant   string                 `json:"grant"`
+	Trigger  string                 `json:"trigger"`
+	Party    orchestration.PartyRef `json:"party"`
+	Message  string                 `json:"message"`
+	Grant    string                 `json:"grant"`
+	ThreadID string                 `json:"threadId,omitempty"`
+	IsGroup  bool                   `json:"isGroup,omitempty"`
 }
 
 // ReceivedMessage is what Receive takes: a message an adapter read, and
@@ -136,8 +139,12 @@ type Outcome struct {
 	// Grant is the grant its run request names.
 	Grant string
 	// Reply is a user's reply, as the notifier answered it.
-	Reply  *notify.ReplyOutcome
-	Detail string
+	Reply *notify.ReplyOutcome
+	// SteeredRun is the active run ID steered mid-flight when Outcome is Steered.
+	SteeredRun string
+	// ThreadID is the group or threaded chat identifier carried by the message.
+	ThreadID string
+	Detail   string
 }
 
 // SendInput is what Send takes.
@@ -149,9 +156,41 @@ type SendInput struct {
 	Channel string
 	Body    string
 	Subject string
+	// ThreadID identifies a group or threaded chat (e.g. BlueBubbles chatGuid).
+	ThreadID string
+	// IsGroup marks an outbound message addressed to a group chat thread.
+	IsGroup bool
 	// About are the rows it is about, which list it in their backlinks.
 	About []rowrefs.RowRef
 }
+
+// SteerSender identifies the individual user or party who sent a steering message.
+type SteerSender struct {
+	Kind    string
+	Subject string
+	Table   string
+}
+
+// SteerRunInput is delivered to Options.SteerRun when an inbound user or party
+// message may redirect an in-flight agent run.
+type SteerRunInput struct {
+	Sender   SteerSender
+	Channel  string
+	From     string
+	Body     string
+	ThreadID string
+	IsGroup  bool
+	Party    *orchestration.PartyRef
+}
+
+// SteerRunOutcome reports whether Options.SteerRun injected the message into an active run.
+type SteerRunOutcome struct {
+	Steered bool
+	RunID   string
+}
+
+// SteerRunFunc attempts to route an inbound message into an active agent run's steering queue.
+type SteerRunFunc func(ctx context.Context, input SteerRunInput) (*SteerRunOutcome, error)
 
 // SendOutcome is what Send and Release came to.
 type SendOutcome struct {
@@ -212,6 +251,9 @@ type Options struct {
 	// Approve is the approval policy of a send; every send is allowed
 	// unless set (or SetApproval).
 	Approve SendApproval
+	// SteerRun optionally routes free-form inbound partner/user updates into
+	// an active agent run's live steering queue without restarting it.
+	SteerRun SteerRunFunc
 	// RateLimit is 20 an hour unless set.
 	RateLimit RateLimit
 	// AddressKinds are the kind of address a channel kind uses, beside
@@ -247,6 +289,7 @@ type Inbound struct {
 
 	approveMu sync.RWMutex
 	approve   SendApproval
+	steerRun  SteerRunFunc
 }
 
 // New is the inbound path over host, the generated ORM's
@@ -269,7 +312,7 @@ func New(host orchestration.Host, opts Options) (*Inbound, error) {
 	if !ok {
 		return nil, errors.New("inbound: the database has no @channelIdentities table")
 	}
-	in := &Inbound{host: host, opts: opts, log: opts.Logger, conversations: orchestration.Table{Part: conversations}, messages: orchestration.Table{Part: messages}, identities: orchestration.Table{Part: identities}, messageType: messages.Type, approve: opts.Approve}
+	in := &Inbound{host: host, opts: opts, log: opts.Logger, conversations: orchestration.Table{Part: conversations}, messages: orchestration.Table{Part: messages}, identities: orchestration.Table{Part: identities}, messageType: messages.Type, approve: opts.Approve, steerRun: opts.SteerRun}
 	if in.log == nil {
 		in.log = zap.NewNop()
 	}
@@ -296,10 +339,23 @@ func (in *Inbound) SetApproval(approve SendApproval) {
 	in.approve = approve
 }
 
+// SetSteerRun attaches a live steering hook on a path already built.
+func (in *Inbound) SetSteerRun(fn SteerRunFunc) {
+	in.approveMu.Lock()
+	defer in.approveMu.Unlock()
+	in.steerRun = fn
+}
+
 func (in *Inbound) approval() SendApproval {
 	in.approveMu.RLock()
 	defer in.approveMu.RUnlock()
 	return in.approve
+}
+
+func (in *Inbound) steerRunFn() SteerRunFunc {
+	in.approveMu.RLock()
+	defer in.approveMu.RUnlock()
+	return in.steerRun
 }
 
 // Host is the database the path runs through.
@@ -659,12 +715,50 @@ func (in *Inbound) fromParty(ctx context.Context, input ReceivedMessage, address
 	for k, v := range base {
 		values[k] = v
 	}
+	if fn := in.steerRunFn(); fn != nil {
+		steered, err := fn(ctx, SteerRunInput{
+			Sender:   SteerSender{Kind: "party", Subject: party.Key, Table: party.Table},
+			Channel:  input.Channel,
+			From:     address,
+			Body:     input.Body,
+			ThreadID: input.ThreadID,
+			IsGroup:  input.IsGroup,
+			Party:    &party,
+		})
+		if err != nil {
+			return Outcome{}, err
+		}
+		if steered != nil && steered.Steered {
+			values["disposition"] = Steered
+			message, c, err := in.recordInbound(ctx, input, address, values, &party, conversation)
+			if err != nil {
+				return Outcome{}, err
+			}
+			in.refer(ctx, message.Str("id"), partyRow, "from")
+			return Outcome{
+				Outcome:      Steered,
+				Message:      message.Str("id"),
+				Conversation: c.Str("id"),
+				Party:        &party,
+				Grant:        notify.SameID(grant.ID),
+				SteeredRun:   steered.RunID,
+				ThreadID:     input.ThreadID,
+			}, nil
+		}
+	}
 	message, c, err := in.recordInbound(ctx, input, address, values, &party, conversation)
 	if err != nil {
 		return Outcome{}, err
 	}
 	in.refer(ctx, message.Str("id"), partyRow, "from")
-	request := RunRequest{Trigger: "inbound", Party: party, Message: notify.SameID(message.Str("id")), Grant: notify.SameID(grant.ID)}
+	request := RunRequest{
+		Trigger:  "inbound",
+		Party:    party,
+		Message:  notify.SameID(message.Str("id")),
+		Grant:    notify.SameID(grant.ID),
+		ThreadID: input.ThreadID,
+		IsGroup:  input.IsGroup,
+	}
 	data, err := json.Marshal(request)
 	if err != nil {
 		return Outcome{}, err
@@ -672,7 +766,7 @@ func (in *Inbound) fromParty(ctx context.Context, input ReceivedMessage, address
 	if err := in.host.EnqueueOn(ctx, orchestration.RunRequests, data, 0); err != nil {
 		return Outcome{}, err
 	}
-	return Outcome{Outcome: Run, Message: message.Str("id"), Conversation: c.Str("id"), Party: &party, Grant: request.Grant}, nil
+	return Outcome{Outcome: Run, Message: message.Str("id"), Conversation: c.Str("id"), Party: &party, Grant: request.Grant, ThreadID: input.ThreadID}, nil
 }
 
 func (in *Inbound) optOut(ctx context.Context, input ReceivedMessage, address, kind string) (Outcome, error) {
@@ -734,7 +828,25 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 		if err != nil {
 			return Outcome{}, err
 		}
-		return Outcome{Outcome: Reply, Reply: &reply}, nil
+		if reply.Outcome != "acted" && reply.Outcome != "verified" {
+			if fn := in.steerRunFn(); fn != nil {
+				steered, err := fn(ctx, SteerRunInput{
+					Sender:   SteerSender{Kind: "user", Subject: users[0].Principal},
+					Channel:  input.Channel,
+					From:     address,
+					Body:     input.Body,
+					ThreadID: input.ThreadID,
+					IsGroup:  input.IsGroup,
+				})
+				if err != nil {
+					return Outcome{}, err
+				}
+				if steered != nil && steered.Steered {
+					return Outcome{Outcome: Steered, Reply: &reply, SteeredRun: steered.RunID, ThreadID: input.ThreadID}, nil
+				}
+			}
+		}
+		return Outcome{Outcome: Reply, Reply: &reply, ThreadID: input.ThreadID}, nil
 	}
 	if len(users) > 0 {
 		return in.held(ctx, input, address, Unknown, "the address is a user's and a party's: it resolves to no one", nil)
@@ -901,7 +1013,7 @@ func (in *Inbound) domainOf() string {
 }
 
 // deliver sends an outbound message's row through a channel of its kind.
-func (in *Inbound) deliver(ctx context.Context, row orchestration.Row) (SendOutcome, error) {
+func (in *Inbound) deliver(ctx context.Context, row orchestration.Row, threadID string, isGroup bool) (SendOutcome, error) {
 	channel := row.Str("via")
 	id := row.Str("id")
 	found, err := in.slotOfKind(ctx, channel)
@@ -915,7 +1027,7 @@ func (in *Inbound) deliver(ctx context.Context, row orchestration.Row) (SendOutc
 		}
 		return SendOutcome{Outcome: Failed, Message: id, Detail: detail}, nil
 	}
-	message := providers.OutboundMessage{To: row.Str("toAddress"), Body: row.Str("body"), Subject: row.Str("subject"), IdempotencyKey: id}
+	message := providers.OutboundMessage{To: row.Str("toAddress"), Body: row.Str("body"), Subject: row.Str("subject"), IdempotencyKey: id, ThreadID: threadID, IsGroup: isGroup}
 	if in.addressKindOf(channel) == "email" {
 		last, err := orchestration.FindOne(ctx, in.host, in.messages.Where().Eq("conversation", row.Str("conversation")).Eq("direction", "inbound").NotNull("messageId"), in.messages.C("at")+" DESC")
 		if err != nil {
@@ -1085,7 +1197,7 @@ func (in *Inbound) Send(ctx context.Context, input SendInput) (SendOutcome, erro
 	if decision == Ask {
 		return SendOutcome{Outcome: AwaitingApproval, Message: row.Str("id")}, nil
 	}
-	return in.deliver(ctx, row)
+	return in.deliver(ctx, row, input.ThreadID, input.IsGroup)
 }
 
 // Release sends a message held awaiting approval, once it was approved;
@@ -1113,7 +1225,7 @@ func (in *Inbound) Release(ctx context.Context, id string) (SendOutcome, error) 
 	if err != nil {
 		return SendOutcome{}, err
 	}
-	return in.deliver(ctx, queued)
+	return in.deliver(ctx, queued, "", false)
 }
 
 // Reject refuses a message held awaiting approval; detail is "not

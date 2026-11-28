@@ -76,6 +76,7 @@
 //! where a run's token is admitted by the SQLite grants' authenticator as
 //! by the Postgres one, and its request queue claims on the file.
 
+pub mod actions;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod dispatcher;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -85,16 +86,24 @@ mod routes;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod tools;
 
+pub use actions::{
+    parse_aes256_key, validate_action_spec, ActionBlock, ActionBlockView, ActionContext,
+    ActionError, ActionLink, ActionOption, ActionRecord, ActionSpec, ActionStore, ActionView,
+    DiffPreviewCheck, EphemeralRefInfo, EphemeralSecretStore, MemoryActionStore,
+    MemoryEphemeralSecretStore, RunEphemeralCredentialProvider, SealSecretInput,
+    EPHEMERAL_CREDENTIAL_PREFIX,
+};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use dispatcher::{
     AgentRunRequest, AgentSandboxTool, AgentTool, AgentToolContext, AgentToolRun, Agents,
-    AgentsError, AskDeadline, AskThread, Clock, FollowUp, GateOutcome, OnReturn, PrincipalRef,
-    RunAuthenticator, SandboxExtra, SandboxSpecOf, TranscriptEntry, TranscriptStore,
+    AgentsError, AskDeadline, AskThread, Clock, FollowUp, GateOutcome, McpBridge, OnReturn,
+    PendingToolCall, PrincipalRef, RunAuthenticator, RunCheckpoint, SandboxExtra, SandboxSpecOf,
+    SteeringMessage, TranscriptEntry, TranscriptStore,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use queue::AgentsQueue;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use routes::AgentRoutes;
+pub use routes::{ActionRoutesOptions, AgentRoutes};
 
 use std::collections::BTreeMap;
 
@@ -208,6 +217,8 @@ pub mod permissions {
     pub const PAUSE: &str = "agents.pause";
     /// Deciding an approval, unless its policy names another.
     pub const APPROVE: &str = "agents.approve";
+    /// Steering an active agent run mid-flight.
+    pub const STEER: &str = "agents.steer";
 }
 
 /// How long a transcript is kept after its run ends, in days.
@@ -474,6 +485,67 @@ pub fn redact_text(text: &str, secrets: &[String]) -> String {
     redact_bearers(&redact_grants(&out))
 }
 
+/// Reports whether `name` matches a glob-style tool pattern (`*`, `tasks.*`, `*_read`, or exact).
+pub fn matches_tool_pattern(pattern: &str, name: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "*" || p == name {
+        return true;
+    }
+    if !p.contains('*') {
+        return false;
+    }
+    let parts: Vec<&str> = p.split('*').collect();
+    let mut rest = name;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            let Some(after) = rest.strip_prefix(part) else {
+                return false;
+            };
+            rest = after;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            let Some(idx) = rest.find(part) else {
+                return false;
+            };
+            rest = &rest[idx + part.len()..];
+        }
+    }
+    true
+}
+
+/// Evaluates an agent's tool allowlist against `name`, supporting area wildcards
+/// (`tasks.*`, `calendar.*`) and `!exclusion` entries. An empty allowlist admits all tools.
+pub fn is_tool_allowed(allowlist: &[String], name: &str) -> bool {
+    if allowlist.is_empty() {
+        return true;
+    }
+    let mut positives = Vec::new();
+    for raw in allowlist {
+        let p = raw.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(neg) = p.strip_prefix('!') {
+            if matches_tool_pattern(neg, name) {
+                return false;
+            }
+            continue;
+        }
+        positives.push(p);
+    }
+    if positives.is_empty() {
+        return true;
+    }
+    positives.iter().any(|p| matches_tool_pattern(p, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +665,24 @@ mod tests {
                 "redact {case}"
             );
         }
+    }
+
+    #[test]
+    fn tool_patterns_and_exclusions_work() {
+        assert!(matches_tool_pattern("tasks.*", "tasks.update"));
+        assert!(!matches_tool_pattern("tasks.*", "calendar.create"));
+        assert!(matches_tool_pattern("*_read", "ledger_read"));
+        let allow = vec![
+            "tasks.*".to_owned(),
+            "calendar.list".to_owned(),
+            "!tasks.delete".to_owned(),
+        ];
+        assert!(is_tool_allowed(&allow, "tasks.update"));
+        assert!(!is_tool_allowed(&allow, "tasks.delete"));
+        assert!(is_tool_allowed(&allow, "calendar.list"));
+        assert!(!is_tool_allowed(&allow, "billing.pay"));
+        let neg_only = vec!["!bash".to_owned()];
+        assert!(is_tool_allowed(&neg_only, "read"));
+        assert!(!is_tool_allowed(&neg_only, "bash"));
     }
 }

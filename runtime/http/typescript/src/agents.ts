@@ -1,6 +1,22 @@
 import type { Authenticator, GrantReach, Principal } from './auth.js';
 import { covers } from './auth.js';
 import { activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issueGrant, permissionsOf as rolePermissions, reachesOf, revokeGrant, rolesById, rolesByName } from './access.js';
+import {
+  ActionValidationError,
+  DEFAULT_ACTION_TTL_SECONDS,
+  MemoryActionStore,
+  MemoryEphemeralSecretStore,
+  createEphemeralCredentialProvider,
+  createOrmActionStore,
+  evaluateActionAccess,
+  isEphemeralCredentialRef,
+  validateActionSpec,
+  type ActionStore,
+  type AgentAction,
+  type AgentActionSpec,
+  type EphemeralCredentialRef,
+  type EphemeralSecretStore,
+} from './agent-actions.js';
 import { principalCaller } from './behavior-routes.js';
 import type { BucketBody } from './bucket.js';
 import { withCaller } from './caller.js';
@@ -12,9 +28,19 @@ import type { Notifier, ReplyAction } from './notify.js';
 import type { PlainRepository } from './orm.js';
 import { partyPrincipal } from './parties.js';
 import type { RequestContext } from './operation.js';
-import type { ModelCompletion, ModelMessage, ModelTool, ModelUsage } from './providers/model.js';
+import { useCredential, type CredentialProvider } from './providers/credentials.js';
+import type { ModelCompletion, ModelMessage, ModelStreamEvent, ModelTool, ModelUsage } from './providers/model.js';
 import type { Providers } from './providers/registry.js';
-import type { SandboxCost, SandboxProvider } from './providers/sandbox.js';
+import {
+  CAPABILITY_PROFILES,
+  defaultInternetForProfile,
+  SANDBOX_SIZE_LIMITS,
+  SANDBOX_SIZES,
+  type CapabilityProfile,
+  type SandboxCost,
+  type SandboxProvider,
+  type SandboxSize,
+} from './providers/sandbox.js';
 import type { RowRef } from './rowfeatures.js';
 import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
@@ -166,6 +192,10 @@ export interface AgentRunRequest {
   readonly message?: unknown;
   /** The party's active grant, whose target is the run's scope. */
   readonly grant?: string | null;
+  /** Group or multi-party chat thread id (e.g. BlueBubbles chatGuid) carried from inbound group messages. */
+  readonly threadId?: string | null;
+  /** True when triggered from a multi-party group chat thread. */
+  readonly isGroup?: boolean | null;
   /** The run a watch, a retry, a follow-up or an approved start is of. */
   readonly run?: string | null;
   /** An ask's deadline. */
@@ -209,6 +239,10 @@ export interface AgentSandboxTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  /** What the tool is to the autonomy policy when gated via /gate; internalWrite unless set. */
+  readonly class?: OperationClass;
+  /** The autonomy when no policy row names it; the class's default when absent. */
+  readonly mode?: Autonomy;
   readonly untrusted?: boolean;
 }
 
@@ -222,11 +256,14 @@ export interface TranscriptStore {
 /** One entry of a run's transcript, redacted as it is written. */
 export interface TranscriptEntry {
   readonly at: string;
-  readonly kind: 'task' | 'message' | 'completion' | 'call' | 'credential' | 'note';
+  readonly kind: 'task' | 'message' | 'completion' | 'call' | 'credential' | 'note' | 'compaction';
   readonly role?: ModelMessage['role'];
   readonly content?: string;
+  readonly thinking?: string;
   readonly toolCallId?: string;
   readonly toolCalls?: readonly { readonly id: string; readonly name: string; readonly input: unknown }[];
+  readonly model?: string;
+  readonly usage?: ModelUsage;
   /**
    * A completion's ModelCompletion.providerState, which the turns after it
    * pass back on its assistant message. It is the one member kept
@@ -250,6 +287,41 @@ export interface AskThread {
   answered(tx: any, input: { readonly row: RowRef; readonly message: string; readonly run: string }): Promise<boolean>;
 }
 
+/** One tool call deferred when a run suspends on 428 approval_required. */
+export interface SuspendedToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: Readonly<Record<string, unknown>>;
+  readonly source?: 'mcp' | 'local';
+}
+
+/** A live steering directive ("commander update") injected into an in-flight or waiting run. */
+export interface SteeringDirective {
+  readonly seq: number;
+  readonly at: string;
+  readonly from: string;
+  readonly fromKind: 'user' | 'party';
+  readonly channel?: string;
+  readonly threadId?: string;
+  readonly message: string;
+  readonly untrusted?: boolean;
+}
+
+/** Durable checkpoint saved while a run is suspended awaiting an approval decision or ephemeral action. */
+export interface RunCheckpoint {
+  readonly version: 1;
+  readonly approvalId: string;
+  /** Set when the run suspended awaiting an ephemeral AgentAction link submission. */
+  readonly actionId?: string;
+  readonly suspended: boolean;
+  readonly suspendedAt: string;
+  /** Pi SessionManager FileEntry[] for restoring in-memory session state on resume. */
+  readonly sessionEntries?: readonly unknown[];
+  /** Bucket object key holding sessionEntries when options.transcripts is configured. */
+  readonly object?: string;
+  readonly pendingToolCalls: readonly SuspendedToolCall[];
+}
+
 /** What createAgents takes. */
 export interface AgentsOptions {
   /** The generated createOrm's ORM of the database holding the @agents tables, the @accessGrants table and the UserRole table. */
@@ -266,10 +338,69 @@ export interface AgentsOptions {
   readonly modelSlot?: string;
   /** The notifier an approval's request, a budget warning and a tell are raised through. */
   readonly notifier?: Notifier;
-  /** Where a run's transcript goes when it ends; on the run row alone when absent. */
+  /** Where a run's transcript goes when it ends (and live runs spill once past liveTranscriptThreshold); on the run row alone when absent. */
   readonly transcripts?: TranscriptStore;
+  /** Number of entries after which a live run's transcript spills to options.transcripts; 20 unless set. */
+  readonly liveTranscriptThreshold?: number;
+  /** Whether sandboxes should durably suspend and exit on 428 approval_required by default (AGENT_SUSPEND_ON_APPROVAL). */
+  readonly suspendOnApproval?: boolean;
+  /**
+   * Out-of-process credential broker running inside the trusted dispatcher/gateway (never inside the sandbox).
+   * Required when an agent combines bash capability with credentials, and serves POST /credential-fetch so
+   * secret values never enter the sandbox container's environment or memory.
+   */
+  readonly credentialBroker?: {
+    readonly provider: CredentialProvider;
+    readonly name: string;
+    readonly fetch?: typeof fetch;
+    readonly allowSite?: (site: string, ref: string) => boolean;
+    readonly maxResponseBytes?: number;
+  };
+  /** Credential provider slot in options.providers used as an out-of-process broker when credentialBroker is omitted. */
+  readonly credentialSlot?: string;
+  /** Additional secret/env key patterns blocked from sandbox containers that hold bash capability. */
+  readonly blockedBashSecretNames?: readonly RegExp[];
   /** The app's tools, by name. */
   readonly tools?: Readonly<Record<string, AgentTool>>;
+  /**
+   * Generated API MCP CRUD tool catalog bridge (e.g., `createRouterMcpBridge(...)` over
+   * `schemas/dist/api/<service>/mcp.ts`). Bridged tools are filtered by per-agent allowlists
+   * (`tasks.*`, `!tasks.delete`), caller permissions (`Role ∩ actingFor`), row-level `Grant`
+   * reach, and `AutonomyPolicy` (`moneyMovement` always `ask`).
+   */
+  readonly mcp?:
+    | McpToolSet
+    | ((ctx: { readonly principal: Principal; readonly run: Readonly<Record<string, unknown>>; readonly request?: Request }) => McpToolSet | Promise<McpToolSet>);
+  /**
+   * Lazy tool discovery (`search_tools` / `discover_tools`) to prevent bloating prompts with 300+ schemas.
+   * When total authorized MCP tools exceed `threshold` (default 40), only eager core/hand-written
+   * and discovered tools plus the discovery tool are sent to `/turn`; pass `false` to disable.
+   */
+  readonly toolDiscovery?:
+    | false
+    | {
+        readonly threshold?: number;
+        readonly alwaysInclude?: readonly string[];
+        readonly maxResults?: number;
+        /** Tool name advertised to the model; both `search_tools` and `discover_tools` are always accepted on call. */
+        readonly toolName?: 'search_tools' | 'discover_tools';
+      };
+  /**
+   * Ephemeral dynamic secure UI links (`AgentAction` / `/a/<id>`) configuration:
+   * storage, AES-256-GCM one-shot secret store, short-link base URL, TTL, and row visibility check.
+   */
+  readonly actions?: {
+    readonly store?: ActionStore;
+    readonly secrets?: EphemeralSecretStore;
+    /** Site origin/base URL used to format `/a/<id>` links returned by `request_action`. */
+    readonly baseUrl?: string;
+    /** Default TTL in seconds before open actions auto-expire and wipe sealed secrets; 900 unless set. */
+    readonly defaultTtlSeconds?: number;
+    /** Custom target row visibility check; defaults to `orm.as(principal)` lookup on the target table. */
+    readonly canViewTarget?: (principal: Principal, target: RowRef, run: Readonly<Record<string, unknown>>) => boolean | Promise<boolean>;
+    /** Sign-in path returned in `401` `redirectTo` for unauthenticated `/a/<id>` visits; `/login` unless set. */
+    readonly loginPath?: string;
+  };
   /** The tools the sandbox runs itself. */
   readonly sandboxTools?: readonly AgentSandboxTool[];
   /** Search across tables (D155) as the tool search, run as the run's principal: its options, or true for none. */
@@ -335,10 +466,45 @@ export interface Agents {
   authenticator(inner?: Authenticator): Authenticator;
   /** The principal a request's run token resolves to, or null. */
   principalOf(request: Request): Promise<Principal | null>;
-  /** The agent routes: POST <endpoint>/turn, /mcp, /credential, /finish, and with authenticate, /approvals/<id>/approve and /deny. */
+  /** The agent routes: POST <endpoint>/turn, /mcp, /gate, /suspend, /credential, /credential-fetch, /finish, GET /task, /steer, and with authenticate, /approvals/<id>/approve|deny, /runs/<id>/steer, and /actions/<id>. */
   routes(options?: { readonly authenticate?: (request: Request) => Promise<Principal | null> }): (request: Request) => Promise<Response | null>;
+  /**
+   * Ephemeral mobile-friendly secure UI link routes (`GET /a/:id`, `POST /a/:id/submit`, `POST /a/:id/cancel`).
+   * Requires session authentication (returning `401` + `redirectTo` with no ambient URL authority),
+   * target row visibility (`@audience` / `Grant`), per-block RBAC, and `410 Gone` after submit/cancel/expiry.
+   */
+  actionRoutes(options: { readonly authenticate: (request: Request) => Promise<Principal | null>; readonly prefix?: string }): (request: Request) => Promise<Response | null>;
   /** The MCP tool set a run's principal is served. */
-  mcpTools(principal: Principal): Promise<McpToolSet>;
+  mcpTools(principal: Principal, request?: Request): Promise<McpToolSet>;
+  /**
+   * Attaches a generated API MCP CRUD bridge (e.g., `createRouterMcpBridge(...)`) after router
+   * construction when `options.mcp` was not already explicitly configured.
+   */
+  attachMcp(mcp: AgentsOptions['mcp']): void;
+  /** Injects a live steering directive ("commander update") into an active or waiting run. */
+  steer(principal: Principal, runId: string, input: { readonly message: string; readonly channel?: string; readonly threadId?: string }): Promise<SteeringDirective>;
+  /**
+   * Default `createInbound({ steerRun })` hook: locates an active run on `threadId`, resolves the
+   * individual sender's actual permissions from the database, and steers the run if authorized.
+   */
+  steerFromInbound(input: {
+    readonly sender: { readonly kind: 'user' | 'party'; readonly subject: string; readonly table?: string };
+    readonly channel: string;
+    readonly from: string;
+    readonly body: string;
+    readonly threadId?: string;
+    readonly isGroup?: boolean;
+  }): Promise<{ readonly steered: true; readonly runId: string } | null>;
+  /** Finds the newest active (`running` or `waiting`) run associated with a group/chat `threadId`. */
+  findActiveRunByThread(threadId: string): Promise<Readonly<Record<string, unknown>> | null>;
+  /** Access to ephemeral actions and one-shot sealed credential store (including per-run isolated CredentialProvider). */
+  readonly actions: {
+    readonly store: ActionStore;
+    readonly secrets: EphemeralSecretStore;
+    get(id: string): Promise<AgentAction | null>;
+    expireDue(): Promise<number>;
+    credentialProviderForRun(runId: string, fallback?: CredentialProvider): CredentialProvider;
+  };
   /**
    * The call gate of a generated API's MCP endpoint (mountMcp's callGate):
    * a call an agent run makes, with its token, is held to the run's
@@ -399,6 +565,7 @@ export const AGENT_PERMISSIONS = {
   credentials: 'agents.credentials',
   pause: 'agents.pause',
   approve: 'agents.approve',
+  steer: 'agents.steer',
 } as const;
 
 /** How long a transcript is kept after its run ends, in days. */
@@ -524,6 +691,218 @@ const DEFAULT_DISPATCHER: CoreCaller = { subject: 'agent-dispatcher', permission
 
 const TOKEN_PATTERNS: readonly RegExp[] = [/grant_[A-Za-z0-9_-]{16,}/gu, /Bearer\s+[A-Za-z0-9._~+/=-]+/gu];
 
+const CREDENTIAL_SECRET_ENV_PATTERNS: readonly RegExp[] = [
+  /^OP_SERVICE_ACCOUNT_TOKEN$/iu,
+  /^ONEPASSWORD_/iu,
+  /^VAULT_TOKEN$/iu,
+  /^BITWARDEN_/iu,
+  /^BW_SESSION$/iu,
+];
+
+const NETWORK_LOCAL_TOOLS = new Set(['fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request', 'browser', 'playwright']);
+const CODING_LOCAL_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
+const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request']);
+const CREDENTIALED_PROFILE_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'http_fetch', 'http_request']);
+
+const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClass; readonly untrusted: boolean }>> = {
+  read: { class: 'read', untrusted: false },
+  grep: { class: 'read', untrusted: false },
+  find: { class: 'read', untrusted: false },
+  ls: { class: 'read', untrusted: false },
+  fetch: { class: 'read', untrusted: true },
+  web_fetch: { class: 'read', untrusted: true },
+  web_search: { class: 'read', untrusted: true },
+  http_fetch: { class: 'read', untrusted: true },
+  http_request: { class: 'internalWrite', untrusted: true },
+  browser: { class: 'internalWrite', untrusted: true },
+  playwright: { class: 'internalWrite', untrusted: true },
+  bash: { class: 'internalWrite', untrusted: false },
+  write: { class: 'internalWrite', untrusted: false },
+  edit: { class: 'internalWrite', untrusted: false },
+};
+
+function profileOf(definition: Values): CapabilityProfile | null {
+  const limits = (definition.limits as Values | null) ?? {};
+  const raw = definition.capabilityProfile ?? limits.capabilityProfile;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const normalized = raw.trim().toLowerCase() as CapabilityProfile;
+  return CAPABILITY_PROFILES.includes(normalized) ? normalized : null;
+}
+
+function sizeOf(definition: Values): SandboxSize | null {
+  const limits = (definition.limits as Values | null) ?? {};
+  const raw = definition.size ?? limits.size;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const normalized = raw.trim().toLowerCase() as SandboxSize;
+  return SANDBOX_SIZES.includes(normalized) ? normalized : null;
+}
+
+function enableInternetOf(definition: Values): boolean {
+  const limits = (definition.limits as Values | null) ?? {};
+  const raw = definition.enableInternet ?? limits.enableInternet;
+  if (typeof raw === 'boolean') return raw;
+  const profile = profileOf(definition);
+  // Explicit profile defaults apply; legacy definitions with no profile preserve unrestricted sandbox tool behavior unless opted out.
+  return profile ? defaultInternetForProfile(profile) : true;
+}
+
+/** Matches a tool name against an exact name or `*` wildcard pattern (e.g. `tasks.*`, `calendar.*`, `services.read`). */
+export function matchesToolPattern(pattern: string, name: string): boolean {
+  const trimmed = pattern.trim();
+  if (!trimmed) return false;
+  if (trimmed === '*') return true;
+  if (!trimmed.includes('*')) return trimmed === name;
+  const escaped = trimmed.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*');
+  return new RegExp(`^${escaped}$`, 'u').test(name);
+}
+
+/**
+ * Evaluates a per-agent tool allowlist supporting exact names, `*` area/prefix wildcards
+ * (`tasks.*`, `calendar.*`), and `!` negation exclusions (`['tasks.*', '!tasks.delete']`).
+ * When allowlist is null/undefined, all tools are permitted.
+ */
+export function isToolAllowed(allowlist: readonly string[] | null | undefined, name: string): boolean {
+  if (!allowlist) return true;
+  const positives: string[] = [];
+  const negatives: string[] = [];
+  for (const raw of allowlist) {
+    const entry = String(raw).trim();
+    if (!entry) continue;
+    if (entry.startsWith('!')) negatives.push(entry.slice(1));
+    else positives.push(entry);
+  }
+  if (negatives.some(pattern => matchesToolPattern(pattern, name))) return false;
+  if (positives.length === 0) return true;
+  return positives.some(pattern => matchesToolPattern(pattern, name));
+}
+
+function hasBashCapability(definition: Values): boolean {
+  const toolsList = Array.isArray(definition.tools) ? (definition.tools as unknown[]).map(String) : null;
+  if (profileOf(definition) === 'coding') return isToolAllowed(toolsList, 'bash');
+  // Never let a broad wildcard like `*` implicitly enable bash outside the `coding` profile.
+  return Boolean(toolsList && toolsList.includes('bash') && isToolAllowed(toolsList, 'bash'));
+}
+
+function urlMatchesSite(url: URL, site: string): boolean {
+  const trimmed = site.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//iu.test(trimmed)) {
+    try {
+      return url.origin === new URL(trimmed).origin;
+    } catch {
+      return false;
+    }
+  }
+  return url.hostname.toLowerCase() === trimmed.toLowerCase();
+}
+
+function localToolAllowed(definition: Values, name: string): boolean {
+  const list = definition.tools as string[] | null | undefined;
+  if (!isToolAllowed(list, name)) return false;
+  if (NETWORK_LOCAL_TOOLS.has(name) && !enableInternetOf(definition)) return false;
+  const profile = profileOf(definition);
+  if (profile === 'mcp-only') return false;
+  if (profile === 'readonly') {
+    const known = LOCAL_TOOL_POLICY[name];
+    return Boolean(known && known.class === 'read' && !known.untrusted);
+  }
+  if (profile === 'coding') {
+    if (CODING_LOCAL_TOOLS.has(name)) return true;
+    return NETWORK_LOCAL_TOOLS.has(name) && enableInternetOf(definition);
+  }
+  if (profile === 'browser') return BROWSER_PROFILE_TOOLS.has(name);
+  if (profile === 'credentialed') return CREDENTIALED_PROFILE_TOOLS.has(name);
+  return true;
+}
+
+function resolveLocalToolPolicy(
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+  sandboxTool?: AgentSandboxTool,
+  clientUntrusted?: boolean
+): { readonly class: OperationClass; readonly mode?: Autonomy; readonly untrusted: boolean } {
+  const lower = name.trim().toLowerCase();
+  const known = LOCAL_TOOL_POLICY[lower];
+  let cls: OperationClass = sandboxTool?.class ?? known?.class ?? 'internalWrite';
+  let untrusted = Boolean(sandboxTool?.untrusted || known?.untrusted || clientUntrusted);
+  const rawRef = String(args.ref ?? args.credentialRef ?? args.credential ?? '').trim();
+  const usesEphemeral = isEphemeralCredentialRef(rawRef);
+
+  // HTTP fetches with non-idempotent methods remain writes; ephemeral secret requests classify as moneyMovement.
+  if (lower === 'fetch' || lower === 'web_fetch' || lower === 'http_fetch' || lower === 'http_request' || lower === 'credential_fetch') {
+    untrusted = true;
+    if (usesEphemeral) {
+      cls = 'moneyMovement';
+    } else if (typeof args.method === 'string') {
+      const method = args.method.trim().toUpperCase();
+      if (method && method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') cls = 'internalWrite';
+    }
+  } else if (lower === 'browser' || lower === 'playwright' || lower.startsWith('browser_') || lower.startsWith('playwright_')) {
+    untrusted = true;
+    const action = (
+      typeof args.action === 'string' && args.action.trim()
+        ? args.action.trim().toLowerCase()
+        : lower.includes('_')
+          ? lower.slice(lower.indexOf('_') + 1)
+          : ''
+    );
+    if (action === 'submit' || action === 'checkout') {
+      cls = 'moneyMovement';
+    } else if (action === 'navigate' || action === 'extract_text' || action === 'read' || action === 'snapshot' || action === 'screenshot' || action === 'get_text') {
+      cls = 'read';
+    } else {
+      cls = 'internalWrite';
+    }
+  }
+  return {
+    class: cls,
+    ...(sandboxTool?.mode ? { mode: sandboxTool.mode } : {}),
+    untrusted,
+  };
+}
+
+function extractThinking(completion: ModelCompletion): string | undefined {
+  if (typeof completion.thinking === 'string' && completion.thinking.length > 0) return completion.thinking;
+  const state = completion.providerState as Record<string, unknown> | undefined;
+  if (!state || typeof state !== 'object') return undefined;
+  const blocks = Array.isArray(state.content)
+    ? state.content
+    : Array.isArray(state.blocks)
+      ? state.blocks
+      : Array.isArray(state.reasoning)
+        ? state.reasoning
+        : undefined;
+  if (!blocks) {
+    return typeof state.thinking === 'string' && state.thinking.length > 0 ? state.thinking : undefined;
+  }
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    const b = block as Record<string, unknown>;
+    if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.length > 0) parts.push(b.thinking);
+    else if (b.type === 'reasoning' && typeof b.text === 'string' && b.text.length > 0) parts.push(b.text);
+    else if (b.type === 'redacted_thinking') parts.push('[redacted_thinking]');
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
+const sseFrame = (event: string, data: unknown): string => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+function findLastIndex<T>(items: readonly T[], pred: (item: T) => boolean): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (pred(items[i]!)) return i;
+  }
+  return -1;
+}
+
+const wantsStream = (req: Request, body: Values): boolean => {
+  if (body.stream === true) return true;
+  if (body.stream === false) return false;
+  const accept = (req.headers.get('accept') ?? '').toLowerCase();
+  const types = accept.split(',').map(part => part.split(';')[0]!.trim());
+  return types.includes('text/event-stream') && !types.includes('application/json');
+};
+
 /** Builds the orchestration over options.orm. */
 export function createAgents(options: AgentsOptions): Agents {
   const orm = options.orm;
@@ -535,15 +914,30 @@ export function createAgents(options: AgentsOptions): Agents {
   const askSeconds = options.askSeconds ?? 86_400;
   const approvalTtl = options.approvalTtlSeconds ?? 86_400;
   const retentionDays = options.transcriptRetentionDays ?? DEFAULT_TRANSCRIPT_RETENTION_DAYS;
+  const liveTranscriptThreshold = options.liveTranscriptThreshold ?? 20;
   const costOf = options.costOf ?? ((usage: ModelUsage) => usage.inputTokens + usage.outputTokens);
   const sandboxCostOf = options.sandboxCostOf ?? ((cost: SandboxCost) => Math.ceil(cost.wallSeconds));
   const endpoint = options.endpoint.replace(/\/+$/u, '');
   const base = new URL(endpoint).pathname.replace(/\/+$/u, '');
   const tools = options.tools ?? {};
   const sandboxTools = options.sandboxTools ?? [];
+  let attachedMcp: AgentsOptions['mcp'] | undefined = options.mcp;
+  const ephemeralSecrets: EphemeralSecretStore = options.actions?.secrets ?? new MemoryEphemeralSecretStore();
+  const actionBaseUrl = (options.actions?.baseUrl ?? new URL(endpoint).origin).replace(/\/+$/u, '');
+  const actionDefaultTtl = options.actions?.defaultTtlSeconds ?? DEFAULT_ACTION_TTL_SECONDS;
+  const actionLoginPath = options.actions?.loginPath ?? '/login';
+
+  const shortActionId = (): string => {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+    return btoa(bin).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+  };
 
   const all = repositoriesOf(orm);
   const memberOf = (part: string): string | undefined => all.find(([, r]) => r.def.agents === part)?.[0];
+  const actionsMember = memberOf('actions');
+  const actionStore: ActionStore = options.actions?.store ?? (actionsMember ? createOrmActionStore(orm, actionsMember) : new MemoryActionStore());
   const parts = {
     definitions: memberOf('definitions'),
     runs: memberOf('runs'),
@@ -585,18 +979,157 @@ export function createAgents(options: AgentsOptions): Agents {
     if (value === null || value === undefined || typeof value !== 'object') return value;
     return JSON.parse(redactText(JSON.stringify(value), secrets)) as T;
   };
+  const readBucketJson = async <T>(key: string): Promise<T | null> => {
+    if (!options.transcripts) return null;
+    try {
+      const read = (await options.transcripts.get(key)) as { body?: ReadableStream<Uint8Array>; text?: () => Promise<string> } | null | undefined;
+      if (!read) return null;
+      const text = typeof read.text === 'function' ? await read.text() : read.body ? await new Response(read.body).text() : '';
+      return text ? (JSON.parse(text) as T) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Loads the run's live transcript entries from bucket storage (when spilled) or the run row. */
+  const loadTranscript = async (row: Values | null | undefined): Promise<TranscriptEntry[]> => {
+    if (!row) return [];
+    const inline = (row.transcript as TranscriptEntry[] | null) ?? [];
+    if (row.transcriptObject && options.transcripts && !row.transcriptPrunedAt) {
+      const stored = await readBucketJson<TranscriptEntry[]>(String(row.transcriptObject));
+      if (Array.isArray(stored)) return inline.length > 0 ? [...stored, ...inline] : stored;
+    }
+    return inline;
+  };
+
+  /** Persists live transcript entries to bucket storage once past liveTranscriptThreshold, avoiding repeated JSONB rewrites. */
+  const persistLiveTranscript = async (
+    runId: string,
+    row: Values,
+    entries: readonly TranscriptEntry[]
+  ): Promise<{ readonly transcript: TranscriptEntry[] | null; readonly transcriptObject?: string }> => {
+    if (options.transcripts && (Boolean(row.transcriptObject) || entries.length >= liveTranscriptThreshold)) {
+      const objectKey = String(row.transcriptObject ?? `agent-runs/${runId}.live.json`);
+      await options.transcripts.put(objectKey, JSON.stringify(entries), { contentType: 'application/json' });
+      return { transcript: null, transcriptObject: objectKey };
+    }
+    return { transcript: [...entries] };
+  };
+
+  const checkpointOf = (row: Values | null | undefined): RunCheckpoint | null => {
+    const raw = (row?.input as Values | null)?._checkpoint as RunCheckpoint | undefined;
+    return raw && typeof raw === 'object' ? raw : null;
+  };
+
+  const readCheckpoint = async (row: Values | null | undefined): Promise<RunCheckpoint | null> => {
+    const raw = checkpointOf(row);
+    if (!raw) return null;
+    if (raw.object && options.transcripts) {
+      const payload = await readBucketJson<{ sessionEntries?: unknown[] }>(raw.object);
+      return { ...raw, ...(payload?.sessionEntries ? { sessionEntries: payload.sessionEntries } : {}) };
+    }
+    return raw;
+  };
+
+  const writeCheckpoint = async (runId: string, row: Values, checkpoint: RunCheckpoint): Promise<RunCheckpoint> => {
+    const sanitizedPending = redact(checkpoint.pendingToolCalls);
+    let stored: RunCheckpoint;
+    if (options.transcripts && checkpoint.sessionEntries) {
+      const objectKey = `agent-runs/${runId}/checkpoint.json`;
+      await options.transcripts.put(objectKey, JSON.stringify({ sessionEntries: redact(checkpoint.sessionEntries) }), { contentType: 'application/json' });
+      stored = {
+        version: 1,
+        approvalId: checkpoint.approvalId,
+        ...(checkpoint.actionId ? { actionId: checkpoint.actionId } : {}),
+        suspended: checkpoint.suspended,
+        suspendedAt: checkpoint.suspendedAt,
+        object: objectKey,
+        pendingToolCalls: sanitizedPending,
+      };
+    } else {
+      stored = {
+        version: 1,
+        approvalId: checkpoint.approvalId,
+        ...(checkpoint.actionId ? { actionId: checkpoint.actionId } : {}),
+        suspended: checkpoint.suspended,
+        suspendedAt: checkpoint.suspendedAt,
+        ...(checkpoint.sessionEntries ? { sessionEntries: redact(checkpoint.sessionEntries) } : {}),
+        pendingToolCalls: sanitizedPending,
+      };
+    }
+    await runs().updateOne(runId, { input: { ...((row.input as Values | null) ?? {}), _checkpoint: stored } });
+    return stored;
+  };
+
+  const clearCheckpoint = async (runId: string, row: Values): Promise<void> => {
+    const cp = checkpointOf(row);
+    if (!cp) return;
+    if (cp.object && options.transcripts) {
+      await options.transcripts.delete(cp.object).catch(() => undefined);
+    }
+    const input = { ...((row.input as Values | null) ?? {}) };
+    delete input._checkpoint;
+    await runs().updateOne(runId, { input });
+  };
+
   const append = async (db: any, runId: string, entries: readonly Omit<TranscriptEntry, 'at'>[]): Promise<void> => {
+    if (entries.length === 0) return;
     await db.transaction(async (tx: any) => {
       const row = await runs(tx).findOne({ id: { eq: runId } });
       if (!row) return;
       const at = now().toISOString();
+      const existing = await loadTranscript(row);
       // Every member is redacted as it is written but a completion's
       // providerState, which the turns after it pass back as it was.
       const next = [
-        ...((row.transcript as TranscriptEntry[] | null) ?? []),
+        ...existing,
         ...entries.map(({ providerState, ...entry }) => ({ ...redact({ at, ...entry }), ...(providerState !== undefined ? { providerState } : {}) })),
       ];
-      await runs(tx).updateOne(runId, { transcript: next });
+      const stored = await persistLiveTranscript(runId, row, next);
+      await runs(tx).updateOne(runId, stored);
+    });
+  };
+
+  /** Records a tool call (deduplicating repeated 428 approval polls) and increments run counters in one transaction. */
+  const recordCall = async (
+    runId: string,
+    name: string,
+    args: unknown,
+    outcome: string,
+    counts: Values,
+    ref?: string,
+    untrustedCallId?: string
+  ): Promise<void> => {
+    await orm.transaction(async (tx: any) => {
+      const current = await runs(tx).findOne({ id: { eq: runId } });
+      if (!current) return;
+      const update: Values = {};
+      for (const [field, by] of Object.entries(counts)) update[field] = Number(current[field] ?? 0) + Number(by);
+      if (untrustedCallId) {
+        const existing = new Set<string>(((current.untrustedCalls as string[] | null) ?? []).map(String));
+        if (!existing.has(untrustedCallId)) {
+          existing.add(untrustedCallId);
+          update.untrustedCalls = [...existing];
+        }
+      }
+      const existingTranscript = await loadTranscript(current);
+      let shouldAppend = true;
+      if (outcome === 'approval_required') {
+        const redactedArgs = ref ? undefined : canonicalJson(redact(args));
+        shouldAppend = !existingTranscript.some(
+          e =>
+            e.kind === 'call' &&
+            e.tool === name &&
+            e.outcome === 'approval_required' &&
+            (ref ? e.ref === ref : !e.ref && canonicalJson(e.args) === redactedArgs)
+        );
+      }
+      if (shouldAppend) {
+        const at = now().toISOString();
+        const next = [...existingTranscript, redact({ at, kind: 'call' as const, tool: name, args, outcome, ...(ref ? { ref } : {}) })];
+        Object.assign(update, await persistLiveTranscript(runId, current, next));
+      }
+      if (Object.keys(update).length > 0) await runs(tx).updateOne(runId, update);
     });
   };
 
@@ -753,13 +1286,26 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     // The transcript a run leaves is redacted whole, its completions'
     // providerState with the rest, since no later turn passes it back.
-    const entries = redact((run.transcript as TranscriptEntry[] | null) ?? []);
-    let transcriptObject: string | null = (run.transcriptObject as string | null) ?? null;
+    const previousObject = (run.transcriptObject as string | null) ?? null;
+    const entries = redact(await loadTranscript(run));
+    let transcriptObject: string | null = previousObject;
     let transcript: TranscriptEntry[] | null = entries;
     if (options.transcripts) {
       transcriptObject = `agent-runs/${runId}.json`;
       await options.transcripts.put(transcriptObject, JSON.stringify(entries), { contentType: 'application/json' });
+      if (previousObject && previousObject !== transcriptObject) {
+        await options.transcripts.delete(previousObject).catch(() => undefined);
+      }
       transcript = null;
+    }
+    await clearCheckpoint(runId, run);
+    // Hard-wipe any remaining one-shot ephemeral secrets and cancel open action links for the finished run.
+    await ephemeralSecrets.wipeRun(runId).catch(() => undefined);
+    for (const act of await actionStore.listByRun(runId).catch(() => [] as readonly AgentAction[])) {
+      if (act.state === 'open') {
+        await actionStore.update(act.id, { state: 'cancelled', cancelledAt: now().toISOString(), cancelledBy: 'system' }).catch(() => undefined);
+        await ephemeralSecrets.wipeAction(act.id).catch(() => undefined);
+      }
     }
     const status = outcome === 'done' ? 'done' : outcome === 'failed' ? 'failed' : 'cancelled';
     // A run that asked and then ended runs again on its way to done or failed.
@@ -820,7 +1366,12 @@ export function createAgents(options: AgentsOptions): Agents {
     triggerTable: request.subjectTable ?? request.party?.table ?? null,
     triggerKey: request.subjectKey ?? request.party?.key ?? null,
     event: request.event ?? null,
-    input: { ...(request.input ?? {}), ...(request.message !== undefined && request.message !== null ? { message: request.message } : {}) },
+    input: {
+      ...(request.input ?? {}),
+      ...(request.message !== undefined && request.message !== null ? { message: request.message } : {}),
+      ...(request.threadId ? { threadId: request.threadId } : {}),
+      ...(request.isGroup ? { isGroup: true } : {}),
+    },
     requestedBy: request.requestedBy?.subject ?? null,
     requestedByKind: request.requestedBy?.kind ?? null,
     actingForKind: request.actingFor?.kind ?? (request.party ? 'party' : null),
@@ -933,35 +1484,80 @@ export function createAgents(options: AgentsOptions): Agents {
     let token = '';
     const grants: string[] = [];
     for (const target of targets) {
-      const issued = await issueGrant(sys(orm), { holder: runId, holderKind: 'agent', role: String(definition.role), targetType: target.table, targetId: target.key, endsAt });
+      const issued = await issueGrant(sys(orm), { holder: runId, holderKind: 'agent', role: String(definition.role), targetType: target.table, targetId: target.key, startsAt: now(), endsAt });
       grants.push(String(issued.grant.id));
       if (!token) token = issued.token;
     }
     // The task is the transcript's first entry before the instance can ask for its first turn.
-    if (!run.transcript || (run.transcript as unknown[]).length === 0) {
+    const existingTranscript = await loadTranscript(run);
+    if (existingTranscript.length === 0) {
       await append(orm, runId, [{ kind: 'task', role: 'user', content: taskOf(run, definition), ...(run.trigger === 'inbound' ? { untrusted: true } : {}) }]);
     }
     let sandbox: { slot: string; provider: SandboxProvider };
+    const profile = profileOf(definition);
+    const size = sizeOf(definition);
+    const enableInternet = enableInternetOf(definition);
+    const bashEnabled = hasBashCapability(definition);
+    const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
+    const staticCredList = ((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c));
+    if (bashEnabled && staticCredList.length > 0 && !hasOutOfProcessBroker) {
+      return finish(runId, 'refused', 'an agent with bash capability may not hold raw credentials without an out-of-process credentialBroker');
+    }
+    const runInputCreds = (run.input as Values | null) ?? {};
+    const authorizedCreds = Array.isArray(runInputCreds._authorizedCredentials) ? (runInputCreds._authorizedCredentials as unknown[]) : [];
+    const activeEphemeralCreds = await ephemeralSecrets.listForRun(runId, now());
+    const credList = [
+      ...staticCredList,
+      ...authorizedCreds,
+      ...activeEphemeralCreds.map(e => ({
+        ref: e.ref,
+        ...(e.site ? { site: e.site } : {}),
+        ...(e.selector ? { selector: e.selector } : {}),
+        ...(e.header ? { header: e.header } : {}),
+      })),
+    ];
     try {
       sandbox = await sandboxOf(definition);
       const extra = options.sandboxSpec?.(run, definition) ?? {};
+      if (bashEnabled) {
+        const blockedPatterns = [...CREDENTIAL_SECRET_ENV_PATTERNS, ...(options.blockedBashSecretNames ?? [])];
+        const injectedKeys = [...Object.keys(extra.env ?? {}), ...Object.keys(extra.secrets ?? {})];
+        const forbiddenKey = injectedKeys.find(key => blockedPatterns.some(pattern => pattern.test(key)));
+        if (forbiddenKey) {
+          for (const id of grants) await revokeGrant(orm, id, now());
+          return finish(runId, 'refused', `secret/env ${forbiddenKey} cannot be passed into a sandbox container with bash capability`);
+        }
+      }
+      const sizePreset = size ? SANDBOX_SIZE_LIMITS[size] : undefined;
+      const resolvedCpu = limits.cpuSeconds !== undefined ? Number(limits.cpuSeconds) : sizePreset?.cpuSeconds;
+      const resolvedMemory = limits.memoryMb !== undefined ? Number(limits.memoryMb) : sizePreset?.memoryMb;
       const instance = await sandbox.provider.start({
         runId,
         ...(definition.image ? { image: String(definition.image) } : {}),
         ...(Array.isArray(definition.command) ? { command: (definition.command as unknown[]).map(String) } : {}),
+        ...(profile ? { capabilityProfile: profile } : {}),
+        enableInternet,
+        ...(size ? { size } : {}),
         env: {
           ...(extra.env ?? {}),
           AGENT_RUN_ID: runId,
           AGENT_ENDPOINT: endpoint,
           AGENT_NAME: String(definition.name),
           AGENT_DEFINITION_VERSION: String(definition._version ?? 0),
-          AGENT_CREDENTIALS: JSON.stringify(((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c))),
+          AGENT_CREDENTIALS: JSON.stringify(credList),
+          AGENT_ENABLE_INTERNET: enableInternet ? '1' : '0',
+          ...(limits.maxTurns !== undefined ? { AGENT_MAX_TURNS: String(limits.maxTurns) } : {}),
+          ...(profile ? { AGENT_CAPABILITY_PROFILE: profile } : {}),
+          ...(size ? { AGENT_SANDBOX_SIZE: size } : {}),
+          ...(hasOutOfProcessBroker ? { AGENT_CREDENTIAL_BROKER: '1' } : {}),
+          ...(definition.tools !== undefined && definition.tools !== null ? { AGENT_TOOLS: JSON.stringify(definition.tools) } : {}),
+          ...(options.suspendOnApproval ? { AGENT_SUSPEND_ON_APPROVAL: '1' } : {}),
         },
         secrets: { ...(extra.secrets ?? {}), AGENT_RUN_TOKEN: new SecretValue(token) },
         limits: {
           ...(limits.wallSeconds !== undefined ? { wallSeconds: Number(limits.wallSeconds) } : { wallSeconds: maxSeconds }),
-          ...(limits.cpuSeconds !== undefined ? { cpuSeconds: Number(limits.cpuSeconds) } : {}),
-          ...(limits.memoryMb !== undefined ? { memoryMb: Number(limits.memoryMb) } : {}),
+          ...(resolvedCpu !== undefined ? { cpuSeconds: resolvedCpu } : {}),
+          ...(resolvedMemory !== undefined ? { memoryMb: resolvedMemory } : {}),
         },
       });
       await runs().updateOne(runId, { grants, instance: instance.id, sandboxSlot: sandbox.slot, startedAt: instance.startedAt, attempts: Number(run.attempts ?? 0) + 1 });
@@ -996,12 +1592,29 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const taskOf = (run: Values, definition: Values): string => {
     const input = (run.input as Values | null) ?? {};
-    if (typeof input.task === 'string') return input.task;
-    const message = input.message as Values | string | undefined;
-    if (typeof input.inboundText === 'string') return input.inboundText;
-    if (typeof message === 'string') return `An inbound message, ${message}`;
-    if (message && typeof message.body === 'string') return message.body;
-    return String(definition.task ?? definition.purpose ?? `Work on ${run.triggerTable ?? 'the task'} ${run.triggerKey ?? ''}`.trim());
+    let base: string;
+    if (typeof input.task === 'string') base = input.task;
+    else {
+      const message = input.message as Values | string | undefined;
+      if (typeof input.inboundText === 'string') base = input.inboundText;
+      else if (typeof message === 'string') base = `An inbound message, ${message}`;
+      else if (message && typeof message.body === 'string') base = message.body;
+      else base = String(definition.task ?? definition.purpose ?? `Work on ${run.triggerTable ?? 'the task'} ${run.triggerKey ?? ''}`.trim());
+    }
+    if (/^call \S+/u.test(base)) return base;
+    if (run.event && typeof run.event === 'object') {
+      const ev = run.event as Values;
+      const details: string[] = [];
+      if (typeof ev.kind === 'string' && ev.kind) details.push(`Event: ${ev.kind}`);
+      const payload = 'payload' in ev ? ev.payload : Object.fromEntries(Object.entries(ev).filter(([k]) => k !== 'id' && k !== 'kind'));
+      if (payload !== undefined && payload !== null && (typeof payload !== 'object' || Object.keys(payload as Values).length > 0)) {
+        details.push(`Payload: ${typeof payload === 'string' ? payload : JSON.stringify(payload)}`);
+      }
+      if (details.length > 0) return `${base}\n\n${details.join('\n')}`;
+    } else if (typeof run.event === 'string' && run.event.length > 0) {
+      return `${base}\n\nEvent: ${run.event}`;
+    }
+    return base;
   };
 
   const watch = async (runId: string): Promise<void> => {
@@ -1009,12 +1622,17 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!run || !['running', 'waiting'].includes(String(run.status)) || !run.instance || !run.sandboxSlot || !options.providers) return;
     const provider = await options.providers.sandbox(String(run.sandboxSlot));
     const status = await provider.status(String(run.instance));
+    const latest = await runs().findOne({ id: { eq: runId } });
+    // A run that durably suspended while its container exited stays waiting until its approval is decided.
+    if (latest && String(latest.status) === 'waiting' && (checkpointOf(latest)?.suspended || !latest.instance)) {
+      return;
+    }
     if (status.state === 'running' || status.state === 'starting') {
       await leaseCall(runId, 'heartbeat');
       await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'watch', run: runId }, { delaySeconds: watchSeconds }));
       return;
     }
-    const reported = run.outcome as string | null;
+    const reported = (latest?.outcome ?? run.outcome) as string | null;
     if (status.state === 'succeeded') return finish(runId, reported ?? 'done');
     if (status.state === 'cancelled') return finish(runId, 'cancelled', 'the instance was cancelled');
     return finish(runId, 'failed', status.detail ?? `the instance exited ${status.exitCode ?? ''}`.trim());
@@ -1228,7 +1846,12 @@ export function createAgents(options: AgentsOptions): Agents {
     return { run: false, status: 428, code: 'approval_required', detail: `${operation} runs once someone holding ${approval.permission} approves it: approval ${approval.id}`, approval: String(approval.id) };
   };
 
-  const decide = async (principal: Principal, id: string, state: 'approved' | 'denied', decideOptions: { readonly tx?: any; readonly via?: string } = {}): Promise<void> => {
+  const decide = async (
+    principal: Principal,
+    id: string,
+    state: 'approved' | 'denied',
+    decideOptions: { readonly tx?: any; readonly via?: string; readonly skipResume?: boolean } = {}
+  ): Promise<void> => {
     const db = decideOptions.tx ?? orm;
     const approvals = repo(self(db), parts.approvals);
     const approval = await approvals.findOne({ id: { eq: id } });
@@ -1250,11 +1873,129 @@ export function createAgents(options: AgentsOptions): Agents {
         if (held?.status === 'waiting') await moveRun(db, String(approval.run), 'running');
       }
     }
+    if (decideOptions.skipResume) return;
     if (approval.operation === 'agents.overBudget' && approval.run) {
       if (state === 'approved') await enqueue(db, options.requests, { step: 'start', run: String(approval.run) });
       else await enqueue(db, options.requests, { step: 'watch', run: String(approval.run) });
       if (state === 'denied') await finish(String(approval.run), 'refused', 'its approval to run past the budget was denied');
+    } else if (approval.run) {
+      const waitingRun = await runs(db).findOne({ id: { eq: approval.run } });
+      const cp = checkpointOf(waitingRun);
+      if (waitingRun && String(waitingRun.status) === 'waiting' && cp?.suspended && (!cp.approvalId || cp.approvalId === String(id))) {
+        await runs(db).updateOne(waitingRun.id, {
+          input: { ...((waitingRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
+        });
+        await enqueue(db, options.requests, { step: 'start', run: String(approval.run) });
+      }
     }
+  };
+
+  // ---- live mid-run steering ----
+
+  const steeringOf = (row: Values | null | undefined): SteeringDirective[] => {
+    const raw = (row?.input as Values | null)?._steering;
+    return Array.isArray(raw) ? (raw as SteeringDirective[]) : [];
+  };
+
+  const appendSteering = async (
+    runId: string,
+    input: {
+      readonly from: string;
+      readonly fromKind: 'user' | 'party';
+      readonly message: string;
+      readonly channel?: string;
+      readonly threadId?: string;
+      readonly untrusted?: boolean;
+    }
+  ): Promise<SteeringDirective> => {
+    const message = redactText(input.message.trim());
+    let created!: SteeringDirective;
+    await orm.transaction(async (tx: any) => {
+      const current = await runs(tx).findOne({ id: { eq: runId } });
+      if (!current) throw new AgentsError(404, 'not_found', 'no such run');
+      const existing = steeringOf(current);
+      const nextSeq = (existing.at(-1)?.seq ?? 0) + 1;
+      created = {
+        seq: nextSeq,
+        at: now().toISOString(),
+        from: input.from,
+        fromKind: input.fromKind,
+        ...(input.channel ? { channel: input.channel } : {}),
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        message,
+        ...(input.untrusted ? { untrusted: true } : {}),
+      };
+      const curInput = (current.input as Values | null) ?? {};
+      await runs(tx).updateOne(runId, { input: { ...curInput, _steering: [...existing, created] } });
+    });
+    await append(orm, runId, [{ kind: 'note', content: `steering #${created.seq} from ${created.fromKind}:${created.from}: ${created.message}` }]);
+    return created;
+  };
+
+  const steer: Agents['steer'] = async (principal, runId, input) => {
+    if (principal.kind === 'agent') throw new AgentsError(403, 'forbidden', 'an agent run may not steer another run');
+    const text = typeof input.message === 'string' ? input.message.trim() : '';
+    if (!text) throw new AgentsError(400, 'invalid_request', 'steering message must not be empty');
+    const run = await runs().findOne({ id: { eq: runId } });
+    if (!run) throw new AgentsError(404, 'not_found', 'no such run');
+    if (!['queued', 'running', 'waiting'].includes(String(run.status))) {
+      throw new AgentsError(409, 'run_ended', 'cannot steer a run that has already ended');
+    }
+    const allowedByPerm = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.steer) || covers(p, AGENT_PERMISSIONS.approve));
+    const allowedByOwner =
+      (run.requestedBy && idKey(run.requestedBy) === idKey(principal.subject)) ||
+      (run.actingFor && idKey(run.actingFor) === idKey(principal.subject));
+    if (!allowedByPerm && !allowedByOwner) {
+      throw new AgentsError(403, 'forbidden', `steering this run requires ${AGENT_PERMISSIONS.steer} or ${AGENT_PERMISSIONS.approve}`);
+    }
+    const fromKind: 'user' | 'party' = principal.kind === 'party' ? 'party' : 'user';
+    return appendSteering(runId, {
+      from: principal.subject,
+      fromKind,
+      message: text,
+      ...(input.channel ? { channel: input.channel } : {}),
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(fromKind === 'party' ? { untrusted: true } : {}),
+    });
+  };
+
+  const findActiveRunByThread: Agents['findActiveRunByThread'] = async threadId => {
+    const trimmed = threadId.trim();
+    if (!trimmed) return null;
+    const active = (await runs().findMany({ status: { in: ['running', 'waiting'] } }, { limit: 100, count: false })).rows;
+    const matches = active.filter(r => ((r.input as Values | null)?.threadId ?? null) === trimmed);
+    return matches.at(-1) ?? null;
+  };
+
+  const steerFromInbound: Agents['steerFromInbound'] = async input => {
+    if (!input.threadId) return null;
+    const active = await findActiveRunByThread(input.threadId);
+    if (!active) return null;
+    const perms = await permissionsOf({
+      kind: input.sender.kind,
+      subject: input.sender.subject,
+      ...(input.sender.table ? { table: input.sender.table } : {}),
+    });
+    const principal: Principal = {
+      subject: input.sender.subject,
+      kind: input.sender.kind,
+      permissions: perms,
+    };
+    try {
+      await steer(principal, String(active.id), {
+        message: input.body,
+        channel: input.channel,
+        threadId: input.threadId,
+      });
+      return { steered: true, runId: String(active.id) };
+    } catch (err) {
+      if (err instanceof AgentsError && (err.status === 403 || err.status === 409)) return null;
+      throw err;
+    }
+  };
+
+  const attachMcp: Agents['attachMcp'] = mcp => {
+    if (!attachedMcp && mcp) attachedMcp = mcp;
   };
 
   const replyActions = {
@@ -1278,10 +2019,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
   // ---- tools ----
 
-  const allowed = (definition: Values, name: string): boolean => {
-    const list = definition.tools as string[] | null | undefined;
-    return !list || list.includes(name);
-  };
+  const allowed = (definition: Values, name: string): boolean => isToolAllowed(definition.tools as string[] | null | undefined, name);
 
   const threadOf = (): AskThread =>
     options.thread ?? {
@@ -1303,33 +2041,33 @@ export function createAgents(options: AgentsOptions): Agents {
       },
     };
 
-  const mcpTools = async (principal: Principal): Promise<McpToolSet> => {
+  const mcpTools = async (principal: Principal, request?: Request): Promise<McpToolSet> => {
     const run = await runOf(principal);
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const caller = callerOf(principal);
-    const offered: { tool: McpTool; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
+    const offered: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
+    const offeredNames = new Set<string>();
+    const addOffered = (entry: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }) => {
+      if (offeredNames.has(entry.tool.name)) return;
+      offeredNames.add(entry.tool.name);
+      offered.push(entry);
+    };
     const problem = (status: number, code: string, detail: string, extra: Values = {}): McpCallOutcome => ({
       problem: { type: 'about:blank', title: code, status, detail, code, ...extra },
     });
-    const record = async (name: string, args: unknown, outcome: string, counts: Values): Promise<void> => {
-      await orm.transaction(async (tx: any) => {
-        const current = await runs(tx).findOne({ id: { eq: run.id } });
-        const update: Values = {};
-        for (const [field, by] of Object.entries(counts)) update[field] = Number(current?.[field] ?? 0) + Number(by);
-        if (Object.keys(update).length > 0) await runs(tx).updateOne(run.id, update);
-      });
-      await append(orm, String(run.id), [{ kind: 'call', tool: name, args, outcome }]);
-    };
+    const record = (name: string, args: unknown, outcome: string, counts: Values, ref?: string): Promise<void> =>
+      recordCall(String(run.id), name, args, outcome, counts, ref);
     const counter = (cls: OperationClass): string => (cls === 'read' ? 'reads' : cls === 'messageParty' ? 'messagesSent' : 'writes');
     for (const [name, tool] of Object.entries(tools)) {
       if (!allowed(definition, name)) continue;
       if (tool.permission && !principal.permissions.some(p => covers(p, tool.permission!))) continue;
-      offered.push({
+      addOffered({
+        eager: true,
         tool: { name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.untrusted ? { _meta: { untrusted: true } } : {}) },
         call: async args => {
           const gated = await gate(principal, name, args, { class: tool.class, ...(tool.mode ? { mode: tool.mode } : {}) });
           if (!gated.run) {
-            await record(name, args, gated.code, {});
+            await record(name, args, gated.code, {}, gated.approval);
             return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
           }
           try {
@@ -1350,7 +2088,8 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     if (options.search && allowed(definition, 'search')) {
       const searchOptions = options.search === true ? {} : options.search;
-      offered.push({
+      addOffered({
+        eager: true,
         tool: { name: searchMcpTool.name, title: searchMcpTool.title, description: searchMcpTool.description, inputSchema: searchMcpTool.inputSchema, annotations: searchMcpTool.annotations },
         call: async args => {
           const answer = await callSearchTool(orm, principal, args, searchOptions);
@@ -1361,24 +2100,46 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     if (options.inbound && allowed(definition, 'message_party')) {
       const inbound = options.inbound;
-      offered.push({
+      addOffered({
+        eager: true,
         tool: {
           name: 'message_party',
-          description: 'Sends a message to a party on a channel: the party the run acts for unless another is named. It is held for approval as the autonomy policy says.',
+          description: 'Sends a message to a party on a channel (or replies into a group chat threadId): the party the run acts for unless another is named. Held for approval as the autonomy policy says.',
           inputSchema: {
             type: 'object',
             additionalProperties: false,
             required: ['channel', 'body'],
-            properties: { channel: { type: 'string' }, body: { type: 'string', minLength: 1 }, subject: { type: 'string' }, party: { type: 'object', properties: { table: { type: 'string' }, key: { type: 'string' } } } },
+            properties: {
+              channel: { type: 'string' },
+              body: { type: 'string', minLength: 1 },
+              subject: { type: 'string' },
+              threadId: { type: 'string', description: 'Optional group chat thread identifier (e.g. BlueBubbles chatGuid); defaults to the triggering group thread.' },
+              isGroup: { type: 'boolean' },
+              party: { type: 'object', properties: { table: { type: 'string' }, key: { type: 'string' } } },
+            },
           },
         },
         call: async args => {
           const named = args.party as { table?: string; key?: string } | undefined;
           const party = named?.table && named?.key ? { table: named.table, key: named.key } : run.actingForKind === 'party' && run.actingForTable ? { table: String(run.actingForTable), key: String(run.actingFor) } : undefined;
           if (!party) return problem(400, 'invalid_argument', 'the run acts for no party; name one');
+          const runInput = (run.input as Values | null) ?? {};
+          const threadId = typeof args.threadId === 'string' && args.threadId.trim() ? args.threadId.trim() : typeof runInput.threadId === 'string' ? String(runInput.threadId) : undefined;
+          const isGroup = typeof args.isGroup === 'boolean' ? args.isGroup : Boolean(runInput.isGroup);
           // The send's own approval hook is this run's policy (sendApproval), so the call is not gated twice.
           const subject = typeof args.subject === 'string' ? { subject: args.subject } : {};
-          const sent = await withCaller(principal, () => inbound.send({ as: principal, party, channel: String(args.channel), body: String(args.body), ...subject, about: targetsOf(run) }));
+          const sent = await withCaller(principal, () =>
+            inbound.send({
+              as: principal,
+              party,
+              channel: String(args.channel),
+              body: String(args.body),
+              ...subject,
+              ...(threadId ? { threadId } : {}),
+              ...(isGroup ? { isGroup } : {}),
+              about: targetsOf(run),
+            })
+          );
           if (sent.outcome === 'awaitingApproval' && sent.message) {
             const hash = paramsHash('send_message', { party, channel: String(args.channel), ...subject, body: String(args.body) });
             const approvals = repo(self(orm), parts.approvals);
@@ -1391,7 +2152,8 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     }
     if (allowed(definition, 'ask_principal')) {
-      offered.push({
+      addOffered({
+        eager: true,
         tool: {
           name: 'ask_principal',
           description: "Asks a principal a question in a target row's thread; if nobody answers by the deadline, a follow-up row is made.",
@@ -1404,14 +2166,14 @@ export function createAgents(options: AgentsOptions): Agents {
         },
         call: async args => {
           const row = { table: String(args.table), key: String(args.key) };
-          if (!targetsOf(run).some(t => t.table === row.table && t.key === row.key)) {
+          if (!targetsOf(run).some(t => t.table === row.table && idKey(t.key) === idKey(row.key))) {
             await record('ask_principal', args, 'forbidden', {});
             return problem(403, 'forbidden', 'a run asks only in the thread of one of its target rows');
           }
           // Posting in a thread is an internal write: an entered sender's run asks first (D183).
           const gated = await gate(principal, 'ask_principal', args, { class: 'internalWrite' });
           if (!gated.run) {
-            await record('ask_principal', args, gated.code, {});
+            await record('ask_principal', args, gated.code, {}, gated.approval);
             return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
           }
           const question = String(args.question);
@@ -1425,10 +2187,243 @@ export function createAgents(options: AgentsOptions): Agents {
         },
       });
     }
+    if (allowed(definition, 'request_action')) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: 'request_action',
+          description:
+            'Creates an ephemeral, mobile-friendly secure UI link (/a/<id>) using a declarative JSON block spec to collect structured user input, approvals, credential authorization, and one-shot sealed secrets (e.g. card/OTP). Never accepts raw HTML/JS.',
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              spec: {
+                type: 'object',
+                description: 'Declarative action spec: { context: { reason, title?, summary?, target?, taskId? }, blocks: [...] }.',
+              },
+              context: { type: 'object', description: 'Shorthand for spec.context when not wrapped in spec.' },
+              blocks: { type: 'array', description: 'Shorthand for spec.blocks when not wrapped in spec.' },
+              ttlSeconds: { type: 'integer', minimum: 30, maximum: 86400 },
+              waitForSubmission: {
+                type: 'boolean',
+                description: 'When true, signals the runner to suspend durably until the user submits or cancels this link.',
+              },
+            },
+          },
+        },
+        call: async args => {
+          const rawSpec = args.spec ?? (args.context || args.blocks ? { context: args.context, blocks: args.blocks } : null);
+          let spec: AgentActionSpec;
+          try {
+            spec = validateActionSpec(rawSpec);
+          } catch (err) {
+            const detail = err instanceof ActionValidationError ? err.message : String(err);
+            await record('request_action', args, 'invalid_action_spec', {});
+            return problem(400, 'invalid_action_spec', detail);
+          }
+          const runTargets = targetsOf(run);
+          const target = spec.context.target ?? runTargets[0];
+          if (spec.context.target && !runTargets.some(t => t.table === spec.context.target!.table && idKey(t.key) === idKey(spec.context.target!.key))) {
+            await record('request_action', args, 'forbidden', {});
+            return problem(403, 'forbidden', 'an action link may only target one of the run target rows');
+          }
+          // Validate bundled approval blocks belong to this run.
+          const approvalsRepo = repo(self(orm), parts.approvals);
+          for (const block of spec.blocks) {
+            if (block.type === 'approval') {
+              const appr = await approvalsRepo.findOne({ id: { eq: block.approvalId } });
+              if (!appr || String(appr.run) !== String(run.id)) {
+                await record('request_action', args, 'forbidden', {});
+                return problem(403, 'forbidden', `approval ${block.approvalId} does not belong to this run`);
+              }
+            }
+          }
+          const gated = await gate(principal, 'request_action', { reason: spec.context.reason, blocks: spec.blocks.map(b => ({ id: b.id, type: b.type })) }, { class: 'internalWrite' });
+          if (!gated.run) {
+            await record('request_action', args, gated.code, {}, gated.approval);
+            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+          }
+          const ttlSeconds = typeof args.ttlSeconds === 'number' && args.ttlSeconds >= 30 ? Math.min(Math.floor(args.ttlSeconds), 86_400) : actionDefaultTtl;
+          const id = shortActionId();
+          const createdAt = now();
+          const expiresAt = new Date(createdAt.getTime() + ttlSeconds * 1000);
+          const action: AgentAction = {
+            id,
+            runId: String(run.id),
+            agentId: String(run.agent),
+            agentName: String(run.agentName ?? definition.name),
+            state: 'open',
+            spec: {
+              ...spec,
+              context: {
+                ...spec.context,
+                runId: String(run.id),
+                ...(target ? { target } : {}),
+              },
+            },
+            ...(target ? { target } : {}),
+            createdAt: createdAt.toISOString(),
+            expiresAt: expiresAt.toISOString(),
+          };
+          await actionStore.create(action);
+          const url = `${actionBaseUrl}/a/${id}`;
+          await record('request_action', { actionId: id, url, blocks: spec.blocks.map(b => b.type) }, 'done', { writes: 1 }, id);
+          if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'request_action', actionId: id }));
+          return {
+            result: {
+              actionId: id,
+              url,
+              state: 'open',
+              expiresAt: action.expiresAt,
+              ...(args.waitForSubmission ? { waitForAction: true } : {}),
+            },
+          };
+        },
+      });
+    }
+
+    // Platform-wide generated API MCP CRUD delegation (schemas/dist/api/<service>/mcp.ts).
+    if (attachedMcp) {
+      const bridgedSet = typeof attachedMcp === 'function' ? await attachedMcp({ principal, run, ...(request ? { request } : {}) }) : attachedMcp;
+      const bridgedList = await bridgedSet.list();
+      for (const tool of bridgedList) {
+        if (!allowed(definition, tool.name)) continue;
+        if (offeredNames.has(tool.name)) continue;
+        const meta = (tool._meta ?? {}) as Values;
+        const metaAutonomy = meta.autonomy as { class?: OperationClass; mode?: Autonomy } | undefined;
+        const metaMethod = typeof meta.method === 'string' ? meta.method.toUpperCase() : undefined;
+        const cls: OperationClass =
+          metaAutonomy?.class ??
+          (metaMethod === 'GET' || metaMethod === 'HEAD' || metaMethod === 'OPTIONS' ? 'read' : 'internalWrite');
+        const mode: Autonomy | undefined = metaAutonomy?.mode;
+        const untrusted = Boolean(meta.untrusted);
+        addOffered({
+          eager: false,
+          tool,
+          call: async args => {
+            const gated = await gate(principal, tool.name, args, { class: cls, ...(mode ? { mode } : {}) });
+            if (!gated.run) {
+              await record(tool.name, args, gated.code, {}, gated.approval);
+              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+            }
+            try {
+              const outcome = await withCaller(principal, () => bridgedSet.call(tool.name, args));
+              if ('problem' in outcome) {
+                await record(tool.name, args, `failed ${outcome.problem.status}`, {});
+                return outcome;
+              }
+              await record(tool.name, args, 'done', { [counter(cls)]: 1, ...(untrusted ? { untrusted: 1 } : {}) });
+              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: tool.name }));
+              if (untrusted && 'result' in outcome) return { result: { untrusted: true, content: outcome.result } };
+              return outcome;
+            } catch (err) {
+              const status = typeof (err as { status?: unknown }).status === 'number' ? Number((err as { status: number }).status) : 500;
+              const detail = err instanceof Error ? err.message : String(err);
+              await record(tool.name, args, `failed ${status}`, {});
+              return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(detail));
+            }
+          },
+        });
+      }
+    }
+
+    // Lazy tool discovery (`search_tools` / `discover_tools`) keeps prompts lean when a service exposes 300+ CRUD tools.
+    const discoveryCfg = options.toolDiscovery === false ? null : (options.toolDiscovery ?? {});
+    const discoveryThreshold = discoveryCfg ? (discoveryCfg.threshold ?? 40) : Infinity;
+    const alwaysInclude = discoveryCfg?.alwaysInclude ?? [];
+    const maxDiscoveryResults = discoveryCfg?.maxResults ?? 10;
+    const discoveryToolName = discoveryCfg?.toolName ?? 'search_tools';
+    const lazyActive = discoveryCfg !== null && offered.length > discoveryThreshold;
+    const runInputNow = (run.input as Values | null) ?? {};
+    const discoveredNames = new Set<string>(Array.isArray(runInputNow._discoveredTools) ? (runInputNow._discoveredTools as unknown[]).map(String) : []);
+
+    if (lazyActive) {
+      addOffered({
+        eager: true,
+        tool: {
+          name: discoveryToolName,
+          description:
+            `Searches and activates additional platform API tools (${offered.length} available) by keyword, area prefix (e.g. "tasks", "calendar"), or exact tool names so their schemas are loaded for subsequent calls.`,
+          inputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              query: { type: 'string', description: 'Keywords to search across tool names, titles, and descriptions.' },
+              area: { type: 'string', description: 'Optional namespace/area prefix such as "tasks" or "calendar".' },
+              activate: { type: 'array', items: { type: 'string' }, description: 'Exact tool names to load immediately.' },
+              limit: { type: 'integer', minimum: 1, maximum: 50 },
+            },
+          },
+        },
+        call: async args => {
+          const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+          const area = typeof args.area === 'string' ? args.area.trim().toLowerCase() : '';
+          const activateList = Array.isArray(args.activate) ? args.activate.map(v => String(v).trim()).filter(Boolean) : [];
+          const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(Math.floor(args.limit), 50) : maxDiscoveryResults;
+          const terms = query ? query.split(/\s+/u).filter(Boolean) : [];
+          const catalog = offered.filter(o => o.tool.name !== 'search_tools' && o.tool.name !== 'discover_tools');
+          let matched: typeof catalog;
+          if (activateList.length > 0) {
+            const wanted = new Set(activateList);
+            matched = catalog.filter(o => wanted.has(o.tool.name) || activateList.some(pat => matchesToolPattern(pat, o.tool.name)));
+          } else {
+            matched = catalog.filter(o => {
+              const nameLower = o.tool.name.toLowerCase();
+              if (area && nameLower !== area && !nameLower.startsWith(`${area}.`) && !nameLower.startsWith(`${area}_`)) return false;
+              if (terms.length === 0) return true;
+              const hay = `${nameLower} ${String(o.tool.title ?? '').toLowerCase()} ${String(o.tool.description ?? '').toLowerCase()}`;
+              return terms.every(term => hay.includes(term));
+            });
+          }
+          const selected = matched.slice(0, limit);
+          const newlyActivated: McpTool[] = [];
+          for (const item of selected) {
+            discoveredNames.add(item.tool.name);
+            newlyActivated.push(item.tool);
+          }
+          if (newlyActivated.length > 0) {
+            await orm.transaction(async (tx: any) => {
+              const current = await runs(tx).findOne({ id: { eq: run.id } });
+              if (!current) return;
+              const curInput = (current.input as Values | null) ?? {};
+              const existing = new Set<string>(Array.isArray(curInput._discoveredTools) ? (curInput._discoveredTools as unknown[]).map(String) : []);
+              for (const t of newlyActivated) existing.add(t.name);
+              await runs(tx).updateOne(run.id, { input: { ...curInput, _discoveredTools: [...existing] } });
+            });
+          }
+          await record(discoveryToolName, args, 'done', { reads: 1 });
+          return {
+            result: {
+              totalAvailable: catalog.length,
+              matched: matched.length,
+              activated: newlyActivated.map(t => ({
+                name: t.name,
+                ...(t.title ? { title: t.title } : {}),
+                ...(t.description ? { description: t.description } : {}),
+                inputSchema: t.inputSchema,
+                untrusted: Boolean((t._meta as Values | undefined)?.untrusted),
+              })),
+            },
+          };
+        },
+      });
+    }
+
+    const isListed = (entry: (typeof offered)[number]): boolean => {
+      if (!lazyActive) return true;
+      if (entry.eager) return true;
+      if (discoveredNames.has(entry.tool.name)) return true;
+      return alwaysInclude.some(pattern => matchesToolPattern(pattern, entry.tool.name));
+    };
+
     return {
-      list: () => offered.map(o => o.tool),
+      list: () => offered.filter(isListed).map(o => o.tool),
       call: async (name, args) => {
-        const entry = offered.find(o => o.tool.name === name);
+        let entry = offered.find(o => o.tool.name === name);
+        if (!entry && lazyActive && (name === 'discover_tools' || name === 'search_tools')) {
+          entry = offered.find(o => o.tool.name === discoveryToolName);
+        }
         if (!entry) return problem(404, 'not_found', `no tool ${name}`);
         return entry.call(args);
       },
@@ -1436,8 +2431,8 @@ export function createAgents(options: AgentsOptions): Agents {
   };
 
   /** The tools offered to the model: the run's MCP tools and the sandbox's own. */
-  const modelTools = async (principal: Principal, definition: Values): Promise<{ list: ModelTool[]; untrusted: Set<string> }> => {
-    const set = await mcpTools(principal);
+  const modelTools = async (principal: Principal, definition: Values, request?: Request): Promise<{ list: ModelTool[]; untrusted: Set<string> }> => {
+    const set = await mcpTools(principal, request);
     const listed = await set.list();
     const untrusted = new Set<string>();
     const list: ModelTool[] = listed.map(t => {
@@ -1455,9 +2450,10 @@ export function createAgents(options: AgentsOptions): Agents {
   // ---- the agent routes ----
 
   const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-  const refusal = (status: number, code: string, detail: string): Response => json(status, { type: 'about:blank', title: code, status, code, detail });
+  const refusal = (status: number, code: string, detail: string, extra: Values = {}): Response =>
+    json(status, { type: 'about:blank', title: code, status, code, detail, ...extra });
 
-  const turn = async (principal: Principal, body: Values): Promise<Response> => {
+  const turn = async (principal: Principal, body: Values, streamRequested = false, request?: Request): Promise<Response> => {
     const run = await runOf(principal);
     if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
     const agent = String(run.agent);
@@ -1473,26 +2469,89 @@ export function createAgents(options: AgentsOptions): Agents {
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const limits = (definition.limits as Values | null) ?? {};
     if (limits.maxTurns !== undefined && Number(run.turns ?? 0) >= Number(limits.maxTurns)) return refusal(409, 'max_turns', 'the run took its turns');
-    const { list, untrusted } = await modelTools(principal, definition);
-    const recorded = ((run.transcript as TranscriptEntry[] | null) ?? []);
+    const { list: serverTools, untrusted: serverUntrusted } = await modelTools(principal, definition, request);
+    const list: ModelTool[] = [...serverTools];
+    const untrusted = new Set<string>(serverUntrusted);
+    const existingToolNames = new Set(list.map(t => t.name));
+    if (Array.isArray(body.localTools)) {
+      for (const candidate of body.localTools as Values[]) {
+        const name = typeof candidate?.name === 'string' ? candidate.name.trim() : '';
+        if (!name || existingToolNames.has(name)) continue;
+        const known = LOCAL_TOOL_POLICY[name];
+        if (!known || !localToolAllowed(definition, name)) continue;
+        existingToolNames.add(name);
+        if (known.untrusted) untrusted.add(name);
+        list.push({
+          name,
+          description: typeof candidate.description === 'string' && candidate.description ? candidate.description : name,
+          inputSchema: (candidate.inputSchema && typeof candidate.inputSchema === 'object' ? candidate.inputSchema : { type: 'object', properties: {} }) as Record<string, unknown>,
+        });
+      }
+    }
+    const recorded = await loadTranscript(run);
+    const toolNames = new Map<string, string>();
+    for (const entry of recorded) {
+      if (entry.kind !== 'completion' || !entry.toolCalls) continue;
+      for (const call of entry.toolCalls) toolNames.set(String(call.id), String(call.name));
+    }
     const untrustedCalls = new Set<string>(((run.untrustedCalls as string[] | null) ?? []).map(String));
-    const incoming = ((body.messages as ModelMessage[] | undefined) ?? []).filter(m => m.role === 'tool' || m.role === 'user').map(m => ({
-      kind: 'message' as const,
-      role: m.role,
-      content: String(m.content ?? ''),
-      ...(m.toolCallId ? { toolCallId: String(m.toolCallId) } : {}),
-      // A tool result of a call marked untrusted, and anything a runner sends as a user, is data.
-      ...((m.toolCallId && untrustedCalls.has(String(m.toolCallId))) || m.role === 'user' ? { untrusted: true } : {}),
-    }));
-    await append(orm, String(run.id), incoming);
+    const compactionEntries: Omit<TranscriptEntry, 'at'>[] =
+      body.compaction && typeof body.compaction === 'object'
+        ? [{ kind: 'compaction', content: String((body.compaction as Values).summary ?? ''), args: body.compaction }]
+        : [];
+    const incoming = ((body.messages as ModelMessage[] | undefined) ?? [])
+      .filter(m => m.role === 'tool' || m.role === 'user')
+      .map(m => {
+        const callId = m.toolCallId ? String(m.toolCallId) : undefined;
+        const resolvedTool =
+          m.role === 'tool'
+            ? (callId ? toolNames.get(callId) : undefined) ?? (typeof m.toolName === 'string' && m.toolName ? String(m.toolName) : undefined)
+            : undefined;
+        const localPolicy = resolvedTool ? LOCAL_TOOL_POLICY[resolvedTool] : undefined;
+        const sandboxMatch = resolvedTool ? sandboxTools.find(s => s.name === resolvedTool) : undefined;
+        const isUntrusted =
+          m.role === 'user' ||
+          Boolean(m.untrusted) ||
+          Boolean(callId && untrustedCalls.has(callId)) ||
+          Boolean(localPolicy?.untrusted) ||
+          Boolean(sandboxMatch?.untrusted);
+        return {
+          kind: 'message' as const,
+          role: m.role,
+          content: String(m.content ?? ''),
+          ...(callId ? { toolCallId: callId } : {}),
+          ...(resolvedTool ? { tool: resolvedTool } : {}),
+          // A tool result of a call marked untrusted, and anything a runner sends as a user, is data.
+          ...(isUntrusted ? { untrusted: true } : {}),
+        };
+      });
+    await append(orm, String(run.id), [...compactionEntries, ...incoming]);
     const outside = incoming.filter(m => m.untrusted && m.role === 'tool').length;
     if (outside > 0) await runs().updateOne(run.id, { untrusted: Number(run.untrusted ?? 0) + outside });
-    const history = [...recorded, ...incoming.map(e => redact(e))];
+    const history = [...recorded, ...compactionEntries.map(e => redact(e)), ...incoming.map(e => redact(e))];
     const messages: ModelMessage[] = [];
     if (definition.instructions) messages.push({ role: 'system', content: String(definition.instructions) });
-    for (const entry of history) {
+    const lastCompactionIdx = findLastIndex(history, e => e.kind === 'compaction');
+    const activeHistory = lastCompactionIdx >= 0 ? history.slice(lastCompactionIdx + 1) : history;
+    if (lastCompactionIdx >= 0) {
+      const compactedEntry = history[lastCompactionIdx]!;
+      const compactedUntrusted = Boolean(compactedEntry.untrusted) || history.slice(0, lastCompactionIdx).some(e => Boolean(e.untrusted));
+      messages.push({
+        role: 'user',
+        content: `[Compacted earlier conversation summary]\n${String(compactedEntry.content ?? '')}`,
+        ...(compactedUntrusted ? { untrusted: true } : {}),
+      });
+    }
+    for (const entry of activeHistory) {
       if (entry.kind === 'task') messages.push({ role: 'user', content: String(entry.content ?? ''), ...(entry.untrusted ? { untrusted: true } : {}) });
-      else if (entry.kind === 'message') messages.push({ role: entry.role ?? 'tool', content: String(entry.content ?? ''), ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}), ...(entry.untrusted ? { untrusted: true } : {}) });
+      else if (entry.kind === 'message')
+        messages.push({
+          role: entry.role ?? 'tool',
+          content: String(entry.content ?? ''),
+          ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
+          ...(entry.tool ? { toolName: entry.tool } : {}),
+          ...(entry.untrusted ? { untrusted: true } : {}),
+        });
       // An earlier completion, with the tool calls the tool messages after
       // it answer and the provider's state of it, as the provider returned
       // it (D158).
@@ -1505,36 +2564,879 @@ export function createAgents(options: AgentsOptions): Agents {
         });
     }
     const { provider, slot } = await modelOf(definition);
-    let completion: ModelCompletion;
-    try {
-      completion = await provider.complete({ ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list });
-    } catch (err) {
-      return refusal(502, 'model_failed', redactText(err instanceof Error ? err.message : String(err)));
-    }
-    for (const call of completion.toolCalls) if (untrusted.has(call.name)) untrustedCalls.add(call.id);
-    const spent = costOf(completion.usage);
-    await orm.transaction(async (tx: any) => {
-      const current = (await runs(tx).findOne({ id: { eq: run.id } }))!;
-      await runs(tx).updateOne(run.id, {
-        turns: Number(current.turns ?? 0) + 1,
-        inputTokens: Number(current.inputTokens ?? 0) + completion.usage.inputTokens,
-        outputTokens: Number(current.outputTokens ?? 0) + completion.usage.outputTokens,
-        cost: Number(current.cost ?? 0) + spent,
-        untrustedCalls: [...untrustedCalls],
-        modelSlot: slot,
+    const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list };
+
+    const recordFailure = async (rawMessage: string): Promise<string> => {
+      const message = redactText(rawMessage);
+      await runs().updateOne(run.id, { detail: `model_failed: ${message}`.slice(0, 2000) });
+      await append(orm, String(run.id), [{ kind: 'note', content: `model_failed: ${message}` }]);
+      return message;
+    };
+
+    const recordCompletion = async (completion: ModelCompletion): Promise<Values> => {
+      for (const call of completion.toolCalls) if (untrusted.has(call.name)) untrustedCalls.add(call.id);
+      const spent = costOf(completion.usage);
+      const rawThinking = extractThinking(completion);
+      const redactedThinking = rawThinking ? redactText(rawThinking) : undefined;
+      const answeredModel = completion.model ?? completion.usage.model ?? (definition.model ? String(definition.model) : undefined);
+      await orm.transaction(async (tx: any) => {
+        const current = (await runs(tx).findOne({ id: { eq: run.id } }))!;
+        await runs(tx).updateOne(run.id, {
+          turns: Number(current.turns ?? 0) + 1,
+          inputTokens: Number(current.inputTokens ?? 0) + completion.usage.inputTokens,
+          outputTokens: Number(current.outputTokens ?? 0) + completion.usage.outputTokens,
+          cost: Number(current.cost ?? 0) + spent,
+          untrustedCalls: [...untrustedCalls],
+          modelSlot: slot,
+        });
       });
+      await append(orm, String(run.id), [
+        {
+          kind: 'completion',
+          role: 'assistant',
+          content: completion.content,
+          ...(redactedThinking ? { thinking: redactedThinking } : {}),
+          toolCalls: completion.toolCalls.map(c => ({ id: c.id, name: c.name, input: c.input })),
+          ...(answeredModel ? { model: answeredModel } : {}),
+          usage: completion.usage,
+          ...(completion.providerState !== undefined ? { providerState: completion.providerState } : {}),
+        },
+      ]);
+      await meterUsage(agent, spent);
+      const latestRun = await runs().findOne({ id: { eq: run.id } });
+      if (latestRun && checkpointOf(latestRun)) {
+        await clearCheckpoint(String(run.id), latestRun);
+      }
+      const afterSteeringSeq = typeof body.lastSteeringSeq === 'number' && Number.isFinite(body.lastSteeringSeq) ? body.lastSteeringSeq : 0;
+      const allSteering = steeringOf(latestRun ?? run);
+      const pendingSteering = allSteering.filter(s => s.seq > afterSteeringSeq);
+      const latestSteeringSeq = allSteering.at(-1)?.seq ?? 0;
+      return {
+        content: redactText(completion.content),
+        ...(redactedThinking ? { thinking: redactedThinking } : {}),
+        toolCalls: redact(completion.toolCalls),
+        stop: completion.stop,
+        usage: completion.usage,
+        ...(answeredModel ? { model: answeredModel } : {}),
+        ...(pendingSteering.length > 0 ? { pendingSteering } : {}),
+        ...(latestSteeringSeq > 0 ? { latestSteeringSeq } : {}),
+      };
+    };
+
+    const emitCompletedSse = (payload: Values): Response => {
+      const chunks: string[] = [sseFrame('start', { ...(payload.model ? { model: payload.model } : {}) })];
+      if (typeof payload.thinking === 'string' && payload.thinking.length > 0) {
+        chunks.push(sseFrame('thinking_start', {}));
+        chunks.push(sseFrame('thinking_delta', { delta: payload.thinking }));
+        chunks.push(sseFrame('thinking_end', { thinking: payload.thinking }));
+      }
+      if (typeof payload.content === 'string' && payload.content.length > 0) {
+        chunks.push(sseFrame('text_start', {}));
+        chunks.push(sseFrame('text_delta', { delta: payload.content }));
+        chunks.push(sseFrame('text_end', { text: payload.content }));
+      }
+      for (const call of (payload.toolCalls as readonly { id: string; name: string; input: unknown }[]) ?? []) {
+        chunks.push(sseFrame('toolcall_start', { id: call.id, name: call.name }));
+        chunks.push(sseFrame('toolcall_end', { call }));
+      }
+      chunks.push(sseFrame('done', payload));
+      return new Response(chunks.join(''), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });
+    };
+
+    if (streamRequested && typeof provider.stream === 'function') {
+      const encoder = new TextEncoder();
+      const streamFn = provider.stream.bind(provider);
+      const bodyStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const send = (event: string, data: unknown) => controller.enqueue(encoder.encode(sseFrame(event, data)));
+          let sawTerminal = false;
+          try {
+            for await (const ev of streamFn(modelTurn)) {
+              if (ev.type === 'done') {
+                const payload = await recordCompletion(ev.completion);
+                send('done', payload);
+                sawTerminal = true;
+                break;
+              }
+              if (ev.type === 'error') {
+                const msg = await recordFailure(ev.message);
+                send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
+                sawTerminal = true;
+                break;
+              }
+              if (ev.type === 'thinking_delta' || ev.type === 'text_delta' || ev.type === 'toolcall_delta') {
+                send(ev.type, { ...ev, delta: redactText(ev.delta) });
+              } else if (ev.type === 'thinking_end' && ev.thinking !== undefined) {
+                send(ev.type, { ...ev, thinking: redactText(ev.thinking) });
+              } else if (ev.type === 'text_end' && ev.text !== undefined) {
+                send(ev.type, { ...ev, text: redactText(ev.text) });
+              } else if (ev.type === 'toolcall_end') {
+                send(ev.type, { ...ev, call: redact(ev.call) });
+              } else {
+                send(ev.type, ev);
+              }
+            }
+            if (!sawTerminal) {
+              const msg = await recordFailure('model stream ended before completion');
+              send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
+            }
+          } catch (err) {
+            const msg = await recordFailure(err instanceof Error ? err.message : String(err));
+            send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
+          } finally {
+            controller.close();
+          }
+        },
+      });
+      return new Response(bodyStream, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });
+    }
+
+    let completion: ModelCompletion | undefined;
+    try {
+      if (typeof provider.complete === 'function') {
+        completion = await provider.complete(modelTurn);
+      } else if (typeof provider.stream === 'function') {
+        for await (const ev of provider.stream(modelTurn)) {
+          if (ev.type === 'done') completion = ev.completion;
+          else if (ev.type === 'error') throw new Error(ev.message);
+        }
+      }
+      if (!completion) throw new Error('model returned no completion');
+    } catch (err) {
+      const msg = await recordFailure(err instanceof Error ? err.message : String(err));
+      return refusal(502, 'model_failed', msg);
+    }
+    const payload = await recordCompletion(completion);
+    return streamRequested ? emitCompletedSse(payload) : json(200, payload);
+  };
+
+  /** Gates local/sandbox tools (bash, write, edit, browser, fetch, etc.) through the run's autonomy policy. */
+  const gateLocal = async (principal: Principal, body: Values): Promise<Response> => {
+    const run = await runOf(principal);
+    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
+    const agent = String(run.agent);
+    const stand = await standing(orm, agent);
+    if (stand.paused) {
+      await cancel(String(run.id), 'paused', `the agent is paused (${stand.reason})`);
+      return refusal(409, 'agent_paused', 'the agent is paused');
+    }
+    if (stand.agentCapped) {
+      await setPaused(agent, true, 'budget', 'budget');
+      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
+    }
+    const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
+    if (!toolName) return refusal(400, 'invalid_request', 'gate requires a tool name');
+    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const inputArgs = (body.input && typeof body.input === 'object' ? body.input : {}) as Values;
+    if (!allowed(definition, toolName) || (LOCAL_TOOL_POLICY[toolName] && !localToolAllowed(definition, toolName))) {
+      await recordCall(String(run.id), toolName, inputArgs, 'forbidden', {});
+      return refusal(403, 'forbidden', `tool ${toolName} is not allowed for agent ${definition.name}`);
+    }
+    // Hard isolation wall: disable bash whenever an unconsumed one-shot ephemeral secret is active on this run.
+    if (toolName === 'bash' && (await ephemeralSecrets.hasActiveForRun(String(run.id), now()))) {
+      await recordCall(String(run.id), toolName, inputArgs, 'bash_locked_during_credential_step', {});
+      return refusal(
+        403,
+        'bash_locked_during_credential_step',
+        'bash is locked while an unconsumed one-shot ephemeral credential is active on this run'
+      );
+    }
+    const sandboxTool = sandboxTools.find(s => s.name === toolName);
+    const spec = resolveLocalToolPolicy(toolName, inputArgs, sandboxTool, Boolean(body.untrusted));
+    const phase = body.phase === 'post' ? 'post' : body.phase === 'pre' ? 'pre' : 'single';
+    const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
+    const counterField = spec.class === 'read' ? 'reads' : spec.class === 'messageParty' ? 'messagesSent' : 'writes';
+
+    if (phase === 'post') {
+      const outcome = typeof body.outcome === 'string' && body.outcome ? body.outcome : 'done';
+      const ok = outcome === 'done' || outcome === 'ok';
+      await orm.transaction(async (tx: any) => {
+        const current = await runs(tx).findOne({ id: { eq: run.id } });
+        if (!current) return;
+        const update: Values = {};
+        if (ok) {
+          update[counterField] = Number(current[counterField] ?? 0) + 1;
+          if (spec.untrusted) update.untrusted = Number(current.untrusted ?? 0) + 1;
+        }
+        if (spec.untrusted && toolCallId) {
+          const existing = new Set<string>(((current.untrustedCalls as string[] | null) ?? []).map(String));
+          if (!existing.has(toolCallId)) {
+            existing.add(toolCallId);
+            update.untrustedCalls = [...existing];
+          }
+        }
+        const transcriptList = [...(await loadTranscript(current))];
+        const matchIdx = findLastIndex(
+          transcriptList,
+          e => e.kind === 'call' && e.tool === toolName && e.outcome === 'running' && (toolCallId ? e.ref === toolCallId : true)
+        );
+        if (matchIdx >= 0) {
+          transcriptList[matchIdx] = { ...transcriptList[matchIdx]!, outcome };
+        } else {
+          transcriptList.push(redact({ at: now().toISOString(), kind: 'call' as const, tool: toolName, args: inputArgs, outcome, ...(toolCallId ? { ref: toolCallId } : {}) }));
+        }
+        Object.assign(update, await persistLiveTranscript(String(run.id), current, transcriptList));
+        await runs(tx).updateOne(run.id, update);
+      });
+      return json(200, { recorded: true, untrusted: spec.untrusted });
+    }
+
+    const gated = await gate(principal, toolName, inputArgs, { class: spec.class, ...(spec.mode ? { mode: spec.mode } : {}) });
+    if (!gated.run) {
+      await recordCall(String(run.id), toolName, inputArgs, gated.code, {}, gated.approval);
+      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+    }
+    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: toolName }));
+    if (phase === 'pre') {
+      await recordCall(String(run.id), toolName, inputArgs, 'running', {}, toolCallId, spec.untrusted ? toolCallId : undefined);
+    } else {
+      await recordCall(
+        String(run.id),
+        toolName,
+        inputArgs,
+        'allowed',
+        { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) },
+        toolCallId,
+        spec.untrusted ? toolCallId : undefined
+      );
+    }
+    return json(200, {
+      allowed: true,
+      mode: gated.mode,
+      class: spec.class,
+      untrusted: spec.untrusted,
+      ...(gated.approval ? { approval: gated.approval } : {}),
     });
-    await append(orm, String(run.id), [
-      {
-        kind: 'completion',
-        role: 'assistant',
-        content: completion.content,
-        toolCalls: completion.toolCalls.map(c => ({ id: c.id, name: c.name, input: c.input })),
-        ...(completion.providerState !== undefined ? { providerState: completion.providerState } : {}),
-      },
-    ]);
-    await meterUsage(agent, spent);
-    return json(200, { content: redactText(completion.content), toolCalls: redact(completion.toolCalls), stop: completion.stop, usage: completion.usage });
+  };
+
+  /** Durably checkpoints a run awaiting an approval or ephemeral action link, revokes its live token, and releases its lease. */
+  const suspendRun = async (principal: Principal, body: Values): Promise<Response> => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
+    const approvalsRepo = repo(self(orm), parts.approvals);
+    let approvalId = '';
+    let actionId: string | undefined;
+    let alreadyDecided = false;
+
+    if (typeof body.actionId === 'string' && body.actionId.trim()) {
+      const action = await actionStore.get(body.actionId.trim());
+      if (!action || action.runId !== runId) {
+        return refusal(400, 'invalid_request', 'suspend requires an action belonging to this run');
+      }
+      actionId = action.id;
+      alreadyDecided = action.state !== 'open';
+    } else {
+      let approval: Values | null = null;
+      if (typeof body.approvalId === 'string' && body.approvalId) {
+        approval = await approvalsRepo.findOne({ id: { eq: body.approvalId } });
+        if (!approval || String(approval.run) !== runId) {
+          return refusal(400, 'invalid_request', 'suspend requires an approval belonging to this run');
+        }
+      } else {
+        const list = (await approvalsRepo.findMany({ run: { eq: runId }, state: { in: ['pending', 'approved', 'denied'] } }, { limit: 100, count: false })).rows;
+        approval = list.at(-1) ?? null;
+        if (!approval) return refusal(400, 'invalid_request', 'suspend requires a pending or decided approval or actionId for this run');
+      }
+      approvalId = String(approval.id);
+      alreadyDecided = approval.state === 'approved' || approval.state === 'denied';
+    }
+    const sessionEntries = Array.isArray(body.sessionEntries) ? (body.sessionEntries as unknown[]) : [];
+    const pendingToolCalls: SuspendedToolCall[] = Array.isArray(body.pendingToolCalls)
+      ? (body.pendingToolCalls as Values[])
+          .filter(c => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.name === 'string')
+          .map(c => ({
+            id: String(c.id),
+            name: String(c.name),
+            arguments: (c.arguments && typeof c.arguments === 'object' && !Array.isArray(c.arguments) ? c.arguments : {}) as Record<string, unknown>,
+            ...(c.source === 'mcp' || c.source === 'local' ? { source: c.source } : {}),
+          }))
+      : [];
+
+    await writeCheckpoint(runId, run, {
+      version: 1,
+      approvalId,
+      ...(actionId ? { actionId } : {}),
+      suspended: !alreadyDecided,
+      suspendedAt: now().toISOString(),
+      sessionEntries,
+      pendingToolCalls,
+    });
+
+    let cost = Number(run.cost ?? 0);
+    let spent = 0;
+    if (run.instance && run.sandboxSlot && options.providers) {
+      try {
+        const provider = await options.providers.sandbox(String(run.sandboxSlot));
+        spent = sandboxCostOf(await provider.cost(String(run.instance)));
+        cost += spent;
+      } catch (err) {
+        log.warn('a sandbox cost was not read on suspend', { run: runId, detail: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    for (const grant of await activeGrants(orm, { holder: runId, now: now() })) await revokeGrant(orm, String(grant.id), now());
+    await moveRun(orm, runId, 'waiting', { instance: null, cost });
+    await append(orm, runId, [{ kind: 'note', content: actionId ? `suspended awaiting action ${actionId}` : `suspended awaiting approval ${approvalId}` }]);
+    await leaseCall(runId, 'release');
+    await meterUsage(String(run.agent), spent);
+    if (alreadyDecided) {
+      await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: runId }));
+    }
+    return json(200, { suspended: true, ...(approvalId ? { approvalId } : {}), ...(actionId ? { actionId } : {}), resumedImmediately: alreadyDecided });
+  };
+
+  /** Resolves the configured out-of-process credential broker for a run, layering one-shot ephemeral secrets on top. */
+  const resolveBroker = async (runId?: string): Promise<{
+    readonly provider: CredentialProvider;
+    readonly name: string;
+    readonly fetch: typeof fetch;
+    readonly allowSite?: (site: string, ref: string) => boolean;
+    readonly maxResponseBytes: number;
+  } | null> => {
+    let baseBroker: {
+      readonly provider: CredentialProvider;
+      readonly name: string;
+      readonly fetch: typeof fetch;
+      readonly allowSite?: (site: string, ref: string) => boolean;
+      readonly maxResponseBytes: number;
+    } | null = null;
+    if (options.credentialBroker) {
+      baseBroker = {
+        provider: options.credentialBroker.provider,
+        name: options.credentialBroker.name,
+        fetch: options.credentialBroker.fetch ?? globalThis.fetch,
+        ...(options.credentialBroker.allowSite ? { allowSite: options.credentialBroker.allowSite } : {}),
+        maxResponseBytes: options.credentialBroker.maxResponseBytes ?? 262_144,
+      };
+    } else if (options.credentialSlot && options.providers) {
+      baseBroker = {
+        provider: await options.providers.credentials(options.credentialSlot),
+        name: options.credentialSlot,
+        fetch: globalThis.fetch,
+        maxResponseBytes: 262_144,
+      };
+    }
+    if (runId) {
+      if (baseBroker) {
+        return {
+          ...baseBroker,
+          provider: createEphemeralCredentialProvider(ephemeralSecrets, runId, baseBroker.provider, now),
+        };
+      }
+      if (await ephemeralSecrets.hasActiveForRun(runId, now())) {
+        return {
+          provider: createEphemeralCredentialProvider(ephemeralSecrets, runId, undefined, now),
+          name: 'ephemeral',
+          fetch: globalThis.fetch,
+          maxResponseBytes: 262_144,
+        };
+      }
+    }
+    return baseBroker;
+  };
+
+  /** Executes a credentialed HTTP request out-of-process so raw credential values never enter the sandbox container. */
+  const brokerCredentialFetch = async (principal: Principal, body: Values): Promise<Response> => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    const broker = await resolveBroker(runId);
+    if (!broker) return refusal(501, 'broker_not_configured', 'no out-of-process credential broker is configured');
+    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
+    const agent = String(run.agent);
+    const stand = await standing(orm, agent);
+    if (stand.paused) {
+      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
+      return refusal(409, 'agent_paused', 'the agent is paused');
+    }
+    if (stand.agentCapped) {
+      await setPaused(agent, true, 'budget', 'budget');
+      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
+    }
+    const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!ref || !rawUrl) return refusal(400, 'invalid_request', 'credential-fetch requires ref and url');
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return refusal(400, 'invalid_url', 'url must be a valid absolute HTTP(S) URL');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return refusal(400, 'invalid_url', 'credential-fetch permits only http and https URLs');
+    }
+    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const runInput = (run.input as Values | null) ?? {};
+    const defEntries = ((definition.credentials as unknown[] | null) ?? []).map(c =>
+      typeof c === 'string' ? ({ ref: c } as { ref: string; site?: string; header?: string }) : (c as { ref: string; site?: string; header?: string })
+    );
+    const authEntries = (Array.isArray(runInput._authorizedCredentials) ? (runInput._authorizedCredentials as unknown[]) : []).map(c =>
+      typeof c === 'string' ? ({ ref: c } as { ref: string; site?: string; header?: string }) : (c as { ref: string; site?: string; header?: string })
+    );
+    const activeEphemeral = await ephemeralSecrets.listForRun(runId, now());
+    const credEntries = [
+      ...defEntries,
+      ...authEntries,
+      ...activeEphemeral.map(e => ({ ref: e.ref, ...(e.site ? { site: e.site } : {}), ...(e.header ? { header: e.header } : {}) })),
+    ];
+    const credSpec = credEntries.find(c => c.ref === ref);
+    if (!credSpec) {
+      if (isEphemeralCredentialRef(ref)) {
+        await recordCall(runId, 'credential_fetch', { ref, url: rawUrl }, 'ephemeral_credential_gone', {});
+        return refusal(410, 'ephemeral_credential_gone', `ephemeral credential ${ref} is expired or already consumed`);
+      }
+      await recordCall(runId, 'credential_fetch', { ref, url: rawUrl }, 'forbidden', {});
+      return refusal(403, 'forbidden', `the run holds no credential ${ref}`);
+    }
+    if (credSpec.site && !urlMatchesSite(parsedUrl, credSpec.site)) {
+      await recordCall(runId, 'credential_fetch', { ref, url: rawUrl }, 'site_mismatch', {});
+      return refusal(403, 'site_mismatch', `credential ${ref} is restricted to site ${credSpec.site}`);
+    }
+    if (!enableInternetOf(definition) && !broker.allowSite?.(parsedUrl.origin, ref)) {
+      await recordCall(runId, 'credential_fetch', { ref, url: rawUrl }, 'internet_disabled', {});
+      return refusal(403, 'internet_disabled', 'outbound internet egress is disabled for this agent');
+    }
+    if (broker.allowSite && !broker.allowSite(parsedUrl.origin, ref)) {
+      await recordCall(runId, 'credential_fetch', { ref, url: rawUrl }, 'forbidden', {});
+      return refusal(403, 'forbidden', `site ${parsedUrl.origin} is not allowed by credential broker policy`);
+    }
+    const requestedHeader = typeof body.headerName === 'string' && body.headerName.trim() ? body.headerName.trim() : undefined;
+    if (credSpec.header && requestedHeader && credSpec.header.toLowerCase() !== requestedHeader.toLowerCase()) {
+      await recordCall(runId, 'credential_fetch', { ref, url: rawUrl, headerName: requestedHeader }, 'header_mismatch', {});
+      return refusal(403, 'header_mismatch', `credential ${ref} is restricted to header ${credSpec.header}`);
+    }
+    const headerName = credSpec.header ?? requestedHeader ?? 'authorization';
+    const method = typeof body.method === 'string' && body.method.trim() ? body.method.trim().toUpperCase() : 'GET';
+    const cls: OperationClass = method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'internalWrite';
+    const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
+    const gateArgs = { ref, url: parsedUrl.toString(), method, headerName };
+    const gated = await gate(principal, 'credential_fetch', gateArgs, { class: cls });
+    if (!gated.run) {
+      await recordCall(runId, 'credential_fetch', gateArgs, gated.code, {}, gated.approval);
+      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+    }
+    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fetch' }));
+
+    const reqHeaders = new Headers();
+    if (body.headers && typeof body.headers === 'object') {
+      for (const [k, v] of Object.entries(body.headers as Record<string, unknown>)) {
+        if (typeof v === 'string') reqHeaders.set(k, v);
+      }
+    }
+    const injectedValues: string[] = [];
+    try {
+      await useCredential({
+        provider: broker.provider,
+        providerName: broker.name,
+        ref,
+        target: { kind: 'header', site: parsedUrl.origin, name: headerName },
+        runner: {
+          fill() {},
+          setHeader(name, value) {
+            injectedValues.push(value);
+            reqHeaders.set(name, value);
+          },
+        },
+        now,
+        record: async use => {
+          const rec = { ref: use.ref, provider: use.provider, target: redact(use.target), usedAt: use.usedAt.toISOString() };
+          await orm.transaction(async (tx: any) => {
+            const current = (await runs(tx).findOne({ id: { eq: runId } }))!;
+            await runs(tx).updateOne(runId, { credentialUses: [...((current.credentialUses as unknown[] | null) ?? []), rec] });
+          });
+          await append(orm, runId, [{ kind: 'credential', ref: use.ref, content: `used ${use.ref} on ${JSON.stringify(rec.target)} (brokered)` }]);
+        },
+      });
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err), injectedValues);
+      await recordCall(runId, 'credential_fetch', gateArgs, 'failed', {});
+      return refusal(502, 'credential_failed', msg);
+    }
+
+    let upstream: Response;
+    try {
+      upstream = await broker.fetch(parsedUrl.toString(), {
+        method,
+        headers: reqHeaders,
+        ...(typeof body.body === 'string' && method !== 'GET' && method !== 'HEAD' ? { body: body.body } : {}),
+        redirect: 'manual',
+      });
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err), injectedValues);
+      await recordCall(runId, 'credential_fetch', gateArgs, 'failed', {});
+      return refusal(502, 'upstream_failed', msg);
+    }
+    const rawResp = await upstream.text().catch(() => '');
+    const sliced = rawResp.length > broker.maxResponseBytes ? rawResp.slice(0, broker.maxResponseBytes) : rawResp;
+    const redactedBody = redactText(sliced, injectedValues);
+    const respHeaders: Record<string, string> = {};
+    upstream.headers.forEach((v, k) => {
+      respHeaders[k] = redactText(v, injectedValues);
+    });
+    const counterField = cls === 'read' ? 'reads' : 'writes';
+    await recordCall(runId, 'credential_fetch', gateArgs, 'done', { [counterField]: 1, untrusted: 1 }, toolCallId, toolCallId);
+    return json(200, {
+      status: upstream.status,
+      headers: respHeaders,
+      body: redactedBody,
+      truncated: rawResp.length > broker.maxResponseBytes,
+      untrusted: true,
+    });
+  };
+
+  // ---- ephemeral dynamic secure UI action routes (/a/:id) ----
+
+  const canViewActionTarget = async (who: Principal, action: AgentAction, run: Values): Promise<boolean> => {
+    const target = action.target ?? action.spec.context.target;
+    if (!target) return true;
+    if (options.actions?.canViewTarget) {
+      return Boolean(await options.actions.canViewTarget(who, target, run));
+    }
+    const member = tableMember(target.table);
+    if (!member) return true;
+    try {
+      const defKey = (all.find(([m]) => m === member)![1].def as { key?: string }).key ?? 'id';
+      const visible = await orm.as(who)[member].findOne({ [defKey]: { eq: target.key } });
+      return Boolean(visible);
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveApprovalPermissions = async (spec: AgentActionSpec): Promise<Record<string, string>> => {
+    const out: Record<string, string> = {};
+    const approvalsRepo = repo(self(orm), parts.approvals);
+    for (const block of spec.blocks) {
+      if (block.type !== 'approval') continue;
+      const row = await approvalsRepo.findOne({ id: { eq: block.approvalId } });
+      out[block.approvalId] = row?.permission ? String(row.permission) : AGENT_PERMISSIONS.approve;
+    }
+    return out;
+  };
+
+  const handleActionRequest = async (
+    req: Request,
+    actionId: string,
+    subpath: '' | 'submit' | 'cancel',
+    authenticate?: (request: Request) => Promise<Principal | null>
+  ): Promise<Response> => {
+    const url = new URL(req.url);
+    const who = authenticate ? await authenticate(req) : null;
+    if (!who) {
+      return refusal(401, 'unauthorized', 'Authentication required to open this action link', {
+        redirectTo: `${actionLoginPath}?next=${encodeURIComponent(url.pathname + url.search)}`,
+      });
+    }
+    if (who.kind === 'agent') {
+      return refusal(403, 'forbidden', 'an agent run may not open or submit an ephemeral action link');
+    }
+    let action = await actionStore.get(actionId);
+    if (!action) return refusal(404, 'not_found', 'no such action');
+    // Enforce true ephemerality: auto-expire overdue actions and wipe any secrets before answering 410 Gone.
+    if (action.state === 'open' && new Date(action.expiresAt).getTime() <= now().getTime()) {
+      action = (await actionStore.update(action.id, { state: 'expired', expiredAt: now().toISOString() })) ?? { ...action, state: 'expired' };
+      await ephemeralSecrets.wipeAction(action.id).catch(() => undefined);
+    }
+    if (action.state !== 'open') {
+      return refusal(410, 'action_gone', `this action link is ${action.state} and no longer available`, { state: action.state });
+    }
+    const run = await runs().findOne({ id: { eq: action.runId } });
+    if (!run) return refusal(410, 'action_gone', 'the associated run no longer exists', { state: 'expired' });
+    const visible = await canViewActionTarget(who, action, run);
+    if (!visible) {
+      return refusal(403, 'forbidden', 'you do not have access to the record this action link belongs to');
+    }
+
+    if (subpath === '') {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'reading an action is a GET');
+      const approvalPerms = await resolveApprovalPermissions(action.spec);
+      const access = evaluateActionAccess(who, action.spec, approvalPerms);
+      const accessById = new Map(access.map(a => [a.id, a]));
+      const previews: Record<string, unknown> = {};
+      for (const block of action.spec.blocks) {
+        if (block.type !== 'record_preview') continue;
+        if (!accessById.get(block.id)?.readable) {
+          previews[block.id] = null;
+          continue;
+        }
+        const member = tableMember(block.table);
+        if (!member) {
+          previews[block.id] = null;
+          continue;
+        }
+        try {
+          const defKey = (all.find(([m]) => m === member)![1].def as { key?: string }).key ?? 'id';
+          const row = await orm.as(who)[member].findOne({ [defKey]: { eq: block.key } });
+          if (!row) {
+            previews[block.id] = null;
+          } else if (block.fields && block.fields.length > 0) {
+            const picked: Record<string, unknown> = {};
+            for (const f of block.fields) picked[f] = (row as Values)[f] ?? null;
+            previews[block.id] = redact(picked);
+          } else {
+            previews[block.id] = redact(row);
+          }
+        } catch {
+          previews[block.id] = null;
+        }
+      }
+      return json(200, {
+        id: action.id,
+        state: action.state,
+        runId: action.runId,
+        agentName: action.agentName,
+        createdAt: action.createdAt,
+        expiresAt: action.expiresAt,
+        spec: action.spec,
+        access,
+        previews,
+      });
+    }
+
+    if (req.method !== 'POST') return refusal(405, 'method_not_allowed', `${subpath} is a POST`);
+
+    if (subpath === 'cancel') {
+      const cancelledAt = now().toISOString();
+      await actionStore.update(action.id, { state: 'cancelled', cancelledAt, cancelledBy: who.subject });
+      await ephemeralSecrets.wipeAction(action.id).catch(() => undefined);
+      await append(orm, action.runId, [{ kind: 'note', content: `action ${action.id} cancelled by ${who.subject}` }]);
+      const latestRun = await runs().findOne({ id: { eq: action.runId } });
+      if (latestRun && ['running', 'waiting'].includes(String(latestRun.status))) {
+        await appendSteering(action.runId, {
+          from: who.subject,
+          fromKind: who.kind === 'party' ? 'party' : 'user',
+          message: JSON.stringify({ actionId: action.id, state: 'cancelled', cancelledBy: who.subject }),
+          channel: 'action',
+        });
+        const cp = checkpointOf(latestRun);
+        if (String(latestRun.status) === 'waiting' && cp?.suspended && (!cp.actionId || cp.actionId === action.id)) {
+          await runs().updateOne(latestRun.id, {
+            input: { ...((latestRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
+          });
+          await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: action.runId }));
+        }
+      }
+      return json(200, { id: action.id, state: 'cancelled', cancelledAt });
+    }
+
+    // subpath === 'submit'
+    const body = (await req.json().catch(() => ({}))) as Values;
+    const rawValues = body.values && typeof body.values === 'object' && !Array.isArray(body.values) ? (body.values as Values) : body;
+    const approvalPerms = await resolveApprovalPermissions(action.spec);
+    const access = evaluateActionAccess(who, action.spec, approvalPerms);
+    const accessById = new Map(access.map(a => [a.id, a]));
+    const blockById = new Map(action.spec.blocks.map(b => [b.id, b]));
+
+    // 1. Validate per-block RBAC and types before mutating state or sealing secrets.
+    for (const key of Object.keys(rawValues)) {
+      const block = blockById.get(key);
+      if (!block) return refusal(400, 'unknown_block', `unknown block ${JSON.stringify(key)}`);
+      const perm = accessById.get(key);
+      if (!perm?.writable) {
+        return refusal(403, 'forbidden', `submitting block ${key} requires ${perm?.requiredPermission ?? 'write permission'}`);
+      }
+    }
+    const safeValues: Record<string, unknown> = {};
+    const pendingSealed: { block: Extract<AgentActionSpec['blocks'][number], { type: 'sealed' }>; value: string }[] = [];
+    const pendingApprovals: { approvalId: string; decision: 'approved' | 'denied'; blockId: string }[] = [];
+    const authorizedCreds: { ref: string; site?: string }[] = [];
+
+    for (const block of action.spec.blocks) {
+      if (block.type === 'record_preview' || block.type === 'diff_preview') continue;
+      const provided = Object.prototype.hasOwnProperty.call(rawValues, block.id) && rawValues[block.id] !== undefined && rawValues[block.id] !== null;
+      if (!provided) {
+        if (block.required) return refusal(400, 'missing_required_block', `block ${block.id} is required`);
+        continue;
+      }
+      const val = rawValues[block.id];
+      switch (block.type) {
+        case 'approval': {
+          const decision = val === true || val === 'approved' ? 'approved' : val === false || val === 'denied' ? 'denied' : null;
+          if (!decision) return refusal(400, 'invalid_value', `block ${block.id} must be 'approved', 'denied', true, or false`);
+          pendingApprovals.push({ approvalId: block.approvalId, decision, blockId: block.id });
+          safeValues[block.id] = decision;
+          break;
+        }
+        case 'credential_picker': {
+          if (typeof val !== 'string' || !val.trim()) return refusal(400, 'invalid_value', `block ${block.id} must be a non-empty credential reference`);
+          const ref = val.trim();
+          if (block.allowedRefs && block.allowedRefs.length > 0 && !block.allowedRefs.includes(ref)) {
+            return refusal(400, 'invalid_value', `credential ${ref} is not in allowedRefs for block ${block.id}`);
+          }
+          authorizedCreds.push({ ref, ...(block.site ? { site: block.site } : {}) });
+          safeValues[block.id] = ref;
+          break;
+        }
+        case 'account_picker': {
+          if (typeof val !== 'string' || !val.trim()) return refusal(400, 'invalid_value', `block ${block.id} must be a non-empty account value`);
+          if (block.options && block.options.length > 0 && !block.options.some(o => o.value === val)) {
+            return refusal(400, 'invalid_value', `block ${block.id} value is not among allowed options`);
+          }
+          safeValues[block.id] = val;
+          break;
+        }
+        case 'file_upload': {
+          if (typeof val !== 'string' && !(typeof val === 'object' && val !== null && typeof (val as Values).ref === 'string')) {
+            return refusal(400, 'invalid_value', `block ${block.id} must be a file reference`);
+          }
+          safeValues[block.id] = redact(val);
+          break;
+        }
+        case 'text': {
+          if (typeof val !== 'string') return refusal(400, 'invalid_value', `block ${block.id} must be a string`);
+          if (block.maxLength && val.length > block.maxLength) return refusal(400, 'invalid_value', `block ${block.id} exceeds maxLength`);
+          if (block.pattern && !new RegExp(block.pattern, 'u').test(val)) return refusal(400, 'invalid_value', `block ${block.id} does not match required pattern`);
+          safeValues[block.id] = redactText(val);
+          break;
+        }
+        case 'select': {
+          if (typeof val !== 'string' || !block.options.some(o => o.value === val)) {
+            return refusal(400, 'invalid_value', `block ${block.id} must match one of the declared options`);
+          }
+          safeValues[block.id] = val;
+          break;
+        }
+        case 'date': {
+          if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}/u.test(val)) {
+            return refusal(400, 'invalid_value', `block ${block.id} must be an ISO date string (YYYY-MM-DD)`);
+          }
+          if (block.min && val < block.min) return refusal(400, 'invalid_value', `block ${block.id} is before ${block.min}`);
+          if (block.max && val > block.max) return refusal(400, 'invalid_value', `block ${block.id} is after ${block.max}`);
+          safeValues[block.id] = val;
+          break;
+        }
+        case 'boolean': {
+          if (typeof val !== 'boolean') return refusal(400, 'invalid_value', `block ${block.id} must be a boolean`);
+          safeValues[block.id] = val;
+          break;
+        }
+        case 'sealed': {
+          if (typeof val !== 'string' || !val.trim()) return refusal(400, 'invalid_value', `sealed block ${block.id} must be a non-empty string`);
+          if (block.maxLength && val.length > block.maxLength) return refusal(400, 'invalid_value', `sealed block ${block.id} exceeds maxLength`);
+          pendingSealed.push({ block, value: val });
+          break;
+        }
+      }
+    }
+
+    // 2. Apply bundled approval decisions atomically (deferring run resume until action transition completes).
+    const approvalDecisions: Record<string, 'approved' | 'denied'> = {};
+    for (const item of pendingApprovals) {
+      try {
+        await decide(who, item.approvalId, item.decision, { via: 'action', skipResume: true });
+        approvalDecisions[item.approvalId] = item.decision;
+      } catch (err) {
+        if (err instanceof AgentsError) return refusal(err.status, err.code, err.message);
+        throw err;
+      }
+    }
+
+    // 3. Encrypt all sealed fields at rest into EphemeralSecretStore (zero plaintext in action/transcript/LLM).
+    const ephemeralRefs: EphemeralCredentialRef[] = [];
+    const secretExpiresAt = new Date(Math.max(new Date(action.expiresAt).getTime(), now().getTime() + actionDefaultTtl * 1000));
+    for (const item of pendingSealed) {
+      const ref = await ephemeralSecrets.seal({
+        runId: action.runId,
+        actionId: action.id,
+        blockId: item.block.id,
+        kind: item.block.kind,
+        value: item.value,
+        expiresAt: secretExpiresAt,
+        ...(item.block.site ? { site: item.block.site } : {}),
+        ...(item.block.selector ? { selector: item.block.selector } : {}),
+        ...(item.block.header ? { header: item.block.header } : {}),
+      });
+      ephemeralRefs.push(ref);
+      safeValues[item.block.id] = {
+        sealed: true,
+        ref: ref.ref,
+        kind: ref.kind,
+        ...(ref.site ? { site: ref.site } : {}),
+        ...(ref.selector ? { selector: ref.selector } : {}),
+        ...(ref.header ? { header: ref.header } : {}),
+      };
+    }
+
+    const submittedAt = now().toISOString();
+    await actionStore.update(action.id, {
+      state: 'submitted',
+      submittedAt,
+      submittedBy: who.subject,
+      values: safeValues,
+      ...(ephemeralRefs.length > 0 ? { ephemeralRefs } : {}),
+      ...(Object.keys(approvalDecisions).length > 0 ? { approvalDecisions } : {}),
+    });
+
+    // Record authorized credentials & opaque ephemeral handles on run.input, and deliver steering/resume.
+    const latestRun = await runs().findOne({ id: { eq: action.runId } });
+    if (latestRun && ['queued', 'running', 'waiting'].includes(String(latestRun.status))) {
+      const curInput = (latestRun.input as Values | null) ?? {};
+      const nextAuthorized = [
+        ...(Array.isArray(curInput._authorizedCredentials) ? (curInput._authorizedCredentials as Values[]) : []),
+        ...authorizedCreds,
+      ];
+      const cp = checkpointOf(latestRun);
+      const shouldResume =
+        String(latestRun.status) === 'waiting' &&
+        Boolean(cp?.suspended) &&
+        (!cp?.actionId || cp.actionId === action.id || (Boolean(cp?.approvalId) && Object.prototype.hasOwnProperty.call(approvalDecisions, cp!.approvalId)));
+
+      await runs().updateOne(latestRun.id, {
+        input: {
+          ...curInput,
+          ...(authorizedCreds.length > 0 ? { _authorizedCredentials: nextAuthorized } : {}),
+          ...(shouldResume && cp ? { _checkpoint: { ...cp, suspended: false } } : {}),
+        },
+      });
+      const directivePayload = {
+        actionId: action.id,
+        state: 'submitted',
+        submittedBy: who.subject,
+        values: safeValues,
+        ...(Object.keys(approvalDecisions).length > 0 ? { approvalDecisions } : {}),
+        ...(ephemeralRefs.length > 0
+          ? {
+              ephemeralCredentials: ephemeralRefs.map(e => ({
+                ref: e.ref,
+                blockId: e.blockId,
+                kind: e.kind,
+                ...(e.site ? { site: e.site } : {}),
+                ...(e.selector ? { selector: e.selector } : {}),
+                ...(e.header ? { header: e.header } : {}),
+              })),
+            }
+          : {}),
+      };
+      await appendSteering(action.runId, {
+        from: who.subject,
+        fromKind: who.kind === 'party' ? 'party' : 'user',
+        message: `Action ${action.id} submitted: ${JSON.stringify(directivePayload)}`,
+        channel: 'action',
+      });
+      if (shouldResume) {
+        await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: action.runId }));
+      }
+    }
+
+    return json(200, {
+      id: action.id,
+      state: 'submitted',
+      submittedAt,
+      values: safeValues,
+      ...(ephemeralRefs.length > 0 ? { ephemeralRefs } : {}),
+      ...(Object.keys(approvalDecisions).length > 0 ? { approvalDecisions } : {}),
+    });
+  };
+
+  const actionRoutes: Agents['actionRoutes'] = actionRouteOptions => async req => {
+    const prefix = (actionRouteOptions.prefix ?? '/a').replace(/\/+$/u, '');
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith(`${prefix}/`)) return null;
+    const rest = url.pathname.slice(prefix.length + 1);
+    const match = /^([^/]+)(?:\/(submit|cancel))?$/u.exec(rest);
+    if (!match) return null;
+    const actionId = decodeURIComponent(match[1]!);
+    const subpath = (match[2] ?? '') as '' | 'submit' | 'cancel';
+    return handleActionRequest(req, actionId, subpath, actionRouteOptions.authenticate);
   };
 
   const routes = (routeOptions: { readonly authenticate?: (request: Request) => Promise<Principal | null> } = {}) => async (req: Request): Promise<Response | null> => {
@@ -1554,13 +3456,130 @@ export function createAgents(options: AgentsOptions): Agents {
         throw err;
       }
     }
-    if (!['turn', 'mcp', 'credential', 'finish'].includes(rest)) return null;
+    const steerRunMatch = /^runs\/([^/]+)\/steer$/u.exec(rest);
+    if (steerRunMatch) {
+      if (req.method !== 'POST') return refusal(405, 'method_not_allowed', 'steering a run is a POST');
+      const who = routeOptions.authenticate ? await routeOptions.authenticate(req) : null;
+      if (!who) return refusal(401, 'unauthorized', 'Authentication required');
+      const body = (await req.json().catch(() => ({}))) as Values;
+      try {
+        const directive = await steer(who, decodeURIComponent(steerRunMatch[1]!), {
+          message: String(body.message ?? ''),
+          ...(typeof body.channel === 'string' ? { channel: body.channel } : {}),
+          ...(typeof body.threadId === 'string' ? { threadId: body.threadId } : {}),
+        });
+        return json(200, directive);
+      } catch (err) {
+        if (err instanceof AgentsError) return refusal(err.status, err.code, err.message);
+        throw err;
+      }
+    }
+    const actionMatch = /^actions\/([^/]+)(?:\/(submit|cancel))?$/u.exec(rest);
+    if (actionMatch) {
+      return handleActionRequest(req, decodeURIComponent(actionMatch[1]!), (actionMatch[2] ?? '') as '' | 'submit' | 'cancel', routeOptions.authenticate);
+    }
+    if (rest === 'steer') {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'polling steer directives is a GET');
+      const principal = await principalOf(req);
+      if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
+      const run = await runOf(principal);
+      const after = Number(url.searchParams.get('after') ?? '0');
+      const afterSeq = Number.isFinite(after) ? after : 0;
+      const allDirectives = steeringOf(run);
+      const directives = allDirectives.filter(d => d.seq > afterSeq);
+      const activeEphemeral = await ephemeralSecrets.listForRun(String(run.id), now());
+      const latestSeq = allDirectives.at(-1)?.seq ?? 0;
+      const accept = (req.headers.get('accept') ?? '').toLowerCase();
+      if (accept.includes('text/event-stream') || url.searchParams.get('stream') === '1') {
+        const chunks: string[] = [];
+        for (const directive of directives) {
+          chunks.push(`event: steer\ndata: ${JSON.stringify(directive)}\n\n`);
+        }
+        chunks.push(
+          `event: sync\ndata: ${JSON.stringify({
+            latestSeq,
+            ...(activeEphemeral.length > 0 ? { ephemeralCredentials: activeEphemeral } : {}),
+          })}\n\n`
+        );
+        return new Response(chunks.join(''), {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache',
+          },
+        });
+      }
+      return json(200, {
+        directives,
+        latestSeq,
+        ...(activeEphemeral.length > 0 ? { ephemeralCredentials: activeEphemeral } : {}),
+      });
+    }
+    if (rest === 'task') {
+      if (req.method !== 'GET') return refusal(405, 'method_not_allowed', 'task is a GET');
+      const principal = await principalOf(req);
+      if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
+      const run = await runOf(principal);
+      const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+      const limits = (definition.limits as Values | null) ?? {};
+      const recorded = await loadTranscript(run);
+      const taskEntry = recorded.find(e => e.kind === 'task');
+      const taskText = typeof taskEntry?.content === 'string' ? taskEntry.content : taskOf(run, definition);
+      const recordedToolCallIds = recorded
+        .filter(e => e.kind === 'message' && e.role === 'tool' && typeof e.toolCallId === 'string')
+        .map(e => String(e.toolCallId));
+      const checkpoint = await readCheckpoint(run);
+      const profile = profileOf(definition);
+      const size = sizeOf(definition);
+      const enableInternet = enableInternetOf(definition);
+      const runInput = (run.input as Values | null) ?? {};
+      const authorizedCreds = Array.isArray(runInput._authorizedCredentials) ? (runInput._authorizedCredentials as Values[]) : [];
+      const activeEphemeral = await ephemeralSecrets.listForRun(String(run.id), now());
+      const hasBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers) || activeEphemeral.length > 0);
+      const allDirectives = steeringOf(run);
+      return json(200, {
+        runId: String(run.id),
+        agent: String(definition.name),
+        definitionVersion: Number(run.definitionVersion ?? definition._version ?? 0),
+        trigger: String(run.trigger ?? 'principal'),
+        task: redactText(taskText),
+        hasTaskInTranscript: Boolean(taskEntry),
+        untrustedTask: Boolean(taskEntry?.untrusted || run.trigger === 'inbound'),
+        turnsUsed: Number(run.turns ?? 0),
+        recordedToolCallIds,
+        ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
+        ...(limits.maxSeconds !== undefined ? { maxSeconds: Number(limits.maxSeconds) } : {}),
+        allowedTools: Array.isArray(definition.tools) ? definition.tools.map(String) : null,
+        ...(profile ? { capabilityProfile: profile } : {}),
+        ...(size ? { size } : {}),
+        enableInternet,
+        credentialBroker: hasBroker,
+        ...(definition.model ? { model: String(definition.model) } : {}),
+        ...(options.suspendOnApproval !== undefined ? { suspendOnApproval: options.suspendOnApproval } : {}),
+        ...(checkpoint ? { checkpoint } : {}),
+        ...(allDirectives.length > 0 ? { pendingSteering: allDirectives, latestSteeringSeq: allDirectives.at(-1)!.seq } : {}),
+        credentials: [
+          ...((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c)),
+          ...authorizedCreds,
+          ...activeEphemeral.map(e => ({
+            ref: e.ref,
+            ...(e.site ? { site: e.site } : {}),
+            ...(e.selector ? { selector: e.selector } : {}),
+            ...(e.header ? { header: e.header } : {}),
+          })),
+        ],
+      });
+    }
+    if (!['turn', 'mcp', 'gate', 'suspend', 'credential', 'credential-fetch', 'finish'].includes(rest)) return null;
     if (req.method !== 'POST') return refusal(405, 'method_not_allowed', `${rest} is a POST`);
     const principal = await principalOf(req);
     if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
-    if (rest === 'mcp') return serveMcp(req, await mcpTools(principal), { serverInfo: { name: 'agent-run', version: '1' }, caller: principal.subject });
+    if (rest === 'mcp') return serveMcp(req, await mcpTools(principal, req), { serverInfo: { name: 'agent-run', version: '1' }, caller: principal.subject });
     const body = (await req.json().catch(() => ({}))) as Values;
-    if (rest === 'turn') return turn(principal, body);
+    if (rest === 'gate') return gateLocal(principal, body);
+    if (rest === 'suspend') return suspendRun(principal, body);
+    if (rest === 'credential-fetch') return brokerCredentialFetch(principal, body);
+    if (rest === 'turn') return turn(principal, body, wantsStream(req, body), req);
     const run = await runOf(principal);
     if (rest === 'credential') {
       // What the sandbox reports of a credential it used: its reference and target, never its value.
@@ -1574,8 +3593,17 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     // finish: the outcome the instance reports, kept for the watch that ends the run.
     const outcome = ['done', 'failed'].includes(String(body.outcome)) ? String(body.outcome) : 'done';
-    await runs().updateOne(run.id, { outcome, ...(body.summary ? { detail: redactText(String(body.summary)).slice(0, 2000) } : {}) });
-    if (body.summary) await append(orm, String(run.id), [{ kind: 'note', content: String(body.summary) }]);
+    const summaryText = body.summary ? String(body.summary) : '';
+    const keepPriorModelError =
+      outcome === 'failed' &&
+      typeof run.detail === 'string' &&
+      run.detail.startsWith('model_failed:') &&
+      /^the turn answered \d+$/u.test(summaryText);
+    await runs().updateOne(run.id, {
+      outcome,
+      ...(summaryText && !keepPriorModelError ? { detail: redactText(summaryText).slice(0, 2000) } : {}),
+    });
+    if (summaryText && !keepPriorModelError) await append(orm, String(run.id), [{ kind: 'note', content: summaryText }]);
     return json(200, { recorded: true });
   };
 
@@ -1640,6 +3668,21 @@ export function createAgents(options: AgentsOptions): Agents {
       const text = typeof ref === 'string' ? ref : (ref as Values)?.ref;
       if (typeof text !== 'string' || text.length === 0) throw new AgentsError(400, 'invalid_credentials', 'a credential is named by its reference alone');
     }
+    const merged: Values = { ...(existing ?? {}), ...(input as Values) };
+    const mergedLimits = (merged.limits as Values | null) ?? {};
+    const rawProfile = merged.capabilityProfile ?? mergedLimits.capabilityProfile;
+    if (rawProfile !== undefined && rawProfile !== null && !CAPABILITY_PROFILES.includes(String(rawProfile).trim().toLowerCase() as CapabilityProfile)) {
+      throw new AgentsError(400, 'invalid_profile', `capabilityProfile ${String(rawProfile)} must be one of ${CAPABILITY_PROFILES.join(', ')}`);
+    }
+    const rawSize = merged.size ?? mergedLimits.size;
+    if (rawSize !== undefined && rawSize !== null && !SANDBOX_SIZES.includes(String(rawSize).trim().toLowerCase() as SandboxSize)) {
+      throw new AgentsError(400, 'invalid_size', `size ${String(rawSize)} must be one of ${SANDBOX_SIZES.join(', ')}`);
+    }
+    const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
+    const mergedCreds = (merged.credentials as unknown[] | null | undefined) ?? [];
+    if (hasBashCapability(merged) && mergedCreds.length > 0 && !hasOutOfProcessBroker) {
+      throw new AgentsError(400, 'credential_bash_conflict', 'an agent with bash capability may not hold raw credentials without an out-of-process credentialBroker');
+    }
     const written = existing ? await defs().updateOne(existing.id, input as Values) : await defs().createOne(input as Values);
     await controlOf(orm, String(written.id));
     return written;
@@ -1648,17 +3691,39 @@ export function createAgents(options: AgentsOptions): Agents {
   const transcript = async (runId: string): Promise<TranscriptEntry[]> => {
     const run = await runs().findOne({ id: { eq: runId } });
     if (!run) return [];
-    if (run.transcriptObject && options.transcripts && !run.transcriptPrunedAt) {
-      const read = (await options.transcripts.get(String(run.transcriptObject))) as { body?: ReadableStream<Uint8Array>; text?: () => Promise<string> };
-      const text = typeof read.text === 'function' ? await read.text() : await new Response(read.body!).text();
-      return JSON.parse(text) as TranscriptEntry[];
-    }
     // A live run's completions keep their providerState unredacted for the
-    // turns after them; a reader gets it redacted, as the rest.
-    return redact((run.transcript as TranscriptEntry[] | null) ?? []);
+    // turns after them (inline or in a live bucket object); a reader always gets it redacted.
+    return redact(await loadTranscript(run));
+  };
+
+  const expireDueActions = async (): Promise<number> => {
+    const expired = (await actionStore.expireDue?.(now())) ?? [];
+    for (const act of expired) {
+      await ephemeralSecrets.wipeAction(act.id).catch(() => undefined);
+      const latestRun = await runs().findOne({ id: { eq: act.runId } }).catch(() => null);
+      if (latestRun && ['running', 'waiting'].includes(String(latestRun.status))) {
+        await append(orm, act.runId, [{ kind: 'note', content: `action ${act.id} expired` }]).catch(() => undefined);
+        await appendSteering(act.runId, {
+          from: 'system',
+          fromKind: 'user',
+          message: JSON.stringify({ actionId: act.id, state: 'expired' }),
+          channel: 'action',
+        }).catch(() => undefined);
+        const cp = checkpointOf(latestRun);
+        if (String(latestRun.status) === 'waiting' && cp?.suspended && (!cp.actionId || cp.actionId === act.id)) {
+          await runs().updateOne(latestRun.id, {
+            input: { ...((latestRun.input as Values | null) ?? {}), _checkpoint: { ...cp, suspended: false } },
+          });
+          await orm.transaction((tx: any) => enqueue(tx, options.requests, { step: 'start', run: act.runId }));
+        }
+      }
+    }
+    await ephemeralSecrets.sweepExpired(now());
+    return expired.length;
   };
 
   const prune = async (limit: number): Promise<number> => {
+    await expireDueActions();
     if (!options.transcripts) return 0;
     const before = new Date(now().getTime() - retentionDays * 86_400_000);
     const old = (await runs().findMany({ endedAt: { lt: before }, transcriptObject: { isNull: false }, transcriptPrunedAt: { isNull: true } }, { limit, count: false })).rows;
@@ -1697,7 +3762,19 @@ export function createAgents(options: AgentsOptions): Agents {
     authenticator,
     principalOf,
     routes,
+    actionRoutes,
     mcpTools,
+    attachMcp,
+    steer,
+    steerFromInbound,
+    findActiveRunByThread,
+    actions: {
+      store: actionStore,
+      secrets: ephemeralSecrets,
+      get: id => actionStore.get(id),
+      expireDue: expireDueActions,
+      credentialProviderForRun: (runId, fallback) => createEphemeralCredentialProvider(ephemeralSecrets, runId, fallback, now),
+    },
     gate,
     approve: (principal, id, o) => decide(principal, id, 'approved', o),
     deny: (principal, id, o) => decide(principal, id, 'denied', o),

@@ -242,6 +242,8 @@ impl ChannelAdapter for Adapter {
                     authentication: None,
                     attachments: Vec::new(),
                     opt_out,
+                    thread_id: message["threadId"].as_str().map(str::to_owned),
+                    is_group: message["isGroup"].as_bool().unwrap_or(false),
                 }
             })
             .collect())

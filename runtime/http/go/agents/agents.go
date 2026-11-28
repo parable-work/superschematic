@@ -108,7 +108,37 @@ const (
 	PermissionCredentials = "agents.credentials"
 	PermissionPause       = "agents.pause"
 	PermissionApprove     = "agents.approve"
+	PermissionSteer       = "agents.steer"
 )
+
+// PendingToolCall is a tool call paused at an approval or ephemeral action boundary.
+type PendingToolCall struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Input any    `json:"input,omitempty"`
+}
+
+// RunCheckpoint is the durable Pi session checkpoint persisted across suspend/resume.
+type RunCheckpoint struct {
+	Version          int               `json:"version"`
+	ApprovalID       string            `json:"approvalId,omitempty"`
+	ActionID         string            `json:"actionId,omitempty"`
+	Suspended        bool              `json:"suspended"`
+	SuspendedAt      string            `json:"suspendedAt,omitempty"`
+	Object           string            `json:"object,omitempty"`
+	SessionEntries   []any             `json:"sessionEntries,omitempty"`
+	PendingToolCalls []PendingToolCall `json:"pendingToolCalls,omitempty"`
+}
+
+// SteeringMessage is a live mid-run steering directive delivered to a running agent.
+type SteeringMessage struct {
+	Seq      int64  `json:"seq"`
+	At       string `json:"at"`
+	From     string `json:"from"`
+	Channel  string `json:"channel,omitempty"`
+	ThreadID string `json:"threadId,omitempty"`
+	Message  string `json:"message"`
+}
 
 // DefaultTranscriptRetentionDays is how long a transcript is kept after
 // its run ends.
@@ -280,6 +310,18 @@ type Options struct {
 	// sandbox runs itself.
 	Tools        map[string]Tool
 	SandboxTools []SandboxTool
+	// MCP optionally bridges a generated API's MCP CRUD catalog into each run's
+	// MCP endpoint, filtered by per-agent allowlists and RBAC.
+	MCP func(ctx context.Context, principal RunPrincipal) (*ToolSet, error)
+	// LazyToolThreshold switches tools/list to lazy discovery via search_tools
+	// once the offered MCP tool count exceeds this limit (default 30; <0 disables).
+	LazyToolThreshold int
+	// SuspendOnApproval enables durable suspend-and-resume on 428 approval_required.
+	SuspendOnApproval bool
+	// Actions configures ephemeral dynamic secure UI links (/a/<id>).
+	Actions *ActionOptions
+	// RawSecretEnvKeys lists extra env/secret keys forbidden in bash-enabled sandboxes.
+	RawSecretEnvKeys []string
 	// Search is search across tables (D155) as the tool search, run as the
 	// run's principal; nil offers none.
 	Search *crosstable.SearchOptions
@@ -332,9 +374,13 @@ type Agents struct {
 	total        *orchestration.Relation
 	messagesType string
 
+	actionStore   ActionStore
+	actionSecrets EphemeralSecretStore
+
 	mu       sync.RWMutex
 	notifier *notify.Notifier
 	inbound  *inbound.Inbound
+	mcp      func(ctx context.Context, principal RunPrincipal) (*ToolSet, error)
 }
 
 // New is the orchestration over host, the generated ORM's
@@ -344,7 +390,7 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 		return nil, errors.New("agents: New needs the database's Orchestration()")
 	}
 	defs := host.Orchestration()
-	a := &Agents{host: host, opts: opts, log: opts.Logger, notifier: opts.Notifier, inbound: opts.Inbound}
+	a := &Agents{host: host, opts: opts, log: opts.Logger, notifier: opts.Notifier, inbound: opts.Inbound, mcp: opts.MCP}
 	if a.log == nil {
 		a.log = zap.NewNop()
 	}
@@ -367,6 +413,22 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 	}
 	if messages, ok := defs.PartOf("messages"); ok {
 		a.messagesType = messages.Type
+	}
+	if opts.Actions != nil && opts.Actions.Store != nil {
+		a.actionStore = opts.Actions.Store
+	} else if actPart, ok := defs.PartOf("actions"); ok {
+		a.actionStore = NewORMActionStore(host, orchestration.Table{Part: actPart})
+	} else {
+		a.actionStore = NewMemoryActionStore()
+	}
+	if opts.Actions != nil && opts.Actions.Secrets != nil {
+		a.actionSecrets = opts.Actions.Secrets
+	} else {
+		secrets, err := NewMemoryEphemeralSecretStore(nil)
+		if err != nil {
+			return nil, err
+		}
+		a.actionSecrets = secrets
 	}
 	endpoint := strings.TrimRight(opts.Endpoint, "/")
 	if endpoint == "" {
@@ -431,6 +493,25 @@ func (a *Agents) inboundOf() *inbound.Inbound {
 	defer a.mu.RUnlock()
 	return a.inbound
 }
+
+// AttachMCP registers a generated API MCP CRUD bridge after router construction.
+func (a *Agents) AttachMCP(fn func(ctx context.Context, principal RunPrincipal) (*ToolSet, error)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.mcp = fn
+}
+
+func (a *Agents) mcpOf() func(ctx context.Context, principal RunPrincipal) (*ToolSet, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.mcp
+}
+
+// ActionStore returns the dispatcher's ephemeral action store.
+func (a *Agents) ActionStore() ActionStore { return a.actionStore }
+
+// ActionSecrets returns the dispatcher's one-shot encrypted secret store.
+func (a *Agents) ActionSecrets() EphemeralSecretStore { return a.actionSecrets }
 
 // Host is the database the dispatcher runs through.
 func (a *Agents) Host() orchestration.Host { return a.host }
@@ -547,12 +628,16 @@ func targetsOf(run orchestration.Row) []rowrefs.RowRef {
 // TranscriptEntry is one entry of a run's transcript, redacted as it is
 // written.
 type TranscriptEntry struct {
-	At         string           `json:"at,omitempty"`
-	Kind       string           `json:"kind"`
-	Role       string           `json:"role,omitempty"`
-	Content    string           `json:"content,omitempty"`
-	ToolCallID string           `json:"toolCallId,omitempty"`
-	ToolCalls  []TranscriptCall `json:"toolCalls,omitempty"`
+	At         string                `json:"at,omitempty"`
+	Kind       string                `json:"kind"`
+	Role       string                `json:"role,omitempty"`
+	Content    string                `json:"content,omitempty"`
+	Thinking   string                `json:"thinking,omitempty"`
+	Model      string                `json:"model,omitempty"`
+	Usage      *providers.ModelUsage `json:"usage,omitempty"`
+	Compaction map[string]any        `json:"compaction,omitempty"`
+	ToolCallID string                `json:"toolCallId,omitempty"`
+	ToolCalls  []TranscriptCall      `json:"toolCalls,omitempty"`
 	// ProviderState is a completion's providerState, which the turns after
 	// it pass back on its assistant message: the one member kept
 	// unredacted while the run lives; a read of the transcript, and the
@@ -1003,6 +1088,11 @@ func (a *Agents) finish(ctx context.Context, runID, outcome, detail string) erro
 	// The lease is given back once the run has ended, so its end moves no
 	// state of a run in flight.
 	a.leaseCall(ctx, runID, "release")
+	// Hard-wipe any one-shot sealed secrets associated with the ended run.
+	if a.actionSecrets != nil {
+		_ = a.actionSecrets.WipeRun(ctx, runID)
+	}
+	_ = a.clearCheckpoint(ctx, runID, run)
 	// The instance's cost counts once the run has ended, so a cap it
 	// reaches pauses the agent without ending this run again.
 	if err := a.meterUsage(ctx, run.Str("agent"), spent); err != nil {
@@ -1427,20 +1517,88 @@ func (a *Agents) startInstance(ctx context.Context, run, definition orchestratio
 	env["AGENT_NAME"] = definition.Str("name")
 	env["AGENT_DEFINITION_VERSION"] = fmt.Sprint(definition.Int("_version"))
 	env["AGENT_CREDENTIALS"] = string(credentialsJSON)
+	maxTurns := int64(40)
+	if v, ok := limits["maxTurns"]; ok && v != nil && orchestration.IntOf(v) > 0 {
+		maxTurns = orchestration.IntOf(v)
+	}
+	env["AGENT_MAX_TURNS"] = fmt.Sprint(maxTurns)
+	profile := strings.TrimSpace(orchestration.TextOf(limits["capabilityProfile"]))
+	if profile == "" {
+		profile = providers.ProfileAppOnly
+	}
+	env["AGENT_CAPABILITY_PROFILE"] = profile
+	enableInternet := providers.DefaultInternetForProfile(profile)
+	if v, ok := limits["enableInternet"].(bool); ok {
+		enableInternet = v
+	}
+	if enableInternet {
+		env["AGENT_ENABLE_INTERNET"] = "1"
+	} else {
+		env["AGENT_ENABLE_INTERNET"] = "0"
+	}
+	size := strings.TrimSpace(orchestration.TextOf(limits["sandboxSize"]))
+	if size == "" {
+		size = strings.TrimSpace(orchestration.TextOf(limits["size"]))
+	}
+	if size != "" {
+		env["AGENT_SANDBOX_SIZE"] = size
+	}
+	if !definition.IsNull("tools") {
+		if toolsJSON, err := json.Marshal(definition.Strings("tools")); err == nil {
+			env["AGENT_TOOLS"] = string(toolsJSON)
+		}
+	}
+	if a.opts.SuspendOnApproval {
+		env["AGENT_SUSPEND_ON_APPROVAL"] = "1"
+	}
 	secrets := map[string]providers.SecretValue{}
 	for k, v := range extra.Secrets {
 		secrets[k] = v
 	}
 	secrets["AGENT_RUN_TOKEN"] = providers.NewSecret(token)
-	spec := providers.SandboxSpec{RunID: runID, Image: definition.Str("image"), Command: definition.Strings("command"), Env: env, Secrets: secrets, Limits: &providers.SandboxLimits{WallSeconds: int(maxSeconds)}}
+	// Hard security wall: never expose raw 1Password / vault tokens in a bash-enabled container.
+	if providers.ProfileAllowsBash(profile) {
+		blocked := []string{"OP_SERVICE_ACCOUNT_TOKEN", "ONEPASSWORD_TOKEN", "VAULT_TOKEN"}
+		blocked = append(blocked, a.opts.RawSecretEnvKeys...)
+		for _, key := range blocked {
+			if key == "" {
+				continue
+			}
+			if _, ok := env[key]; ok {
+				return providers.SandboxInstance{}, "", refuse(403, "bash_secret_wall", "raw credential env %q cannot be passed into bash-enabled profile %q", key, profile)
+			}
+			if _, ok := secrets[key]; ok {
+				return providers.SandboxInstance{}, "", refuse(403, "bash_secret_wall", "raw credential secret %q cannot be passed into bash-enabled profile %q", key, profile)
+			}
+		}
+	}
+	sandboxLimits := &providers.SandboxLimits{WallSeconds: int(maxSeconds)}
+	if preset, ok := providers.SandboxSizePreset(size); ok {
+		if preset.WallSeconds > 0 {
+			sandboxLimits.WallSeconds = preset.WallSeconds
+		}
+		sandboxLimits.CPUSeconds = preset.CPUSeconds
+		sandboxLimits.MemoryMB = preset.MemoryMB
+	}
 	if v, ok := limits["wallSeconds"]; ok && v != nil {
-		spec.Limits.WallSeconds = int(orchestration.IntOf(v))
+		sandboxLimits.WallSeconds = int(orchestration.IntOf(v))
 	}
 	if v, ok := limits["cpuSeconds"]; ok && v != nil {
-		spec.Limits.CPUSeconds = int(orchestration.IntOf(v))
+		sandboxLimits.CPUSeconds = int(orchestration.IntOf(v))
 	}
 	if v, ok := limits["memoryMb"]; ok && v != nil {
-		spec.Limits.MemoryMB = int(orchestration.IntOf(v))
+		sandboxLimits.MemoryMB = int(orchestration.IntOf(v))
+	}
+	spec := providers.SandboxSpec{
+		RunID:             runID,
+		Image:             definition.Str("image"),
+		Command:           definition.Strings("command"),
+		Env:               env,
+		Secrets:           secrets,
+		Limits:            sandboxLimits,
+		CapabilityProfile: profile,
+		EnableInternet:    &enableInternet,
+		Size:              size,
 	}
 	instance, err := provider.Start(ctx, spec)
 	return instance, slot, err
@@ -1479,32 +1637,52 @@ func (a *Agents) retry(ctx context.Context, runID string, request Request, detai
 }
 
 func taskOf(run, definition orchestration.Row) string {
+	var base string
 	input := run.Object("input")
-	if task, ok := input["task"].(string); ok {
-		return task
-	}
-	if text, ok := input["inboundText"].(string); ok {
-		return text
-	}
-	switch message := input["message"].(type) {
-	case string:
-		return "An inbound message, " + message
-	case map[string]any:
-		if body, ok := message["body"].(string); ok {
-			return body
+	switch {
+	case func() bool { _, ok := input["task"].(string); return ok }():
+		base, _ = input["task"].(string)
+	case func() bool { _, ok := input["inboundText"].(string); return ok }():
+		base, _ = input["inboundText"].(string)
+	default:
+		switch message := input["message"].(type) {
+		case string:
+			base = "An inbound message, " + message
+		case map[string]any:
+			if body, ok := message["body"].(string); ok {
+				base = body
+			}
 		}
 	}
-	if task := definition.Str("task"); task != "" {
-		return task
+	if base == "" {
+		if task := definition.Str("task"); task != "" {
+			base = task
+		} else if purpose := definition.Str("purpose"); purpose != "" {
+			base = purpose
+		} else {
+			table := run.Str("triggerTable")
+			if table == "" {
+				table = "the task"
+			}
+			base = strings.TrimSpace("Work on " + table + " " + run.Str("triggerKey"))
+		}
 	}
-	if purpose := definition.Str("purpose"); purpose != "" {
-		return purpose
+	// Surface structured run.event payload (e.g., recurrence.opened occurrence key/due) in the task prompt.
+	if ev, ok := run["event"].(map[string]any); ok && len(ev) > 0 {
+		kind := orchestration.TextOf(ev["kind"])
+		if payload, has := ev["payload"]; has && payload != nil {
+			if raw, err := json.Marshal(payload); err == nil && string(raw) != "null" && string(raw) != "{}" {
+				if kind != "" {
+					base += fmt.Sprintf("\n\nEvent (%s): %s", kind, string(raw))
+				} else {
+					base += fmt.Sprintf("\n\nEvent: %s", string(raw))
+				}
+			}
+		} else if kind != "" {
+			base += fmt.Sprintf("\n\nEvent: %s", kind)
+		}
 	}
-	table := run.Str("triggerTable")
-	if table == "" {
-		table = "the task"
-	}
-	return strings.TrimSpace("Work on " + table + " " + run.Str("triggerKey"))
+	return base
 }
 
 func (a *Agents) watch(ctx context.Context, runID string) error {
@@ -1528,6 +1706,13 @@ func (a *Agents) watch(ctx context.Context, runID string) error {
 		a.leaseCall(ctx, runID, "heartbeat")
 		return a.enqueue(ctx, a.host, Request{Step: "watch", Run: runID}, time.Duration(a.opts.WatchSeconds)*time.Second)
 	case providers.SandboxSucceeded:
+		// If the container exited cleanly after durably suspending on an approval or
+		// ephemeral action, stay in waiting until decide() / action submit resumes it.
+		if run.Str("status") == "waiting" {
+			if cp := checkpointOf(run); cp != nil && cp.Suspended {
+				return nil
+			}
+		}
 		outcome := run.Str("outcome")
 		if outcome == "" {
 			outcome = "done"
@@ -1593,7 +1778,253 @@ func (a *Agents) Handle(ctx context.Context, message Request) error {
 // as it is.
 func (a *Agents) HandleRunRequest(ctx context.Context, request inbound.RunRequest) error {
 	party := rowrefs.RowRef{Table: request.Party.Table, Key: request.Party.Key}
-	return a.Handle(ctx, Request{Trigger: request.Trigger, Party: &party, Message: request.Message, Grant: request.Grant})
+	req := Request{Trigger: request.Trigger, Party: &party, Message: request.Message, Grant: request.Grant}
+	if request.ThreadID != "" || request.IsGroup {
+		req.Input = map[string]any{}
+		if request.ThreadID != "" {
+			req.Input["threadId"] = request.ThreadID
+		}
+		if request.IsGroup {
+			req.Input["isGroup"] = true
+		}
+	}
+	return a.Handle(ctx, req)
+}
+
+// ---- durable checkpoints and live mid-run steering ----
+
+func checkpointOf(row orchestration.Row) *RunCheckpoint {
+	if row == nil {
+		return nil
+	}
+	input := row.Object("input")
+	raw, ok := input["_checkpoint"]
+	if !ok || raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var cp RunCheckpoint
+	if err := json.Unmarshal(data, &cp); err != nil {
+		return nil
+	}
+	return &cp
+}
+
+func (a *Agents) readCheckpoint(ctx context.Context, row orchestration.Row) *RunCheckpoint {
+	cp := checkpointOf(row)
+	if cp == nil {
+		return nil
+	}
+	if cp.Object != "" && a.opts.Transcripts != nil {
+		if body, err := a.opts.Transcripts.Get(ctx, cp.Object); err == nil {
+			var payload struct {
+				SessionEntries []any `json:"sessionEntries"`
+			}
+			if json.Unmarshal(body, &payload) == nil && len(payload.SessionEntries) > 0 {
+				cp.SessionEntries = payload.SessionEntries
+			}
+		}
+	}
+	return cp
+}
+
+func (a *Agents) writeCheckpoint(ctx context.Context, runID string, row orchestration.Row, cp RunCheckpoint) (RunCheckpoint, error) {
+	cp.Version = 1
+	stored := cp
+	if a.opts.Transcripts != nil && len(cp.SessionEntries) > 0 {
+		objectKey := "agent-runs/" + runID + "/checkpoint.json"
+		payload := a.redactJSON(map[string]any{"sessionEntries": cp.SessionEntries})
+		if err := a.opts.Transcripts.Put(ctx, objectKey, payload); err != nil {
+			return RunCheckpoint{}, err
+		}
+		stored.Object = objectKey
+		stored.SessionEntries = nil
+	} else if len(cp.SessionEntries) > 0 {
+		var redacted []any
+		if json.Unmarshal(a.redactJSON(cp.SessionEntries), &redacted) == nil {
+			stored.SessionEntries = redacted
+		}
+	}
+	if len(cp.PendingToolCalls) > 0 {
+		var redacted []PendingToolCall
+		if json.Unmarshal(a.redactJSON(cp.PendingToolCalls), &redacted) == nil {
+			stored.PendingToolCalls = redacted
+		}
+	}
+	input := map[string]any{}
+	for k, v := range row.Object("input") {
+		input[k] = v
+	}
+	input["_checkpoint"] = stored
+	if err := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"input": input}); err != nil {
+		return RunCheckpoint{}, err
+	}
+	return stored, nil
+}
+
+func (a *Agents) clearCheckpoint(ctx context.Context, runID string, row orchestration.Row) error {
+	cp := checkpointOf(row)
+	if cp == nil {
+		return nil
+	}
+	if cp.Object != "" && a.opts.Transcripts != nil {
+		_ = a.opts.Transcripts.Delete(ctx, cp.Object)
+	}
+	input := map[string]any{}
+	for k, v := range row.Object("input") {
+		if k != "_checkpoint" {
+			input[k] = v
+		}
+	}
+	return a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"input": input})
+}
+
+func steeringOf(row orchestration.Row) []SteeringMessage {
+	if row == nil {
+		return nil
+	}
+	input := row.Object("input")
+	raw, ok := input["_steering"]
+	if !ok || raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []SteeringMessage
+	_ = json.Unmarshal(data, &out)
+	return out
+}
+
+func (a *Agents) appendSteering(ctx context.Context, runID string, msg SteeringMessage) (SteeringMessage, error) {
+	var saved SteeringMessage
+	err := a.inTransaction(ctx, func(h orchestration.Host) error {
+		row, err := a.run(ctx, h, runID)
+		if err != nil || row == nil {
+			return err
+		}
+		list := steeringOf(row)
+		var nextSeq int64 = 1
+		for _, item := range list {
+			if item.Seq >= nextSeq {
+				nextSeq = item.Seq + 1
+			}
+		}
+		saved = SteeringMessage{
+			Seq:      nextSeq,
+			At:       a.now().UTC().Format(time.RFC3339Nano),
+			From:     msg.From,
+			Channel:  msg.Channel,
+			ThreadID: msg.ThreadID,
+			Message:  a.redactText(msg.Message),
+		}
+		list = append(list, saved)
+		input := map[string]any{}
+		for k, v := range row.Object("input") {
+			input[k] = v
+		}
+		input["_steering"] = list
+		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"input": input})
+	})
+	if err != nil {
+		return SteeringMessage{}, err
+	}
+	_ = a.appendEntries(ctx, runID, TranscriptEntry{
+		Kind:    "note",
+		Role:    providers.RoleUser,
+		Content: fmt.Sprintf("[steer from %s]: %s", saved.From, saved.Message),
+	})
+	return saved, nil
+}
+
+// Steer appends a live steering directive to an active (queued, running, or waiting) run.
+// The caller must hold agents.steer and must not be an agent principal.
+func (a *Agents) Steer(ctx context.Context, as orchestration.Principal, runID, message, channel, from, threadID string) (SteeringMessage, error) {
+	if err := need(as, PermissionSteer); err != nil {
+		return SteeringMessage{}, err
+	}
+	if strings.TrimSpace(message) == "" {
+		return SteeringMessage{}, refuse(400, "invalid_message", "steering message must not be empty")
+	}
+	run, err := a.run(ctx, a.host, runID)
+	if err != nil {
+		return SteeringMessage{}, err
+	}
+	if run == nil {
+		return SteeringMessage{}, refuse(404, "not_found", "no such run")
+	}
+	if ended(run.Str("status")) {
+		return SteeringMessage{}, refuse(409, "run_ended", "cannot steer a finished run")
+	}
+	sender := from
+	if sender == "" {
+		sender = as.Subject
+	}
+	return a.appendSteering(ctx, runID, SteeringMessage{
+		From:     sender,
+		Channel:  channel,
+		ThreadID: threadID,
+		Message:  message,
+	})
+}
+
+// FindActiveRunByThread returns the most recent active (running/waiting/queued) run
+// bound to a group/chat threadId, or nil when none is active.
+func (a *Agents) FindActiveRunByThread(ctx context.Context, threadID string) (orchestration.Row, error) {
+	if strings.TrimSpace(threadID) == "" {
+		return nil, nil
+	}
+	active, err := orchestration.Find(ctx, a.host, a.runs.Where().In("status", "running", "waiting", "queued"), "", 200)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(active) - 1; i >= 0; i-- {
+		row := active[i]
+		input := row.Object("input")
+		if orchestration.TextOf(input["threadId"]) == threadID {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
+
+// SteerFromInbound verifies the inbound sender's DB RBAC permissions (agents.steer)
+// and routes a live partner/user update into the active run bound to input.ThreadID.
+func (a *Agents) SteerFromInbound(ctx context.Context, input inbound.SteerRunInput) (*inbound.SteerRunOutcome, error) {
+	if strings.TrimSpace(input.ThreadID) == "" || strings.TrimSpace(input.Body) == "" {
+		return nil, nil
+	}
+	run, err := a.FindActiveRunByThread(ctx, input.ThreadID)
+	if err != nil || run == nil {
+		return nil, err
+	}
+	var perms []string
+	switch input.Sender.Kind {
+	case "user":
+		perms, err = a.host.Permissions(a.host.System(ctx), input.Sender.Subject)
+	case "party":
+		perms, err = a.permissionsOf(ctx, "party", input.Sender.Subject, input.Sender.Table, "")
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !principalCovers(perms, PermissionSteer) {
+		return nil, nil
+	}
+	principal := orchestration.Principal{
+		Principal:   access.Principal{Subject: input.Sender.Subject, Kind: access.Kind(input.Sender.Kind)},
+		Permissions: perms,
+	}
+	if _, err := a.Steer(ctx, principal, run.Str("id"), input.Body, input.Channel, input.From, input.ThreadID); err != nil {
+		return nil, nil
+	}
+	return &inbound.SteerRunOutcome{Steered: true, RunID: run.Str("id")}, nil
 }
 
 // WorkerQueue is the request queue as a worker claims it, for worker.Run
