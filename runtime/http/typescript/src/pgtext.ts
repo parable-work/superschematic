@@ -131,3 +131,25 @@ export function localDateTimeText(text: string): string {
   const fraction = (m[3] ?? '').replace(/0+$/u, '');
   return `${m[1]}T${m[2]}${fraction ? `.${fraction}` : ''}`;
 }
+
+/**
+ * A wall date-time's canonical text (Temporal.LocalDateTime),
+ * 2026-10-31T09:00:00, of any text of one: a T, a t or a space between the
+ * date and the time, the seconds or none, a fraction of up to nine digits,
+ * and no zone or offset. Undefined for any other text.
+ */
+export function wallDateTimeText(text: string): string | undefined {
+  const m = /^(\d{4,}-\d{2}-\d{2})[Tt ](\d{2}:\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?$/u.exec(text);
+  if (!m) return undefined;
+  const fraction = (m[4] ?? '').replace(/0+$/u, '');
+  return `${m[1]}T${m[2]}:${m[3] ?? '00'}${fraction ? `.${fraction}` : ''}`;
+}
+
+/** A Date pg made of a TIMESTAMP, its reading in the process's zone, as that reading's text. */
+export function localDateTimeOfDate(value: Date): string {
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const ms = value.getMilliseconds();
+  const fraction = ms === 0 ? '' : `.${String(ms).padStart(3, '0').replace(/0+$/u, '')}`;
+  const date = `${String(value.getFullYear()).padStart(4, '0')}-${two(value.getMonth() + 1)}-${two(value.getDate())}`;
+  return `${date}T${two(value.getHours())}:${two(value.getMinutes())}:${two(value.getSeconds())}${fraction}`;
+}

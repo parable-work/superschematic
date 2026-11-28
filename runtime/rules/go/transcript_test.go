@@ -296,6 +296,19 @@ func irType(jsonType string) string {
 	return "Generic.JSON"
 }
 
+// convertOf is how the layout converts a declared field of a type, as
+// behaviorlayout.ConvertOf says: a date-time is epoch milliseconds in the
+// core, a wall date-time its canonical text.
+func convertOf(typeName string) rules.Convert {
+	switch typeName {
+	case "Temporal.DateTime":
+		return rules.ConvertEpochMillis
+	case "Temporal.LocalDateTime":
+		return rules.ConvertLocalDateTime
+	}
+	return rules.ConvertNone
+}
+
 // sqlType is the SQL type of a column in the database's dialect: a
 // Generic.Int64 an integer column, as sqlgen writes one (a TEXT column, on
 // SQLite, would give its number back as text), any type it does not know
@@ -304,6 +317,14 @@ func sqlType(db *rulestest.DB, column rules.Column) string {
 	types := db.ColumnTypes()
 	if column.Convert == rules.ConvertEpochMillis {
 		return types.Timestamp
+	}
+	if column.Convert == rules.ConvertLocalDateTime {
+		// A wall date-time is a TIMESTAMP with no zone on Postgres and its
+		// text on SQLite, as sqlgen writes one.
+		if db.Dialect == rules.DialectPostgres {
+			return "TIMESTAMP"
+		}
+		return types.Text
 	}
 	switch column.Type {
 	case "string", "Crypto.SHA256", "Temporal.TimeZone", "Text.Markdown":
@@ -364,9 +385,7 @@ func usesOf(t *testing.T, declarations []rules.Declaration, typ transcriptType, 
 				}
 				for _, field := range declared.Fields {
 					column := rules.OwnedField{Name: field.Name, Column: rules.Column{Field: field.Name, Column: snake(field.Name), Type: field.Type}}
-					if field.Type == "Temporal.DateTime" {
-						column.Convert = rules.ConvertEpochMillis
-					}
+					column.Convert = convertOf(field.Type)
 					if field.Name == declared.Key {
 						sub.Key = column
 						continue
@@ -399,9 +418,7 @@ func usesOf(t *testing.T, declarations []rules.Declaration, typ transcriptType, 
 					column = snake(anchor) + "_" + snake(field.Name)
 				}
 				owned := rules.OwnedField{Name: field.Name, Column: rules.Column{Field: camel(column), Column: column, Type: field.Type}, Value: value}
-				if field.Type == "Temporal.DateTime" {
-					owned.Convert = rules.ConvertEpochMillis
-				}
+				owned.Convert = convertOf(field.Type)
 				out.Fields = append(out.Fields, owned)
 			}
 			// An operation of the table as a whole is one of the layout's

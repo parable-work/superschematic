@@ -254,10 +254,15 @@ async fn occurrences_of<H: CalendarHost>(
             format!("{expr}::text")
         }
     };
+    // A wall due (`Temporal.LocalDateTime`) is its canonical text,
+    // `2026-10-31T09:00:00`: SQLite's column holds it, and Postgres writes
+    // a TIMESTAMP's JSON so, where its text has a space.
     let due = if occ.due.is_empty() {
         as_text("NULL")
-    } else {
+    } else if sqlite {
         as_text(&quote(&occ.due))
+    } else {
+        format!("(to_jsonb({}) #>> '{{}}')", quote(&occ.due))
     };
     let (p1, p2) = if sqlite {
         ("?1", "?2")

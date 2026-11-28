@@ -308,7 +308,7 @@ mod tests {
             br#"{"anchor": "relative", "date": "2026-10-31", "offset": "-P1D"}"#,
         );
         assert_eq!(code, RULES_OK, "{text}");
-        assert!(text.contains(r#""due":"2026-10-30T00:00""#), "{text}");
+        assert!(text.contains(r#""due":"2026-10-30T00:00:00""#), "{text}");
         let (code, text) = invoke(rules_expand, br#"{"anchor": "weekly"}"#);
         assert_eq!(code, RULES_ERROR, "{text}");
         assert!(text.contains("invalid_input"), "{text}");

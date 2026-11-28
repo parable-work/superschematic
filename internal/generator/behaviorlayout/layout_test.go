@@ -69,6 +69,10 @@ func TestConvertOf(t *testing.T) {
 	if got := ConvertOf("Temporal.DateTime"); got != ConvertEpochMillis {
 		t.Errorf("ConvertOf(Temporal.DateTime) = %q", got)
 	}
+	// A wall date-time names no instant: the core holds its text.
+	if got := ConvertOf("Temporal.LocalDateTime"); got != ConvertLocalDateTime {
+		t.Errorf("ConvertOf(Temporal.LocalDateTime) = %q", got)
+	}
 	for _, typeName := range []string{"string", "number", "boolean", "Identity.UUID"} {
 		if got := ConvertOf(typeName); got != ConvertNone {
 			t.Errorf("ConvertOf(%s) = %q", typeName, got)

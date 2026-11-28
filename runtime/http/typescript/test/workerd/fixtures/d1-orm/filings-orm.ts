@@ -343,7 +343,8 @@ export const fixtureRecurrenceDbRules: RulesLayout = {
                   "name": "due",
                   "field": "due",
                   "column": "due",
-                  "type": "string"
+                  "type": "Temporal.LocalDateTime",
+                  "convert": "localDateTime"
                 },
                 {
                   "name": "dueAt",

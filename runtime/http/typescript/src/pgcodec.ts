@@ -1,5 +1,5 @@
 import { decodeJSONText, formatDuration, parseDuration } from './queue-core.js';
-import { intervalText, localDateTimeText, parseArray, parseInterval, parsePoint, pointText } from './pgtext.js';
+import { intervalText, localDateTimeOfDate, localDateTimeText, parseArray, parseInterval, parsePoint, pointText } from './pgtext.js';
 import { uuidFromDb, uuidToDb } from './uuid.js';
 import { parseGenericDecimalStrict } from 'superscalar/scalars';
 
@@ -229,7 +229,7 @@ function decodeScalar(value: unknown, codec: ValueCodec): unknown {
   }
   if (codec.numeric) return canonicalDecimal(typeof value === 'string' ? value : String(value));
   if (codec.date) return value instanceof Date ? localDate(value) : String(value).slice(0, 10);
-  if (codec.localDateTime) return value instanceof Date ? localDateTime(value) : localDateTimeText(String(value));
+  if (codec.localDateTime) return value instanceof Date ? localDateTimeOfDate(value) : localDateTimeText(String(value));
   if (codec.timestamp) return value instanceof Date ? value : timestampOf(String(value));
   if (codec.boolean) return value === 1 || value === '1' || value === 't' ? true : value === 0 || value === '0' || value === 'f' ? false : value;
   return value;
@@ -278,14 +278,6 @@ export function vectorText(value: unknown): string {
 function localDate(value: Date): string {
   const two = (n: number): string => String(n).padStart(2, '0');
   return `${String(value.getFullYear()).padStart(4, '0')}-${two(value.getMonth() + 1)}-${two(value.getDate())}`;
-}
-
-/** A Date pg made of a TIMESTAMP, its reading in the process's zone, as that reading's text. */
-function localDateTime(value: Date): string {
-  const two = (n: number): string => String(n).padStart(2, '0');
-  const ms = value.getMilliseconds();
-  const fraction = ms === 0 ? '' : `.${String(ms).padStart(3, '0').replace(/0+$/u, '')}`;
-  return `${localDate(value)}T${two(value.getHours())}:${two(value.getMinutes())}:${two(value.getSeconds())}${fraction}`;
 }
 
 /** A timestamp's text, as Postgres or SQLite writes it, as a Date. */

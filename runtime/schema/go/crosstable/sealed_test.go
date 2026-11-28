@@ -31,7 +31,7 @@ const sealedRow = "00000000-0000-4000-8000-000000000003"
 func (h sealedHost) Query(_ context.Context, sql string, _ ...any) ([]Row, error) {
 	switch {
 	case strings.Contains(sql, "AS due_at"):
-		return []Row{{"row": sealedRow, "key": "2027-03-01T09:00", "due": "2027-03-01T09:00", "due_at": "2027-03-01T09:00:00.000Z", "state": "upcoming"}}, nil
+		return []Row{{"row": sealedRow, "key": "2027-03-01T09:00", "due": "2027-03-01T09:00:00", "due_at": "2027-03-01T09:00:00.000Z", "state": "upcoming"}}, nil
 	case strings.Contains(sql, "AS start"):
 		return []Row{{"key": sealedRow, "title": h.title, "start": "2027-02-01", "finish": nil}}, nil
 	case strings.Contains(sql, "AS title"):

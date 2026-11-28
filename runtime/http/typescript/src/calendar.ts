@@ -207,9 +207,12 @@ async function occurrencesOf(db: OrmShape, repository: RepositoryShape, source: 
   const def = repository.def!;
   const occ = source.occurrences!;
   // On SQLite a time is its RFC 3339 text, which compares in order (D182).
-  const [p1, p2] = ormDialect(db) === 'sqlite' ? ['?1', '?2'] : ['$1', '$2'];
+  const sqlite = ormDialect(db) === 'sqlite';
+  const [p1, p2] = sqlite ? ['?1', '?2'] : ['$1', '$2'];
+  // A wall due (Temporal.LocalDateTime) is its canonical text, 2026-10-31T09:00:00: SQLite's column holds it, and Postgres writes a TIMESTAMP's JSON so, where pg would read the column as a Date in the process's zone.
+  const due = sqlite ? quote(occ.due) : `(to_jsonb(${quote(occ.due)}) #>> '{}')`;
   const { rows } = await db.asSystem().query(
-    `SELECT ${quote(occ.row)} AS row, ${quote(occ.key)} AS key, ${quote(occ.due)} AS due, ${quote(occ.dueAt)} AS due_at, ${quote(occ.state)} AS state FROM ${quote(occ.table)} WHERE ${quote(occ.dueAt)} >= ${p1} AND ${quote(occ.dueAt)} < ${p2} ORDER BY ${quote(occ.dueAt)}, ${quote(occ.key)} LIMIT ${limit + 1}`,
+    `SELECT ${quote(occ.row)} AS row, ${quote(occ.key)} AS key, ${due} AS due, ${quote(occ.dueAt)} AS due_at, ${quote(occ.state)} AS state FROM ${quote(occ.table)} WHERE ${quote(occ.dueAt)} >= ${p1} AND ${quote(occ.dueAt)} < ${p2} ORDER BY ${quote(occ.dueAt)}, ${quote(occ.key)} LIMIT ${limit + 1}`,
     [from, to]
   );
   const keyColumn = def.columns?.find(c => c.name === (def.key ?? 'id'));

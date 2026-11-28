@@ -41,6 +41,7 @@ var notificationsCases = []string{
 	"an address is verified by the code sent to it and replied with, and an unknown sender reaches nothing",
 	"a failed send falls through to the next channel, and an adapter that is down is skipped and alerted on the others",
 	"quiet hours hold a normal notice, digests batch, and record sends nothing",
+	"a subscription's brief is dated from its wall start, which reads as its text",
 	"a delivery's statuses move it on and a cleared reference is recorded on its holder",
 	"password reset sends a code through the email adapter and the code sets the password",
 }

@@ -966,7 +966,7 @@ export const subscriptionTable: TableDefinition = {
     { name: "filter", column: "filter", field: "filter", qualified: "subscription.filter", jsonText: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "titleField", column: "title_field", field: "titleField", qualified: "subscription.title_field", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "rule", column: "rule", field: "rule", qualified: "subscription.rule", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "start", column: "\"start\"", field: "start", qualified: "subscription.\"start\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "start", column: "\"start\"", field: "start", qualified: "subscription.\"start\"", localDateTime: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "timeZone", column: "time_zone", field: "timeZone", qualified: "subscription.time_zone", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "channels", column: "channels", field: "channels", qualified: "subscription.channels", list: true, required: true },
     { name: "enabled", column: "enabled", field: "enabled", qualified: "subscription.enabled", boolean: true, required: true, default: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },

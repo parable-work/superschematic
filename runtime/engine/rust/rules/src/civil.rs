@@ -64,9 +64,81 @@ pub fn iso_of(ms: i64) -> Option<String> {
     ))
 }
 
+/// A wall date-time's canonical text (`Temporal.LocalDateTime`),
+/// `2026-10-31T09:00:00`, of any text of one: a `T`, a `t` or a space
+/// between the date and the time, the seconds or none, a fraction of up to
+/// nine digits, and no zone or offset. The seconds are always written, a
+/// fraction only when not zero. `None` for any other text.
+pub fn wall_text(text: &str) -> Option<String> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let sep = text.find(['T', 't', ' '])?;
+    let (date, clock) = (&text[..sep], text.get(sep + 1..)?);
+    let year = date.len().checked_sub(6).filter(|year| *year >= 4)?;
+    let b = date.as_bytes();
+    if !date.is_ascii()
+        || !digits(&date[..year])
+        || b[year] != b'-'
+        || !digits(&date[year + 1..year + 3])
+        || b[year + 3] != b'-'
+        || !digits(&date[year + 4..])
+    {
+        return None;
+    }
+    let c = clock.as_bytes();
+    if !clock.is_ascii()
+        || c.len() < 5
+        || !digits(&clock[..2])
+        || c[2] != b':'
+        || !digits(&clock[3..5])
+    {
+        return None;
+    }
+    let (mut seconds, mut fraction) = ("00", "");
+    let rest = &clock[5..];
+    if !rest.is_empty() {
+        if rest.len() < 3 || !rest.starts_with(':') || !digits(&rest[1..3]) {
+            return None;
+        }
+        seconds = &rest[1..3];
+        let rest = &rest[3..];
+        if !rest.is_empty() {
+            if rest.len() < 2 || rest.len() > 10 || !rest.starts_with('.') || !digits(&rest[1..]) {
+                return None;
+            }
+            fraction = rest[1..].trim_end_matches('0');
+        }
+    }
+    let mut out = format!("{date}T{}:{seconds}", &clock[..5]);
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wall_date_time_is_its_canonical_text() {
+        for (text, want) in [
+            ("2026-10-31T09:00", Some("2026-10-31T09:00:00")),
+            ("2026-10-31T09:00:00", Some("2026-10-31T09:00:00")),
+            ("2026-10-31 09:00:30.250000", Some("2026-10-31T09:00:30.25")),
+            ("2026-10-31t09:00:05.000", Some("2026-10-31T09:00:05")),
+            ("12026-01-01T00:00", Some("12026-01-01T00:00:00")),
+            ("2026-10-31T09:00:00Z", None),
+            ("2026-10-31T09:00:00+01:00", None),
+            ("2026-10-31T09:00:00.", None),
+            ("2026-10-31T9:00", None),
+            ("2026-10-31", None),
+            ("soon", None),
+            ("", None),
+        ] {
+            assert_eq!(wall_text(text).as_deref(), want, "{text}");
+        }
+    }
 
     #[test]
     fn a_day_is_its_gregorian_date_and_back() {

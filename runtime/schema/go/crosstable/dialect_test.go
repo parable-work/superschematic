@@ -37,7 +37,7 @@ func (h *recordHost) Query(_ context.Context, sql string, args ...any) ([]Row, e
 	h.args = append(h.args, args)
 	switch {
 	case strings.Contains(sql, "AS due_at"):
-		return []Row{{"row": "00000000-0000-4000-8000-000000000001", "key": "2027-03-01T09:00", "due": "2027-03-01T09:00", "due_at": "2027-03-01T09:00:00.000Z", "state": "upcoming"}}, nil
+		return []Row{{"row": "00000000-0000-4000-8000-000000000001", "key": "2027-03-01T09:00", "due": "2027-03-01T09:00:00", "due_at": "2027-03-01T09:00:00.000Z", "state": "upcoming"}}, nil
 	case strings.Contains(sql, "AS deleted"):
 		return []Row{{"title": "A note", "b0": "Its text", "key": "00000000-0000-4000-8000-000000000002", "deleted": int64(0)}}, nil
 	}

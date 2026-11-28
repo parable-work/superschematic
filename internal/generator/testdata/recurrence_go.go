@@ -264,7 +264,7 @@ func TestRecurrence(t *testing.T) {
 	// occurrences are a filing's occurrences by SQL, in due order.
 	occurrences := func(t *testing.T, column string) []occurrence {
 		t.Helper()
-		rows, err := pool.Query(ctx, `SELECT key, due, due_at, opens_at, remind_at, overdue_at, state, revision, shifted, reminded_at, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1 ORDER BY due_at, key`, column)
+		rows, err := pool.Query(ctx, `SELECT key, to_jsonb(due) #>> '{}', due_at, opens_at, remind_at, overdue_at, state, revision, shifted, reminded_at, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1 ORDER BY due_at, key`, column)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestRecurrence(t *testing.T) {
 		if len(rows) < 12 {
 			t.Fatalf("%d occurrences, want a year's at least", len(rows))
 		}
-		if rows[0].Key != start || text(rows[0].Shifted) != "holiday" || text(rows[0].Due) == start {
+		if rows[0].Key != start || text(rows[0].Shifted) != "holiday" || text(rows[0].Due) == start+":00" {
 			t.Errorf("the first occurrence: key %s, shifted %s, due %s", rows[0].Key, text(rows[0].Shifted), text(rows[0].Due))
 		}
 		for _, row := range rows {

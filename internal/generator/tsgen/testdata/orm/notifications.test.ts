@@ -362,6 +362,28 @@ describe.skipIf(!available)('notifications', () => {
     expect(w.relay.mail[0]!.text.split('\n').length).toBe(2);
   });
 
+  test("a subscription's brief is dated from its wall start, which reads as its text", async () => {
+    const fixed = new Date('2027-03-10T23:30:00Z');
+    const next = fixed.getTime() + 8.5 * 3600_000;
+    let asked: Record<string, unknown> = {};
+    w = await world({
+      now: () => fixed,
+      expand: input => {
+        asked = input;
+        return { occurrences: [{ dueAt: next }] };
+      },
+    });
+    const sys = w.orm.asSystem();
+    // The start is a wall date-time (Temporal.LocalDateTime), a TIMESTAMP
+    // with no zone: the notifier hands the core its canonical text, and no
+    // Date of the process's zone.
+    const created = await sys.subscription.createOne({ name: 'Open tickets', principal: w.ben, subjectTable: 'Ticket', rule: 'FREQ=DAILY;BYHOUR=8;BYMINUTE=0', start: '2026-01-05T08:00:00', timeZone: 'America/New_York', channels: ['email'] });
+    expect(created.start).toBe('2026-01-05T08:00:00');
+    await w.orm.transaction(tx => w.notifier.scheduleSubscription(tx, String(created.id)));
+    expect(asked).toMatchObject({ anchor: 'calendar', rule: 'FREQ=DAILY;BYHOUR=8;BYMINUTE=0', start: '2026-01-05T08:00:00', timeZone: 'America/New_York' });
+    expect((await sys.subscription.getOne(created.id)).nextAt).toEqual(new Date(next));
+  });
+
   test("a delivery's statuses move it on and a cleared reference is recorded on its holder", async () => {
     w = await world();
     await overdue(w);

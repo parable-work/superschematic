@@ -16,13 +16,14 @@ import (
 
 // Scalars the added fields use.
 const (
-	uuidScalar     = "Identity.UUID"
-	dateTimeScalar = "Temporal.DateTime"
-	int64Scalar    = "Generic.Int64"
-	jsonScalar     = "Generic.JSON"
-	timeScalar     = "Temporal.Time"
-	timeZoneScalar = "Temporal.TimeZone"
-	ruleScalar     = "Temporal.RecurrenceRule"
+	uuidScalar          = "Identity.UUID"
+	dateTimeScalar      = "Temporal.DateTime"
+	int64Scalar         = "Generic.Int64"
+	jsonScalar          = "Generic.JSON"
+	timeScalar          = "Temporal.Time"
+	localDateTimeScalar = "Temporal.LocalDateTime"
+	timeZoneScalar      = "Temporal.TimeZone"
+	ruleScalar          = "Temporal.RecurrenceRule"
 )
 
 // Expand fills the fields of every notifier class and of the channel
@@ -53,7 +54,7 @@ func Expand(schema *ir.Schema) []string {
 	if !used {
 		return nil
 	}
-	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, timeScalar, timeZoneScalar, ruleScalar}
+	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, timeScalar, localDateTimeScalar, timeZoneScalar, ruleScalar}
 	for _, name := range scalars {
 		if schema.Scalars[name] == nil {
 			schema.Scalars[name] = &ir.ScalarDef{Name: name}
@@ -272,7 +273,7 @@ func subscriptionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("filter", jsonScalar, "The saved query: a filter in the repositories' syntax; null for every row the principal reads."),
 		fielddef.Optional("titleField", "string", "The field each row is listed by; the key when null."),
 		fielddef.Required("rule", ruleScalar, "The RRULE it goes out on (D152)."),
-		fielddef.Required("start", "string", "The wall date-time the rule starts from: 2026-01-05T08:00."),
+		fielddef.Required("start", localDateTimeScalar, "The wall date-time the rule starts from: 2026-01-05T08:00:00."),
 		fielddef.Required("timeZone", timeZoneScalar, "The IANA time zone the rule is read in."),
 		{Name: "channels", Comment: "The channel kinds it goes out on.", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
 		fielddef.WithDefault(fielddef.Required("enabled", "boolean", "Whether it goes out."), &on),
