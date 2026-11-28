@@ -764,6 +764,7 @@ fn queue_of<'t>(table: &'t Table, use_id: &str, name: &str) -> Result<&'t Deadli
 /// step 4, #713) and returns each use's fields it computes through its
 /// reads, by use id: a reader's own (Comments' unread). It runs no guard
 /// and writes nothing.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn run_read<S: Store>(
     host: &Host<'_>,
     store: &S,
