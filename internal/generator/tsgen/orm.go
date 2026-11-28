@@ -106,6 +106,13 @@ type ORMInfo struct {
 	References  string
 	Attachments string
 
+	// EnvironmentSearch is the environment's search index the database
+	// holds (outputs.sql.search.environmentIndex, #740), as JSON, which
+	// orm.ts exports as environmentSearch for the runtime's
+	// searchEnvironment and indexEnvironmentSearch; "" for a database
+	// without it.
+	EnvironmentSearch string
+
 	// Postgres is whether the DB service lists the postgres dialect: orm.ts
 	// then holds the definitions on Postgres and createOrm over a pool;
 	// without it, its types alone (D182).
@@ -315,6 +322,12 @@ type ORMTable struct {
 	// and updateOne, deleteOne and each operation take in their options;
 	// none for a table whose uses take none.
 	Preconditions []ORMPrecondition
+
+	// CreateBehaviors are the create parameters the table's uses take
+	// (#729), in the uses' order, which orm.ts types as
+	// <Type>CreateBehaviors, each by its use's member, and createOne takes in
+	// its options ({ behaviors }); none for a table whose uses take none.
+	CreateBehaviors []ORMCreateBehavior
 }
 
 // ORMRelation is a to-one relation as orm.ts writes it: Field, the
@@ -665,6 +678,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		if rules != nil {
 			table.Uses = rules.uses[t.Type]
 			table.Preconditions = rules.preconditions[t.Type]
+			table.CreateBehaviors = rules.createBehaviors[t.Type]
 			if layout := rules.layout.Types[t.Type]; layout != nil {
 				table.Deadlines = layout.Deadlines != nil
 				table.Changes = layout.Changes != nil
@@ -761,6 +775,9 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if out.References, out.Attachments, err = rowFeaturesOf(schema, tables, members); err != nil {
 		return nil, err
 	}
+	if out.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -779,7 +796,7 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 	}
 	taken := map[string]string{}
 	for _, t := range out.Tables {
-		for _, suffix := range []string{"Row", "Create", "Update", "Filter", "OrderField", "SortField", "UniqueKey", "PageKey", "Relations", "Repository", "VectorField", "Uses", "Preconditions"} {
+		for _, suffix := range []string{"Row", "Create", "Update", "Filter", "OrderField", "SortField", "UniqueKey", "PageKey", "Relations", "Repository", "VectorField", "Uses", "Preconditions", "CreateBehaviors"} {
 			taken[t.Type+suffix] = t.Type
 		}
 		taken[t.Member] = t.Type
