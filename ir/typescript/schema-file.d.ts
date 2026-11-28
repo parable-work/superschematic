@@ -261,6 +261,7 @@ export interface EnqueueOnChange {
   backfill?: boolean;
   fields?: string[];
   message: { [key: string]: string };
+  of?: string;
   on: string[];
   queue: string;
   when?: EnqueueCondition[];
