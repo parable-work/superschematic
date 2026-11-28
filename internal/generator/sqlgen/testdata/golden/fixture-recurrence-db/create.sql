@@ -33,7 +33,8 @@ COMMENT ON TABLE filing IS 'Something that must be done again and again (D152): 
 a while after it was last done, or a while before its contract ends. Each
 occurrence opens two weeks before it is due, reminds three days before,
 and is missed a day after. A filing''s due dates move to the next business
-day of its holiday calendar. Each occurrence is on the calendar.';
+day of its holiday calendar. Each occurrence is on the calendar, for a
+caller who may work filings (#601).';
 
 CREATE TABLE filing_recurrence_occurrences (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -50,6 +51,7 @@ CREATE TABLE filing_recurrence_occurrences (
   moved BOOLEAN,
   changed_at TIMESTAMPTZ,
   reminded_at TIMESTAMPTZ,
+  fell_due_at TIMESTAMPTZ,
   completed_at TIMESTAMPTZ,
   completed_by_table TEXT,
   completed_by_key TEXT,
