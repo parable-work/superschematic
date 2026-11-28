@@ -294,12 +294,14 @@ export interface EnumValueDef {
 
 export interface EnvValue {
   parameter?: string;
+  peer?: PeerRef;
   value?: string | number | boolean;
 }
 
 export interface EnvironmentDecl {
   dns?: DNSPlacement;
   domain?: string;
+  networks?: NetworkPlacement[];
   order?: number;
   parameters?: string[];
   settings?: DeployableSettings[];
@@ -562,6 +564,30 @@ export interface MiddlewareConfig {
   timeout?: number;
 }
 
+export interface NetworkDecl {
+  members: DeployableRef[];
+  peers?: { [key: string]: NetworkPeer };
+}
+
+export interface NetworkPeer {
+  calls?: DeployableRef[];
+  description?: string;
+  os?: 'macos' | 'linux' | 'windows';
+  ports?: { [key: string]: NetworkPort };
+}
+
+export interface NetworkPlacement {
+  enabled?: boolean;
+  of: string;
+  provider?: string;
+  values?: { [key: string]: unknown };
+}
+
+export interface NetworkPort {
+  port: number;
+  protocol: 'http' | 'https' | 'tcp';
+}
+
 export interface NotifierDef {
   part: string;
 }
@@ -680,6 +706,12 @@ export interface Origin {
 
 export interface PartyDef {
   title?: string;
+}
+
+export interface PeerRef {
+  network: string;
+  peer: string;
+  port: string;
 }
 
 export interface ProjectionCollapse {
@@ -1061,6 +1093,7 @@ export interface TypeDef {
   kind?: string;
   mergeable?: boolean;
   name: string;
+  network?: NetworkDecl;
   notifier?: NotifierDef;
   optimistic?: boolean;
   owner?: string;

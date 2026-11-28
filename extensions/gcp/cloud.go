@@ -1048,6 +1048,14 @@ func (c *googleCloud) RunJob(ctx context.Context, project, region, job string, a
 		container := ""
 		if containers := current.GetTemplate().GetTemplate().GetContainers(); len(containers) == 1 {
 			container = containers[0].GetName()
+		} else if len(containers) > 1 {
+			container = containers[0].GetName()
+			for _, ctr := range containers {
+				if ctr.GetName() == "app" {
+					container = "app"
+					break
+				}
+			}
 		}
 		req.Overrides = &runpb.RunJobRequest_Overrides{
 			ContainerOverrides: []*runpb.RunJobRequest_Overrides_ContainerOverride{{Name: container, Args: args}},

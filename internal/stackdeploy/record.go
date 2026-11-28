@@ -42,17 +42,20 @@ type SchemaSource struct {
 // in place.
 type TypeScriptEdit func(fileName string, src []byte, v EnvironmentValue) (out []byte, previous string, found bool, err error)
 
-// EnvironmentValue names one target value of an @environment class: the
-// class, the key its decorator's object holds the target's values under
-// (`gcp`), the value's key and value, and the key whose property a new one
-// is written after. Its fields are tsreader.EnvironmentValue's, in order,
-// so one converts to the other.
+// EnvironmentValue names one target or network value of an @environment class:
+// the class, the key its decorator's object holds the target's values under
+// (`gcp`), or when Network is set, the `@network` class and network provider
+// key inside `networks`, the value's key and value, and the key whose property
+// a new one is written after. Its fields are tsreader.EnvironmentValue's, in
+// order, so one converts to the other.
 type EnvironmentValue struct {
-	Class  string
-	Target string
-	Key    string
-	Value  string
-	Beside string
+	Class    string
+	Target   string
+	Network  string
+	Provider string
+	Key      string
+	Value    string
+	Beside   string
 }
 
 // RecordOutcome is what bootstrap did with a value in the schema.
@@ -125,26 +128,104 @@ func (r RecordedValue) String() string {
 	return r.Key + " " + r.Value + ": " + what
 }
 
-// record records each value the target's bootstrap returned in the schema
-// source, and returns what it did with each.
+// record records each value the target's or network's bootstrap returned in
+// the schema source, and returns what it did with each.
 func (s *session) record(src *SchemaSource, values []registry.BootstrapValue) ([]RecordedValue, error) {
 	var out []RecordedValue
 	seen := map[string]bool{}
 	for _, v := range values {
-		if v.Key == "" || v.Beside == "" {
+		if v.Key == "" || (v.Network == "" && v.Beside == "") {
 			return out, fmt.Errorf("the bootstrap of target %s returned the value %q with key %q and beside %q; a value names both", s.target.Name, v.Value, v.Key, v.Beside)
 		}
-		if seen[v.Key] {
-			return out, fmt.Errorf("the bootstrap of target %s returned %s twice", s.target.Name, v.Key)
+		dedupKey := v.Network + "\x00" + v.Key
+		if seen[dedupKey] {
+			return out, fmt.Errorf("bootstrap returned %s twice", v.Key)
 		}
-		seen[v.Key] = true
-		r, err := s.recordValue(src, v)
+		seen[dedupKey] = true
+		var (
+			r   RecordedValue
+			err error
+		)
+		if v.Network != "" {
+			r, err = s.recordNetworkValue(src, v)
+		} else {
+			r, err = s.recordValue(src, v)
+		}
 		if err != nil {
 			return out, err
 		}
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// recordNetworkValue records one bootstrap value for a network placement in
+// the environment (or nearest ancestor) that declares v.Network.
+func (s *session) recordNetworkValue(src *SchemaSource, v registry.BootstrapValue) (RecordedValue, error) {
+	r := RecordedValue{BootstrapValue: v}
+	provider := v.Provider
+	if provider == "" {
+		if rn := s.env.Network(v.Network); rn != nil {
+			provider = rn.Provider
+		}
+	}
+	r.Provider = provider
+	byHand := func(format string, args ...any) (RecordedValue, error) {
+		r.Outcome = ValueByHand
+		r.Hand = fmt.Sprintf(format, args...)
+		return r, nil
+	}
+	if src == nil || src.Schema == nil {
+		return byHand("no schema source to record it in; add %s: %s under %s for network %s of %s",
+			v.Key, jsonString(v.Value), provider, v.Network, s.env.Environment)
+	}
+	st := ir.StackOf(src.Schema)
+	if st == nil {
+		return r, fmt.Errorf("record %s: stack %s declares no @stack class", v.Key, src.Schema.Name)
+	}
+	var decl *ir.Environment
+	var placement *ir.NetworkPlacement
+	seen := map[string]bool{}
+	for env := st.Environment(s.env.Environment); env != nil && !seen[env.Name]; env = st.Environment(env.Extends) {
+		seen[env.Name] = true
+		for _, np := range env.Networks {
+			if np != nil && np.Of == v.Network {
+				decl = env
+				placement = np
+				break
+			}
+		}
+		if decl != nil {
+			break
+		}
+	}
+	if decl == nil {
+		return r, fmt.Errorf("record %s: neither environment %s nor any it extends places network %s", v.Key, s.env.Environment, v.Network)
+	}
+	if placement.Provider != "" && provider == "" {
+		provider = placement.Provider
+		r.Provider = provider
+	}
+	r.Environment = decl.Name
+	if td := src.Schema.Types[decl.Name]; td != nil {
+		r.File = td.Owner
+	}
+	current, has := placement.Values[v.Key]
+	matches := has && current == any(v.Value)
+	switch {
+	case strings.HasSuffix(r.File, ".schema.ts") && src.EditTypeScript != nil:
+		return s.recordTypeScript(src, r, s.env.Target)
+	case matches:
+		r.Outcome = ValueMatches
+		return r, nil
+	case strings.HasSuffix(r.File, ".schema.json"):
+		return byHand("bootstrap edits no JSON schema; in %s, set %q: %s in network %s (%s) of %s", r.File, v.Key, jsonString(v.Value), v.Network, provider, decl.Name)
+	case strings.HasSuffix(r.File, ".schema.yaml"), strings.HasSuffix(r.File, ".schema.yml"):
+		return byHand("bootstrap edits no YAML schema; in %s, set %s: %s in network %s (%s) of %s", r.File, v.Key, jsonString(v.Value), v.Network, provider, decl.Name)
+	case strings.HasSuffix(r.File, ".schema.ts"):
+		return byHand("bootstrap was handed no TypeScript edit; in %s, set %s: %s under %s in network %s of %s", r.File, v.Key, jsonString(v.Value), provider, v.Network, decl.Name)
+	}
+	return byHand("the schema does not say which file declares %s; set %s: %s under %s in network %s", decl.Name, v.Key, jsonString(v.Value), provider, v.Network)
 }
 
 // recordValue records one value on the environment whose declaration sets
@@ -227,7 +308,7 @@ func (s *session) recordTypeScript(src *SchemaSource, r RecordedValue, target st
 		return r, fmt.Errorf("record %s: %w", r.Key, err)
 	}
 	out, previous, found, err := src.EditTypeScript(r.File, data, EnvironmentValue{
-		Class: r.Environment, Target: target, Key: r.Key, Value: r.Value, Beside: r.Beside,
+		Class: r.Environment, Target: target, Network: r.Network, Provider: r.Provider, Key: r.Key, Value: r.Value, Beside: r.Beside,
 	})
 	switch {
 	case err != nil:

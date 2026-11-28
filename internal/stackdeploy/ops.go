@@ -522,6 +522,40 @@ func Bootstrap(ctx context.Context, o BootstrapOptions) ([]RecordedValue, error)
 	} else {
 		s.logf("target %s needs no bootstrap", s.target.Name)
 	}
+	for _, net := range s.env.Networks {
+		if net == nil {
+			continue
+		}
+		spec, ok := s.reg.NetworkPlatform(net.Provider)
+		if !ok || spec.Bootstrap == nil {
+			continue
+		}
+		s.logf("bootstrap network %s (%s) for environment %s", net.Name, net.Provider, s.env.Environment)
+		var netCreds []Credential
+		for _, c := range net.Credentials {
+			if c != nil {
+				netCreds = append(netCreds, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
+			}
+		}
+		result, err := spec.Bootstrap.BootstrapNetwork(ctx, registry.NetworkBootstrapRequest{
+			Environment: s.env,
+			Network:     net,
+			Credentials: netCreds,
+			Secrets:     s.target.Secrets,
+			Log:         s.log,
+			Reveal:      o.Reveal,
+		})
+		if err != nil {
+			return recorded, fmt.Errorf("bootstrap network %s of %s: %w", net.Name, s.env.Environment, err)
+		}
+		if result != nil {
+			netRecorded, err := s.record(o.Source, result.Values)
+			recorded = append(recorded, netRecorded...)
+			if err != nil {
+				return recorded, err
+			}
+		}
+	}
 	for _, c := range creds {
 		ok, err := s.target.Secrets.Exists(ctx, s.env, c.Secret)
 		if err != nil {

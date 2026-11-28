@@ -109,3 +109,50 @@ func secretNodes(env registry.StackEnvironment, v values, server, secret string,
 		},
 	}, ir.Output{Resource: id, Name: "secretId"}
 }
+
+// networkSecretNodes materializes a Secret Manager secret, a secret version
+// carrying a provider-minted value (such as a Tailscale OAuth client secret
+// output), and an accessor grant for a workload's private network sidecar.
+// Including the network slug in both the graph ID and Secret Manager ID
+// avoids collisions when one workload attaches to multiple networks that
+// share sidecar environment variable names.
+func networkSecretNodes(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, network, envVar string, value any, member ir.Output) (nodes []*ir.Resource, source map[string]any) {
+	slug := kebab(network)
+	id := d.Name + ".net-secret." + network + "." + envVar
+	version := d.Name + ".net-secret-version." + network + "." + envVar
+	return []*ir.Resource{
+		{
+			ID:    id,
+			Type:  TypeSecret,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"project":     v.project,
+				"secretId":    join(env.Stack, "-", env.Name, "-", d.ResourceName, "-net-", slug, "-", envVar),
+				"replication": map[string]any{"auto": map[string]any{}},
+			},
+		},
+		{
+			ID:    version,
+			Type:  TypeSecretVersion,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"secret":     ir.Output{Resource: id, Name: "id"},
+				"secretData": value,
+			},
+		},
+		{
+			ID:    d.Name + ".reads-net." + network + "." + envVar,
+			Type:  TypeSecretIAMMember,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"project":  v.project,
+				"secretId": ir.Output{Resource: id, Name: "id"},
+				"role":     "roles/secretmanager.secretAccessor",
+				"member":   member,
+			},
+		},
+	}, map[string]any{"secretKeyRef": map[string]any{
+		"secret":  ir.Output{Resource: id, Name: "secretId"},
+		"version": ir.Output{Resource: version, Name: "version"},
+	}}
+}

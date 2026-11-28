@@ -93,6 +93,45 @@ type Cloud interface {
 	// reads (D92). A config that does not exist is an error that wraps
 	// fs.ErrNotExist.
 	HyperdriveConfig(ctx context.Context, account, id string) (*HyperdriveConfig, error)
+
+	// EnsureContainerApplication creates or updates a Cloudflare Container
+	// Application in account for spec.Name and returns its record.
+	EnsureContainerApplication(ctx context.Context, account string, spec ContainerAppSpec) (*ContainerApplication, error)
+
+	// DeleteContainerApplication deletes the named Container Application if
+	// present; a missing application is not an error.
+	DeleteContainerApplication(ctx context.Context, account, name string) error
+
+	// ContainerRegistryCredentials requests short-lived push/pull credentials
+	// for Cloudflare's Container Registry (registry.cloudflare.com).
+	ContainerRegistryCredentials(ctx context.Context, account string) (*RegistryCredentials, error)
+}
+
+// ContainerAppSpec describes the desired state of a Cloudflare Container
+// Application managed via the Cloudflare Containers REST API.
+type ContainerAppSpec struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	InstanceType string `json:"instance_type"`
+	MaxInstances int    `json:"max_instances"`
+	ClassName    string `json:"class_name,omitempty"`
+}
+
+// ContainerApplication is a Cloudflare Container Application record.
+type ContainerApplication struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	InstanceType string `json:"instance_type,omitempty"`
+	MaxInstances int    `json:"max_instances,omitempty"`
+}
+
+// RegistryCredentials are short-lived credentials for pushing images to
+// Cloudflare's Container Registry.
+type RegistryCredentials struct {
+	Registry string `json:"registry"`
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 // HyperdriveConfig is a Hyperdrive config as Cloudflare reports it: its
@@ -447,6 +486,103 @@ func (c *restCloud) HyperdriveConfig(ctx context.Context, account, id string) (*
 		return nil, err
 	}
 	return &config, nil
+}
+
+func (c *restCloud) containersPath(account string) string {
+	return "/accounts/" + url.PathEscape(account) + "/containers/applications"
+}
+
+func (c *restCloud) EnsureContainerApplication(ctx context.Context, account string, spec ContainerAppSpec) (*ContainerApplication, error) {
+	existing, err := list[ContainerApplication](ctx, c, c.containersPath(account), nil)
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"name":          spec.Name,
+		"max_instances": spec.MaxInstances,
+		"configuration": map[string]any{
+			"image":         spec.Image,
+			"instance_type": spec.InstanceType,
+		},
+	}
+	if spec.ClassName != "" {
+		payload["durable_objects"] = map[string]any{"class_name": spec.ClassName}
+	}
+	for _, app := range existing {
+		if app.Name == spec.Name {
+			var updated ContainerApplication
+			if _, err := c.call(ctx, http.MethodPatch, c.containersPath(account)+"/"+url.PathEscape(app.ID), payload, &updated); err != nil {
+				return nil, err
+			}
+			if updated.ID == "" {
+				updated.ID = app.ID
+			}
+			if updated.Name == "" {
+				updated.Name = spec.Name
+			}
+			if updated.Image == "" {
+				updated.Image = spec.Image
+			}
+			return &updated, nil
+		}
+	}
+	var created ContainerApplication
+	if _, err := c.call(ctx, http.MethodPost, c.containersPath(account), payload, &created); err != nil {
+		return nil, err
+	}
+	if created.Name == "" {
+		created.Name = spec.Name
+	}
+	if created.Image == "" {
+		created.Image = spec.Image
+	}
+	return &created, nil
+}
+
+func (c *restCloud) DeleteContainerApplication(ctx context.Context, account, name string) error {
+	existing, err := list[ContainerApplication](ctx, c, c.containersPath(account), nil)
+	if err != nil {
+		return err
+	}
+	for _, app := range existing {
+		if app.Name == name {
+			_, err := c.call(ctx, http.MethodDelete, c.containersPath(account)+"/"+url.PathEscape(app.ID), nil, nil)
+			if notFound(err) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *restCloud) ContainerRegistryCredentials(ctx context.Context, account string) (*RegistryCredentials, error) {
+	var raw struct {
+		Registry string `json:"registry"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Account  string `json:"account_id"`
+	}
+	body := map[string]any{
+		"permissions":        []string{"push", "pull"},
+		"expiration_minutes": 15,
+	}
+	if _, err := c.call(ctx, http.MethodPost, "/accounts/"+url.PathEscape(account)+"/containers/registry/credentials", body, &raw); err != nil {
+		return nil, err
+	}
+	reg := raw.Registry
+	if reg == "" {
+		reg = containerRegistryHost
+	}
+	user := raw.Username
+	if user == "" {
+		user = "v1"
+	}
+	return &RegistryCredentials{
+		Registry: reg,
+		Username: user,
+		Password: raw.Password,
+	}, nil
 }
 
 func (c *restCloud) PermissionGroups(ctx context.Context, account string) ([]PermissionGroup, error) {

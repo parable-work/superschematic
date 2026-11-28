@@ -1,0 +1,178 @@
+---
+title: Private networks and external peers
+description: Connect managed cloud containers on GCP or Cloudflare Containers to unmanaged hosts like an office Mac Mini over platform-managed private overlay networks.
+sidebar:
+  order: 5.7
+---
+
+SuperSchematic lets you declare private overlay networks at the stack level with
+`@network` and bind each environment to one or more network providers—such as
+`local` in development and platform-managed `tailscale` in staging or
+production. Managed deployables and unmanaged external hosts (such as an office
+Mac Mini running an iMessage bridge) join the same isolated overlay network
+without exposing public ports or running standalone bastion VMs.
+
+## Declare a network in a stack
+
+Use `@network` alongside `@stack` to declare which deployables join the mesh
+(`members`) and which unmanaged external hosts (`peers`) participate. External
+peers declare the ports they expose (`ports`) and optionally the managed servers
+they may call (`calls`).
+
+```ts
+import { environment, network, stack } from '@superschematic/stack';
+import { DeviceBridge } from '@acme/device-bridge';
+
+@network({
+  members: [DeviceBridge],
+  peers: {
+    macMini: {
+      description: 'Office Mac Mini running iMessage bridge',
+      os: 'macos',
+      ports: {
+        imessage: { port: 8090, protocol: 'http' },
+      },
+      calls: [DeviceBridge],
+    },
+  },
+})
+export abstract class DeviceMesh {}
+
+@stack({
+  deploy: [DeviceBridge],
+  expose: [DeviceBridge],
+})
+export abstract class BridgeStack {}
+```
+
+## Bind networks per environment
+
+Each `@environment` accepts a `networks` array so one stack can attach multiple
+independent networks (and swap providers per environment). Any `@envVars` field
+can point directly to an external peer port using `{ peer: { network, peer, port } }`:
+
+```ts
+@environment({
+  target: 'local',
+  settings: [
+    {
+      of: DeviceBridge,
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'local', local: { peers: { macMini: '127.0.0.1' } } },
+  ],
+})
+export abstract class Dev {}
+
+@environment({
+  target: 'gcp',
+  gcp: { project: 'acme-staging', region: 'us-east1' },
+  settings: [
+    {
+      of: DeviceBridge,
+      gcp: { minInstances: 1 },
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'tailscale', tailscale: { displayName: 'staging-mesh' } },
+  ],
+})
+export abstract class Staging {}
+```
+
+During resolution, `{ peer }` resolves to a deterministic loopback address
+(`http://127.0.0.1:18000` in cloud environments, or `http://127.0.0.1:8090` under
+`local`), so your application code makes ordinary HTTP or TCP calls with zero
+Tailscale SDK code.
+
+## Hosting-model validation and Cloudflare Containers
+
+Not every compute platform can run a private network companion:
+
+- **GCP Cloud Run** (`gcp.cloudrun`, `gcp.cloudrunjob`, `gcp.cloudrunworker`,
+  `gcp.cloudrunderiver`, `gcp.cloudrunapp`) attaches the zero-VM `tsnet`
+  companion (`superschematic-net-tailscale`) as a **sidecar container** sharing
+  the pod's loopback namespace, with startup-probe ordering (`dependsOns`) and
+  Secret Manager credential injection.
+- **Cloudflare Workers** (`cloudflare.workers`) runs inside V8 isolates with no
+  sidecar or raw socket runtime, so attaching a Worker to `tailscale` is refused
+  offline during schema validation and suggests switching that deployable to
+  `cloudflare.container`.
+- **Cloudflare Containers** (`cloudflare.container` for HTTP servers and
+  `cloudflare.container-worker` for background workers) runs full Linux OCI
+  images (Go, TypeScript, or Rust) backed by a Durable Object proxy and wraps
+  the container entrypoint with the companion binary in `in-container` mode
+  (`superschematic-net-tailscale --exec -- <app>`).
+
+```ts
+@environment({
+  target: 'cloudflare',
+  cloudflare: { accountId: '0123456789abcdef0123456789abcdef' },
+  settings: [
+    {
+      of: DeviceBridge,
+      platform: 'cloudflare.container',
+      cloudflare: { instanceType: 'standard-1', minInstances: 1 },
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'tailscale', tailscale: { displayName: 'edge-mesh' } },
+  ],
+})
+export abstract class EdgeProd {}
+```
+
+When an external peer declares inbound `calls` to a cloud deployable, resolution
+also requires `minInstances >= 1` so the companion stays online to receive
+inbound connections.
+
+## Bootstrap, deploy, and onboard an external peer
+
+1. **Bootstrap the environment** (with org-level Tailscale credentials in
+   `TAILSCALE_ORG_CLIENT_ID` and `TAILSCALE_ORG_CLIENT_SECRET`, or a
+   pre-created `tailnetId`):
+
+   ```sh
+   superschematic stack bootstrap Staging
+   ```
+
+   Bootstrap creates an isolated tailnet for the environment, stores the
+   single-tailnet-scoped OAuth credentials in the target's secret store (Secret
+   Manager on GCP or Secrets Store on Cloudflare), and records `tailnetId` back
+   into `stack.schema.ts`.
+
+2. **Deploy the stack** as usual (`superschematic stack deploy Staging`). Pulumi
+   provisions the tailnet ACL policy, DNS preferences, tailnet settings, and
+   least-privilege per-member workload OAuth clients through an explicit
+   `pulumi:providers:tailscale` provider—never leaking plaintext secrets into
+   `environment.json` or `Pulumi.yaml`.
+
+3. **Onboard an unmanaged host** (such as a Mac Mini):
+
+   ```sh
+   superschematic stack network join Staging DeviceMesh macMini --ttl 1h
+   ```
+
+   This mints a single-use, pre-authorized, tag-scoped auth key and prints
+   OS-specific copy-paste setup instructions (`tailscale up --auth-key=...`).
+
+4. **Inspect or revoke peers**:
+
+   ```sh
+   superschematic stack network status Staging DeviceMesh
+   superschematic stack network revoke Staging DeviceMesh macMini
+   ```
+
+See the [CLI reference](/superschematic/reference/cli/#stack-network-join-status-and-revoke)
+and [Stacks and deploys](/superschematic/guides/stacks/) for full command flags
+and deployment details.

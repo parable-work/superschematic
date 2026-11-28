@@ -6923,3 +6923,27 @@ the environment's port until Ctrl-C.
 - A route's own body limit, rate limit and timeout, which are the
   host's: `main.rs` holds every request to one body limit.
 - Installing the binary as a service, signing it and updating it.
+
+---
+
+## 20. Private overlay networks and Cloudflare Containers
+
+A stack may declare one or more private overlay networks with `@network({ members, peers })` to connect managed cloud deployables with unmanaged external hosts (for example, an office Mac Mini running a local bridge service).
+
+### 20.1 Provider-agnostic model and compatibility checks
+
+- Each `@environment` attaches networks through a `networks: [...]` array. Multiple networks—using the same provider or different providers (`local`, `tailscale`, or future VPN/VPC extensions)—may coexist in one environment.
+- Each compute `PlatformSpec` declares the `NetworkModes` it supports (`sidecar`, `in-container`, `local`), and each `NetworkPlatformSpec` declares the modes it implements. Resolution intersects the two offline and fails with `unrealizable` when empty—refusing `cloudflare.workers` with a recommendation to switch to `cloudflare.container`.
+- External peer endpoints are bound into ordinary `@envVars` fields via `{ peer: { network, peer, port } }`. Resolution allocates deterministic loopback forward ports (`18000+`) and companion health ports (`19000+`), and requires `minInstances >= 1` whenever an external peer declares inbound `calls` to a cloud deployable.
+
+### 20.2 Platform-managed Tailscale (`extensions/tailscale`) and `superschematic-net-tailscale`
+
+- `stack bootstrap <environment>` invokes each network platform's `NetworkBootstrapper`. For `tailscale`, it provisions an isolated tailnet via the Tailscale Tailnets API (or uses a dedicated pre-created `tailnetId`), stores the single-tailnet-scoped OAuth credentials in the target's `SecretStore`, and records `tailnetId` back into `stack.schema.ts`.
+- Lowering emits an explicit `pulumi:providers:tailscale` instance configured via secret Pulumi config variables (`ir.Config`), `tailscale:index/acl:Acl`, `tailscale:index/dnsPreferences:DnsPreferences`, `tailscale:index/tailnetSettings:TailnetSettings`, and least-privilege per-member `tailscale:index/oauthClient:OauthClient` resources whose `key` outputs stay encrypted in Pulumi state and are materialized via Secret Manager (GCP) or `secret_text` bindings (Cloudflare).
+- `cmd/superschematic-net-tailscale` is a standalone zero-VM `tsnet` companion binary run as a Cloud Run sidecar container (`net-<network>`, ordered via `startupProbe` + `dependsOns`, with zero ingress ports enforced by `PolicyNothingPublic`) or as the PID 1 `--exec` wrapper inside Cloudflare Containers.
+- `superschematic stack network join|status|revoke` delegates through `registry.PeerManager` to mint single-use tag-scoped auth keys with OS-specific onboarding instructions, inspect live connectivity, and revoke compromised external peer devices.
+
+### 20.3 Cloudflare Containers (`cloudflare.container` and `cloudflare.container-worker`)
+
+- `cloudflare.container` (`DeployableServer`) and `cloudflare.container-worker` (`DeployableWorker`) run Go, TypeScript, or Rust Linux OCI images (`ArtifactImage`) backed by an embedded Durable Object Worker shim (`container-proxy.js`), declaring `containers: [{ className: "AppContainer" }]` and `migrations: { newSqliteClasses: ["AppContainer"], newTag: "v1" }` on `cloudflare:index/workerVersion:WorkerVersion`.
+- `TargetSpec.Builder` builds the OCI image, injects the `in-container` network companion wrapper stage when attached to a private network, pushes to `registry.cloudflare.com`, pins `CONTAINER_IMAGE` to an immutable digest, and syncs the Container Application via Cloudflare's REST API.

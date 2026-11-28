@@ -9,6 +9,7 @@ require (
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0
+	github.com/parable-work/superschematic/extensions/tailscale v0.0.0
 	github.com/parable-work/superschematic/ir v0.0.0
 )
 
@@ -195,6 +196,8 @@ replace github.com/parable-work/superschematic/extensions/gcp => ../../extension
 replace github.com/parable-work/superschematic/extensions/pulumi => ../../extensions/pulumi
 
 replace github.com/parable-work/superschematic/extensions/resolvers => ../../extensions/resolvers
+
+replace github.com/parable-work/superschematic/extensions/tailscale => ../../extensions/tailscale
 
 // replace directives do not propagate across modules, so the core's pins
 // are repeated here. Keep them equal to the root go.mod.

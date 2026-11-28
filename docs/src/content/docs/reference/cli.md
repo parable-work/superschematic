@@ -28,7 +28,7 @@ The core has fourteen commands: `init`, `check`, `build`, `build-all`, `migrate`
 `superschematic version 1.2.3`, or `0.0.0` for a binary built from a
 checkout; a generated workflow checks the binary it installs with it. The
 installed `superschematic` links the official extensions (the gcp target, the Cloudflare DNS platform and
-target, the Pulumi provisioner, and the embedded target, which builds an
+target, the Tailscale private network platform, the Pulumi provisioner, and the embedded target, which builds an
 environment as one binary, D116), which add none. Each release also
 ships `superschematic-topcoat`, the same binary with the
 [Topcoat](/superschematic/guides/topcoat/) extension linked too, which
@@ -1362,6 +1362,31 @@ for each credential with no value, with the terminal's echo off.
 | --- | --- | --- |
 | `--repository` | read from the git remote `origin` | the GitHub repository the CI runs in, `owner/name`; `""` leaves Workload Identity Federation out |
 | `--github` | false | set what the generated CI signs in with as the repository's GitHub Actions secrets, through `gh`: the cloudflare target's tokens and passphrase. gcp's CI signs in with no secret and ignores it |
+
+When the environment attaches private overlay networks whose provider implements
+bootstrapping (such as `tailscale`), `stack bootstrap` also creates the isolated
+network (for example an isolated tailnet via the Tailscale Tailnets API), stores
+the scoped provider credentials in the target's secret store, and records the
+network identifier (`tailnetId`) back into `src/stack.schema.ts`.
+
+### `stack network join`, `status` and `revoke`
+
+Manage external peers on a deployed environment's private overlay networks
+([Private networks and external peers](/superschematic/guides/private-networks/)).
+Each subcommand delegates to the network provider's `PeerManager` seam and reads
+the network's scoped credentials from the target's secret store.
+
+```sh
+superschematic stack network join <environment> <network> <peer> [--ttl 1h]
+superschematic stack network status <environment> <network>
+superschematic stack network revoke <environment> <network> <peer>
+```
+
+| Subcommand | Meaning |
+| --- | --- |
+| `join` | Mint a single-use, pre-authorized, tag-scoped onboarding key (default `--ttl 1h`) and print OS-specific copy-paste instructions to connect the external peer |
+| `status` | Display live connectivity, overlay IP addresses, tags, and last-seen timestamps for external peers and managed members |
+| `revoke` | Remove all registered devices carrying the peer's tag from the network |
 
 ### `stack secrets set <environment> [Type.FIELD]`
 

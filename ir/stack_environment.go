@@ -48,6 +48,10 @@ type ResolvedEnvironment struct {
 	// database keeps its own index.
 	Search string `json:"search,omitempty"`
 
+	// Networks are the enabled private overlay networks of the environment,
+	// sorted by name.
+	Networks []*ResolvedNetwork `json:"networks,omitempty"`
+
 	// Deployables are sorted by name.
 	Deployables []*ResolvedDeployable `json:"deployables"`
 
@@ -81,6 +85,148 @@ func (e *ResolvedEnvironment) Deployable(name string) *ResolvedDeployable {
 		}
 	}
 	return nil
+}
+
+// Network returns the resolved network named name, or nil.
+func (e *ResolvedEnvironment) Network(name string) *ResolvedNetwork {
+	for _, n := range e.Networks {
+		if n != nil && n.Name == name {
+			return n
+		}
+	}
+	return nil
+}
+
+// NetworkMode is how a compute platform attaches a deployable to a private
+// overlay network.
+type NetworkMode string
+
+const (
+	// NetworkModeSidecar runs the network agent as a sibling container in the
+	// same pod/revision sharing the loopback interface (e.g., GCP Cloud Run).
+	NetworkModeSidecar NetworkMode = "sidecar"
+
+	// NetworkModeInContainer runs the network agent as a PID 1 wrapper inside
+	// a single container (e.g., Cloudflare Containers).
+	NetworkModeInContainer NetworkMode = "in-container"
+
+	// NetworkModeLocal connects directly over loopback or LAN during `stack dev`.
+	NetworkModeLocal NetworkMode = "local"
+)
+
+// Valid reports whether m is a network attachment mode v1 knows.
+func (m NetworkMode) Valid() bool {
+	return m == NetworkModeSidecar || m == NetworkModeInContainer || m == NetworkModeLocal
+}
+
+// ResolvedNetwork is a private overlay network resolved for an environment.
+type ResolvedNetwork struct {
+	// Name is the declaring `@network` class name.
+	Name string `json:"name"`
+
+	// Provider is the registered network platform name (`tailscale`, `local`, ...).
+	Provider string `json:"provider"`
+
+	// Values are the provider-specific values, merged over the extends chain.
+	Values map[string]any `json:"values,omitempty"`
+
+	// Members are the resolved deployable names attached to this network, sorted.
+	Members []string `json:"members"`
+
+	// Peers are the external peers declared on this network, sorted by name.
+	Peers []*ResolvedPeer `json:"peers,omitempty"`
+
+	// Credentials are the secrets the network platform's provider reads during
+	// plan/apply/destroy, stored in the target's secret store.
+	Credentials []*PlatformCredential `json:"credentials,omitempty"`
+}
+
+// ResolvedPeer is one external peer declared on a resolved network.
+type ResolvedPeer struct {
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	OS          string              `json:"os,omitempty"`
+	Ports       []*ResolvedPeerPort `json:"ports,omitempty"`
+	Calls       []string            `json:"calls,omitempty"`
+}
+
+// ResolvedPeerPort is one port exposed by an external peer.
+type ResolvedPeerPort struct {
+	Alias    string `json:"alias"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+}
+
+// ResolvedNetworkAttachment is one private network attached to a deployable.
+type ResolvedNetworkAttachment struct {
+	// Network is the declared `@network` class name.
+	Network string `json:"network"`
+
+	// Provider is the network platform name (`tailscale`, `local`, ...).
+	Provider string `json:"provider"`
+
+	// Mode is the negotiated attachment mode between the compute platform and
+	// the network provider.
+	Mode NetworkMode `json:"mode"`
+
+	// HealthPort is the localhost port the sidecar/agent serves `/readyz` on
+	// (0 for local mode).
+	HealthPort int `json:"healthPort,omitempty"`
+
+	// Forwards are the deterministic localhost TCP forwards from this
+	// deployable to external peer ports on this network.
+	Forwards []ResolvedPortForward `json:"forwards,omitempty"`
+
+	// Inbound describes private inbound traffic accepted from external peers
+	// that list this deployable in `calls`.
+	Inbound *ResolvedInbound `json:"inbound,omitempty"`
+
+	// Runtime is the provider-lowered runtime specification handed to the
+	// compute platform (sidecar image, non-secret env vars, secret refs).
+	// Nil for providers that need no runtime companion (such as `local`).
+	Runtime *NetworkRuntimeSpec `json:"runtime,omitempty"`
+}
+
+// ResolvedPortForward is one deterministic localhost forward to an external peer port.
+type ResolvedPortForward struct {
+	Peer       string `json:"peer"`
+	PortAlias  string `json:"portAlias"`
+	Protocol   string `json:"protocol"`
+	LocalPort  int    `json:"localPort"`
+	RemotePort int    `json:"remotePort"`
+	Address    string `json:"address"`
+}
+
+// ResolvedInbound describes inbound access from external peers to a managed member.
+type ResolvedInbound struct {
+	Service   string   `json:"service"`
+	FromPeers []string `json:"fromPeers"`
+}
+
+// NetworkRuntimeSpec is the provider-lowered companion runtime configuration
+// that a compute platform attaches as a sidecar or in-container wrapper.
+// Literal secrets must never be placed in Env; pass secrets via Secrets using
+// resource output references.
+type NetworkRuntimeSpec struct {
+	// Image is the companion container image (pinned by digest or tag).
+	Image string `json:"image"`
+
+	// Env holds non-secret environment variables for the companion process
+	// (such as SUPERSCHEMATIC_NET_CONFIG). Values may contain references.
+	Env map[string]any `json:"env,omitempty"`
+
+	// Secrets holds sensitive environment variables backed by resource outputs
+	// (such as an OAuth client secret). Compute platforms materialize these
+	// through their secret mechanism (Secret Manager / Secrets Store) rather
+	// than plain env vars.
+	Secrets []NetworkSecretRef `json:"secrets,omitempty"`
+}
+
+// NetworkSecretRef binds one secret environment variable of a network companion
+// to a resource output in the environment's resource graph.
+type NetworkSecretRef struct {
+	Env   string `json:"env"`
+	Value any    `json:"value"`
 }
 
 // ResolvedDeployable is a deployable placed on a platform.
@@ -206,6 +352,10 @@ type ResolvedDeployable struct {
 	// reads whose binding names one, sorted by slot. A slot left unset has
 	// none.
 	Providers []ResolvedProvider `json:"providers,omitempty"`
+
+	// Networks are the private overlay networks this deployable attaches to,
+	// sorted by network name.
+	Networks []*ResolvedNetworkAttachment `json:"networks,omitempty"`
 }
 
 // ResolvedImage is what a stack adds to one deployable's image (D144).
@@ -487,6 +637,29 @@ func (d *ResolvedDeployable) UnmarshalJSON(data []byte) error {
 	if p.PublicAddress, err = DecodeValue(p.PublicAddress); err != nil {
 		return fmt.Errorf("deployable %s: publicAddress: %w", p.Name, err)
 	}
+	for _, att := range p.Networks {
+		if att == nil || att.Runtime == nil {
+			continue
+		}
+		if att.Runtime.Env != nil {
+			decoded, err := DecodeValue(map[string]any(att.Runtime.Env))
+			if err != nil {
+				return fmt.Errorf("deployable %s: network %s runtime env: %w", p.Name, att.Network, err)
+			}
+			envMap, ok := decoded.(map[string]any)
+			if !ok {
+				return fmt.Errorf("deployable %s: network %s runtime env must be an object", p.Name, att.Network)
+			}
+			att.Runtime.Env = envMap
+		}
+		for i := range att.Runtime.Secrets {
+			decoded, err := DecodeValue(att.Runtime.Secrets[i].Value)
+			if err != nil {
+				return fmt.Errorf("deployable %s: network %s runtime secret %s: %w", p.Name, att.Network, att.Runtime.Secrets[i].Env, err)
+			}
+			att.Runtime.Secrets[i].Value = decoded
+		}
+	}
 	*d = ResolvedDeployable(p)
 	return nil
 }
@@ -543,6 +716,10 @@ const (
 	// BindingParameter is one of the environment's parameters, which the
 	// deploy run supplies.
 	BindingParameter BindingSource = "parameter"
+
+	// BindingPeer is an endpoint address resolved from a port on an external
+	// peer declared on a private network.
+	BindingPeer BindingSource = "peer"
 )
 
 // Binding binds one config field of a server.
@@ -553,7 +730,7 @@ type Binding struct {
 	// Source is where the value comes from.
 	Source BindingSource `json:"source"`
 
-	// Value is a literal's value or a derived binding's value, which may
+	// Value is a literal's, peer's or derived binding's value, which may
 	// hold references.
 	Value any `json:"value,omitempty"`
 
@@ -589,6 +766,9 @@ type Binding struct {
 
 	// Parameter is a parameter binding's parameter.
 	Parameter string `json:"parameter,omitempty"`
+
+	// Peer is a peer binding's network, peer and port reference.
+	Peer *PeerRef `json:"peer,omitempty"`
 }
 
 // UnmarshalJSON decodes a binding and turns the references in its value
@@ -652,19 +832,29 @@ type ResolvedDNS struct {
 	Records []*DNSRecord `json:"records,omitempty"`
 }
 
-// DNSCredential is a secret a DNS platform's provider reads when the
+// PlatformCredential is a secret a DNS or network platform's provider reads
+// when the provisioner runs, such as an API token or OAuth client credential.
+type PlatformCredential = DNSCredential
+
+// DNSCredential is a secret a DNS or network platform's provider reads when the
 // provisioner runs, such as an API token scoped to the zone (section 6.9).
-// The target's bootstrap asks the engineer for it and stores it in the
-// target's secret store under Secret, readable by the accounts that plan
-// and deploy. A run reads it there and hands its value to the provisioner
-// in the environment variable Env, so the value never reaches the resource
-// graph or a file.
+// The target's bootstrap asks the engineer for it (or creates it automatically)
+// and stores it in the target's secret store under Secret, readable by the
+// accounts that plan and deploy. A run reads it there and hands its value to
+// the provisioner in the environment variable Env (and, when Config is set, as
+// an encrypted provisioner config key for multi-instance providers), so the
+// value never reaches the resource graph or a file.
 type DNSCredential struct {
 	// Secret is the secret's name in the target's secret store.
 	Secret string `json:"secret"`
 
 	// Env is the environment variable the provider reads it from.
 	Env string `json:"env"`
+
+	// Config is an optional secret provisioner config key bound to this
+	// credential's value (referenced via ir.Config in an explicit provider
+	// resource so multiple instances of one provider can coexist cleanly).
+	Config string `json:"config,omitempty"`
 
 	// Description says what the engineer enters, for bootstrap's prompt.
 	Description string `json:"description"`

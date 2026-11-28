@@ -138,7 +138,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		if err := r.RegisterPlatform(spec); err != nil {
 			return err
 		}
-		if spec.Name != HyperdrivePlatform {
+		if spec.Name != HyperdrivePlatform && spec.Name != Container && spec.Name != ContainerWorker {
 			platforms[spec.Kind] = spec.Name
 		}
 	}
@@ -168,6 +168,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		State:      stateStore{ext: e},
 		Secrets:    secretStore{ext: e},
 		Bootstrap:  bootstrapper{ext: e},
+		Builder:    containerBuilder{ext: e},
 		Bundles:    bundleStore{ext: e},
 		Sites:      siteStore{ext: e},
 		PreDestroy: destroyPreparer{ext: e},
@@ -197,7 +198,17 @@ const noApps = "an app is the project's own Rust program, which serves HTTP unti
 // services list postgres first (hyperdrive.go, D92), which the target
 // names by its dialect.
 func (e Extension) platforms() []registry.PlatformSpec {
-	return []registry.PlatformSpec{workersPlatform(), r2Platform(), d1Platform(), cronPlatform(), sitesPlatform(), drainerPlatform(), hyperdrivePlatform()}
+	return []registry.PlatformSpec{
+		workersPlatform(),
+		containerPlatform(),
+		containerWorkerPlatform(),
+		r2Platform(),
+		d1Platform(),
+		cronPlatform(),
+		sitesPlatform(),
+		drainerPlatform(),
+		hyperdrivePlatform(),
+	}
 }
 
 // connectors are the target's connectors, each between two of its
@@ -206,8 +217,9 @@ func (e Extension) platforms() []registry.PlatformSpec {
 // edges to a D1 database (d1.go) or a database on Hyperdrive
 // (hyperdrive.go), a job's the same from Cron and a worker's from the
 // drainer, whose connectors read nothing of the caller's platform
-// (cron.go, drainer.go), and a site's
-// edge to a server on Workers (sites.go).
+// (cron.go, drainer.go), a container's calls to Workers, containers, and R2
+// (containers.go), and a site's edge to a server on Workers or Containers
+// (sites.go).
 func connectors() []registry.ConnectorSpec {
 	return []registry.ConnectorSpec{
 		{Name: WorkersHTTPConnector, Edge: ir.EdgeHTTP, From: Workers, To: Workers, Connect: connectWorkers},
@@ -223,6 +235,18 @@ func connectors() []registry.ConnectorSpec {
 		{Name: DrainerHTTPConnector, Edge: ir.EdgeHTTP, From: Drainer, To: Workers, Connect: connectWorkers},
 		{Name: DrainerR2Connector, Edge: ir.EdgeBucket, From: Drainer, To: R2, Connect: connectR2},
 		{Name: DrainerD1Connector, Edge: ir.EdgeSQL, From: Drainer, To: D1Platform, Connect: connectD1},
+		{Name: ContainerHTTPConnector, Edge: ir.EdgeHTTP, From: Container, To: Container, Connect: connectWorkers},
+		{Name: ContainerToWorkersConnector, Edge: ir.EdgeHTTP, From: Container, To: Workers, Connect: connectWorkers},
+		{Name: WorkersToContainerConnector, Edge: ir.EdgeHTTP, From: Workers, To: Container, Connect: connectWorkers},
+		{Name: CronToContainerConnector, Edge: ir.EdgeHTTP, From: Cron, To: Container, Connect: connectWorkers},
+		{Name: DrainerToContainerConnector, Edge: ir.EdgeHTTP, From: Drainer, To: Container, Connect: connectWorkers},
+		{Name: SiteContainerConnector, Edge: ir.EdgeSite, From: Sites, To: Container, Connect: connectSite},
+		{Name: ContainerR2Connector, Edge: ir.EdgeBucket, From: Container, To: R2, Connect: connectR2},
+		{Name: ContainerHyperdriveConnector, Edge: ir.EdgeSQL, From: Container, To: HyperdrivePlatform, Connect: connectHyperdrive},
+		{Name: ContainerWorkerHTTPConnector, Edge: ir.EdgeHTTP, From: ContainerWorker, To: Container, Connect: connectWorkers},
+		{Name: ContainerWorkerToWorkersConnector, Edge: ir.EdgeHTTP, From: ContainerWorker, To: Workers, Connect: connectWorkers},
+		{Name: ContainerWorkerR2Connector, Edge: ir.EdgeBucket, From: ContainerWorker, To: R2, Connect: connectR2},
+		{Name: ContainerWorkerHyperdriveConnector, Edge: ir.EdgeSQL, From: ContainerWorker, To: HyperdrivePlatform, Connect: connectHyperdrive},
 	}
 }
 

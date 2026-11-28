@@ -810,7 +810,7 @@ func lowerAccount(ctx registry.PlatformContext) (registry.Lowered, ir.Output, []
 				env = append(env, map[string]any{"name": v.Name, "secret": ir.Output{Resource: version, Name: "id"}})
 			}
 			continue
-		case ir.BindingLiteral:
+		case ir.BindingLiteral, ir.BindingPeer:
 			entry["value"] = b.Value
 		case ir.BindingParameter:
 			entry["value"] = ir.Parameter(b.Parameter)
