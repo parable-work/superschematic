@@ -23,7 +23,9 @@ use axum::Router;
 
 use crate::database_types;
 use crate::runtime::access::sqlite::{access_log_of, GrantAuthenticator};
+use crate::runtime::access::teams::sqlite::SqliteTeams;
 use crate::runtime::access::Logged;
+use crate::runtime::access::TeamAuthenticator;
 use crate::runtime::mcp::EndpointTool;
 use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};
 use crate::runtime::orm::calendar::CalendarOptions;
@@ -98,6 +100,11 @@ impl Wired {
         let grants = GrantAuthenticator::new(self.tables.clone())?;
         let wired: Arc<dyn Authenticator> =
             Arc::new(grants.with_inner(Arc::clone(&implementation)));
+        // The caller's teams, read on every call, go on its principal (#735).
+        let wired: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
+            Arc::new(SqliteTeams::new(self.tables.clone())?),
+            wired,
+        ));
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {
             Some(log) => Arc::new(Logged::new(wired, Arc::new(log))),
             None => wired,
