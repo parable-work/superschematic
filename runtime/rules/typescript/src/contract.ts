@@ -64,6 +64,8 @@ export interface Caller {
   readonly agent?: string;
   /** How the host verified the caller for this call (D200), which an Approvals requirement's proof reads. */
   readonly assurance?: { readonly signedInAt?: number; readonly userVerified?: boolean };
+  /** The channel kind the call came over (D157, #606), which Comments records as a message's via; absent for a call over the API. */
+  readonly channel?: string;
 }
 
 /** What a command does (superschematic_rules::Action), tagged by kind. Open: a host matches it with a fallback. */
@@ -172,8 +174,8 @@ export type ReadRequest =
   | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
   /** The live versions of the types that compose a behavior and that the command's caller may read (Answer specs, D77's primitive 3), in name order: what an operation of the namespace runs over. The host asks its access policy of each type and leaves out one the caller may not read. */
   | { readonly kind: 'composing'; readonly behavior: string }
-  /** The permissions each subject holds now (D200), what a rule that reads a permission again at each guard reads of the subjects who signed earlier. */
-  | { readonly kind: 'permissions'; readonly subjects: readonly string[] };
+  /** The permissions each subject holds now (D200), what a rule that reads a permission again at each guard reads of the subjects who signed earlier, and those of each of agents through its agent role (#625); no Agent when agents is absent. */
+  | { readonly kind: 'permissions'; readonly subjects: readonly string[]; readonly agents?: readonly string[] };
 
 /** One sub-table of a use, as a read across a table names it (superschematic_rules::TableRef, D104): the use's id and the sub-table's declared name. */
 export interface TableRef {

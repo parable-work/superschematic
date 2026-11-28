@@ -261,6 +261,7 @@ export interface EnqueueOnChange {
   backfill?: boolean;
   fields?: string[];
   message: { [key: string]: string };
+  of?: string;
   on: string[];
   queue: string;
   when?: EnqueueCondition[];
@@ -1002,6 +1003,12 @@ export interface TasksDecl {
   sections?: { [key: string]: { [key: string]: unknown } };
 }
 
+export interface TeamDef {
+}
+
+export interface TeamMembersDef {
+}
+
 export interface TraitConfigSchema {
   fields?: FieldDef[];
 }
@@ -1078,6 +1085,8 @@ export interface TypeDef {
   strictJSON?: boolean;
   task?: TaskDecl;
   tasks?: TasksDecl;
+  team?: TeamDef;
+  teamMembers?: TeamMembersDef;
   traitConfig?: TraitConfigSchema;
   user?: UserTrait;
   userRole?: UserRoleTrait;

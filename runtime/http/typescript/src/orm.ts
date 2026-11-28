@@ -469,9 +469,16 @@ export interface TableDefinition {
   readonly audience?: AudienceDefinition;
   /**
    * What the table is to per-record access (D156): the table of grants,
-   * the access log, or the UserRole table whose rows a grant's role names.
+   * the access log, or the UserRole table whose rows a grant's role names;
+   * or the membership of the @team table's teams (#735).
    */
-  readonly access?: 'grants' | 'log' | 'roles';
+  readonly access?: 'grants' | 'log' | 'roles' | 'teamMembers';
+  /**
+   * On the @teamMembers table (#735), the statement that reads the teams
+   * the ids of its one parameter are members of, through every nesting
+   * (sqlutil's TeamsSQL), which teamAuthenticator runs.
+   */
+  readonly teams?: string;
   /** The table's @calendarSource declarations (D152), which the calendar read and feed merge; absent for a table with none. */
   readonly calendar?: readonly CalendarSourceDefinition[];
   /** A @searchable table's index (D155), which the search across tables ranks and indexSearch builds; absent for a table that is not @searchable. */
@@ -553,7 +560,9 @@ export class AccessRefusedError extends Error {
 export function audienceConditions(definition: AudienceDefinition, caller: AccessCaller, args: unknown[], offset: number, write = false): string[] {
   let n = offset;
   const ids: string[] = [];
-  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined]) {
+  // The caller's ids: its own, whom an agent run acts for, and the teams it
+  // belongs to, directly or through another team (#735).
+  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined, ...(caller.teams ?? [])]) {
     const value = subject === undefined ? undefined : uuidValue(subject);
     if (value !== undefined) ids.push(uuidToDb(subject!));
   }
@@ -3605,6 +3614,29 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /**
+   * Reads the row of key through the core as options.caller (the core's
+   * read, D104's step 4, #713) and resolves to the fields of the use useId
+   * it computes through its reads: a reader's own (Comments' unread). The
+   * caller must reach the row as a read does, and the read writes nothing.
+   */
+  private async operateView(useId: string, key: unknown, options: RulesTableCallOptions = {}): Promise<Readonly<Record<string, unknown>>> {
+    try {
+      await this.requireReach(key, false);
+    } catch (error) {
+      throw this.keptNotFound(error, key);
+    }
+    return this.atomically(async repo => {
+      const command = { caller: options.caller ?? repo.caller(), now: Date.now(), action: { kind: 'read' as const, key: repo.wireKey(key) } };
+      try {
+        const result = (await execute(repo.rulesHost(), repo.def.name, command)).result as Readonly<Record<string, Readonly<Record<string, unknown>>>> | null | undefined;
+        return result?.[useId] ?? {};
+      } catch (error) {
+        throw repo.notFound(error, key);
+      }
+    });
+  }
+
+  /**
    * Runs an operation of one of the table's uses on the table as a whole
    * (D104), a command without a row, in a transaction, as options.caller,
    * and resolves to its result: a read-only one writes nothing, and a
@@ -3709,6 +3741,8 @@ class TableRepository implements PlainRepository<Values> {
           ? (params: unknown, options?: RulesTableCallOptions) => this.operateTable(use.id, operation.name, params, options)
           : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.writes, key, params, options);
       }
+      // A reader's own fields, read through the core as the caller (#713).
+      if (use.view?.length) operations.view = (key: unknown, options?: RulesTableCallOptions) => this.operateView(use.id, key, options);
       Object.defineProperty(this, member, { value: Object.freeze(operations), enumerable: true });
     }
   }

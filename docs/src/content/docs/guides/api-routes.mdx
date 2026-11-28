@@ -1955,7 +1955,7 @@ the last two.
 | Column | Holds |
 | --- | --- |
 | `audience` | `everyone`, `private` (the owner alone), `named` (the owner and `audienceNamed`), or `inherit` (what the parent sees, through `inheritFrom`) |
-| `audienceNamed` | the ids of the principals a named row is visible to |
+| `audienceNamed` | the ids of the principals a named row is visible to: users, and teams ([Teams](#teams)) |
 | `agentAccess` | what an agent run may do with the row: `followRole`, `readOnly` or `none` |
 | `effectiveAudience` | the ids the row is visible to, or null for everyone |
 | `effectiveAgents` | the agent access, the least open of the row's and its parent's |
@@ -2058,6 +2058,66 @@ Go's and Rust's repositories on SQLite keep to an audience and grants by
 the same condition, and record the access log
 ([Go on SQLite](/superschematic/guides/database-tables/#go-on-sqlite),
 [In the Rust server](#in-the-rust-server)).
+
+### Teams
+
+A team is a principal an audience names once for all its members (#735).
+The table marked `@team` holds the teams, and the class marked
+`@teamMembers` their membership, whose fields the build fills:
+
+```ts
+@team()
+export abstract class Team {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  name: string;
+}
+
+@teamMembers()
+export abstract class TeamMember {}
+```
+
+| Field | Holds |
+| --- | --- |
+| `team` | the team, a row of the `@team` table, by its key |
+| `member` | a user's id, or another team's, which nests that team in this one |
+| `createdAt` | when the member joined |
+
+A row whose `audienceNamed` holds a team's id is visible to each member of
+the team. Teams nest: a caller's ids are its own and those of every team it
+belongs to, directly or through another team, so a member of a team inside
+the named one sees the row too. An agent run's teams are those of whom it
+acts for, beside its own.
+
+The authenticator reads a caller's teams on every call and puts them on the
+principal (`Principal.teams`, Go's `access.Principal.Teams`, Rust's
+`Principal.teams`). It is one recursive read of the membership, whose
+`UNION` drops a team it has found already, so a cycle in the membership
+ends the read. Nothing is cached: a member removed from a team is refused
+the team's rows at its next call, as a revoked grant is. A read of an
+`@audience` table stays one overlap of the row's effective audience with
+the caller's ids.
+
+| Language | The authenticator | The read |
+| --- | --- | --- |
+| TypeScript | `teamAuthenticator({ orm, inner })`, from `/postgres` or `/d1` | `teamsOf(orm, ids)` |
+| Go | `session.TeamAuthenticator(db, auth)`, around the auth step | the ORM's `Teams(ctx, ids)`, on `Database` and `SQLiteDatabase`, an `access.TeamAuthority` |
+| Rust | `TeamAuthenticator::new(reader, inner)` over `PostgresTeams` or `access::teams::sqlite::SqliteTeams` | `teams_of(client, definition, ids)` |
+
+A generated server wires it itself for a database with a `@teamMembers`
+table: the TypeScript server's authenticator is `teamAuthenticator` around
+`grantAuthenticator`, the Go API package's `Authenticator` puts
+`session.TeamAuthenticator` around its other steps, and a Rust server's
+`src/wiring.rs` puts `TeamAuthenticator` inside the access log, over
+`SqliteTeams` for a database that lists `sqlite` first. A provider's key
+(#744) still goes first, outside them all: it runs as the provider, whose
+principal has no teams. A route
+then holds a row named for a team to the team's members, through every
+nesting, on Postgres and on SQLite.
+
+The build checks that a schema has one `@team` table and one
+`@teamMembers` class or neither, that the team table is keyed by an
+`Identity.UUID`, and that the membership class declares no fields.
 
 ### An audience in a declared query
 
@@ -2543,7 +2603,6 @@ too (D191), through the runtime's `orm::notify`.
 | --- | --- |
 | a Go table operation that writes `audienceNamed`, a list | set it through the ORM |
 | an audience in raw SQL, and a party's grants in a declared query (#735) | apply `audienceConditions` or `orm.AccessConditions` yourself; a declared query's mark holds the audience alone |
-| a team as a principal in an audience (options in #735) | name each member in `audienceNamed` |
 | an `@audience` queue on SQLite (#734) | resolve in the writer's transaction on SQLite |
 
 ## A table's behavior operations

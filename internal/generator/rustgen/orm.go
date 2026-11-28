@@ -106,6 +106,11 @@ type ORMUse struct {
 	Doc    string
 
 	Operations []ORMOperation
+	// View is a use with fields each reader reads its own of (Comments'
+	// unread), which its `view` reads through the core as the caller
+	// (#713), and ViewFields those fields, as its doc names them.
+	View       bool
+	ViewFields string
 }
 
 // ORMOperation is one operation of a use as orm.rs types it.
@@ -240,6 +245,10 @@ type ormTable struct {
 	// the table is to per-record access: grants, log or roles (D156).
 	Audience *ormAudience `json:"audience,omitempty"`
 	Access   string       `json:"access,omitempty"`
+	// Teams is the @teamMembers table's statement that reads the teams ids
+	// are members of, through every nesting (#735, sqlutil.TeamsSQL), in
+	// the definition's dialect.
+	Teams string `json:"teams,omitempty"`
 	// Calendar are the table's @calendarSource declarations (D152), and
 	// Searchable its search index (D155), which the runtime's calendar and
 	// search read on Postgres (D188) and on SQLite (#615).
@@ -713,6 +722,14 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 			postgres.ClearHistoryActor = sqlutil.ClearHistoryActor(opts.Naming.HistoryActorSetting)
 		}
 		onPostgres.Statements = tableStatements(sqlutil.TableStatementsOf(t).AllStatements())
+		if t.Access == sqlutil.AccessTeamMembers {
+			if onPostgres.Teams, err = sqlutil.TeamsSQL(*t); err != nil {
+				return nil, err
+			}
+			if onSQLite.Teams, err = sqlutil.SQLiteTeamsSQL(*t); err != nil {
+				return nil, err
+			}
+		}
 		mergeable := false
 		if td := schema.Types[t.Type]; td != nil && td.Mergeable {
 			mergeable = true
@@ -1068,9 +1085,28 @@ func ormUses(table ORMTable, ops behaviortypes.TableOperations) []ORMUse {
 				Table:  op.Table,
 			})
 		}
+		if len(use.View) > 0 {
+			u.View, u.ViewFields = true, "`"+strings.Join(use.View, "`, `")+"`"
+		}
 		out = append(out, u)
 	}
 	return out
+}
+
+// ORMViews reports whether a table of the crate has a use with a view
+// (#713), so the core's binding reads rows through the core as the caller.
+func (o *ModuleOutput) ORMViews() bool {
+	if o.ORM == nil {
+		return false
+	}
+	for _, table := range o.ORM.Tables {
+		for _, use := range table.Uses {
+			if use.View {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ORMOperationExample is a call of the first operation on a row of the
