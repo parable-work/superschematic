@@ -77,7 +77,12 @@ use crate::runtime::access::{access_log_of, Logged};
 {{ end -}}
 {{ end -}}
 {{ if $w.Teams -}}
+{{ if $w.SQLite -}}
+use crate::runtime::access::teams::sqlite::SqliteTeams;
+use crate::runtime::access::TeamAuthenticator;
+{{ else -}}
 use crate::runtime::access::{PostgresTeams, TeamAuthenticator};
+{{ end -}}
 {{ end -}}
 {{ if and $w.Agents (or $w.Search $w.Calendar) -}}
 use crate::runtime::mcp::{CallGate, EndpointTool};
@@ -400,7 +405,7 @@ impl Wired {
 {{- if $w.Teams }}
         // The caller's teams, read on every call, go on its principal (#735).
         let wired: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
-            Arc::new(PostgresTeams::new(self.tables.clone())?),
+            Arc::new({{ if $w.SQLite }}SqliteTeams{{ else }}PostgresTeams{{ end }}::new(self.tables.clone())?),
             wired,
         ));
 {{- end }}

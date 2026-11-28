@@ -116,8 +116,9 @@ func TestWriteRustAPIGoldenWiringOnSQLite(t *testing.T) {
 
 // TestWriteRustAPIGoldenAccessWiringOnSQLite pins the wiring of
 // fixture-access-api over fixture-access-db on its SQLite file (#725): the
-// grants' authenticator and the access log are access::sqlite's, and the
-// calendar's routes and MCP tool calendar::sqlite's. Regenerate with:
+// grants' authenticator and the access log are access::sqlite's, the
+// caller's teams access::teams::sqlite's (#735), and the calendar's routes
+// and MCP tool calendar::sqlite's. Regenerate with:
 //
 //	go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenAccessWiringOnSQLite -update
 func TestWriteRustAPIGoldenAccessWiringOnSQLite(t *testing.T) {
@@ -128,13 +129,15 @@ func TestWriteRustAPIGoldenAccessWiringOnSQLite(t *testing.T) {
 	if err := output.SetDeps(DepsInfo{Database: db, SQLite: true, DatabaseTypesCrate: naming.Default().RustTypesCrate(db), DatabaseTypesPath: "../../types/rust/" + db}); err != nil {
 		t.Fatalf("set deps: %v", err)
 	}
-	if w := output.Wiring(); w == nil || !w.SQLite || !w.Calendar || !w.Grants || !w.AccessLog {
-		t.Fatalf("wiring = %+v, want the calendar, grants and the access log on SQLite", w)
+	if w := output.Wiring(); w == nil || !w.SQLite || !w.Calendar || !w.Grants || !w.AccessLog || !w.Teams {
+		t.Fatalf("wiring = %+v, want the calendar, grants, teams and the access log on SQLite", w)
 	}
 	generated := writeWiringGolden(t, wiringSQLiteGoldenRoot, api, output, "src/wiring.rs")
 	for _, want := range []string{
 		"use crate::runtime::access::sqlite::{access_log_of, GrantAuthenticator};",
 		"use crate::runtime::access::Logged;",
+		"use crate::runtime::access::teams::sqlite::SqliteTeams;",
+		"Arc::new(SqliteTeams::new(self.tables.clone())?),",
 		"use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};",
 		"use crate::runtime::orm::sqlite::{Database, Tables};",
 	} {

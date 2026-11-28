@@ -2077,7 +2077,10 @@ A generated server wires it itself for a database with a `@teamMembers`
 table: the TypeScript server's authenticator is `teamAuthenticator` around
 `grantAuthenticator`, the Go API package's `Authenticator` puts
 `session.TeamAuthenticator` around its other steps, and a Rust server's
-`src/wiring.rs` puts `TeamAuthenticator` inside the access log. A route
+`src/wiring.rs` puts `TeamAuthenticator` inside the access log, over
+`SqliteTeams` for a database that lists `sqlite` first. A provider's key
+(#744) still goes first, outside them all: it runs as the provider, whose
+principal has no teams. A route
 then holds a row named for a team to the team's members, through every
 nesting, on Postgres and on SQLite.
 
