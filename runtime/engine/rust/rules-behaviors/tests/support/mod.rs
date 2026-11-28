@@ -40,6 +40,9 @@ pub struct Memory {
     pub permissions: BTreeMap<String, Vec<String>>,
     /// The events the change sets applied emitted, in order (D104).
     pub events: Vec<OutboxEvent>,
+    /// The permissions each Agent's agent role grants now, which a
+    /// permissions read's agents are answered from (#625).
+    pub agent_permissions: BTreeMap<String, Vec<String>>,
 }
 
 impl Source for Memory {
@@ -109,7 +112,7 @@ impl Source for Memory {
                     more,
                 }))
             }
-            ReadRequest::Permissions { subjects } => Ok(Answer::Permissions(
+            ReadRequest::Permissions { subjects, agents } => Ok(Answer::Permissions(
                 subjects
                     .iter()
                     .filter_map(|subject| {
@@ -117,6 +120,11 @@ impl Source for Memory {
                             .get(subject)
                             .map(|held| (subject.clone(), held.clone()))
                     })
+                    .chain(agents.iter().filter_map(|agent| {
+                        self.agent_permissions
+                            .get(agent)
+                            .map(|held| (agent.clone(), held.clone()))
+                    }))
                     .collect(),
             )),
             ReadRequest::SharedRow {
