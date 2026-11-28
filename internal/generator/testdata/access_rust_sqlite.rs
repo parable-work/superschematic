@@ -15,7 +15,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
 use runtime::access::sqlite::{access_log_of, active_grants, authenticate_grant, issue_grant, revoke_grant, GrantAuthenticator};
-use runtime::access::{ActiveGrantsFilter, EndsWhen, IssueGrant, Logged};
+use runtime::access::routes::{AccessGrantsOperation, AccessGrantsQuery};
+use runtime::access::teams::sqlite::SqliteTeams;
+use runtime::access::{team_subjects, ActiveGrantsFilter, EndsWhen, IssueGrant, Logged, TeamReader};
 use runtime::orm::routes::{TableOperation, TableRequest};
 use runtime::orm::sqlite::{rusqlite, Database, Repositories};
 use runtime::orm::{AccessCaller, Error, FieldKeyring, FindOptions, Values};
@@ -226,6 +228,39 @@ fn per_record_access_on_sqlite() {
     assert!(!file.titles(&other, "Document").contains(&"Shared notes".to_owned()));
     case("a named row is visible to its owner and to the principals it names");
 
+    // A member of a nested team sees a row named for the outer team, and
+    // stops seeing it once removed (#735): the named one is in the inner
+    // team, which is in the outer team, and the outer team is in the inner
+    // one too, a cycle the read of a caller's teams ends.
+    let outer = id(&file.create(&system, "Team", json!({"name": "Outer"})).unwrap());
+    let inner = id(&file.create(&system, "Team", json!({"name": "Inner"})).unwrap());
+    let membership = id(&file.create(&system, "TeamMember", json!({"team": inner, "member": named_id})).unwrap());
+    file.create(&system, "TeamMember", json!({"team": outer, "member": inner})).unwrap();
+    file.create(&system, "TeamMember", json!({"team": inner, "member": outer})).unwrap();
+    let for_team = id(&file
+        .create(&owner, "Document", json!({"title": "For the outer team", "audience": "named", "audienceNamed": [outer]}))
+        .unwrap());
+    let team_tables = types::orm::sqlite::tables(Arc::clone(&file.database)).with_keys(file.keys.clone());
+    let reader = SqliteTeams::new(team_tables).unwrap();
+    // The caller as the teams' authenticator establishes it: its teams read
+    // on the call.
+    let with_teams = |who: &str| {
+        let mut principal = Principal::new(who, Vec::<String>::new());
+        let teams = ready(reader.teams(team_subjects(&principal))).unwrap();
+        principal.teams = (!teams.is_empty()).then_some(teams);
+        Who::As(Box::new(principal))
+    };
+    let named_teams = ready(reader.teams(team_subjects(&Principal::new(&named_id, Vec::<String>::new())))).unwrap();
+    assert_eq!(named_teams.len(), 2, "{named_teams:?}");
+    assert!(file.sees(&with_teams(&named_id), "Document", &for_team));
+    assert!(file.titles(&with_teams(&named_id), "Document").contains(&"For the outer team".to_owned()));
+    assert!(!file.sees(&with_teams(&other_id), "Document", &for_team));
+    assert!(!file.titles(&with_teams(&other_id), "Document").contains(&"For the outer team".to_owned()));
+    file.tx(&system, |r| r.table("TeamMember")?.delete_one(&Value::from(membership.as_str()), &Default::default())).unwrap();
+    assert!(!file.sees(&with_teams(&named_id), "Document", &for_team));
+    assert!(!file.titles(&with_teams(&named_id), "Document").contains(&"For the outer team".to_owned()));
+    case("a member of a nested team sees a row named for the outer team, and stops seeing it once removed");
+
     // A document inherits its folder's audience, and follows it when the
     // folder's changes: the file's trigger cascades it.
     let team = id(&file.create(&owner, "Folder", json!({"name": "Team", "owner": owner_id})).unwrap());
@@ -375,4 +410,80 @@ fn per_record_access_on_sqlite() {
     assert_eq!(reveals[0]["targetId"], Value::from(contract_a.clone()));
     assert_eq!(reveals[0]["field"], "terms");
     case("a reveal opens the value for a holder of its permission and writes an access-log row");
+
+    // The active grants list for an administrator, the target owner and
+    // the holder, and are refused to anyone else (#735): the route the
+    // generated router serves, run over the file's tables.
+    let route = AccessGrantsOperation::new("access.admin", &[("Folder", "owner"), ("Document", "createdBy"), ("Request", "createdBy")]);
+    let folder = file.create(&system, "Folder", json!({"name": "Shared out", "owner": owner_id})).unwrap();
+    let folder_id = id(&folder);
+    let (holder_a, holder_b) = (uuid(0xe1), uuid(0xe2));
+    let grant = |holder: &str, target_type: &str, target_id: &str, ends_at: Option<SystemTime>| {
+        id(&file
+            .tx(&system, |r| {
+                issue_grant(
+                    r,
+                    &IssueGrant {
+                        holder: holder.to_owned(),
+                        holder_kind: PrincipalKind::Party,
+                        role: "tenant".to_owned(),
+                        target_type: target_type.to_owned(),
+                        target_id: target_id.to_owned(),
+                        starts_at: None,
+                        ends_at,
+                        ends_when: None,
+                    },
+                )
+            })
+            .unwrap()
+            .grant)
+    };
+    let on_folder_a = grant(&holder_a, "Folder", &folder_id, None);
+    let on_folder_b = grant(&holder_b, "Folder", &folder_id, None);
+    let on_contract_a = grant(&holder_a, "Contract", &contract_a, None);
+    let ended = grant(&holder_a, "Folder", &folder_id, None);
+    file.database.write(|connection| revoke_grant(connection, definition, &ended, SystemTime::now())).unwrap();
+    let expired = grant(&holder_a, "Folder", &folder_id, Some(SystemTime::now() - Duration::from_secs(60)));
+    let query = |holder: Option<&str>, target_type: Option<&str>, target_id: Option<&str>| AccessGrantsQuery::new(holder.as_ref(), target_type.as_ref(), target_id.as_ref()).unwrap();
+    let listed = |principal: Principal, query: AccessGrantsQuery| -> Result<Vec<String>, u16> {
+        match ready(tables.active_grants_route(route, Some(principal), query)) {
+            Ok(Value::Array(grants)) => {
+                assert!(grants.iter().all(|grant| grant.get("tokenHash").is_none() && grant.get("revokedAt").is_none()), "{grants:?}");
+                let mut ids: Vec<String> = grants.iter().map(|grant| grant["id"].as_str().unwrap().to_owned()).collect();
+                ids.sort();
+                Ok(ids)
+            }
+            Ok(other) => panic!("{other}"),
+            Err(err) => Err(err.status.as_u16()),
+        }
+    };
+    let sorted = |mut ids: Vec<String>| -> Result<Vec<String>, u16> {
+        ids.sort();
+        Ok(ids)
+    };
+    let administrator = || Principal::new(admin_id.clone(), ["access.admin"]);
+    let folder_owner = || Principal::new(owner_id.clone(), Vec::<String>::new());
+    let holder_of_a = || Principal::new(holder_a.clone(), Vec::<String>::new()).of_kind(PrincipalKind::Party);
+    let someone = || Principal::new(other_id.clone(), Vec::<String>::new());
+    // The administrator: every active grant the query keeps.
+    assert_eq!(listed(administrator(), query(None, Some("Folder"), Some(&folder_id))), sorted(vec![on_folder_a.clone(), on_folder_b.clone()]));
+    assert_eq!(listed(administrator(), query(Some(&holder_a), None, None)), sorted(vec![on_folder_a.clone(), on_contract_a.clone()]));
+    let every = listed(administrator(), query(None, None, None)).unwrap();
+    assert!([&on_folder_a, &on_folder_b, &on_contract_a].iter().all(|id| every.contains(id)), "{every:?}");
+    assert!(!every.contains(&ended) && !every.contains(&expired), "{every:?}");
+    // The target's owner: the grants on the row it owns, and no other.
+    assert_eq!(listed(folder_owner(), query(None, Some("Folder"), Some(&folder_id))), sorted(vec![on_folder_a.clone(), on_folder_b.clone()]));
+    assert_eq!(listed(folder_owner(), query(Some(&holder_b), Some("Folder"), Some(&folder_id))), sorted(vec![on_folder_b.clone()]));
+    assert_eq!(listed(folder_owner(), query(None, Some("Contract"), Some(&contract_a))), Err(403));
+    assert_eq!(listed(folder_owner(), query(None, None, None)), Err(403));
+    // The holder: its own grants, and no other's.
+    assert_eq!(listed(holder_of_a(), query(Some(&holder_a), None, None)), sorted(vec![on_folder_a.clone(), on_contract_a.clone()]));
+    assert_eq!(listed(holder_of_a(), query(Some(&holder_a), Some("Contract"), None)), sorted(vec![on_contract_a.clone()]));
+    assert_eq!(listed(holder_of_a(), query(Some(&holder_b), None, None)), Err(403));
+    assert_eq!(listed(holder_of_a(), query(None, Some("Folder"), Some(&folder_id))), Err(403));
+    // Anyone else is refused, and a request with no caller is 401.
+    assert_eq!(listed(someone(), query(None, Some("Folder"), Some(&folder_id))), Err(403));
+    assert_eq!(listed(someone(), query(Some(&holder_a), None, None)), Err(403));
+    assert_eq!(ready(tables.active_grants_route(route, None, query(None, None, None))).unwrap_err().status.as_u16(), 401);
+    case("the active grants list for an administrator, the target owner and the holder, and are refused to anyone else");
 }

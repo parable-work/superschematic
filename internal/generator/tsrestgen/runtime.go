@@ -59,6 +59,12 @@ const AudienceFile = "audience.ts"
 type DepsProviders struct {
 	Slots    []DepsProviderSlot
 	Packages []DepsProviderPackage
+
+	// CallerKeys is set when a package the config lists calls the app
+	// with a key of its own, its CALLER_KEY setting (#744): providers.ts
+	// exports extensionKeys and callerAuthenticator, which a server wraps
+	// its routes' authenticator in, outermost.
+	CallerKeys bool
 }
 
 // DepsProviderSlot is one provider slot: its config field and the
@@ -145,6 +151,11 @@ type DepsRoutes struct {
 	// AccessLog is set for a database with an @accessLog table (D156):
 	// the router records each call the log records there (accessLogOf).
 	AccessLog bool
+
+	// Teams is set for a database with a @teamMembers table (#735): the
+	// router's authenticator puts a caller's teams on its principal on
+	// every call, through teamAuthenticator around the others.
+	Teams bool
 
 	// Files is set for a database with an @attachments table (D154): with
 	// a files slot among the API's providers, runtime.ts exports
@@ -335,6 +346,8 @@ func (o *APIOutput) checkRuntimeDeps(deps DepsInfo) error {
 		piece = "search across tables (D155)"
 	case deps.Routes.Grants || deps.Routes.AccessLog:
 		piece = "the grants and the access log (D156)"
+	case deps.Routes.Teams:
+		piece = "the teams (#735)"
 	case deps.Routes.Files && deps.Providers != nil:
 		piece = "the file processor (D159)"
 	default:

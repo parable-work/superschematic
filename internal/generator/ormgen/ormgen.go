@@ -18,6 +18,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -425,6 +426,11 @@ type Repository struct {
 	// relation points at a live row its target's filter finds.
 	PathRelations []PathRelation
 
+	// IDLists are the table's lists of ids a row rule may name (#735): the
+	// filter's unexported condition of the rows whose list holds an id,
+	// which <Type>Holding<Field> sets and no request's filter names.
+	IDLists []IDList
+
 	// ManyRelations are the one-to-many relations a filter reaches through
 	// (D108, D180): the filter's <Name> keeps the rows some row of the
 	// relation's source points at, among those its source's filter finds.
@@ -622,10 +628,16 @@ type Field struct {
 	IsFloatLike      bool
 	IsBoolLike       bool
 	IsDateTimeLike   bool
-	IsDateLike       bool
-	IsJSONLike       bool
-	IsEnum           bool // the field's type is an enum, local or imported
-	IsSecret         bool // @secret: never sent to a client
+	// IsDateLike is a calendar value the row holds as text: a date
+	// (Temporal.Date, a DATE column) or a wall date-time
+	// (Temporal.LocalDateTime, a TIMESTAMP column), which
+	// IsLocalDateTimeLike tells apart. Both bind as their text, scan
+	// through a pgtype value (CalendarScanType) and filter as DateFilter.
+	IsDateLike          bool
+	IsLocalDateTimeLike bool
+	IsJSONLike          bool
+	IsEnum              bool // the field's type is an enum, local or imported
+	IsSecret            bool // @secret: never sent to a client
 	// IsEncrypted is an Encrypted<T> field (D85), whose column holds its
 	// envelope: a write seals it and a read opens it (encrypted.go).
 	IsEncrypted bool
@@ -724,11 +736,45 @@ func (r Relationship) FilterConditions() []FilterCondition {
 // and stays the Go API: its Eq and In bind JSON text, which pgx sends as
 // such, so they compare JSONB values as the TypeScript filter's eq and in
 // do, and its ILike, which Postgres has no operator for on JSONB, fails.
+//
+// A wall date-time's (sqlutil.FilterLocalDateTime) is a date's: DateFilter,
+// whose values are the column's text, which Postgres reads as its type.
 func goFilterKind(kind sqlutil.FilterKind) sqlutil.FilterKind {
-	if kind == sqlutil.FilterJSON {
+	switch kind {
+	case sqlutil.FilterJSON:
 		return sqlutil.FilterString
+	case sqlutil.FilterLocalDateTime:
+		return sqlutil.FilterDate
 	}
 	return kind
+}
+
+// The layouts a calendar value's text is written in: a date's, and a wall
+// date-time's canonical form, its seconds always and a fraction only when
+// it is not zero (Temporal.LocalDateTime).
+const (
+	dateLayout          = "2006-01-02"
+	localDateTimeLayout = "2006-01-02T15:04:05.999999999"
+)
+
+// CalendarScanType is the pgtype value a calendar column (IsDateLike)
+// scans into, which pgx reads no text from: pgtype.Date for a DATE and
+// pgtype.Timestamp for a TIMESTAMP, each a time.Time and whether it is
+// set.
+func (f Field) CalendarScanType() string {
+	if f.IsLocalDateTimeLike {
+		return "pgtype.Timestamp"
+	}
+	return "pgtype.Date"
+}
+
+// CalendarLayout is the Go layout that writes a calendar column's scanned
+// time as the field's text, quoted.
+func (f Field) CalendarLayout() string {
+	if f.IsLocalDateTimeLike {
+		return strconv.Quote(localDateTimeLayout)
+	}
+	return strconv.Quote(dateLayout)
 }
 
 // filterConditions are the conditions of a filter of kind on the member
@@ -1923,7 +1969,8 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		IsFloatLike:               class.FloatLike,
 		IsBoolLike:                class.BoolLike,
 		IsDateTimeLike:            class.DateTimeLike,
-		IsDateLike:                class.DateLike,
+		IsDateLike:                class.DateLike || class.LocalDateTimeLike,
+		IsLocalDateTimeLike:       class.LocalDateTimeLike,
 		IsJSONLike:                class.JSONLike,
 		IsEnum:                    isEnum,
 		IsSecret:                  fieldDef.Secret || fieldDef.EncryptedAtRest,
@@ -2084,6 +2131,11 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.SearchCondition = sqlutil.SearchConditionOf(table)
 	for _, rel := range table.ToOne {
 		repo.PathRelations = append(repo.PathRelations, PathRelation{ToOne: rel, GoField: codegen.ToPascalCase(rel.Field)})
+	}
+	for _, c := range table.Columns {
+		if c.IsIDList() {
+			repo.IDLists = append(repo.IDLists, IDList{Field: c.Field, GoField: codegen.ToPascalCase(c.Field), Qualified: c.Qualified})
+		}
 	}
 	for _, field := range repo.Fields {
 		if field.IsEncrypted {

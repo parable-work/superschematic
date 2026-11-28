@@ -85,6 +85,7 @@ fn caller() -> Caller {
             signed_in_at: Some(1000),
             user_verified: true,
         }),
+        channel: Some("sms".to_owned()),
     }
 }
 
@@ -235,6 +236,7 @@ fn read_requests() -> Vec<ReadRequest> {
         },
         ReadRequest::Permissions {
             subjects: vec!["alice".to_owned(), "bob".to_owned()],
+            agents: vec!["triage".to_owned()],
         },
     ]
 }

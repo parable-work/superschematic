@@ -39,6 +39,10 @@ export type SchemaFile = Document | TypeDef | EnumFile | UnionFile | ScalarFile 
 export interface AccessGrantsDef {
 }
 
+export interface AccessGrantsOperationsConfig {
+  permission?: string;
+}
+
 export interface AccessLogDef {
 }
 
@@ -164,6 +168,7 @@ export interface CalendarSourceDef {
   name: string;
   occurrences?: boolean;
   owner?: string;
+  permission?: string;
   title: string;
 }
 
@@ -273,6 +278,7 @@ export interface EnqueueOnChange {
   backfill?: boolean;
   fields?: string[];
   message: { [key: string]: string };
+  of?: string;
   on: string[];
   queue: string;
   when?: EnqueueCondition[];
@@ -642,6 +648,7 @@ export interface OperationPage {
 }
 
 export interface OperationSet {
+  accessGrantsOperations?: AccessGrantsOperationsConfig;
   auth?: boolean;
   behaviorOperations?: BehaviorOperationsConfig;
   comment?: string;
@@ -662,6 +669,7 @@ export interface OperationSet {
 }
 
 export interface OperationSetFile {
+  accessGrantsOperations?: AccessGrantsOperationsConfig;
   auth?: boolean;
   behaviorOperations?: BehaviorOperationsConfig;
   comment?: string;
@@ -936,6 +944,7 @@ export interface StackDecl {
   expose?: DeployableRef[];
   images?: DeployableImage[];
   origins?: Origin[];
+  search?: ServiceRef;
 }
 
 export interface StateMachine {
@@ -1009,6 +1018,12 @@ export interface TasksDecl {
   image?: string;
   platform?: string;
   sections?: { [key: string]: { [key: string]: unknown } };
+}
+
+export interface TeamDef {
+}
+
+export interface TeamMembersDef {
 }
 
 export interface TraitConfigSchema {
@@ -1087,6 +1102,8 @@ export interface TypeDef {
   strictJSON?: boolean;
   task?: TaskDecl;
   tasks?: TasksDecl;
+  team?: TeamDef;
+  teamMembers?: TeamMembersDef;
   traitConfig?: TraitConfigSchema;
   user?: UserTrait;
   userRole?: UserRoleTrait;

@@ -53,6 +53,7 @@ func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
 		}
 		idents[ident] = true
 		out.Packages = append(out.Packages, tsrestgen.DepsProviderPackage{Name: p.Name, Ident: ident, Import: rel})
+		out.CallerKeys = out.CallerKeys || p.CallsTheApp()
 	}
 	return out, nil
 }
@@ -100,6 +101,7 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	}
 	deps.Routes.Grants = db.AccessGrantsTable() != nil
 	deps.Routes.AccessLog = db.AccessLogTable() != nil
+	deps.Routes.Teams = db.TeamMembersTable() != nil
 }
 
 // typeScriptRuntimeQueues are the queues of db, schema, whose @worker a

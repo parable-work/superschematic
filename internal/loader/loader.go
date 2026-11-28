@@ -19,6 +19,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/access"
+	"github.com/parable-work/superschematic/internal/loader/accessgrantsops"
 	"github.com/parable-work/superschematic/internal/loader/agents"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
@@ -253,6 +254,8 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.Registry = reg
 		vin.Dialects = sqlDialects(cfg)
 		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
+		vin.SearchEnvironment = searchEnvironment(cfg)
+		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
 		vin.GoServer = goServer(cfg)
 		vin.TypeScriptServer = typeScriptServer(cfg)
 		vin.MCPServer = mcpServer(cfg)
@@ -322,6 +325,8 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.Registry = reg
 		vin.Dialects = sqlDialects(cfg)
 		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
+		vin.SearchEnvironment = searchEnvironment(cfg)
+		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
 		vin.GoServer = goServer(cfg)
 		vin.TypeScriptServer = typeScriptServer(cfg)
 		vin.MCPServer = mcpServer(cfg)
@@ -496,6 +501,9 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		}
 		if set.IsTriageOperations() {
 			why = "whose inbound path's triage its @triageOperations set serves"
+		}
+		if set.IsAccessGrantsOperations() {
+			why = "whose active grants its @accessGrantsOperations set lists"
 		}
 	}
 	if schema.HasTableOperations() {
@@ -791,6 +799,21 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// The active grants join their @accessGrantsOperations set the same
+	// way (#735), with the type they list.
+	if err := verify.CheckAccessGrantsOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else {
+		added, err := accessgrantsops.Expand(schema, vin.Database, reg)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A @behaviorWorker runs its table's behavior queues, which the
 	// database's load added (D103): it becomes an ordinary worker of those
 	// queues before the pass, once its checks hold that they are there,
@@ -853,7 +876,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// Search across tables (D155): the database's search index and the
 	// fields of the queues @searchable names join the schema before the
 	// pass, so it reads them as its own.
-	if added := search.Expand(schema, vin.SearchFoldsDiacritics); len(added) > 0 {
+	if added := search.Expand(schema, search.Options{FoldDiacritics: vin.SearchFoldsDiacritics, Environment: vin.SearchEnvironment, EnvironmentIndex: vin.SearchEnvironmentIndex}); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}

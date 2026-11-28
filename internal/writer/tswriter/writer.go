@@ -161,7 +161,7 @@ var symbolPackages = map[string]string{
 	"calendarSource": "@superschematic/db", "event": "@superschematic/db", "notifier": "@superschematic/db",
 	"channelIdentities": "@superschematic/db", "references": "@superschematic/db", "attachments": "@superschematic/db",
 	"searchable": "@superschematic/db", "audience": "@superschematic/db", "accessGrants": "@superschematic/db",
-	"accessLog": "@superschematic/db", "party": "@superschematic/db", "conversations": "@superschematic/db", "runRequests": "@superschematic/db",
+	"accessLog": "@superschematic/db", "team": "@superschematic/db", "teamMembers": "@superschematic/db", "party": "@superschematic/db", "conversations": "@superschematic/db", "runRequests": "@superschematic/db",
 	"projection": "@superschematic/db", "join": "@superschematic/db", "query": "@superschematic/db", "column": "@superschematic/db", "table": "@superschematic/db",
 	"versionGraph": "@superschematic/db", "graphMember": "@superschematic/db", "conflictUnit": "@superschematic/db",
 	"AutoGenerate": "@superschematic/db", "HasMany": "@superschematic/db", "JsonField": "@superschematic/db",
@@ -178,7 +178,7 @@ var symbolPackages = map[string]string{
 	"HttpMethod": "@superschematic/api", "EncryptedField": "@superschematic/api", "QueryParam": "@superschematic/api",
 	"RefersTo": "@superschematic/api", "SearchQuery": "@superschematic/api", "SortBy": "@superschematic/api", "FilterBy": "@superschematic/api",
 	"FileUpload": "@superschematic/api", "FileDownload": "@superschematic/api",
-	"mcp": "@superschematic/api", "userSessions": "@superschematic/api", "userAdministration": "@superschematic/api", "behaviorOperations": "@superschematic/api", "graphOperations": "@superschematic/api", "rowFeatureOperations": "@superschematic/api", "triageOperations": "@superschematic/api",
+	"mcp": "@superschematic/api", "userSessions": "@superschematic/api", "userAdministration": "@superschematic/api", "behaviorOperations": "@superschematic/api", "graphOperations": "@superschematic/api", "rowFeatureOperations": "@superschematic/api", "triageOperations": "@superschematic/api", "accessGrantsOperations": "@superschematic/api",
 	"job": "@superschematic/api", "worker": "@superschematic/api", "behaviorWorker": "@superschematic/api", "deriver": "@superschematic/api", "app": "@superschematic/api",
 	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "autonomy": "@superschematic/api",
 	// @superschematic/schema-config
@@ -476,6 +476,9 @@ func enqueueOnChangeArgs(def *ir.EnqueueOnChange) string {
 	parts = append(parts, "message: "+objectLiteral(message))
 	if def.Backfill {
 		parts = append(parts, "backfill: true")
+	}
+	if def.Of != "" {
+		parts = append(parts, "of: "+quote(def.Of))
 	}
 	return def.Queue + ", " + objectLiteral(parts)
 }

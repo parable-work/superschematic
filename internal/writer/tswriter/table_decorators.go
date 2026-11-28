@@ -50,6 +50,12 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	if def.AccessLog != nil {
 		e.decorator("accessLog", "", "")
 	}
+	if def.Team != nil {
+		e.decorator("team", "", "")
+	}
+	if def.TeamMembers != nil {
+		e.decorator("teamMembers", "", "")
+	}
 	if party := def.Party; party != nil {
 		var parts []string
 		if party.Title != "" {
@@ -121,6 +127,8 @@ func calendarSourceArgs(source ir.CalendarSourceDef) string {
 	text("kind", source.Kind)
 	text("color", source.Color)
 	text("owner", source.Owner)
+	// permission is the schema's permission of the source (#601).
+	text("permission", source.Permission)
 	return objectLiteral(parts)
 }
 

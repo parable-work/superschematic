@@ -15,9 +15,9 @@ person who sent it.
 | Built | Not built yet |
 | --- | --- |
 | `@event` on a table; the notifier's tables and the channel identities, which the build fills, on Postgres, SQLite and D1 | Rust and Go on D1 |
-| the same notifier in the Rust runtime, on Postgres and SQLite ([in Rust](#in-rust)) | a generated Rust server that builds it over a database that lists `sqlite` first (#725) |
+| the same notifier in the Rust runtime, on Postgres and SQLite ([in Rust](#in-rust)), which a generated Rust server builds into its `Deps` on either, with its inbox, its relay callbacks and its worker (#707, #725) | |
 | the same notifier in the Go runtime, on Postgres and SQLite, which a generated Go server builds into its `Deps` with its inbox, its relay callbacks and its worker ([in Go](#in-go)) | the same generated over a database that lists `sqlite` first (#717) |
-| raising an event in the caller's transaction; Recurrence's opened, reminded and missed; a cleared reference | events raised by Comments (mentions, follows) into the same inbox |
+| raising an event in the caller's transaction; Recurrence's opened, reminded, due and missed; a cleared reference; a table's Comments' mentions and replies ([conversations in the inbox](#a-tables-conversation-in-the-inbox)) | a generated behavior worker that hands a behavior's events to the notifier itself |
 | routes as rows, by kind, table and filter, to relation paths, principals, roles and parties; a generated TypeScript server that builds the notifier into its `Deps`, mounts the relays' callbacks and the inbox, and drains the dispatch queue ([the generated server](#what-the-generated-server-wires)) | the same in a generated Go or Rust server |
 | the recipient's audience held at routing and at send time; every adapter's health asked on a schedule by the dispatch queue's worker | |
 | urgent, normal, digest and record; quiet hours, held to the instants they start and end on a night the clocks change (TypeScript and Go); digests and briefs | an inbox page in Topcoat; Rust's quiet hours, which count wall minutes |
@@ -44,7 +44,7 @@ export abstract class Ticket { ... }
 ```
 
 A behavior's events are kinds too: the use's member, a dot and the
-behavior's kind. Recurrence emits `opened`, `reminded` and `missed` as it
+behavior's kind. Recurrence emits `opened`, `reminded`, `due` and `missed` as it
 moves an occurrence on, so `recurrence.missed` is a kind an `@event` may
 make urgent:
 
@@ -82,7 +82,11 @@ build fills, one empty class per part, and the channel identities:
 The inbox, the deliveries, the routes and the dispatch queue are
 required. The notifier runs on Postgres. A database that declares any of
 this needs a channel adapter: the build refuses an environment that runs
-an API over it with no channel slot set.
+an API over it with no channel slot set. The examples' adapters,
+`examples/runtime-providers`' SMS and mail relays, send to stand-in
+services in their tests; an app whose service takes another shape writes
+its own adapter
+([set up your own provider](/superschematic/guides/runtime-providers/#set-up-your-own-provider)).
 
 ## Raise an event
 
@@ -132,6 +136,7 @@ await orm.asSystem().noticeRoute.createOne({
 | `{ path: "owner" }` | the principals a relation path of the record holds: a field of ids, through to-one relations (`project.owner`) |
 | `{ principal: id }` | one user |
 | `{ role: "oncall" }` | the users holding the role |
+| `{ payload: "subjects" }` | the principals a member of the event's payload names, a string or a list: each a user, `role:<name>` the role's holders (a Comments event's subjects, #713) |
 | `{ party: { table, key } }` | a party row, through its grants |
 | `{ agent: name }` | an agent (D158): the route puts a run request about the record on the dispatcher's queue, in place of a notice ([agent runs](/superschematic/guides/agent-runs/)) |
 
@@ -142,6 +147,51 @@ Each recipient reads the record through its table's repository as
 themselves: its audience and their grants hold. One who cannot read it
 gets nothing, and nothing records that they were skipped. The notifier
 asks again when it sends, so one who lost the record since hears nothing.
+
+## A table's conversation in the inbox
+
+The in-app inbox is the notifier's (D153). A table's `Comments` whose
+config sets `events` emits two events about the row, in the transaction
+of the message that caused them
+([#713](https://github.com/parable-work/superschematic/issues/713)):
+
+```ts
+// tickets-db
+@audience<Ticket>({ owner: "owner" })
+export abstract class Ticket implements Comments<Ticket, { events: true }> { ... }
+```
+
+| Event | When | Its `subjects` |
+| --- | --- | --- |
+| `mentioned` | a message comes to stand, or an edit adds mentions | the subjects it mentions, as written |
+| `replied` | a reply comes to stand in a thread with followers | the thread's followers no mention reached |
+
+Neither names the message's author or the subject it was written for
+(`forSubject`). The payload carries the message, its thread, its author,
+its `forSubject` and `via`, and the first 200 code points of its body.
+The table's event queue holds them, so an API over the database declares
+a `@behaviorWorker` of the table, whose Workers methods hand each to the
+notifier as `comments.mentioned` and `comments.replied`:
+
+```ts
+ticketBehaviorsCommentsMentioned: (event, tx) =>
+  notifier.fromBehaviorEvent(tx, "Ticket", "comments", { kind: "mentioned", key: event.key, payload: event.payload }),
+ticketBehaviorsCommentsReplied: (event, tx) =>
+  notifier.fromBehaviorEvent(tx, "Ticket", "comments", { kind: "replied", key: event.key, payload: event.payload }),
+```
+
+A route of each kind reaches the subjects the event names, as any
+route's recipients, each held to reading the row as themselves:
+
+```ts
+await sys.noticeRoute.createOne({ name: "Mentions", eventKind: "comments.mentioned", recipients: [{ payload: "subjects" }] });
+await sys.noticeRoute.createOne({ name: "Replies", eventKind: "comments.replied", urgency: "digest", recipients: [{ payload: "subjects" }] });
+```
+
+So a mention on a row its subject cannot read reaches no one, and nothing
+records it. Go's `notify.Notifier.FromBehaviorEvent` and Rust's
+`Notifier::from_behavior_event` take the same events, and the routes'
+`{ payload }` recipients reach the same principals.
 
 ## Send it
 
@@ -425,8 +475,9 @@ transaction. A reply action's statements answer at once there, and so
 must a file's bucket the inbound path calls in a transaction.
 `worker_queue()` claims the dispatch queue over a connection of its own to
 the file; it takes no slot and reads no next due time (D145). A generated
-Rust server over a database that lists `sqlite` first does not wire the
-notifier yet (#725): the implementation builds it over the file.
+Rust server over a database that lists `sqlite` first wires the notifier
+over the file as it does over a pool (#725): its `Wired` builds it over
+the file's tables, and its dispatch worker claims the queue there.
 
 ## In Go
 

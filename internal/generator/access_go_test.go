@@ -24,6 +24,7 @@ var goAccessCases = []string{
 	"a private row never appears to another user in a list, a read or a search",
 	"the reads, counts and writes of the repositories keep to the caller",
 	"a named row is visible to its owner and to the principals it names",
+	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a row rule follows a path through the table's relations",
@@ -31,6 +32,7 @@ var goAccessCases = []string{
 	"an expired or revoked grant is refused on the very next call",
 	"a reveal opens the value for a holder of its permission and writes an access-log row",
 	"a calendar feed shows only the rows its token's principal reads, busy or in full, and a rotated or revoked one is refused",
+	"the active grants list for an administrator, the target owner and the holder, and are refused to anyone else",
 }
 
 // TestGoAccessEndToEnd builds fixture-access-go-db and
@@ -388,7 +390,7 @@ func TestAccess(t *testing.T) {
 	ctx := context.Background()
 	db := openDatabase(t)
 	router := chi.NewRouter()
-	router.Use(session.GrantAuthenticator(db, callers, nil))
+	router.Use(session.TeamAuthenticator(db, session.GrantAuthenticator(db, callers, nil)))
 	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: zap.NewNop()}); err != nil {
 		t.Fatal(err)
 	}
@@ -550,6 +552,57 @@ func TestAccess(t *testing.T) {
 		}
 		if slices.Contains(texts(as(other).items("/documents"), "title"), "Shared notes") {
 			t.Error("another lists it")
+		}
+	})
+
+	t.Run("a member of a nested team sees a row named for the outer team, and stops seeing it once removed", func(t *testing.T) {
+		// The named one is in the inner team, which is in the outer team; the
+		// outer team is in the inner one too, a cycle the read of a caller's
+		// teams ends.
+		outer, err := db.GetTeamRepository().CreateOne(system, &dbtypes.Team{Name: "Outer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner, err := db.GetTeamRepository().CreateOne(system, &dbtypes.Team{Name: "Inner"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		membership, err := db.GetTeamMemberRepository().CreateOne(system, &dbtypes.TeamMember{Team: *inner.Id, Member: id(t, namedID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []dbtypes.TeamMember{{Team: *outer.Id, Member: *inner.Id}, {Team: *inner.Id, Member: *outer.Id}} {
+			if _, err := db.GetTeamMemberRepository().CreateOne(system, &m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		doc, err := db.GetDocumentRepository().CreateOne(asOwner, &dbtypes.Document{Title: "For the outer team", Audience: "named", AudienceNamed: []dbtypes.IdentityUUID{*outer.Id}, AgentAccess: "readOnly"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/documents/" + doc.Id.String()
+		is(t, "the member's read", as(named).status(http.MethodGet, path, nil), http.StatusOK)
+		if !slices.Contains(texts(as(named).items("/documents"), "title"), "For the outer team") {
+			t.Error("the member does not list it")
+		}
+		is(t, "an agent run's for the member", as("agent="+runID+"/"+namedID+reads).status(http.MethodGet, path, nil), http.StatusOK)
+		is(t, "a read of one in no team", as(other).status(http.MethodGet, path, nil), http.StatusNotFound)
+		if slices.Contains(texts(as(other).items("/documents"), "title"), "For the outer team") {
+			t.Error("one in no team lists it")
+		}
+		teams, err := db.Teams(ctx, []string{namedID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(teams) != 2 {
+			t.Errorf("the member's teams are %v, want the inner and the outer once each", teams)
+		}
+		if err := db.GetTeamMemberRepository().DeleteOne(system, *membership.Id); err != nil {
+			t.Fatal(err)
+		}
+		is(t, "the read once removed", as(named).status(http.MethodGet, path, nil), http.StatusNotFound)
+		if slices.Contains(texts(as(named).items("/documents"), "title"), "For the outer team") {
+			t.Error("the member removed still lists it")
 		}
 	})
 
@@ -843,6 +896,105 @@ func TestAccess(t *testing.T) {
 		}
 		if status, _, _ := send(http.MethodGet, "/api/calendar/feed/grant_unknown.ics", ""); status != http.StatusUnauthorized {
 			t.Errorf("an unknown feed: %d", status)
+		}
+	})
+
+	t.Run("the active grants list for an administrator, the target owner and the holder, and are refused to anyone else", func(t *testing.T) {
+		accessAdmin := adminID + ":access.admin"
+		folder, err := db.GetFolderRepository().CreateOne(system, &dbtypes.Folder{Name: "Shared out", Owner: id(t, ownerID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		holderA, holderB := uuidOf(0xe1), uuidOf(0xe2)
+		grant := func(holder, targetType, targetID string, ends *time.Time) (string, string) {
+			t.Helper()
+			row, token, err := orm.IssueGrant(system, db, access.IssueGrantInput{Holder: holder, HolderKind: "party", Role: "tenant", TargetType: targetType, TargetID: targetID, EndsAt: ends})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return row.Id.String(), token
+		}
+		onFolderA, tokenA := grant(holderA, "Folder", folder.Id.String(), nil)
+		onFolderB, _ := grant(holderB, "Folder", folder.Id.String(), nil)
+		onContractA, _ := grant(holderA, "Contract", contractA.Id.String(), nil)
+		// Ended ones, which no lister sees: revoked, and past its date.
+		revoked, _ := grant(holderA, "Folder", folder.Id.String(), nil)
+		if err := orm.RevokeGrant(ctx, db, revoked, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-time.Minute)
+		expired, _ := grant(holderA, "Folder", folder.Id.String(), &past)
+		sorted := func(ids ...string) []string {
+			sort.Strings(ids)
+			return ids
+		}
+		list := func(caller, query string) ([]string, []map[string]any) {
+			t.Helper()
+			r := as(caller).do(http.MethodGet, "/grants/active"+query, nil)
+			items, isList := r.body["data"].([]any)
+			if r.status != http.StatusOK || !isList {
+				t.Fatalf("GET /grants/active%s as %q: %d %s, want a 200 list", query, caller, r.status, r.raw)
+			}
+			var ids []string
+			var grants []map[string]any
+			for _, item := range items {
+				grant := item.(map[string]any)
+				grants = append(grants, grant)
+				ids = append(ids, fmt.Sprint(grant["id"]))
+			}
+			sort.Strings(ids)
+			if ids == nil {
+				ids = []string{}
+			}
+			return ids, grants
+		}
+		onFolder := "?targetType=Folder&targetId=" + folder.Id.String()
+		// The administrator: every active grant the query keeps.
+		got, _ := list(accessAdmin, onFolder)
+		equal(t, "the administrator's grants on the folder", got, sorted(onFolderA, onFolderB))
+		got, _ = list(accessAdmin, "?holder="+holderA)
+		equal(t, "the administrator's grants of a holder", got, sorted(onFolderA, onContractA))
+		every, _ := list(accessAdmin, "")
+		for _, want := range []string{onFolderA, onFolderB, onContractA} {
+			if !slices.Contains(every, want) {
+				t.Errorf("every active grant %q holds no %s", every, want)
+			}
+		}
+		for _, ended := range []string{revoked, expired} {
+			if slices.Contains(every, ended) {
+				t.Errorf("every active grant %q holds the ended %s", every, ended)
+			}
+		}
+		// The target's owner: the grants on the row it owns, and no other.
+		got, _ = list(owner, onFolder)
+		equal(t, "the owner's grants on its folder", got, sorted(onFolderA, onFolderB))
+		got, _ = list(owner, onFolder+"&holder="+holderB)
+		equal(t, "the owner's grants on its folder of one holder", got, sorted(onFolderB))
+		is(t, "the owner on a contract it does not own", as(owner).status(http.MethodGet, "/grants/active?targetType=Contract&targetId="+contractA.Id.String(), nil), http.StatusForbidden)
+		is(t, "the owner with no query", as(owner).status(http.MethodGet, "/grants/active", nil), http.StatusForbidden)
+		// The holder, by its grant's token: its own grants, and no other's.
+		got, _ = list(tokenA, "?holder="+holderA)
+		equal(t, "the holder's own grants", got, sorted(onFolderA, onContractA))
+		got, _ = list(tokenA, "?holder="+holderA+"&targetType=Contract")
+		equal(t, "the holder's own grants on contracts", got, sorted(onContractA))
+		is(t, "the holder asking for another's", as(tokenA).status(http.MethodGet, "/grants/active?holder="+holderB, nil), http.StatusForbidden)
+		is(t, "the holder asking for the folder's", as(tokenA).status(http.MethodGet, "/grants/active"+onFolder, nil), http.StatusForbidden)
+		// Anyone else is refused, and a request with no caller is 401.
+		is(t, "another user on the folder", as(other).status(http.MethodGet, "/grants/active"+onFolder, nil), http.StatusForbidden)
+		is(t, "another user on a holder", as(other).status(http.MethodGet, "/grants/active?holder="+holderA, nil), http.StatusForbidden)
+		is(t, "no caller", as("").status(http.MethodGet, "/grants/active", nil), http.StatusUnauthorized)
+		// A grant is listed without its token's hash or its revocation.
+		_, shown := list(accessAdmin, "?holder="+holderB)
+		if len(shown) != 1 || shown[0]["holder"] != id(t, holderB).String() || shown[0]["holderKind"] != "party" || shown[0]["role"] != "tenant" || shown[0]["targetType"] != "Folder" || shown[0]["targetId"] != folder.Id.String() {
+			t.Errorf("the grant shown: %v", shown)
+		}
+		for _, grant := range shown {
+			if _, hash := grant["tokenHash"]; hash {
+				t.Errorf("a grant shows its token's hash: %v", grant)
+			}
+			if _, revocation := grant["revokedAt"]; revocation {
+				t.Errorf("a grant shows its revocation: %v", grant)
+			}
 		}
 	})
 }

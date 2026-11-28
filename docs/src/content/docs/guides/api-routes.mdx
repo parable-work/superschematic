@@ -1678,8 +1678,9 @@ export class Notes extends Authenticated {
 | create | each member the rule names is set to the caller, and the body's view may not hold one; `createdBy` is the repository's stamp as on any create |
 
 A member of `by` is named as a view names it: a field of the table that
-holds an id (`Identity.UUID`, `Identity.UserID`), a to-one relation's
-key (`assigneeId`), text, or `createdBy`. The caller is the request's
+holds an id (`Identity.UUID`, `Identity.UserID`), a list of ids
+(`watchers: Identity.UUID[]`), a to-one relation's key (`assigneeId`),
+text, or `createdBy`. The caller is the request's
 principal, by its subject: a user's id. A row is reached when any one
 member holds it, so `["owner", "sharedWith"]` is "mine or shared with
 me". An operation carries its own rule, so a table's read may reach the
@@ -1717,7 +1718,38 @@ holds a subject, as a plain member does:
 
 The handler turns the path into one condition of the row's `WHERE`, a
 subquery per step (`unit_id IN (SELECT id FROM unit WHERE contract_id IN
-(...))`), so a page, a sort and a filter hold as they do without it. The
+(...))`), so a page, a sort and a filter hold as they do without it.
+
+The last member, on the row or at the end of a path, may be a list of
+ids (#735). The rule then reaches the rows whose list holds the caller's
+id, and a create whose rule names the list sets it to the caller alone:
+
+```ts
+  // The issues the caller watches, and the comments on them.
+  @rest(HttpMethod.GET, "watching/issues")
+  @paginated()
+  @tableOperation({ by: ["watchers"] })
+  listWatchedIssues(): WatchedIssueView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "watching/comments")
+  @paginated()
+  @tableOperation({ by: ["issue.watchers"] })
+  listWatchedComments(): CommentView[] {
+    throw new Error("schema declaration only");
+  }
+```
+
+On Postgres the condition is `$n = ANY(issue.watchers)`; on SQLite, whose
+list is a JSON array of the ids' text, `EXISTS (SELECT 1 FROM
+json_each(issue.watchers) WHERE json_each.value = ?n)`. It is the
+repositories' condition for the rule alone: a list has no filter a
+request, an SDK, the OpenAPI document or an MCP tool can name. A list of
+anything but ids is refused, as text and numbers are in a list. The
+TypeScript, Go and Rust servers serve it on Postgres and SQLite; a Go
+server's view still holds single values, so leave the list out of the
+operation's view. The
 loader checks that every step is a relation the table it is on declares,
 and that the last holds a subject. A create's rule names no path: a create
 sets its rule's members to the caller, and a path names rows of other
@@ -1730,11 +1762,10 @@ What a rule does not say yet:
 - A caller that is a service, or any principal whose subject is no id.
   It is named by no member that holds an id, so it lists nothing, reads
   a 404 and cannot create; give it the override permission.
-- On a Go server, a member that holds text, and a path; on a Rust
-  server, a path. The Go handlers compare the caller with a member of the
-  row that holds an id, and the Rust handlers with a member of the row
-  itself; the operation stays one you implement, with a warning. The
-  TypeScript server serves both.
+- On a Go server, a member that holds text. The Go handlers compare the
+  caller with a member that holds an id, or a list of ids; the operation
+  stays one you implement, with a warning. The TypeScript and Rust
+  servers serve it.
 
 A row rule is the generated handler's. An operation you write by hand,
 an ORM call in a worker and SQL of your own reach every row, as before.
@@ -1924,7 +1955,7 @@ the last two.
 | Column | Holds |
 | --- | --- |
 | `audience` | `everyone`, `private` (the owner alone), `named` (the owner and `audienceNamed`), or `inherit` (what the parent sees, through `inheritFrom`) |
-| `audienceNamed` | the ids of the principals a named row is visible to |
+| `audienceNamed` | the ids of the principals a named row is visible to: users, and teams ([Teams](#teams)) |
 | `agentAccess` | what an agent run may do with the row: `followRole`, `readOnly` or `none` |
 | `effectiveAudience` | the ids the row is visible to, or null for everyone |
 | `effectiveAgents` | the agent access, the least open of the row's and its parent's |
@@ -2028,6 +2059,107 @@ the same condition, and record the access log
 ([Go on SQLite](/superschematic/guides/database-tables/#go-on-sqlite),
 [In the Rust server](#in-the-rust-server)).
 
+### Teams
+
+A team is a principal an audience names once for all its members (#735).
+The table marked `@team` holds the teams, and the class marked
+`@teamMembers` their membership, whose fields the build fills:
+
+```ts
+@team()
+export abstract class Team {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  name: string;
+}
+
+@teamMembers()
+export abstract class TeamMember {}
+```
+
+| Field | Holds |
+| --- | --- |
+| `team` | the team, a row of the `@team` table, by its key |
+| `member` | a user's id, or another team's, which nests that team in this one |
+| `createdAt` | when the member joined |
+
+A row whose `audienceNamed` holds a team's id is visible to each member of
+the team. Teams nest: a caller's ids are its own and those of every team it
+belongs to, directly or through another team, so a member of a team inside
+the named one sees the row too. An agent run's teams are those of whom it
+acts for, beside its own.
+
+The authenticator reads a caller's teams on every call and puts them on the
+principal (`Principal.teams`, Go's `access.Principal.Teams`, Rust's
+`Principal.teams`). It is one recursive read of the membership, whose
+`UNION` drops a team it has found already, so a cycle in the membership
+ends the read. Nothing is cached: a member removed from a team is refused
+the team's rows at its next call, as a revoked grant is. A read of an
+`@audience` table stays one overlap of the row's effective audience with
+the caller's ids.
+
+| Language | The authenticator | The read |
+| --- | --- | --- |
+| TypeScript | `teamAuthenticator({ orm, inner })`, from `/postgres` or `/d1` | `teamsOf(orm, ids)` |
+| Go | `session.TeamAuthenticator(db, auth)`, around the auth step | the ORM's `Teams(ctx, ids)`, on `Database` and `SQLiteDatabase`, an `access.TeamAuthority` |
+| Rust | `TeamAuthenticator::new(reader, inner)` over `PostgresTeams` or `access::teams::sqlite::SqliteTeams` | `teams_of(client, definition, ids)` |
+
+A generated server wires it itself for a database with a `@teamMembers`
+table: the TypeScript server's authenticator is `teamAuthenticator` around
+`grantAuthenticator`, the Go API package's `Authenticator` puts
+`session.TeamAuthenticator` around its other steps, and a Rust server's
+`src/wiring.rs` puts `TeamAuthenticator` inside the access log, over
+`SqliteTeams` for a database that lists `sqlite` first. A provider's key
+(#744) still goes first, outside them all: it runs as the provider, whose
+principal has no teams. A route
+then holds a row named for a team to the team's members, through every
+nesting, on Postgres and on SQLite.
+
+The build checks that a schema has one `@team` table and one
+`@teamMembers` class or neither, that the team table is keyed by an
+`Identity.UUID`, and that the membership class declares no fields.
+
+### An audience in a declared query
+
+A declared query ([Declared queries](/superschematic/guides/database-tables/#declared-queries))
+is SQL as written, which no repository's filter reaches. A query that
+reads an `@audience` table marks where the table's audience goes:
+`:audience(d)` for the alias `d` it reads the table through, or the
+table's own name where it has none (#735).
+
+```ts
+@query<FolderParams, FolderDocumentRow>({
+  sql: `SELECT d.id, d.title, f."name" AS folder_name
+    FROM document AS d
+    JOIN folder f ON f.id = d.folder_id AND :audience(f)
+    WHERE :audience(d) AND f.id = :folder
+    ORDER BY d.title, d.id`,
+})
+export abstract class FolderDocuments {}
+```
+
+The ORM replaces each mark with the audience's conditions for the call's
+caller, as a repository's read keeps to them: the rows whose effective
+audience is everyone or holds the caller's id, for an agent run its own
+or whom it acts for, and whose agent access lets it read. An anonymous
+caller sees the rows everyone may. Outside an operation, and as the
+system actor, a mark is `TRUE`: every row. The mark's parameters are
+numbered after every other of the statement, a paged query's key's
+among them. A mark on the alias of a projection's view of an `@audience`
+table, keyed by the table's key, holds the view to the rows of its
+source the caller sees.
+
+`superschematic queries verify` lists the tables and views each query
+reads in a `FROM`, a `JOIN` or an `UPDATE`, and refuses a query that
+reads an `@audience` table, or a view of one, through a reference no mark
+holds, naming it; `check` and `build` refuse it too. A mark whose alias is
+no reference to an `@audience` table fails the build. Verification
+prepares each mark as the condition of a caller with no id, so Postgres
+checks the alias and its columns. The author still places the mark: on
+the table of an outer join, the `ON` of the join is where it keeps the
+row and the `WHERE` where it drops it. The TypeScript and Go ORMs run
+declared queries, on Postgres; the Rust repositories have none.
+
 ### A parent with very many children
 
 A parent whose children run to thousands holds them all in the writer's
@@ -2062,8 +2194,9 @@ the generated TypeScript API package exports `resolveAudienceMessage`,
 which calls `resolveAudience(deps.orm, message)` from
 `@superschematic/http-runtime/postgres`, and the Go API package's
 `wiring.go` builds the worker's queue over the ORM's
-`ResolveAudience(ctx, childTable, parentKey)`. A Rust app calls
-`orm::resolve_audience(client, definition, message)` from its worker.
+`ResolveAudience(ctx, childTable, parentKey)`. The Rust API crate's
+`src/wiring.rs` runs the worker through `orm::resolve_audience(client,
+definition, message)` (`Wired::run_<queue>`).
 Postgres alone: the loader refuses `queue` in a service that lists
 `sqlite`.
 
@@ -2149,6 +2282,42 @@ export class Access extends Authenticated {
   }
 }
 ```
+
+#### The active grants as a route
+
+`@accessGrantsOperations` on a class with no members lists the grants
+active now (#735): started, not ended by their date or by their target
+reaching its end state, and not revoked.
+
+```ts
+@accessGrantsOperations({ permission: "access.admin" })
+export abstract class Grants {}
+```
+
+The build adds one operation, `activeGrants`, at `GET /api/grants/active`,
+with an SDK method, an MCP tool (`active_grants`) and the type it lists,
+`AccessGrant`: a grant's members without its token's hash or its
+revocation. The query's `holder`, `targetType` and `targetId` each keep the
+grants whose member holds the value. The route needs a caller, and its
+handler, which the TypeScript, Go and Rust servers generate, decides which
+of three listers the caller is:
+
+| Caller | Lists |
+| --- | --- |
+| holds `permission` (`access.admin` unless set), or a permission that covers it | every active grant the query keeps |
+| owns the row `targetType` and `targetId` name: the row's `@audience` owner, else its `createdBy`, read as the system | the active grants on that row, `holder` keeping them further |
+| asks with `holder` its own id, a party or an agent run by its grant's token among them | its own active grants, `targetType` and `targetId` keeping them further |
+
+Any other request is the 403 `forbidden`, before a grant is read: a query
+that names neither the caller as its holder nor a row the caller owns. A
+`targetType` with no owner (a table with neither an `@audience` owner nor
+a `createdBy`), or a row that is not there, names no row the caller owns.
+The class's `@requirePermission` gates the route too, beside the three; and
+`@publicRoute` on the class is refused. The list is every grant it keeps,
+with no page. The loader refuses the set in an API whose database has no
+`@accessGrants` table. The routes run on Postgres and on SQLite: the
+TypeScript repositories on a SQLite file or D1, the Go ORM's SQLite
+database, and the Rust SQLite repositories.
 
 ### Reveal
 
@@ -2361,10 +2530,12 @@ generated table operations, as in TypeScript.
 ### The generated Rust server's wiring
 
 A generated Rust server builds the runtime parts of its API's database
-itself, on Postgres (#620, #622, #617, #610): the notifier, the agent
-dispatcher, the inbound path, the calendar and search routes and MCP
-tools, the grants' authenticator and the access log, those the database
-has. The API crate's `src/wiring.rs` builds them over the database's pool,
+itself, on Postgres or on the database's SQLite file (#620, #622, #617,
+#610, #725): the notifier, the agent dispatcher, the inbound path, the
+calendar and search routes and MCP tools, the grants' authenticator and
+the access log, and the worker of an `@audience` queue (#734), those the
+database has. The API crate's `src/wiring.rs` builds them over the
+database's pool or its file,
 the API's config and its providers, in the order they take each other,
 and hands each to the implementation's `Wire`, whose methods' defaults are
 the generated wiring. The implementation declares `create_wiring`, which
@@ -2398,15 +2569,21 @@ impl Wire for Wiring {
 | its routes | the agent routes under the endpoint's path, the inbox (`GET /api/inbox`, `POST /api/inbox/{id}/read` and `/ack`), the relays' routes (`POST /webhooks/{slot}/inbound` and `/status`), `/api/calendar` and `/api/search`, beside the API's router |
 | its authenticator | the implementation's inside `GrantAuthenticator` and `Logged`, as `Wire::authenticator` answers |
 | its MCP endpoint | the dispatcher's `mcp_gate` as its call gate, and the `calendar` and `search` tools |
-| a worker of a part's queue | the notifier's dispatch queue, the dispatcher's requests, the run requests and a `@searchable` queue run through the part, with no method of `Workers` |
+| a worker of a part's queue | the notifier's dispatch queue, the dispatcher's requests, the run requests, a `@searchable` queue and an `@audience` queue run through the part (`orm::resolve_audience` for the last), with no method of `Workers` |
 
 The dispatcher's endpoint defaults to the server's own agent routes on the
 loopback address and `$PORT`. An implementation that admits an agent
 run's token on the API's own routes answers
 `agents.authenticator(Some(implementation))` from `Wire::authenticator`.
 An implementation that predates the parts is refused by the build, which
-says what to add. A database that lists `sqlite` first has no generated
-wiring, as the loader refuses its parts there.
+says what to add. Over a database that lists `sqlite` first, `Wired` is
+built over its SQLite file (#725): `WiringDeps.db` is the file, the
+grants' authenticator and the access log are `access::sqlite`'s, the
+calendar's and the search's routes and tools are `orm::calendar::sqlite`'s
+and `orm::search_tables::sqlite`'s, and each worker claims its part's
+queue on the file in the claim loop, with no slot and no next due time.
+An `@audience` queue is Postgres's alone, as the loader refuses it on
+SQLite.
 
 The Rust outputs refuse, at build time, the platform features they do not
 serve yet: `@party`, `@conversations`, `@runRequests` and `@agents` on a
@@ -2424,13 +2601,9 @@ too (D191), through the runtime's `orm::notify`.
 
 | Not built | Until then |
 | --- | --- |
-| a generated Rust server over a database that lists `sqlite` first that wires the grants' authenticator and the access log | build `access::sqlite::GrantAuthenticator` and `Logged` over the file's tables in the implementation |
-| a generated Rust server over a database that lists `sqlite` first that mounts the calendar's and the search's routes and runs the search queue's worker | merge `orm::calendar::sqlite::calendar_routes` and `orm::search_tables::sqlite::search_routes` into the router, and call `index_search` in a worker of the queue |
 | a Go table operation that writes `audienceNamed`, a list | set it through the ORM |
-| an audience in a declared query (`@query`) and in raw SQL (options in #735) | a declared query reads every row; filter it by `effective_audience` yourself |
-| a generated route that lists only the active grants, and a declared query of them (options in #735) | `activeGrants` in the TypeScript, Go and Rust runtimes, or a `@tableOperation` over a view of every grant |
-| a row rule whose path ends at a list of ids, and a team as a principal in an audience (options in #735) | a row rule on a member that holds one id; name each member in `audienceNamed` |
-| an `@audience` queue on SQLite, and the generated Rust server's worker of one (#734) | resolve in the writer's transaction on SQLite; call `orm::resolve_audience` from a Rust worker |
+| an audience in raw SQL, and a party's grants in a declared query (#735) | apply `audienceConditions` or `orm.AccessConditions` yourself; a declared query's mark holds the audience alone |
+| an `@audience` queue on SQLite (#734) | resolve in the writer's transaction on SQLite |
 
 ## A table's behavior operations
 
@@ -3736,9 +3909,25 @@ issuesapi.RegisterRoutes(router, issuesapi.Config{
 })
 ```
 
-A Rust server keeps each operation a method of the implementation's trait,
-written over the database's `references()` and `attachments()`, until its
-generator writes the handlers. The released queue's worker, which deletes an
+The Rust server serves them from the crate's `src/rowfeatures.rs`, through
+the `references()` and `attachments()` of the database's repositories in
+its Rust types, which the HTTP runtime's `orm::rowfeatures::routes` runs as
+the route's caller. `Implementations::new` takes the pool, or the SQLite
+file of a database that lists sqlite first, and the bucket that holds the
+files; the generated entrypoint passes the ones it opened for `Deps`:
+
+```rust
+let implementations = issues_api::Implementations::new(handlers, pool.clone(), Arc::clone(&issue_files));
+```
+
+An add of a reference, a begin of an upload and a filing run in a
+transaction of their own; the other operations run as their statements do,
+so a completion whose bytes differ removes the file and refuses, and the
+removal stays. The database's Rust types are generated, and a
+content-addressed bucket (D142) is refused for the files, as in Go.
+
+On every server the interface of your implementation has no method for a
+row feature operation. The released queue's worker, which deletes an
 object once no file names it, stays the app's: it calls
 `orm.asSystem().attachments.release(message, { bucket })`.
 

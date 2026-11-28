@@ -130,6 +130,13 @@ type Input struct {
 	// expansion reads.
 	SearchFoldsDiacritics bool
 
+	// SearchEnvironment is outputs.sql.search.environment (#740): the
+	// database's index rows are copied into its environment's index, and
+	// SearchEnvironmentIndex is outputs.sql.search.environmentIndex: the
+	// database holds that index. checkSearchEnvironment refuses either on
+	// a database that lists SQLite.
+	SearchEnvironment, SearchEnvironmentIndex bool
+
 	// GoServer is an API whose server is Go (outputs.api, language GO or
 	// unset, with the Go types on), which the loader reads from the config.
 	// checkGoFeatures refuses in it, and in its Database, each platform
@@ -311,6 +318,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkGraphOperations(schema, in, r)
 	checkRowFeatureOperations(schema, in, r)
 	checkTriageOperations(schema, in, r)
+	checkAccessGrantsOperations(schema, in, r)
 	checkWritableBy(schema, in, r)
 	checkProjections(schema, r)
 	checkArraysOfArrays(schema, r)
@@ -333,6 +341,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkRowFeatures(schema, in, r)
 	checkCalendarSources(schema, r)
 	checkSearchables(schema, in, r)
+	checkSearchEnvironment(schema, in, r)
 	checkNotifications(schema, in, r)
 	checkAgents(schema, in, r)
 	checkParties(schema, in, r)
@@ -351,6 +360,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkIndexOptions(schema, r)
 	checkVectorColumns(schema, r)
 	checkDefaultNow(schema, r)
+	checkLocalDateTime(schema, r)
 	checkSeedRoles(schema, in, r)
 	checkSeedRows(schema, in, r)
 	checkQueueMessageScalars(schema, r)

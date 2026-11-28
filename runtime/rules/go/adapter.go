@@ -416,6 +416,26 @@ func RunOperation(ctx context.Context, host Host, typeName, key, useID, operatio
 	return result.Result, nil
 }
 
+// RunRead reads the row key names through the core as caller (the core's
+// read, D104's step 4, #713) and returns each use's fields it computes
+// through its reads, by use id: a reader's own (Comments' unread). It runs
+// no guard and writes nothing; a use with none is absent.
+func RunRead(ctx context.Context, host Host, typeName, key string, caller Caller) (map[string]json.RawMessage, error) {
+	command := commandOf(host, caller, Action{Kind: ActionRead, Key: key})
+	result, err := Execute(ctx, host, typeName, command, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]json.RawMessage{}
+	if len(result.Result) == 0 || isNull(result.Result) {
+		return out, nil
+	}
+	if err := json.Unmarshal(result.Result, &out); err != nil {
+		return nil, fmt.Errorf("rules: the read of %s %s, %s: %w", typeName, key, result.Result, err)
+	}
+	return out, nil
+}
+
 // RunTableOperation runs an operation of a use on the table as a whole
 // (D104), a command without a row, and returns its result. Nil params, or
 // params that encode as null, are {}. The core refuses a command without a
@@ -882,7 +902,7 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 func sameRequest(a, b ReadRequest) bool {
 	if a.Kind != b.Kind || a.Type != b.Type || a.Key != b.Key || a.UseID != b.UseID || a.Table != b.Table ||
 		a.Field != b.Field || a.Value != b.Value || a.After != b.After || a.Limit != b.Limit ||
-		len(a.Equal) != len(b.Equal) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) {
+		len(a.Equal) != len(b.Equal) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) {
 		return false
 	}
 	for name, value := range a.Equal {
@@ -974,7 +994,7 @@ func answerOf(ctx context.Context, host Host, request ReadRequest, held int) (An
 		}
 		return Answer{Kind: ReadKindComposing, Specs: specs}, nil
 	case ReadKindPermissions:
-		held, err := readPermissions(ctx, host.Store, host.Layout.Permissions, request.Subjects)
+		held, err := readPermissions(ctx, host.Store, host.Layout.Permissions, request.Subjects, request.Agents)
 		if err != nil {
 			return Answer{}, err
 		}

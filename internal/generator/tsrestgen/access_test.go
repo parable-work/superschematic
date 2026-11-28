@@ -98,6 +98,7 @@ var accessCases = []string{
 	"a calendar feed shows only the rows its token's principal reads, busy or in full, and a rotated or revoked one is refused",
 	"a private row never appears to another user in a list, a read or a search",
 	"a named row is visible to its owner and to the principals it names",
+	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a row rule follows a path through the table's relations",
@@ -107,6 +108,7 @@ var accessCases = []string{
 	"an expired or revoked grant is refused on the very next call",
 	"a reveal opens the value for a holder of its permission and writes an access-log row",
 	"the grants and the access log list through the routes the build serves over views of them",
+	"the active grants list for an administrator, the target owner and the holder, and are refused to anyone else",
 }
 
 // TestGeneratedAccessEndToEnd serves fixture-access-api's generated router

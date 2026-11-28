@@ -57,6 +57,8 @@ The field's type decides its column:
 | `Generic.Decimal` | `NUMERIC`, or `NUMERIC(p,s)` with `Validate`'s `precision` and `scale` |
 | `Embedding.Vector` with `Validate`'s `dimensions` | pgvector's `vector(n)`, and the DDL enables the `vector` extension |
 | `Temporal.DateTime` | `TIMESTAMPTZ` |
+| `Temporal.Date`, `Temporal.Time` | `DATE`, `TIME` |
+| `Temporal.LocalDateTime` | `TIMESTAMP`, with no zone |
 | `Temporal.Duration` | `INTERVAL` |
 | `Geo.Location` | `POINT`, x the longitude and y the latitude |
 | `string`, an enum | `TEXT` |
@@ -68,6 +70,21 @@ The field's type decides its column:
 A field is `NOT NULL` unless it is `Nullable<T>`. A required array column
 defaults to the empty array `'{}'`, whatever its element type, and a
 required `JSONB` column has no default.
+
+A `Temporal.LocalDateTime` is a wall date-time: a date and a time of day
+with no zone, the nine o'clock an appointment keeps when the clocks
+change. It names no instant, so it is never a `Date`: a row holds its
+text, `2026-10-31T09:00:00`, the seconds always and a fraction of a second
+only when it is not zero, in Go, TypeScript and Rust, on Postgres and on
+SQLite, where its column is `TEXT`. Its filter is a date's, `gt`, `gte`,
+`lt`, `lte` and `between` among it, each value the text. Give a
+repository the canonical text, which the type's parser returns: Postgres
+reads `2026-10-31 09:00` as the same value, and SQLite holds and compares
+the text it is given. `Default<T, "now">` is refused on one, since a wall
+clock reads the time in a zone and the type names none. A list or a key
+of them in a table, a queue's message, a projection, a version graph's
+entity, a `FilterBy` field and a table that composes a behavior do not
+carry one yet, and the build says so.
 
 The DDL says what the schema says about a column's values too, so a row
 written outside the generated code, by a script, a trigger or by hand, is
@@ -657,7 +674,7 @@ search by vector, are Postgres's alone; SQLite refuses them.
 
 | Settled | Why |
 | --- | --- |
-| the index lives in each database | the access check reads each row's audience and, for a grant, the row itself, in the query that ranks |
+| the index lives in each database, unless the stack names a search database ([Across the databases of an environment](#across-the-databases-of-an-environment)) | the access check reads each row's audience and, for a grant, the row itself, in the query that ranks |
 | a vector costs 8 bytes a dimension a row, a model call per changed text and one per search | a 1536-dimension model is about 12 GB a million rows; a search reads at most 200 vectors |
 | leaving out the option switches embeddings off | no call is made and no search re-ranks; `reindexSearch` embeds every row again after a change of model |
 
@@ -780,6 +797,83 @@ let routes = search_routes(SearchRoutes::new(types::orm::sqlite::tables(database
 Each function runs on the connection it is given, in the caller's
 transaction, and answers at once; a request's `vector` is refused as
 invalid and embeddings in the options as a definition's error.
+
+### Across the databases of an environment
+
+A stack whose environment has several databases searches them all in one
+index (#740). The stack names the database that holds it, the search
+database, and every database of the stack with a `@searchable` table
+copies its index rows there:
+
+```ts
+// The search database's config: it holds the environment's index.
+outputs: { sql: { search: { environmentIndex: true } } }
+// Each source database's config: its worker copies its index rows there.
+outputs: { sql: { search: { environment: true } } }
+
+// The stack's schema.
+@stack({ deploy: [RecordsApi, PlannerApi], search: SearchDb })
+export abstract class Records {}
+```
+
+The build adds `environment_search_index` to the search database: a row
+per record of every source, as the source's own `search_index` holds it,
+with the database it came from (its name in the stack), the table, the key
+and the object it indexes (`row`: the record with its conversation and
+files), its audience, its grants' reach, and a version. A source keeps its
+own index too; it is what the copy is read from. The stack refuses a
+search database without the index, and a database with a `@searchable`
+table that does not copy into it.
+
+A source's triggers enqueue every write of a row on its declaration's
+queue, a delete, a soft delete and an audience change among them, and its
+grants table's trigger every write of a grant. Its worker hands each
+message to `indexEnvironmentSearch`, which indexes the row in its database
+as `indexSearch` does and then copies it:
+
+```ts
+import { indexEnvironmentSearch, searchEnvironment } from "@superschematic/http-runtime/postgres";
+import { createOrm as createSearchOrm, environmentSearch } from "@acme/search-db-types/orm";
+
+const index = { orm: createSearchOrm(searchPool), definition: environmentSearch };
+// The worker of the records database's SearchIndexing queue.
+await indexEnvironmentSearch(deps.orm, { database: "records-db", index }, message);
+// A search of every database, as the caller.
+const { items, total } = await searchEnvironment(index, { "records-db": recordsOrm, "planner-db": plannerOrm }, principal, { q: "walnut desk" });
+// items: [{ database: "planner-db", table: "Task", key, title, matched, snippet, place }, ...]
+```
+
+`searchEnvironment` runs the query a database's search runs, over the
+copy: the same plan, ranking and snippets, then database, table and key.
+Over one database's rows it answers what `searchTables` answers, and the
+parity file's searches give the same titles and totals over either.
+`databases` keeps a search to some of them, and `permissions` names a
+table's permission per database.
+
+Access is checked inside the query, as in a database's index:
+
+- a user's audience on the copy of each row's;
+- a party's or an agent run's grants on the row's reach: an entry for a
+  grant's own target, and one for each path of its role that reaches the
+  row, copied from the source's grants that are not revoked or ended by
+  their date, so an agent run's narrowed paths reach only what they name;
+- whether a grant is live now stays the authenticator's.
+
+| Settled | Why |
+| --- | --- |
+| the copy is written after the source's commit, in a transaction of the source that holds an advisory lock of the row, with a version from the source's sequence `search_environment_version` | a transaction across two databases is not to be had; a write over a higher version is held off, so a late copy never overwrites a newer one |
+| a row that is gone becomes a tombstone: no text, no embedding, no audience, no reach | no search finds it, and its version holds off a late copy of the row; `reindexEnvironmentSearch` deletes the tombstones |
+| a grant's write rewrites its entries across its database's rows, under the database's grants lock | a revoked grant's rows stop showing once the worker drains, without each being written again |
+| embeddings are the source's, copied with their model; the exact read of D155's `DOUBLE PRECISION[]` | optional as in a database's index; pgvector waits until a search by vector outgrows the exact read |
+| Postgres alone | a copy holds its lock across its write, which D1 cannot; a database on SQLite or D1 keeps its own index |
+
+A grant's reach through a row two steps away, a request's through its
+unit's contract, is copied when the row itself is next written:
+`reindexEnvironmentSearch(orm, copy)` copies every row of a source again,
+which a database that joins an environment needs once. A generated server
+does not yet connect to the search database, nor run
+`indexEnvironmentSearch` in its worker, and Go and Rust have no
+environment search yet (#740); an implementation wires them itself.
 
 ## Pages
 
@@ -1570,7 +1664,9 @@ The Go and Rust runtimes make the same pass, over the same scenarios
 `ProcessPendingFiles(ctx, deps, wiring)` runs over `Deps.DB` with the
 bucket `Wiring.Files` names, and Rust's
 `orm::file_processing::process_files` over the repositories'
-`attachments()`, on Postgres and on a SQLite file (#603). A pass does
+`attachments()`, which a generated Rust API's
+`files::process_pending_files(&deps, bucket)` runs over `Deps.db`, on
+Postgres and on a SQLite file (#603, #614). A pass does
 not retry a file: a processor that fails on it ends it `failed`. An
 error of the database's is the pass's own, which its job retries.
 
@@ -1645,8 +1741,7 @@ An API serves a table's references, backlinks and files as routes, SDK
 methods and MCP tools with no code of yours, from a
 `@rowFeatureOperations` set
 ([A table's references and files](/superschematic/guides/api-routes/#a-tables-references-and-files)),
-in TypeScript and Go; a Rust server keeps each a method of the
-implementation's trait for now (#723).
+in TypeScript, Go and Rust (#723).
 
 ## State machines
 
@@ -2665,6 +2760,7 @@ its own:
 A row holds each column by its member, in the form the TypeScript types
 hold it: a UUID in base62, the wire form, a `Generic.Int64` a number, a
 `Temporal.DateTime` a `Date`, a `Temporal.Date` its `YYYY-MM-DD` text, a
+`Temporal.LocalDateTime` its `YYYY-MM-DDTHH:MM:SS` text, a
 JSON column the JSON value it holds, a JSON string staying a string and
 `null` the JSON null in a column that may not be null. The HTTP runtime's
 value codec converts each, by the column's type and never by the value's,
@@ -2942,6 +3038,12 @@ queries to with no database. A `migrate plan` prepares them on the new
 version's DDL too, so a renamed column a query reads fails the plan,
 naming the query. [Declared queries](/superschematic/reference/declared-queries/)
 covers the options, the codec, nullability and the lock.
+
+A query that reads an `@audience` table marks where its audience goes,
+`:audience(d)` for the alias `d` it reads the table through (#735), and
+the ORM fills the mark with the caller's audience
+([An audience in a declared query](/superschematic/guides/api-routes/#an-audience-in-a-declared-query)).
+Verification refuses a query that reads one with no mark.
 
 ## Change tables that hold data
 
@@ -3410,8 +3512,16 @@ one keeps its row, with `consumed_at`, for `listSignOffs`.
   it from the identity runtime's tables in the same database: a person
   holds the permissions of every role granted to them, and none while
   disabled or waiting for approval. A signer who is no user of that
-  database, an Agent among them, holds none, and so does every signer of a
-  database without the identity tables.
+  database holds none, and so does every signer of a database without the
+  identity tables.
+- **An Agent through its role** (`agentRole: true`, #625). A sign-off that
+  counts as its run's Agent (`callers` lists `agent`) counts through the
+  permissions its Agent's agent role grants now, read at each guard,
+  whether or not the requirement rechecks: the repositories read the
+  agent's row of the `@agents("definitions")` table and the role its
+  `role` names, by name, in the role table. Without it, a requirement that
+  rechecks counts such a sign-off for nothing, and one that does not counts
+  the permissions the run held when it signed.
 - **When it applies** (`when`). A list of conditions on own fields, all of
   which must hold: `{ field, test, values, negate? }`, `test` one of
   `every-matches` and `any-matches` (glob patterns: `*` within a path
@@ -4159,14 +4269,15 @@ replaces it, `cancelSchedule`.
 
 A table implements `Recurrence` as it implements Schedules, with the table
 itself as its first type argument (D152): a rule on each row that turns
-into dated occurrences, each opened, reminded, done, missed or skipped.
+into dated occurrences, each opened, reminded, fallen due, done, missed
+or skipped.
 Schedules runs code at times; Recurrence keeps a record of what is due and
 what was done. The behaviors' core alone implements it, and dates every
 language's occurrences alike.
 
 ```ts
 // recurrence-db
-@calendarSource<Filing>({ occurrences: true, title: "title", kind: "deadline", color: "filing" })
+@calendarSource<Filing>({ occurrences: true, title: "title", kind: "deadline", color: "filing", permission: "filings.work" })
 export abstract class Filing
   implements
     Recurrence<Filing, {
@@ -4219,10 +4330,10 @@ The build adds the owned fields `recurrence` (the row's rule as set),
 nominal wall date-time before any adjustment (`2026-10-31T09:00`), with
 `due`, `due_at`, `opens_at`, `remind_at`, `overdue_at`, `state`,
 `revision`, `shifted`, `moved`, `changed_at`, `reminded_at`,
-`completed_at`, `completed_by_table`, `completed_by_key`,
+`fell_due_at`, `completed_at`, `completed_by_table`, `completed_by_key`,
 `completed_by_principal` and `note`; the deadline queue
-`filing_deadline_queue`, where the deadlines `open`, `remind`, `overdue`
-and `plan` wait; and the change queue `filing_change_queue`, through which
+`filing_deadline_queue`, where the deadlines `open`, `remind`, `due`,
+`overdue` and `plan` wait; and the change queue `filing_change_queue`, through which
 a write of the calendar field or the relation plans again. Its operations
 are `recurrence.setRecurrence({ anchor, rule?, start?, every?, offset?,
 timeZone?, adjust? })`, which answers `{ recurrence, planned, kept,
@@ -4234,6 +4345,16 @@ the read-only `listOccurrences({ from?, to?, states? })`.
   until it is `done` or, at its overdue time, `missed`. `skip` finishes one
   that is not done. A missed one can still be completed late, and it never
   blocks the next.
+- **Events.** The run that moves an occurrence on emits its event:
+  `opened`, `reminded`, `due` (its due came while it was neither done nor
+  skipped, recorded in `fell_due_at`) and `missed`. The behavior worker
+  hands each to your `Workers` method (`filingDeadlinesRecurrenceDue`),
+  which can raise it through the notifier as `recurrence.due`. With no
+  `overdueAfter`, `due` and then `missed` come at the same time.
+- **Typed anchors.** A client's types name only the anchors your config
+  takes: `setRecurrence`'s `anchor` is `FilingRecurrenceAnchor`, and it
+  takes no `rule` without the `calendar` anchor, no `offset` without
+  `relative`.
 - **Rule changes.** `setRecurrence` replans only the occurrences that
   have not opened. Open and finished ones stay as they are; `kept` names
   the open ones.
@@ -4257,7 +4378,8 @@ the read-only `listOccurrences({ from?, to?, states? })`.
 
 `@calendarSource` puts a table on the calendar: each row dated by a date
 or date-time `field` (to an `end`), or each occurrence of its Recurrence
-(`occurrences: true`), titled by a field, with a `kind` and a `color` key.
+(`occurrences: true`), titled by a field, with a `kind` and a `color` key,
+and a `permission` a caller needs to see any of its entries.
 `readCalendar(orm, principal, { from, to, sources?, scope? })` from
 `@superschematic/http-runtime/postgres` merges every source in a window.
 It reads each table through its repository as the caller, so a row's
@@ -4280,16 +4402,18 @@ A generated TypeScript server of an API over the database mounts
 `calendarRoutes` beside its router and serves the `calendar` tool on its
 MCP endpoint, and puts `grantAuthenticator` in front of the
 implementation's authenticator, which refuses a feed's token on every
-other route. A source's permission is the implementation's
-`createRuntimeOptions`' `calendar: { permissions: { duty: "duties.work" } }`
-(`examples/recurring-duties`). Recurrence and the calendar are served end
+other route. A source's permission is the schema's (`@calendarSource`'s
+`permission`), and the implementation's `createRuntimeOptions` may name
+another for a source, which wins: `calendar: { permissions: { duty:
+"duties.work" } }`. Recurrence and the calendar are served end
 to end by a TypeScript server, a Rust one and a Go one on Postgres, and
 by a TypeScript one on SQLite and D1 too.
 
 A Rust server serves Recurrence on Postgres as the TypeScript one does
 (D188): the router's `recurrence` routes run the operations through the
 behaviors' core, and the behavior worker's generated queues fire the
-`open`, `remind`, `overdue` and `plan` deadlines and hear a raw write. The
+`open`, `remind`, `due`, `overdue` and `plan` deadlines and hear a raw
+write. The
 runtime's `orm::calendar` reads the calendar over the Postgres definition,
 which carries each table's calendar sources:
 
@@ -4322,8 +4446,10 @@ let calendar = database.read(|connection| read_calendar(Repositories::new(connec
 let routes = calendar_routes(CalendarRoutes::new(types::orm::sqlite::tables(database), authenticator));
 ```
 
-A generated Rust server does not mount the calendar's or the search's
-routes over a SQLite file yet; an app merges them into its router.
+A generated Rust server mounts the calendar's and the search's routes
+over a SQLite file, serves their MCP tools (`calendar::sqlite::CalendarTool`,
+`search_tables::sqlite::SearchTool`) and runs a `@searchable` queue's
+worker through `index_search` on the file, as it does on Postgres (#725).
 
 A Go server serves Recurrence on Postgres as the TypeScript one does
 (D187): its `recurrence` routes run the operations through the behaviors'
@@ -4349,8 +4475,9 @@ behind the API's auth step but for a feed's fetch, with the options its
 implementation's `NewWiring` answers in `Wiring.Calendar`
 ([the generated Go server](/superschematic/guides/agent-runs/#the-generated-go-server));
 with `outputs.api.mcp` on, its MCP endpoint serves the calendar tool
-through `MCPTools`, as the endpoint's caller (#616). A Go server whose
-calendar source is titled by an `Encrypted<T>` field is refused it. Over a
+through `MCPTools`, as the endpoint's caller (#616). A calendar source
+titled by an `Encrypted<T>` field opens each title under the database's
+field keys (`WithFieldKeys`), as its repository's read does. Over a
 database that lists `sqlite`, Recurrence's operations run through the core
 in the SQLite repositories' transactions, and the SQLite database's
 `CrossTables()` reads the calendar and serves its feed on the file
@@ -4904,18 +5031,54 @@ one thread's replies, by `before`, `after` or `around`;
 `getMessage`, `listReactions` and `listPinned` read. Each refusal is
 the core's, in its words.
 
+Each caller has a read marker on the conversation and on each thread.
+`markRead` moves it, and `follow` follows a thread or stops (#713). A
+caller follows each thread it posts in or is mentioned in without asking.
+A reader's `unread`, how many of others' top-level messages stand past its
+marker, is its own, so no read of the row carries it: the use's `view`
+reads the row through the core as the caller and answers it.
+
+```ts
+await orm.ticket.comments.markRead(id, { upTo: posted.id }); // { readUpTo: 1, unread: 0 }
+await orm.ticket.comments.follow(id, { thread: posted.id, on: false });
+const { unread } = await orm.ticket.comments.view(id);
+```
+
+In Go the use's `View(ctx, id)` answers the fields as their JSON
+(`map[string]json.RawMessage`), and in Rust `view(&key)` as `orm::Values`.
+A view, as a read, needs a caller who may read the row.
+
+With `events: true` in its config, a table's Comments emits `mentioned`
+and `replied` about the row, naming the subjects who should hear of each
+message, which the notifier raises into its inbox: the in-app inbox is the
+notifier's
+([a table's conversation in the inbox](/superschematic/guides/notifications/#a-tables-conversation-in-the-inbox)).
+The table then keeps an event queue, which a `@behaviorWorker` runs.
+
+A message records the subject its author acted for (`for`, the caller's
+`actingFor`) and the channel kind the call came over (`via`, the caller's
+`channel`, D157): a reply by text that the notifier runs as its sender
+records `sms`, as does an agent's message for a party who wrote in, when
+its caller names the channel. A call over the API names none.
+
+```ts
+const agent = orm.withBehaviorCaller({ subject: runId, kind: "agent", actingFor: partyId, channel: "sms" });
+await agent.ticket.comments.post(id, { body: "Running late, there by 4." }); // { author: runId, for: partyId, via: "sms", ... }
+```
+
+The messages' `blocks` have a GIN index on Postgres, which a row's
+backlinks read by JSONB containment
+([References and files on any row](#references-and-files-on-any-row)).
+
 The core also runs a reply streamed as it is written (`begin`,
-`appendDraft`, `finish`, `interrupt`) and read state and follows
-(`markRead`, `follow`, a reader's `unread`), which
+`appendDraft`, `finish`, `interrupt`), which
 [development mode](/superschematic/guides/development-mode/) serves and a
-table's generated API leaves out. The inbox and deliveries, search across
-a namespace and `moveAnchor` wait for the core. The build leaves all of
+table's generated API leaves out. Claiming and settling deliveries, search
+across a namespace and `moveAnchor` wait for the core. The build leaves
 these operations out of the table's and refuses their config members,
-such as `composeTimeoutMs` and `anchorPermission`. A message records the
-subject its author acted for (`for`, the caller's `actingFor`), and no
-calling service (`via`). Comments can be added to a table with rows, whose
-conversations start empty, and cannot be removed from one. A table whose
-behaviors keep sub-tables has no upserts.
+such as `composeTimeoutMs` and `anchorPermission`. Comments can be added
+to a table with rows, whose conversations start empty, and cannot be
+removed from one. A table whose behaviors keep sub-tables has no upserts.
 
 ### Fields a model fills, and who set each
 

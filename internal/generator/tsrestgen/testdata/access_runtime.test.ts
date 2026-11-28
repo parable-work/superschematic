@@ -14,10 +14,11 @@ file.
 
 A request names its caller in its Authorization header: a grant's token
 runs as the grant's holder (grantAuthenticator), but an agent run's, which
-it refuses (D194); `<subject>:<permissions>`
-is a user holding those permissions; and `agent=<subject>/<for>:<permissions>`
-an agent run acting for the user <for>. The router records the access log
-through accessLogOf.
+it refuses (D194); `<subject>:<permissions>` is a user holding those
+permissions; and `agent=<subject>/<for>:<permissions>` an agent run acting
+for the user <for>. Each caller's teams go on its principal
+(teamAuthenticator, #735). The router records the access log through
+accessLogOf.
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -25,7 +26,7 @@ import pg from 'pg';
 import { Hono } from 'hono';
 import type { Principal, RequestContext } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
-import { accessLogOf, activeGrants, calendarRoutes, grantAuthenticator, issueGrant, revokeGrant } from '@superschematic/http-runtime/postgres';
+import { accessLogOf, activeGrants, calendarRoutes, grantAuthenticator, issueGrant, revokeGrant, teamAuthenticator } from '@superschematic/http-runtime/postgres';
 import { createOrm } from '@schemas/fixture-access-db-types/orm';
 import { parseIdentityUUID } from 'superscalar/scalars';
 
@@ -161,7 +162,7 @@ beforeAll(async () => {
     orm = createOrm(pool, { fieldKeys: FIELD_KEY });
   }
   app = new Hono();
-  app.route('/', buildRouter({}, { authenticate: grantAuthenticator({ orm, inner: callers }), orm, accessLog: accessLogOf(orm) }));
+  app.route('/', buildRouter({}, { authenticate: teamAuthenticator({ orm, inner: grantAuthenticator({ orm, inner: callers }) }), orm, accessLog: accessLogOf(orm) }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 
@@ -222,6 +223,29 @@ describe('the access of fixture-access-api', () => {
     expect(await status('GET', `/api/documents/${shared.id}`, OTHER)).toBe(404);
     expect(titles(await items('/api/documents', NAMED))).toContain('Shared notes');
     expect(titles(await items('/api/documents', OTHER))).not.toContain('Shared notes');
+  });
+
+  test('a member of a nested team sees a row named for the outer team, and stops seeing it once removed', async () => {
+    // NAMED is in the inner team, which is in the outer team; the outer team
+    // is in the inner one too, a cycle the read of a caller's teams ends.
+    const system = orm.asSystem();
+    const outer = await system.team.createOne({ name: 'Outer' } as never);
+    const inner = await system.team.createOne({ name: 'Inner' } as never);
+    const membership = await system.teamMember.createOne({ team: inner.id, member: NAMED_ID } as never);
+    await system.teamMember.createOne({ team: outer.id, member: inner.id } as never);
+    await system.teamMember.createOne({ team: inner.id, member: outer.id } as never);
+    const doc = await ok('POST', '/api/documents', OWNER, { title: 'For the outer team', audience: 'named', audienceNamed: [outer.id] });
+    expect(await status('GET', `/api/documents/${doc.id}`, NAMED)).toBe(200);
+    expect(titles(await items('/api/documents', NAMED))).toContain('For the outer team');
+    // An agent run acting for the member sees what the member sees.
+    expect(await status('GET', `/api/documents/${doc.id}`, `agent=${RUN_ID}/${NAMED_ID}:${READS}`)).toBe(200);
+    // A user in no team never sees it.
+    expect(await status('GET', `/api/documents/${doc.id}`, OTHER)).toBe(404);
+    expect(titles(await items('/api/documents', OTHER))).not.toContain('For the outer team');
+    // Removed from the inner team, the member is refused at the next call.
+    await system.teamMember.deleteOne(membership.id);
+    expect(await status('GET', `/api/documents/${doc.id}`, NAMED)).toBe(404);
+    expect(titles(await items('/api/documents', NAMED))).not.toContain('For the outer team');
   });
 
   test("a document inherits its folder's audience, and follows it when the folder's changes", async () => {
@@ -433,5 +457,49 @@ describe('the access of fixture-access-api', () => {
     expect((await send(`/api/calendar/feeds/${rotated.id}`, OTHER, { method: 'DELETE' })).status).toBe(204);
     expect((await send(rotated.path)).status).toBe(401);
     expect((await send('/api/calendar/feed/grant_unknown.ics')).status).toBe(401);
+  });
+
+  test('the active grants list for an administrator, the target owner and the holder, and are refused to anyone else', async () => {
+    const system = orm.asSystem();
+    const ACCESS_ADMIN = `${ADMIN_ID}:access.admin`;
+    // A folder the owner owns, and grants on it and on a contract.
+    const folder = await system.folder.createOne({ name: 'Shared out', owner: OWNER_ID } as never);
+    const holderA = uuid(0xe1);
+    const holderB = uuid(0xe2);
+    const onFolderA = await issueGrant(system, { holder: holderA, holderKind: 'party', role: 'tenant', targetType: 'Folder', targetId: folder.id });
+    const onFolderB = await issueGrant(system, { holder: holderB, holderKind: 'party', role: 'tenant', targetType: 'Folder', targetId: folder.id });
+    const onContractA = await issueGrant(system, { holder: holderA, holderKind: 'party', role: 'tenant', targetType: 'Contract', targetId: contractA.id });
+    // Ended ones, which no lister sees: revoked, and past its date.
+    const revoked = await issueGrant(system, { holder: holderA, holderKind: 'party', role: 'tenant', targetType: 'Folder', targetId: folder.id });
+    await revokeGrant(orm, revoked.grant.id as string);
+    await issueGrant(system, { holder: holderA, holderKind: 'party', role: 'tenant', targetType: 'Folder', targetId: folder.id, endsAt: new Date(Date.now() - 60_000) });
+    const ids = (grants: any[]) => grants.map(grant => grant.id).sort();
+    const of = (...issued: any[]) => issued.map(each => each.grant.id).sort();
+    const list = (query: string, as: string) => ok('GET', `/api/grants/active${query}`, as);
+
+    // The administrator: every active grant the query keeps.
+    expect(ids(await list(`?targetType=Folder&targetId=${folder.id}`, ACCESS_ADMIN))).toEqual(of(onFolderA, onFolderB));
+    expect(ids(await list(`?holder=${holderA}`, ACCESS_ADMIN))).toEqual(of(onFolderA, onContractA));
+    const every = ids(await list('', ACCESS_ADMIN));
+    expect(every).toEqual(expect.arrayContaining(of(onFolderA, onFolderB, onContractA)));
+    expect(every).not.toContain(revoked.grant.id);
+    // The target's owner: the grants on the row it owns, and no other.
+    expect(ids(await list(`?targetType=Folder&targetId=${folder.id}`, OWNER))).toEqual(of(onFolderA, onFolderB));
+    expect(ids(await list(`?targetType=Folder&targetId=${folder.id}&holder=${holderB}`, OWNER))).toEqual(of(onFolderB));
+    expect(await status('GET', `/api/grants/active?targetType=Contract&targetId=${contractA.id}`, OWNER)).toBe(403);
+    expect(await status('GET', '/api/grants/active', OWNER)).toBe(403);
+    // The holder, by its grant's token: its own grants, and no other's.
+    expect(ids(await list(`?holder=${holderA}`, onFolderA.token))).toEqual(of(onFolderA, onContractA));
+    expect(ids(await list(`?holder=${holderA}&targetType=Contract`, onFolderA.token))).toEqual(of(onContractA));
+    expect(await status('GET', `/api/grants/active?holder=${holderB}`, onFolderA.token)).toBe(403);
+    expect(await status('GET', `/api/grants/active?targetType=Folder&targetId=${folder.id}`, onFolderA.token)).toBe(403);
+    // Anyone else is refused, and a request with no caller is 401.
+    expect(await status('GET', `/api/grants/active?targetType=Folder&targetId=${folder.id}`, OTHER)).toBe(403);
+    expect(await status('GET', `/api/grants/active?holder=${holderA}`, OTHER)).toBe(403);
+    expect((await call('GET', '/api/grants/active')).status).toBe(401);
+    // A grant is listed without its token's hash or its revocation.
+    const shown = (await list(`?holder=${holderB}`, ACCESS_ADMIN))[0];
+    expect(shown).toMatchObject({ holder: holderB, holderKind: 'party', role: 'tenant', targetType: 'Folder', targetId: folder.id });
+    expect('tokenHash' in shown || 'revokedAt' in shown).toBe(false);
   });
 });
