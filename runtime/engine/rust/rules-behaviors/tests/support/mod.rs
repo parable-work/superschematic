@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Caller, ChangeSet, Command, Core, DeadlineChange,
-    KeyedRow, LinkedRows, Outcome, ReadRequest, Refusal, Row, RowWrite, SharedRow, SharedRowChange,
-    Source, SubRow, SubRowChange, TypeSpec,
+    KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row, RowWrite, SharedRow,
+    SharedRowChange, Source, SubRow, SubRowChange, TypeSpec,
 };
 
 pub const START: i64 = 1_000_000;
@@ -38,6 +38,8 @@ pub struct Memory {
     /// answers (D200); a subject absent here is one the host cannot answer
     /// for.
     pub permissions: BTreeMap<String, Vec<String>>,
+    /// The events the change sets applied emitted, in order (D104).
+    pub events: Vec<OutboxEvent>,
     /// The permissions each Agent's agent role grants now, which a
     /// permissions read's agents are answered from (#625).
     pub agent_permissions: BTreeMap<String, Vec<String>>,
@@ -276,6 +278,7 @@ impl Memory {
                 }
             }
         }
+        self.events.extend(changes.events.iter().cloned());
     }
 }
 
