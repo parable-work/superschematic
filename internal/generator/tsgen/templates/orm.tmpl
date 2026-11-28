@@ -362,6 +362,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Access}}
   access: {{jsonString .Access}},
 {{- end}}
+{{- if .Teams}}
+  teams: {{jsonString .Teams}},
+{{- end}}
 {{- if .Notifier}}
   notifier: {{jsonString .Notifier}},
 {{- end}}
@@ -581,6 +584,12 @@ export type {{.Name}}Tx = OrmTx<{{.Name}}Repositories{{with .RowFeatureMembers}}
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const {{.RulesConst}}: RulesLayout = {{.RulesLayout}};
+{{- end}}
+
+{{- if .EnvironmentSearch}}
+
+/** The environment's search index {{$.SchemaName}} holds (#740), which the runtime's searchEnvironment ranks and indexEnvironmentSearch writes. */
+export const environmentSearch = {{.EnvironmentSearch}} as const;
 {{- end}}
 
 /** The tables of {{$.SchemaName}} and the clauses their statements are written with. */

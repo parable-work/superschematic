@@ -927,6 +927,7 @@ export interface StackDecl {
   expose?: DeployableRef[];
   images?: DeployableImage[];
   origins?: Origin[];
+  search?: ServiceRef;
 }
 
 export interface StateMachine {
@@ -1000,6 +1001,12 @@ export interface TasksDecl {
   image?: string;
   platform?: string;
   sections?: { [key: string]: { [key: string]: unknown } };
+}
+
+export interface TeamDef {
+}
+
+export interface TeamMembersDef {
 }
 
 export interface TraitConfigSchema {
@@ -1078,6 +1085,8 @@ export interface TypeDef {
   strictJSON?: boolean;
   task?: TaskDecl;
   tasks?: TasksDecl;
+  team?: TeamDef;
+  teamMembers?: TeamMembersDef;
   traitConfig?: TraitConfigSchema;
   user?: UserTrait;
   userRole?: UserRoleTrait;
