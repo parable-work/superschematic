@@ -38,6 +38,11 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		api.Grants = o.Deps.Routes.Grants && api.Identity == ""
 		api.Teams = o.Deps.Routes.Teams && api.Identity == ""
 		api.AccessLog = o.Deps.Routes.AccessLog
+		// A provider that calls the app with its key runs as itself on
+		// the routes the implementation's authenticator establishes
+		// (#744); an API whose identity service establishes its callers
+		// takes no key yet.
+		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && api.Authenticate != ""
 	}
 }
 
@@ -92,8 +97,10 @@ func (a *TypeScriptAPI) RouteAuthenticator() string {
 // AuthenticatorFactory is the expression a server builds the router's
 // authenticator with: the implementation's authenticate over Deps, inside
 // grantAuthenticator for a database with grants (D156), which hands a run's
-// token on to it (D194), and inside teamAuthenticator for a database with
-// teams, which puts the caller's teams on its principal (#735).
+// token on to it (D194), inside teamAuthenticator for a database with
+// teams, which puts the caller's teams on its principal (#735), and inside
+// the API package's callerAuthenticator, outermost, when a provider its
+// config lists calls the app (#744).
 func (a *TypeScriptAPI) AuthenticatorFactory() string {
 	inner := "await " + a.Impl + ".authenticate(" + a.Deps + ")"
 	if a.Grants {
@@ -101,6 +108,12 @@ func (a *TypeScriptAPI) AuthenticatorFactory() string {
 	}
 	if a.Teams {
 		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+	}
+	if a.CallerKeys {
+		// Outermost: a provider's key runs as the provider, with its role
+		// alone, and any other token goes on to the teams', the grants' or
+		// the implementation's authenticator (#744).
+		return "async () => " + a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
 	}
 	if a.Grants || a.Teams {
 		return "async () => " + inner

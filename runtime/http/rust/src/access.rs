@@ -187,6 +187,11 @@ pub use self::teams::{team_subjects, TeamAuthenticator, TeamReader};
 #[cfg(feature = "postgres")]
 pub use self::teams::{teams_of, PostgresTeams};
 
+/// The active grants' route (#735), which a generated router serves for an
+/// `@accessGrantsOperations` set, over either dialect's tables.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod routes;
+
 /// What the grants and the table access log read and write in either
 /// dialect: a grant's token and its row, a role's reaches, whether a
 /// grant's own columns end it, the principal it establishes, and an access
