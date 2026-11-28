@@ -2964,6 +2964,12 @@ version's DDL too, so a renamed column a query reads fails the plan,
 naming the query. [Declared queries](/superschematic/reference/declared-queries/)
 covers the options, the codec, nullability and the lock.
 
+A query that reads an `@audience` table marks where its audience goes,
+`:audience(d)` for the alias `d` it reads the table through (#735), and
+the ORM fills the mark with the caller's audience
+([An audience in a declared query](/superschematic/guides/api-routes/#an-audience-in-a-declared-query)).
+Verification refuses a query that reads one with no mark.
+
 ## Change tables that hold data
 
 `create.sql` builds the database from nothing. `drop.sql` drops the
@@ -4358,8 +4364,10 @@ let calendar = database.read(|connection| read_calendar(Repositories::new(connec
 let routes = calendar_routes(CalendarRoutes::new(types::orm::sqlite::tables(database), authenticator));
 ```
 
-A generated Rust server does not mount the calendar's or the search's
-routes over a SQLite file yet; an app merges them into its router.
+A generated Rust server mounts the calendar's and the search's routes
+over a SQLite file, serves their MCP tools (`calendar::sqlite::CalendarTool`,
+`search_tables::sqlite::SearchTool`) and runs a `@searchable` queue's
+worker through `index_search` on the file, as it does on Postgres (#725).
 
 A Go server serves Recurrence on Postgres as the TypeScript one does
 (D187): its `recurrence` routes run the operations through the behaviors'
