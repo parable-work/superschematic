@@ -62,6 +62,89 @@ export interface LocalTarget {
   app: { port?: number };
 }
 
+/**
+ * The private network providers an environment may bind `@network` classes to:
+ * the core's `local`, and each provider whose authoring package augments it
+ * with the provider's values schema.
+ *
+ * ```ts
+ * declare module "@superschematic/stack" {
+ *   interface Networks {
+ *     tailscale: { values: { tailnetId?: string; displayName?: string } };
+ *   }
+ * }
+ * ```
+ */
+export interface Networks {
+  /** Local development network: forwards external peers to hostnames/loopback on this machine. */
+  local: {
+    values: {
+      /** Map of peer name to host/IP reachable from the dev machine (defaults to "127.0.0.1"). */
+      readonly peers?: { readonly [peer: string]: string };
+    };
+  };
+}
+
+/** A network provider's name: a key of `Networks`. */
+export type NetworkProviderName = Extract<keyof Networks, string>;
+
+/** A declared `@network` class, named as a value (`of: DeviceMesh`). */
+export type NetworkClass = abstract new (...args: never[]) => unknown;
+
+/** The values a network provider takes under its name in an environment's `networks` entry. */
+export type NetworkValuesOf<P> = [P] extends [NetworkProviderName]
+  ? Networks[P] extends { readonly values: infer V }
+    ? V
+    : {}
+  : { readonly [value: string]: unknown };
+
+/** A port exposed by an external peer on a private network. */
+export type NetworkPortProtocol = "http" | "https" | "tcp";
+
+export type NetworkPort = {
+  readonly port: number;
+  readonly protocol: NetworkPortProtocol;
+};
+
+/** Operating system hint for external peer onboarding instructions. */
+export type NetworkPeerOS = "macos" | "linux" | "windows";
+
+/** An unmanaged external host or managed BYO host participating in a private network. */
+export type NetworkPeer = {
+  readonly description?: string;
+  readonly os?: NetworkPeerOS;
+  /** Enables remote management (such as Tailscale SSH) for deploying managed services onto this host. */
+  readonly ssh?: boolean;
+  readonly ports?: { readonly [alias: string]: NetworkPort };
+  /** Managed servers or apps in `members` that this peer initiates inbound requests to. */
+  readonly calls?: readonly (
+    | ServiceHandle<"API">
+    | DeployableClass
+    | { readonly of: ServiceHandle<"API">; readonly app: string }
+  )[];
+};
+
+/** A managed deployable that joins a private network. */
+export type NetworkMember =
+  | ServiceHandle<"API">
+  | DeployableClass
+  | { readonly of: ServiceHandle<"API">; readonly job: string }
+  | { readonly of: ServiceHandle<"API">; readonly worker: string }
+  | { readonly of: ServiceHandle<"API">; readonly deriver: string }
+  | { readonly of: ServiceHandle<"API">; readonly app: string };
+
+/**
+ * An env value bound to a port exposed by an external peer on a declared
+ * `@network` class (`{ peer: { network: DeviceMesh, peer: "macMini", port: "imessage" } }`).
+ */
+export type PeerRef = {
+  readonly peer: {
+    readonly network: NetworkClass;
+    readonly peer: string;
+    readonly port: string;
+  };
+};
+
 /** A target's name: a key of `Targets`. */
 export type TargetName = Extract<keyof Targets, string>;
 
@@ -94,8 +177,8 @@ type SettableField<C> = {
   [K in keyof C]-?: IsSecret<NonNullable<C[K]>> extends true ? never : K;
 }[keyof C];
 
-/** What one field takes: its unwrapped type, a string enum's values included. */
-type EnvValueOf<F> = (F extends string ? F | `${F}` : F) | Parameter;
+/** What one field takes: its unwrapped type, a string enum's values included, or a peer endpoint for strings. */
+type EnvValueOf<F> = (F extends string ? F | `${F}` | PeerRef : F) | Parameter;
 
 /**
  * The `env` of a server whose config, its `@envVars` class, is C: each
@@ -103,7 +186,7 @@ type EnvValueOf<F> = (F extends string ? F | `${F}` : F) | Parameter;
  * with no config type (C unknown) takes any field.
  */
 export type EnvOf<C> = unknown extends C
-  ? { readonly [field: string]: EnvLiteral | Parameter }
+  ? { readonly [field: string]: EnvLiteral | Parameter | PeerRef }
   : { readonly [K in SettableField<C>]?: EnvValueOf<Unwrap<NonNullable<C[K]>>> };
 
 /**
@@ -318,14 +401,43 @@ export type SettingsElement<T, E> = E extends { readonly of: infer Of }
       (E extends { readonly env: infer V } ? { readonly env: Exact<EnvFor<Of>, V> } : {})
   : { readonly of: ServiceHandle<"API" | "DB" | "Site" | "Bucket" | "MemoryStore"> | DeployableClass };
 
+/**
+ * One element of `@environment`'s `networks`: binds a declared `@network`
+ * class to a registered network provider with its provider-specific values,
+ * or disables an inherited network with `enabled: false`.
+ */
+export type NetworkElement<N> = N extends { readonly of: NetworkClass }
+  ? N extends { readonly provider: infer P }
+    ? P extends NetworkProviderName
+      ? Exact<
+          { readonly of: NetworkClass; readonly provider: P; readonly enabled?: boolean } & {
+            readonly [K in P]?: NetworkValuesOf<K>;
+          },
+          N
+        >
+      : { readonly of: NetworkClass; readonly provider: NetworkProviderName; readonly enabled?: boolean }
+    : Exact<
+        { readonly of: NetworkClass; readonly enabled?: boolean } & {
+          readonly [K in NetworkProviderName]?: NetworkValuesOf<K>;
+        },
+        N
+      >
+  : { readonly of: NetworkClass; readonly provider?: NetworkProviderName; readonly enabled?: boolean };
+
 /** The argument of `@environment`. */
-export type EnvironmentOptions<T extends TargetName | undefined, S extends readonly unknown[]> = {
+export type EnvironmentOptions<
+  T extends TargetName | undefined,
+  S extends readonly unknown[],
+  N extends readonly unknown[] = readonly [],
+> = {
   /** The target that places every deployable no setting places elsewhere. */
   readonly target?: T;
   /** Where exposed servers are reached. */
   readonly domain?: string;
   /** The DNS platform that holds the domain's records, with its values: `{ cloudflare: { zone, zoneId } }`. */
   readonly dns?: { readonly [platform: string]: { readonly [value: string]: unknown } };
+  /** Private overlay network placements for this environment, binding `@network` classes to network providers. */
+  readonly networks?: N & { readonly [I in keyof N]: NetworkElement<N[I]> };
   /** Settings per deployable; `of` is a service handle, a Bucket's (D54) and a MemoryStore's (D75) among them, or a declared deployable's class, with `job`, `worker`, `deriver` or `app` beside a handle for a job, a worker, a deriver or an app. */
   readonly settings?: S & { readonly [I in keyof S]: SettingsElement<T, S[I]> };
   /** Makes the environment a family, one member per value. */
@@ -450,6 +562,19 @@ export function database(_options: { readonly hosts: readonly ServiceHandle<"DB"
 }
 
 /**
+ * Declares a logical private overlay network connecting managed deployables
+ * (`members`) and unmanaged external hosts (`peers`). Each environment binds
+ * the network to a provider (`tailscale`, `local`, ...) in `@environment`'s
+ * `networks` list.
+ */
+export function network(_options: {
+  readonly members: readonly NetworkMember[];
+  readonly peers?: { readonly [peer: string]: NetworkPeer };
+}): ClassDecorator {
+  return noop;
+}
+
+/**
  * Declares an environment: a target and the values only a person decides.
  * The target's values sit under its name (`gcp: { project, region }`), and
  * each settings element is typed by its `of`. A class that extends another
@@ -458,6 +583,7 @@ export function database(_options: { readonly hosts: readonly ServiceHandle<"DB"
 export function environment<
   const T extends TargetName | undefined = undefined,
   const S extends readonly unknown[] = readonly [],
->(_options: EnvironmentOptions<T, S>): ClassDecorator {
+  const N extends readonly unknown[] = readonly [],
+>(_options: EnvironmentOptions<T, S, N>): ClassDecorator {
   return noop;
 }

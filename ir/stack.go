@@ -221,10 +221,112 @@ type Stack struct {
 	// defaults of section 3.2. StackOf gives them in name order.
 	Deployables []*DeployableDecl `json:"deployables,omitempty" yaml:"deployables,omitempty"`
 
+	// Networks are the declared private overlay networks (@network classes).
+	// StackOf gives them in name order.
+	Networks []*Network `json:"networks,omitempty" yaml:"networks,omitempty"`
+
 	// Environments are the stack's environments. StackOf gives them in the
 	// order they are declared (EnvironmentDecl.Order), the order the
 	// generated CI deploys them in (D47).
 	Environments []*Environment `json:"environments,omitempty" yaml:"environments,omitempty"`
+}
+
+// Network returns the network named name, or nil.
+func (s *Stack) Network(name string) *Network {
+	for _, n := range s.Networks {
+		if n != nil && n.Name == name {
+			return n
+		}
+	}
+	return nil
+}
+
+// NetworkProtocol constants for external peer ports.
+const (
+	NetworkProtocolHTTP  = "http"
+	NetworkProtocolHTTPS = "https"
+	NetworkProtocolTCP   = "tcp"
+)
+
+// NetworkPort is a single port exposed by an external peer on a private network.
+type NetworkPort struct {
+	// Port is the TCP port on the peer (1..65535).
+	Port int `json:"port" yaml:"port" jsonschema:"minimum=1,maximum=65535"`
+
+	// Protocol is http, https or tcp.
+	Protocol string `json:"protocol" yaml:"protocol" jsonschema:"enum=http,enum=https,enum=tcp"`
+}
+
+// NetworkPeer is an unmanaged external host participating in a private network.
+type NetworkPeer struct {
+	// Description is a human-readable description shown by onboarding CLI commands.
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+
+	// OS is an optional hint ("macos", "linux", "windows") for onboarding instructions.
+	OS string `json:"os,omitempty" yaml:"os,omitempty" jsonschema:"enum=macos,enum=linux,enum=windows"`
+
+	// SSH enables Tailscale SSH (or provider-equivalent remote management) for
+	// deploying and managing services on this host (e.g., `platform: "tailscale.host"`).
+	SSH bool `json:"ssh,omitempty" yaml:"ssh,omitempty"`
+
+	// Ports maps port alias names to ports exposed by this peer.
+	Ports map[string]*NetworkPort `json:"ports,omitempty" yaml:"ports,omitempty"`
+
+	// Calls lists managed members of the network that this peer initiates
+	// inbound requests to over the private network.
+	Calls []DeployableRef `json:"calls,omitempty" yaml:"calls,omitempty"`
+}
+
+// Network is a declared private overlay network in a stack.
+type Network struct {
+	// Name is the declaring @network class's name.
+	Name string `json:"name" yaml:"name"`
+
+	// Members are the managed deployables attached to this network.
+	Members []DeployableRef `json:"members" yaml:"members"`
+
+	// Peers are unmanaged external hosts that join this network.
+	Peers map[string]*NetworkPeer `json:"peers,omitempty" yaml:"peers,omitempty"`
+}
+
+// NetworkDecl is the declaration of an `@network` class.
+type NetworkDecl struct {
+	// Members are the managed deployables attached to this network.
+	Members []DeployableRef `json:"members" yaml:"members"`
+
+	// Peers are unmanaged external hosts that join this network.
+	Peers map[string]*NetworkPeer `json:"peers,omitempty" yaml:"peers,omitempty"`
+}
+
+// NetworkPlacement binds a declared `@network` class to a network provider in
+// an environment, or disables it (`enabled: false`).
+type NetworkPlacement struct {
+	// Of is the declared `@network` class name.
+	Of string `json:"of" yaml:"of"`
+
+	// Provider names the registered network platform (`tailscale`, `local`, ...).
+	// May be omitted when extending an environment to override values or disable.
+	Provider string `json:"provider,omitempty" yaml:"provider,omitempty"`
+
+	// Enabled turns the network on or off in this environment (on unless false).
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+
+	// Values are the provider-specific settings (`tailscale: { tailnetId }`),
+	// checked against the schema the network platform registers.
+	Values map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
+}
+
+// PeerRef binds an `@envVars` field to a port exposed by an external peer on a
+// declared private network.
+type PeerRef struct {
+	// Network is the declared `@network` class name.
+	Network string `json:"network" yaml:"network"`
+
+	// Peer is the peer key in the network's `peers` map.
+	Peer string `json:"peer" yaml:"peer"`
+
+	// Port is the port alias in the peer's `ports` map.
+	Port string `json:"port" yaml:"port"`
 }
 
 // Environment returns the environment named name, or nil.
@@ -320,6 +422,10 @@ type Environment struct {
 	// target's default.
 	DNS *DNSPlacement `json:"dns,omitempty" yaml:"dns,omitempty"`
 
+	// Networks bind declared `@network` classes to network providers in
+	// this environment, or turn them off (`enabled: false`).
+	Networks []*NetworkPlacement `json:"networks,omitempty" yaml:"networks,omitempty"`
+
 	// Settings set values per deployable.
 	Settings []*DeployableSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 
@@ -409,14 +515,18 @@ type DeployableSettings struct {
 }
 
 // EnvValue is the value an environment gives one config field: a literal,
-// or one of the environment's parameters, which the deploy run supplies.
-// Exactly one is set.
+// one of the environment's parameters, or a port exposed by an external peer
+// on a declared private network. Exactly one is set.
 type EnvValue struct {
 	// Value is a literal: a string, a number or a boolean.
 	Value any `json:"value,omitempty" yaml:"value,omitempty" jsonschema:"oneof_type=string;number;boolean"`
 
 	// Parameter names one of the environment's parameters.
 	Parameter string `json:"parameter,omitempty" yaml:"parameter,omitempty"`
+
+	// Peer binds the field to a port exposed by an external peer on a
+	// declared `@network` class.
+	Peer *PeerRef `json:"peer,omitempty" yaml:"peer,omitempty"`
 }
 
 // StackDecl is the declaration of a stack's `@stack` class: Stack's
@@ -461,6 +571,7 @@ type EnvironmentDecl struct {
 	Values     map[string]any        `json:"values,omitempty" yaml:"values,omitempty"`
 	Domain     string                `json:"domain,omitempty" yaml:"domain,omitempty"`
 	DNS        *DNSPlacement         `json:"dns,omitempty" yaml:"dns,omitempty"`
+	Networks   []*NetworkPlacement   `json:"networks,omitempty" yaml:"networks,omitempty"`
 	Settings   []*DeployableSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 	Parameters []string              `json:"parameters,omitempty" yaml:"parameters,omitempty"`
 
@@ -475,7 +586,8 @@ type EnvironmentDecl struct {
 // StackOf assembles the stack a Stack schema declares from its types'
 // declarations. The stack takes the schema's name, the `@stack` class gives
 // its entry points and what it exposes, each `@server` and `@database`
-// class is a declared deployable, and each `@environment` class is an
+// class is a declared deployable, each `@network` class is a declared
+// private overlay network, and each `@environment` class is an
 // environment that extends the class it extends, in declaration order
 // (EnvironmentNames). It returns nil when no type declares `@stack`, and
 // reads the first by name when several do. It checks nothing: the Stack
@@ -491,6 +603,7 @@ func StackOf(schema *Schema) *Stack {
 	sort.Strings(names)
 	var stack *Stack
 	var deployables []*DeployableDecl
+	var networks []*Network
 	for _, name := range names {
 		td := schema.Types[name]
 		if td == nil {
@@ -512,11 +625,15 @@ func StackOf(schema *Schema) *Stack {
 		if td.Database != nil {
 			deployables = append(deployables, &DeployableDecl{Name: td.Name, Kind: DeployableDatabase, Hosts: td.Database.Hosts})
 		}
+		if td.Network != nil {
+			networks = append(networks, &Network{Name: td.Name, Members: td.Network.Members, Peers: td.Network.Peers})
+		}
 	}
 	if stack == nil {
 		return nil
 	}
 	stack.Deployables = deployables
+	stack.Networks = networks
 	for _, name := range EnvironmentNames(schema.Types) {
 		td := schema.Types[name]
 		e := td.Environment
@@ -527,6 +644,7 @@ func StackOf(schema *Schema) *Stack {
 			Values:     e.Values,
 			Domain:     e.Domain,
 			DNS:        e.DNS,
+			Networks:   e.Networks,
 			Settings:   e.Settings,
 			Parameters: e.Parameters,
 		})
@@ -603,6 +721,23 @@ func StackReferences(schema *Schema) []ServiceRef {
 		}
 		if td.Database != nil {
 			refs = append(refs, td.Database.Hosts...)
+		}
+		if td.Network != nil {
+			for _, member := range td.Network.Members {
+				deployable(member)
+			}
+			peerNames := make([]string, 0, len(td.Network.Peers))
+			for peerName := range td.Network.Peers {
+				peerNames = append(peerNames, peerName)
+			}
+			sort.Strings(peerNames)
+			for _, peerName := range peerNames {
+				if peer := td.Network.Peers[peerName]; peer != nil {
+					for _, called := range peer.Calls {
+						deployable(called)
+					}
+				}
+			}
 		}
 		if td.Environment != nil {
 			for _, settings := range td.Environment.Settings {

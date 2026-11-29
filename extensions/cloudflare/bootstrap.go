@@ -187,6 +187,7 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, groups []PermissionGroup)
 	if err != nil {
 		return nil, err
 	}
+	containers := hasContainers(env)
 	var nodes []*ir.Resource
 	var ids []string
 	for _, role := range bootstrapTokens {
@@ -196,8 +197,17 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, groups []PermissionGroup)
 			if err != nil {
 				return nil, err
 			}
+			groupNames := slices.Clone(p.groups)
+			if containers && p.reach == reachAccount {
+				switch role.id {
+				case deployerNode, previewNode:
+					groupNames = append(groupNames, "Containers Write")
+				case plannerNode:
+					groupNames = append(groupNames, "Containers Read")
+				}
+			}
 			var groupIDs []any
-			for _, name := range p.groups {
+			for _, name := range groupNames {
 				id, err := groupID(groups, name, reachScopes[p.reach])
 				if err != nil {
 					return nil, err

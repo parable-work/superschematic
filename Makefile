@@ -170,6 +170,14 @@ cloudflare-schemas:
 cloudflare-schemas-check:
 	cd extensions/cloudflare && go run ./internal/tools/providerschemas -check
 
+# The Tailscale extension's pinned provider schemas (extensions/tailscale/
+# schemas), from the pulumi-tailscale release its pulumi-tailscale.json pins.
+tailscale-schemas:
+	cd extensions/tailscale && go run ./internal/tools/providerschemas
+
+tailscale-schemas-check:
+	cd extensions/tailscale && go run ./internal/tools/providerschemas -check
+
 # The core's generic connector's pinned provider schema (internal/stack/
 # generic/schemas, D63), from the pulumi-tls release its pulumi-tls.json
 # pins, by the same tool, from the root module. Move the pin with

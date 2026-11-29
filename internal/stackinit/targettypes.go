@@ -94,6 +94,33 @@ declare module %s {
 	return b.Bytes(), nil
 }
 
+// NetworkTypesFile is the file that types a private network provider's values
+// for tsc, relative to the stack service's directory: src/tailscale-network.ts.
+func NetworkTypesFile(provider string) string {
+	return "src/" + provider + "-network.ts"
+}
+
+// NetworkTypes emits a TypeScript module augmentation for @superschematic/stack's
+// Networks interface describing one registered network provider's values schema.
+func NetworkTypes(spec registry.NetworkPlatformSpec, names naming.Naming) ([]byte, error) {
+	values, err := schemaType(spec.Values)
+	if err != nil {
+		return nil, fmt.Errorf("network platform %s: values: %w", spec.Name, err)
+	}
+	var b bytes.Buffer
+	fmt.Fprintf(&b, `// The authoring types of the %s network provider, read from the JSON Schema
+// the network platform registers. superschematic stack init wrote it.
+export {};
+
+declare module %s {
+  interface Networks {
+    %s: %s;
+  }
+}
+`, spec.Name, quote(names.Specifier("@superschematic/stack")), propertyName(spec.Name), values)
+	return b.Bytes(), nil
+}
+
 // schemaType renders a JSON Schema as a TypeScript type: an object's
 // properties in the schema's order, each optional unless required, a
 // string, number or boolean, an enum's or a const's literals, an array of

@@ -1,0 +1,59 @@
+{
+  "token": "tailscale:index/tailnetSettings:TailnetSettings",
+  "terraform": {
+    "type": "tailscale_tailnet_settings",
+    "renames": {
+      "aclsExternalLink": "acls_external_link",
+      "aclsExternallyManagedOn": "acls_externally_managed_on",
+      "devicesApprovalOn": "devices_approval_on",
+      "devicesAutoUpdatesOn": "devices_auto_updates_on",
+      "devicesKeyDurationDays": "devices_key_duration_days",
+      "httpsEnabled": "https_enabled",
+      "networkFlowLoggingOn": "network_flow_logging_on",
+      "postureIdentityCollectionOn": "posture_identity_collection_on",
+      "regionalRoutingOn": "regional_routing_on",
+      "routeSelection": "route_selection",
+      "usersApprovalOn": "users_approval_on",
+      "usersRoleAllowedToJoinExternalTailnet": "users_role_allowed_to_join_external_tailnet"
+    }
+  },
+  "inputProperties": {
+    "aclsExternalLink": {
+      "type": "string"
+    },
+    "aclsExternallyManagedOn": {
+      "type": "boolean"
+    },
+    "devicesApprovalOn": {
+      "type": "boolean"
+    },
+    "devicesAutoUpdatesOn": {
+      "type": "boolean"
+    },
+    "devicesKeyDurationDays": {
+      "type": "integer"
+    },
+    "httpsEnabled": {
+      "type": "boolean"
+    },
+    "networkFlowLoggingOn": {
+      "type": "boolean"
+    },
+    "postureIdentityCollectionOn": {
+      "type": "boolean"
+    },
+    "regionalRoutingOn": {
+      "type": "boolean",
+      "deprecationMessage": "Deprecated starting 2026-10-09; prefer setting<span pulumi-lang-nodejs=\" routeSelection \" pulumi-lang-dotnet=\" RouteSelection \" pulumi-lang-go=\" routeSelection \" pulumi-lang-python=\" route_selection \" pulumi-lang-yaml=\" routeSelection \" pulumi-lang-java=\" routeSelection \" pulumi-lang-hcl=\" route_selection \"> routeSelection </span>instead."
+    },
+    "routeSelection": {
+      "type": "string"
+    },
+    "usersApprovalOn": {
+      "type": "boolean"
+    },
+    "usersRoleAllowedToJoinExternalTailnet": {
+      "type": "string"
+    }
+  }
+}

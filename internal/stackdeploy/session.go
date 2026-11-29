@@ -146,18 +146,31 @@ type Credential = registry.Credential
 
 // CredentialsOf returns the platform credentials a run of env needs, in
 // the order the environment names them: the credentials its DNS platform
-// resolved into environment.json (`dns.credentials`, section 6.9).
+// resolved into environment.json (`dns.credentials`, section 6.9) followed by
+// each private network platform's credentials (`networks[*].credentials`).
 // Bootstrap creates and asks for each, and plan, deploy, destroy and
 // outputs hand each to the provisioner. It is the one place the
 // operations learn of them.
 func CredentialsOf(env *ir.ResolvedEnvironment) []Credential {
-	if env == nil || env.DNS == nil {
+	if env == nil {
 		return nil
 	}
 	var out []Credential
-	for _, c := range env.DNS.Credentials {
-		if c != nil {
-			out = append(out, Credential{Secret: c.Secret, Env: c.Env, Description: c.Description})
+	if env.DNS != nil {
+		for _, c := range env.DNS.Credentials {
+			if c != nil {
+				out = append(out, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
+			}
+		}
+	}
+	for _, net := range env.Networks {
+		if net == nil {
+			continue
+		}
+		for _, c := range net.Credentials {
+			if c != nil {
+				out = append(out, Credential{Secret: c.Secret, Env: c.Env, Config: c.Config, Description: c.Description})
+			}
 		}
 	}
 	return out

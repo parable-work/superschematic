@@ -1,0 +1,24 @@
+{
+  "token": "tailscale:index/acl:Acl",
+  "terraform": {
+    "type": "tailscale_acl",
+    "renames": {
+      "overwriteExistingContent": "overwrite_existing_content",
+      "resetAclOnDestroy": "reset_acl_on_destroy"
+    }
+  },
+  "inputProperties": {
+    "acl": {
+      "type": "string"
+    },
+    "overwriteExistingContent": {
+      "type": "boolean"
+    },
+    "resetAclOnDestroy": {
+      "type": "boolean"
+    }
+  },
+  "requiredInputs": [
+    "acl"
+  ]
+}

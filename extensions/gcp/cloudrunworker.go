@@ -75,7 +75,7 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	envs, _ := container["envs"].([]any)
 	container["envs"] = append(envs, map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)})
 	template := w.template
-	template["containers"] = []any{container}
+	template["containers"] = w.containers()
 	out.Resources = append(out.Resources, &ir.Resource{ID: d.Name + ".worker-pool", Type: TypeWorkerPool, Properties: w.labeled(map[string]any{
 		"project":            v.project,
 		"location":           v.region,
@@ -208,7 +208,7 @@ func lowerDrainWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 		map[string]any{"name": ir.WorkerSlotsVariable, "value": strconv.Itoa(slots)},
 	)
 	task := w.template
-	task["containers"] = []any{container}
+	task["containers"] = w.containers()
 	task["timeout"] = fmt.Sprintf("%ds", drainTaskSeconds)
 	// Cloud Run's default is 3 retries, so none is written as 0.
 	task["maxRetries"] = 0
@@ -382,7 +382,7 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 	envs, _ := container["envs"].([]any)
 	container["envs"] = append(envs, map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)})
 	template := w.template
-	template["containers"] = []any{container}
+	template["containers"] = w.containers()
 	out.Resources = append(out.Resources, &ir.Resource{ID: d.Name + ".worker-pool", Type: TypeWorkerPool, Properties: w.labeled(map[string]any{
 		"project":            v.project,
 		"location":           v.region,

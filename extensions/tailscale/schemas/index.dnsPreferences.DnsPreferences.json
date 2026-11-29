@@ -1,0 +1,17 @@
+{
+  "token": "tailscale:index/dnsPreferences:DnsPreferences",
+  "terraform": {
+    "type": "tailscale_dns_preferences",
+    "renames": {
+      "magicDns": "magic_dns"
+    }
+  },
+  "inputProperties": {
+    "magicDns": {
+      "type": "boolean"
+    }
+  },
+  "requiredInputs": [
+    "magicDns"
+  ]
+}

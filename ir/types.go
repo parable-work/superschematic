@@ -373,13 +373,14 @@ type TypeDef struct {
 	// Nil for every other type. See [QueryDef].
 	Query *QueryDef `json:"query,omitempty" yaml:"query,omitempty"`
 
-	// Stack, Server, Database and Environment are the declarations of a
-	// Stack schema's classes: @stack, @server, @database and @environment
+	// Stack, Server, Database, Network and Environment are the declarations of a
+	// Stack schema's classes: @stack, @server, @database, @network and @environment
 	// (docs/stack-model.md, section 4.1). A class has one of them, and every
 	// other type none. [StackOf] assembles them into the schema's [Stack].
 	Stack       *StackDecl       `json:"stack,omitempty" yaml:"stack,omitempty"`
 	Server      *ServerDecl      `json:"server,omitempty" yaml:"server,omitempty"`
 	Database    *DatabaseDecl    `json:"database,omitempty" yaml:"database,omitempty"`
+	Network     *NetworkDecl     `json:"network,omitempty" yaml:"network,omitempty"`
 	Environment *EnvironmentDecl `json:"environment,omitempty" yaml:"environment,omitempty"`
 
 	// Tasks and Task are the declarations of a Tasks schema's classes:

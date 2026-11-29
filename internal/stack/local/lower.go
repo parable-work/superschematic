@@ -774,7 +774,7 @@ func processEnv(d ir.ResolvedDeployable, claim func(string) error) ([]any, error
 		}
 		entry := map[string]any{"name": b.Field}
 		switch b.Source {
-		case ir.BindingLiteral:
+		case ir.BindingLiteral, ir.BindingPeer:
 			entry["value"] = b.Value
 		case ir.BindingParameter:
 			entry["value"] = ir.Parameter(b.Parameter)

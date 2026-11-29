@@ -1,0 +1,23 @@
+{
+  "package": "tailscale",
+  "version": "0.30.0",
+  "sources": [
+    {
+      "name": "schema.json",
+      "url": "https://raw.githubusercontent.com/pulumi/pulumi-tailscale/v0.30.0/provider/cmd/pulumi-resource-tailscale/schema.json",
+      "sha256": "22764db4fa84d74c0d98c7f679668b4be27c168cc8546947d6b64996cb39793f"
+    },
+    {
+      "name": "bridge-metadata.json",
+      "url": "https://raw.githubusercontent.com/pulumi/pulumi-tailscale/v0.30.0/provider/cmd/pulumi-resource-tailscale/bridge-metadata.json",
+      "sha256": "b3e86f3dea34ad2e6eaf91573501dddd79fbc687e2093ee219fd5fc37b854261"
+    }
+  ],
+  "types": [
+    "tailscale:index/acl:Acl",
+    "tailscale:index/dnsPreferences:DnsPreferences",
+    "tailscale:index/federatedIdentity:FederatedIdentity",
+    "tailscale:index/oauthClient:OauthClient",
+    "tailscale:index/tailnetSettings:TailnetSettings"
+  ]
+}

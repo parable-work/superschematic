@@ -101,6 +101,8 @@ type program struct {
 	keys      map[string]string // node ID -> resource key
 	inherited map[string]bool
 	params    map[string]bool
+	configs   []string // sorted secret credential config keys
+	configSet map[string]bool
 	exports   []Export
 
 	// parent is the parent environment's stack, which a program with
@@ -123,12 +125,46 @@ func newProgram(env *ir.ResolvedEnvironment, versions map[string]string) (*progr
 		keys:      map[string]string{},
 		inherited: map[string]bool{},
 		params:    map[string]bool{},
+		configSet: map[string]bool{},
 	}
 	taken := map[string]string{parentKey: "the parent stack reference", "pulumi": "Pulumi's built-in variable"}
 	for _, param := range env.Parameters {
 		prog.params[param] = true
 		taken[param] = "parameter " + param
 	}
+	addCredConfig := func(c *ir.PlatformCredential) error {
+		if c == nil || c.Config == "" {
+			return nil
+		}
+		if prog.configSet[c.Config] {
+			return nil
+		}
+		if other, ok := taken[c.Config]; ok {
+			return fmt.Errorf("pulumi: credential config key %s collides with %s", c.Config, other)
+		}
+		taken[c.Config] = "credential config " + c.Config
+		prog.configSet[c.Config] = true
+		prog.configs = append(prog.configs, c.Config)
+		return nil
+	}
+	if env.DNS != nil {
+		for _, c := range env.DNS.Credentials {
+			if err := addCredConfig(c); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, net := range env.Networks {
+		if net == nil {
+			continue
+		}
+		for _, c := range net.Credentials {
+			if err := addCredConfig(c); err != nil {
+				return nil, err
+			}
+		}
+	}
+	sort.Strings(prog.configs)
 	for _, res := range env.Resources.Resources {
 		if err := checkID(res.ID); err != nil {
 			return nil, err
@@ -176,6 +212,11 @@ func (p *program) collectExports() error {
 				return fmt.Errorf("pulumi: %s references parameter %s, which environment %s does not declare", where, param, p.env.Environment)
 			}
 		}
+		for _, cfg := range ir.ConfigRefs(v) {
+			if !p.configSet[cfg] {
+				return fmt.Errorf("pulumi: %s references config key %s, which no credential declares", where, cfg)
+			}
+		}
 		for _, out := range outputs {
 			if _, ok := p.keys[out.Resource]; !ok {
 				return fmt.Errorf("pulumi: %s references output %s of node %s, which the graph lacks", where, out.Name, out.Resource)
@@ -194,6 +235,11 @@ func (p *program) collectExports() error {
 		}
 		if err := add("node "+res.ID, map[string]any(res.Properties)); err != nil {
 			return err
+		}
+		if res.Provider != "" {
+			if _, ok := p.keys[res.Provider]; !ok {
+				return fmt.Errorf("pulumi: node %s uses provider %s, which the graph lacks", res.ID, res.Provider)
+			}
 		}
 		for _, dep := range res.DependsOn {
 			if _, ok := p.keys[dep]; !ok {
@@ -240,6 +286,13 @@ func (p *program) collectExports() error {
 					delete(seen, out)
 				}
 			}
+		}
+	}
+	// Outputs marked secret on their producing resource (such as an OAuth
+	// client secret) are never exported as plain stack outputs.
+	for _, res := range p.env.Resources.Resources {
+		for _, name := range res.SecretOutputs {
+			delete(seen, ir.Output{Resource: res.ID, Name: name})
 		}
 	}
 	byKey := map[string]ir.Output{}
@@ -308,10 +361,13 @@ func renderProgram(env *ir.ResolvedEnvironment, versions map[string]string) ([]b
 	addPair(root, "name", str(prog.project))
 	addPair(root, "runtime", str("yaml"))
 	addPair(root, "description", str(fmt.Sprintf("Environment %s of stack %s", env.Environment, env.Stack)))
-	if len(env.Parameters) > 0 {
+	if len(env.Parameters) > 0 || len(prog.configs) > 0 {
 		config := mapping()
 		for _, param := range env.Parameters {
 			addPair(config, param, mapping(pair("type", str("string"))...))
+		}
+		for _, cfg := range prog.configs {
+			addPair(config, cfg, mapping(pair("type", str("string"))...))
 		}
 		addPair(root, "config", config)
 	}
@@ -409,8 +465,16 @@ func (p *program) resource(res *ir.Resource) (*yaml.Node, error) {
 		}
 		addPair(options, "dependsOn", list)
 	}
-	if version := p.versions[res.Type[:strings.IndexByte(res.Type, ':')]]; version != "" {
-		addPair(options, "version", str(version))
+	if res.Provider != "" {
+		addPair(options, "provider", str("${"+p.keys[res.Provider]+"}"))
+	} else {
+		pkg := res.Type[:strings.IndexByte(res.Type, ':')]
+		if strings.HasPrefix(res.Type, "pulumi:providers:") {
+			pkg = strings.TrimPrefix(res.Type, "pulumi:providers:")
+		}
+		if version := p.versions[pkg]; version != "" {
+			addPair(options, "version", str(version))
+		}
 	}
 	if len(options.Content) > 0 {
 		addPair(node, "options", options)
@@ -456,6 +520,8 @@ func (p *program) value(v any) (*yaml.Node, error) {
 		return str(p.ref(v)), nil
 	case ir.Parameter:
 		return str("${" + string(v) + "}"), nil
+	case ir.Config:
+		return str("${" + string(v) + "}"), nil
 	case ir.Concat:
 		var b strings.Builder
 		for _, part := range v {
@@ -465,6 +531,8 @@ func (p *program) value(v any) (*yaml.Node, error) {
 			case ir.Output:
 				b.WriteString(p.ref(part))
 			case ir.Parameter:
+				b.WriteString("${" + string(part) + "}")
+			case ir.Config:
 				b.WriteString("${" + string(part) + "}")
 			default:
 				return nil, fmt.Errorf("a $concat part is %T, not a string or a reference", part)

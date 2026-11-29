@@ -83,6 +83,11 @@ type Lowered struct {
 	// (section 6.9): the server's host and the records its certificate
 	// needs for validation.
 	Records []*ir.DNSRecord
+
+	// Host describes the managed BYO host placement for a deployable running
+	// on a host platform (ArtifactHost, such as `tailscale.host`). Nil for
+	// cloud/local platforms.
+	Host *ir.ResolvedHost
 }
 
 // UnrealizableError is a platform's refusal of a deployable it cannot
@@ -194,6 +199,13 @@ type PlatformSpec struct {
 	// a run. The cloudflare.drainer platform sets it.
 	WakesWorkers bool
 
+	// NetworkModes lists the private overlay network attachment modes this
+	// compute platform supports (sidecar, in-container, local). Empty or nil
+	// means deployables on this platform cannot join private overlay networks
+	// (such as V8 isolates on cloudflare.workers). Only a platform whose kind
+	// runs code may declare NetworkModes.
+	NetworkModes []NetworkMode
+
 	// NameOf returns the deployable's name in the environment, a string or
 	// a value that references the environment's parameters.
 	NameOf func(PlatformContext) any
@@ -230,7 +242,43 @@ type PlatformSpec struct {
 	// context gives the same result.
 	Lower func(PlatformContext) (Lowered, error)
 
+	// PrivateEndpoint optionally returns the overlay hostname and port at which
+	// another member of a shared private overlay network dials this deployable
+	// (e.g., ("mac-mini", 8090) for a `tailscale.host` server). Nil defaults to
+	// the synthesized member hostname on port 80 (for sidecar / in-container
+	// companions).
+	PrivateEndpoint func(PlatformContext) (host string, port int)
+
+	// HostDeployer optionally deploys and manages deployables running on this
+	// platform directly on BYO hosts (ArtifactHost, e.g., `tailscale.host`).
+	HostDeployer HostDeployer
+
+	// WorkloadIdentity optionally returns the deployable's native cloud OIDC
+	// identity (for example, a GCP Cloud Run service account's Google OIDC
+	// token) so private network providers can federate workload auth with zero
+	// static secrets. Pure; nil when the platform exposes no native OIDC identity.
+	WorkloadIdentity func(PlatformContext) *OIDCIdentity
+
 	compiledSettings *validator.Schema
+}
+
+// OIDCIdentity describes a workload's native cloud OIDC identity so private
+// network providers (such as Tailscale Workload Identity Federation) can trust
+// short-lived platform tokens instead of minting static workload secrets.
+type OIDCIdentity struct {
+	// Provider names the metadata/OIDC provider (e.g., "gcp").
+	Provider string
+
+	// Issuer is the OIDC issuer URL (e.g., "https://accounts.google.com").
+	Issuer string
+
+	// Subject is the expected JWT `sub` claim (literal string or ir.Output,
+	// such as a GCP service account's `uniqueId`).
+	Subject any
+
+	// Audience is an optional default JWT `aud` claim when the network
+	// provider does not supply one.
+	Audience string
 }
 
 // ValidateSettings checks a deployable's settings against the platform's
@@ -308,6 +356,12 @@ type ConnectorSpec struct {
 	// core registers it (internal/stack/generic); a database or a bucket on
 	// another provider needs a connector that knows both.
 	Generic bool
+
+	// PrivateNetwork makes the connector the one that serves its edge kind
+	// (EdgeHTTP) privately over a shared overlay network when two deployables
+	// share an enabled private network and have no native same-provider
+	// connector. Names no From or To, and is one per edge kind.
+	PrivateNetwork bool
 
 	// ResourceTypes holds the JSON Schema of the properties of each
 	// resource type Connect emits that no target registers, as a
@@ -517,6 +571,100 @@ func (s DNSPlatformSpec) ValidateValues(values map[string]any) error {
 	return validateValue(s.compiledValues, values)
 }
 
+// NetworkMode is how a compute platform attaches a deployable to a private
+// overlay network.
+type NetworkMode = ir.NetworkMode
+
+const (
+	NetworkModeSidecar     = ir.NetworkModeSidecar
+	NetworkModeInContainer = ir.NetworkModeInContainer
+	NetworkModeLocal       = ir.NetworkModeLocal
+	NetworkModeHost        = ir.NetworkModeHost
+)
+
+// NetworkContext is what a network platform's Credentials and Lower receive.
+type NetworkContext struct {
+	Environment StackEnvironment
+
+	// Network is the resolved network (name, provider, values, members, peers).
+	Network ir.ResolvedNetwork
+
+	// Members are the resolved member deployables of this network, sorted by
+	// name, with their negotiated NetworkAttachment (Mode, HealthPort, Forwards,
+	// Inbound) populated. Lower fills each member's Runtime spec.
+	Members []ir.ResolvedDeployable
+
+	// MemberIdentities maps deployable name to its platform's native OIDC
+	// identity (from PlatformSpec.WorkloadIdentity), when available.
+	MemberIdentities map[string]*OIDCIdentity
+}
+
+// NetworkLowered is what a network platform's Lower returns for one network.
+type NetworkLowered struct {
+	// Resources are the network-level infrastructure nodes (such as ACLs,
+	// TailnetSettings, explicit provider instances, and per-member credentials).
+	Resources []*ir.Resource
+
+	// MemberRuntimes maps deployable name to the companion runtime spec that
+	// its compute platform attaches as a sidecar or in-container wrapper.
+	// Nil/empty for providers like `local` that need no companion process.
+	MemberRuntimes map[string]*ir.NetworkRuntimeSpec
+}
+
+// NetworkPlatformSpec realizes a private overlay network provider (`tailscale`,
+// `local`, WireGuard, Headscale, VPC peering, ...).
+type NetworkPlatformSpec struct {
+	// Name is the registry key (`tailscale`, `local`).
+	Name string
+
+	// Extension is the registering extension's Name().
+	Extension string
+
+	// Modes lists the compute attachment modes this network provider supports,
+	// in preference order. Resolution intersects a member's platform's
+	// NetworkModes with Modes; an empty intersection fails with CodeUnrealizable.
+	Modes []NetworkMode
+
+	// Values is the JSON Schema of an environment's provider values for this
+	// network (`tailnetId`, `displayName`, `peers`, ...). Nil accepts no values.
+	Values json.RawMessage
+
+	// ResourceTypes holds the JSON Schema of the properties of each resource
+	// type Lower emits that no target registers.
+	ResourceTypes map[string]json.RawMessage
+
+	// Credentials returns the secrets this network's provider reads when the
+	// provisioner runs (e.g., single-tailnet-scoped OAuth credentials), stored
+	// in the target's secret store. Nil needs none.
+	Credentials func(NetworkContext) []ir.PlatformCredential
+
+	// Lower produces the network-level infrastructure resources and each
+	// member's NetworkRuntimeSpec. Pure.
+	Lower func(NetworkContext) (NetworkLowered, error)
+
+	// Bootstrap optionally creates/initializes the managed network at
+	// `stack bootstrap` time (nil for providers like `local`).
+	Bootstrap NetworkBootstrapper
+
+	// Peers optionally mints external peer join keys/instructions, inspects
+	// live peer status, and revokes peers (`stack network join|status|revoke`).
+	Peers PeerManager
+
+	compiledValues *validator.Schema
+}
+
+// ValidateValues checks a network placement's values against the network
+// platform's schema.
+func (s NetworkPlatformSpec) ValidateValues(values map[string]any) error {
+	if s.compiledValues == nil {
+		if len(values) > 0 {
+			return fmt.Errorf("network platform %s takes no values", s.Name)
+		}
+		return nil
+	}
+	return validateValue(s.compiledValues, values)
+}
+
 // ProvisionRequest is one run of a provisioner over an environment.
 type ProvisionRequest struct {
 	// Environment is the resolved environment.
@@ -654,24 +802,26 @@ type resourceType struct {
 
 // stackSpecs holds the stack model's registrations.
 type stackSpecs struct {
-	platforms     map[string]PlatformSpec
-	connectors    map[string]ConnectorSpec
-	targets       map[string]TargetSpec
-	dnsPlatforms  map[string]DNSPlatformSpec
-	provisioners  map[string]ProvisionerSpec
-	ciRenderers   map[string]CIRendererSpec
-	resourceTypes map[string]resourceType
+	platforms        map[string]PlatformSpec
+	connectors       map[string]ConnectorSpec
+	targets          map[string]TargetSpec
+	dnsPlatforms     map[string]DNSPlatformSpec
+	networkPlatforms map[string]NetworkPlatformSpec
+	provisioners     map[string]ProvisionerSpec
+	ciRenderers      map[string]CIRendererSpec
+	resourceTypes    map[string]resourceType
 }
 
 func newStackSpecs() stackSpecs {
 	return stackSpecs{
-		platforms:     map[string]PlatformSpec{},
-		connectors:    map[string]ConnectorSpec{},
-		targets:       map[string]TargetSpec{},
-		dnsPlatforms:  map[string]DNSPlatformSpec{},
-		provisioners:  map[string]ProvisionerSpec{},
-		ciRenderers:   map[string]CIRendererSpec{},
-		resourceTypes: map[string]resourceType{},
+		platforms:        map[string]PlatformSpec{},
+		connectors:       map[string]ConnectorSpec{},
+		targets:          map[string]TargetSpec{},
+		dnsPlatforms:     map[string]DNSPlatformSpec{},
+		networkPlatforms: map[string]NetworkPlatformSpec{},
+		provisioners:     map[string]ProvisionerSpec{},
+		ciRenderers:      map[string]CIRendererSpec{},
+		resourceTypes:    map[string]resourceType{},
 	}
 }
 
@@ -767,7 +917,7 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 			return fmt.Errorf("registry: %s platform %q declares an artifact; only a server, job, worker, deriver or app platform builds one", spec.Kind, spec.Name)
 		}
 		if !spec.Artifact.Valid() {
-			return fmt.Errorf("registry: platform %q declares artifact %q (want %s, %s or %s)", spec.Name, spec.Artifact, ir.ArtifactImage, ir.ArtifactBundle, ir.ArtifactBinary)
+			return fmt.Errorf("registry: platform %q declares artifact %q (want %s, %s, %s or %s)", spec.Name, spec.Artifact, ir.ArtifactImage, ir.ArtifactBundle, ir.ArtifactBinary, ir.ArtifactHost)
 		}
 	}
 	if spec.IdentityConfig != "" {
@@ -796,6 +946,14 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 	if spec.WakesWorkers && spec.Kind != ir.DeployableWorker {
 		return fmt.Errorf("registry: %s platform %q says its workers take a wake; only a worker platform runs a worker (D151)", spec.Kind, spec.Name)
 	}
+	if len(spec.NetworkModes) > 0 {
+		if !spec.Kind.RunsCode() {
+			return fmt.Errorf("registry: %s platform %q declares network modes; only a server, job, worker, deriver or app platform joins a private network", spec.Kind, spec.Name)
+		}
+		if err := checkNetworkModes("platform "+spec.Name, spec.NetworkModes); err != nil {
+			return err
+		}
+	}
 	if len(spec.Settings) > 0 {
 		compiled, err := compileSchema(spec.Settings, "superschematic://platforms/"+spec.Name+"/settings.json")
 		if err != nil {
@@ -805,8 +963,23 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 	}
 	spec.Languages = append([]string(nil), spec.Languages...)
 	spec.Dialects = append([]string(nil), spec.Dialects...)
+	spec.NetworkModes = append([]NetworkMode(nil), spec.NetworkModes...)
 	r.stack.platforms[spec.Name] = spec
 	r.noteExtension(spec.Extension)
+	return nil
+}
+
+func checkNetworkModes(owner string, modes []NetworkMode) error {
+	seen := map[NetworkMode]bool{}
+	for _, m := range modes {
+		if !m.Valid() {
+			return fmt.Errorf("registry: %s declares unknown network mode %q (want %s, %s or %s)", owner, m, NetworkModeSidecar, NetworkModeInContainer, NetworkModeLocal)
+		}
+		if seen[m] {
+			return fmt.Errorf("registry: %s declares network mode %q twice", owner, m)
+		}
+		seen[m] = true
+	}
 	return nil
 }
 
@@ -846,11 +1019,17 @@ func (r *Registry) RegisterConnector(spec ConnectorSpec) error {
 		return fmt.Errorf("registry: connector %q has edge kind %q (want %s, %s, %s, %s or %s)", spec.Name, spec.Edge, ir.EdgeSQL, ir.EdgeHTTP, ir.EdgeSite, ir.EdgeBucket, ir.EdgeMemoryStore)
 	}
 	switch {
+	case spec.Generic && spec.PrivateNetwork:
+		return fmt.Errorf("registry: connector %q cannot be both Generic and PrivateNetwork", spec.Name)
 	case spec.Generic && (spec.From != "" || spec.To != ""):
 		return fmt.Errorf("registry: generic connector %q names a platform; it serves any two platforms of different providers that no connector names", spec.Name)
+	case spec.PrivateNetwork && (spec.From != "" || spec.To != ""):
+		return fmt.Errorf("registry: private-network connector %q names a platform; it serves any two members sharing a private overlay network", spec.Name)
 	case spec.Generic && spec.Edge != ir.EdgeHTTP && spec.Edge != ir.EdgeSite:
 		return fmt.Errorf("registry: generic connector %q serves a %s edge; a generic connector serves an http or a site edge, and a %s edge across providers needs a connector that knows both", spec.Name, spec.Edge, spec.Edge)
-	case !spec.Generic && (spec.From == "" || spec.To == ""):
+	case spec.PrivateNetwork && spec.Edge != ir.EdgeHTTP:
+		return fmt.Errorf("registry: private-network connector %q serves a %s edge; only http edges route over a private overlay network", spec.Name, spec.Edge)
+	case !spec.Generic && !spec.PrivateNetwork && (spec.From == "" || spec.To == ""):
 		return fmt.Errorf("registry: connector %q needs a From and a To platform", spec.Name)
 	}
 	if spec.Connect == nil {
@@ -860,7 +1039,10 @@ func (r *Registry) RegisterConnector(spec ConnectorSpec) error {
 		if spec.Generic && other.Generic && other.Edge == spec.Edge {
 			return fmt.Errorf("registry: generic connectors %q and %q both serve %s edges", other.Name, spec.Name, spec.Edge)
 		}
-		if !spec.Generic && !other.Generic && other.Edge == spec.Edge && other.From == spec.From && other.To == spec.To {
+		if spec.PrivateNetwork && other.PrivateNetwork && other.Edge == spec.Edge {
+			return fmt.Errorf("registry: private-network connectors %q and %q both serve %s edges", other.Name, spec.Name, spec.Edge)
+		}
+		if !spec.Generic && !spec.PrivateNetwork && !other.Generic && !other.PrivateNetwork && other.Edge == spec.Edge && other.From == spec.From && other.To == spec.To {
 			return fmt.Errorf("registry: connectors %q and %q both connect %s to %s over %s", other.Name, spec.Name, spec.From, spec.To, spec.Edge)
 		}
 	}
@@ -1034,6 +1216,50 @@ func (r *Registry) RegisterDNSPlatform(spec DNSPlatformSpec) error {
 	return nil
 }
 
+// RegisterNetworkPlatform adds a private overlay network provider. It refuses a
+// malformed or duplicate name, empty or invalid Modes, a values or resource
+// type schema that does not compile, a resource type another registrant
+// registered differently, and a missing Lower.
+func (r *Registry) RegisterNetworkPlatform(spec NetworkPlatformSpec) error {
+	if err := r.registrable("network platform " + spec.Name); err != nil {
+		return err
+	}
+	if err := checkStackKey("network platform", spec.Name); err != nil {
+		return err
+	}
+	if _, dup := r.stack.networkPlatforms[spec.Name]; dup {
+		return fmt.Errorf("registry: network platform %q is already registered", spec.Name)
+	}
+	if len(spec.Modes) == 0 {
+		return fmt.Errorf("registry: network platform %q declares no attachment modes", spec.Name)
+	}
+	if err := checkNetworkModes("network platform "+spec.Name, spec.Modes); err != nil {
+		return err
+	}
+	if spec.Lower == nil {
+		return fmt.Errorf("registry: network platform %q has no Lower function", spec.Name)
+	}
+	if len(spec.Values) > 0 {
+		compiled, err := compileSchema(spec.Values, "superschematic://network-platforms/"+spec.Name+"/values.json")
+		if err != nil {
+			return fmt.Errorf("registry: network platform %q Values: %w", spec.Name, err)
+		}
+		spec.compiledValues = compiled
+	}
+	types, err := r.compileResourceTypes(fmt.Sprintf("network platform %q", spec.Name), spec.ResourceTypes)
+	if err != nil {
+		return err
+	}
+	for typ, rt := range types {
+		r.stack.resourceTypes[typ] = rt
+	}
+	spec.ResourceTypes = nil
+	spec.Modes = append([]NetworkMode(nil), spec.Modes...)
+	r.stack.networkPlatforms[spec.Name] = spec
+	r.noteExtension(spec.Extension)
+	return nil
+}
+
 // RegisterProvisioner adds a provisioner. It refuses a malformed or
 // duplicate name, a nil Provisioner, and a tool without a name or a
 // version, or named twice.
@@ -1075,7 +1301,7 @@ func (r *Registry) RegisterProvisioner(spec ProvisionerSpec) error {
 func (r *Registry) checkStackReferences() error {
 	for _, name := range keysOf(r.stack.connectors) {
 		spec := r.stack.connectors[name]
-		if spec.Generic {
+		if spec.Generic || spec.PrivateNetwork {
 			continue
 		}
 		toKind := ir.DeployableServer
@@ -1183,7 +1409,7 @@ func (r *Registry) Connector(kind ir.EdgeKind, from, to string) (ConnectorSpec, 
 	for _, name := range keysOf(r.stack.connectors) {
 		spec := r.stack.connectors[name]
 		switch {
-		case spec.Edge != kind:
+		case spec.Edge != kind || spec.PrivateNetwork:
 		case spec.Generic:
 			generic = &spec
 		case spec.From == from && spec.To == to:
@@ -1199,6 +1425,18 @@ func (r *Registry) Connector(kind ir.EdgeKind, from, to string) (ConnectorSpec, 
 		return ConnectorSpec{}, false
 	}
 	return *generic, true
+}
+
+// PrivateNetworkConnector returns the registered private-network connector for
+// kind (EdgeHTTP), if any.
+func (r *Registry) PrivateNetworkConnector(kind ir.EdgeKind) (ConnectorSpec, bool) {
+	for _, name := range keysOf(r.stack.connectors) {
+		spec := r.stack.connectors[name]
+		if spec.PrivateNetwork && spec.Edge == kind {
+			return spec, true
+		}
+	}
+	return ConnectorSpec{}, false
 }
 
 // Connectors returns the registered connector names, sorted.
@@ -1221,6 +1459,15 @@ func (r *Registry) DNSPlatform(name string) (DNSPlatformSpec, bool) {
 
 // DNSPlatforms returns the registered DNS platform names, sorted.
 func (r *Registry) DNSPlatforms() []string { return keysOf(r.stack.dnsPlatforms) }
+
+// NetworkPlatform returns the network platform registered under name.
+func (r *Registry) NetworkPlatform(name string) (NetworkPlatformSpec, bool) {
+	spec, ok := r.stack.networkPlatforms[name]
+	return spec, ok
+}
+
+// NetworkPlatforms returns the registered network platform names, sorted.
+func (r *Registry) NetworkPlatforms() []string { return keysOf(r.stack.networkPlatforms) }
 
 // Provisioner returns the provisioner registered under name.
 func (r *Registry) Provisioner(name string) (ProvisionerSpec, bool) {
@@ -1254,6 +1501,8 @@ func referencesAsStrings(v any) any {
 	case ir.Output:
 		return "${" + v.Resource + "." + v.Name + "}"
 	case ir.Parameter:
+		return "${" + string(v) + "}"
+	case ir.Config:
 		return "${" + string(v) + "}"
 	case ir.Concat:
 		var b strings.Builder

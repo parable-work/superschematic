@@ -55,6 +55,9 @@ type fakeCloud struct {
 
 	// hyperdrive are the account's Hyperdrive configs, by id (D92).
 	hyperdrive map[string]*cloudflare.HyperdriveConfig
+
+	// containers are the account's Cloudflare Container Applications, by name.
+	containers map[string]*cloudflare.ContainerApplication
 }
 
 // fakeInstance is a Workflow instance: running at its first read, then
@@ -79,6 +82,7 @@ var permissionGroups = func() []cloudflare.PermissionGroup {
 		"Workers R2 Storage Write", "Workers R2 Storage Read", "Secrets Store Write", "Secrets Store Read",
 		"Account API Tokens Write", "Account API Tokens Read", "Account Settings Read",
 		"Hyperdrive Write", "Hyperdrive Read",
+		"Containers Write", "Containers Read",
 	}
 	zone := []string{"Workers Routes Write", "Workers Routes Read", "DNS Write", "DNS Read", "Zone Read"}
 	bucket := []string{"Workers R2 Storage Bucket Item Write", "Workers R2 Storage Bucket Item Read"}
@@ -313,6 +317,63 @@ func (c *fakeCloud) GetObject(_ context.Context, account, bucket, key string) ([
 		return nil, nil, fmt.Errorf("fake: %s/%s: %w", bucket, key, fs.ErrNotExist)
 	}
 	return slices.Clone(data), maps.Clone(c.meta[bucket+"/"+key]), c.checkAccount(account)
+}
+
+func (c *fakeCloud) EnsureContainerApplication(_ context.Context, account string, spec cloudflare.ContainerAppSpec) (*cloudflare.ContainerApplication, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkAccount(account); err != nil {
+		return nil, err
+	}
+	if c.containers == nil {
+		c.containers = map[string]*cloudflare.ContainerApplication{}
+	}
+	if existing, ok := c.containers[spec.Name]; ok {
+		existing.Image = spec.Image
+		existing.InstanceType = spec.InstanceType
+		existing.MaxInstances = spec.MaxInstances
+		c.record("update container %s", spec.Name)
+		cp := *existing
+		return &cp, nil
+	}
+	c.nextID++
+	app := &cloudflare.ContainerApplication{
+		ID:           fmt.Sprintf("ctr-%d", c.nextID),
+		Name:         spec.Name,
+		Image:        spec.Image,
+		InstanceType: spec.InstanceType,
+		MaxInstances: spec.MaxInstances,
+	}
+	c.containers[spec.Name] = app
+	c.record("create container %s", spec.Name)
+	cp := *app
+	return &cp, nil
+}
+
+func (c *fakeCloud) DeleteContainerApplication(_ context.Context, account, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkAccount(account); err != nil {
+		return err
+	}
+	if _, ok := c.containers[name]; ok {
+		delete(c.containers, name)
+		c.record("delete container %s", name)
+	}
+	return nil
+}
+
+func (c *fakeCloud) ContainerRegistryCredentials(_ context.Context, account string) (*cloudflare.RegistryCredentials, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkAccount(account); err != nil {
+		return nil, err
+	}
+	return &cloudflare.RegistryCredentials{
+		Registry: "registry.cloudflare.com",
+		Username: "v1",
+		Password: "fake-registry-password",
+	}, nil
 }
 
 func (c *fakeCloud) PutObject(_ context.Context, account, bucket, key string, data []byte, metadata map[string]string) error {

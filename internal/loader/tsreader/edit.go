@@ -30,8 +30,16 @@ type EnvironmentValue struct {
 	// under: the target's name (`gcp`).
 	Target string
 
-	// Key is the value's key (`projectNumber`), and Value the string it is
-	// set to.
+	// Network, when non-empty, names the `@network` class in the environment's
+	// `networks` array whose provider values hold Key (`DeviceMesh`).
+	Network string
+
+	// Provider, when Network is set, names the network provider key under which
+	// Key sits (`tailscale`).
+	Provider string
+
+	// Key is the value's key (`projectNumber`, `tailnetId`), and Value the
+	// string it is set to.
 	Key   string
 	Value string
 
@@ -73,6 +81,9 @@ func SetEnvironmentValue(fileName string, src []byte, v EnvironmentValue) (out [
 	}
 	if file.Text() != text {
 		return nil, "", false, fmt.Errorf("%s: the parser read the file's text differently, so it cannot be edited in place; %s", fileName, e.byHand())
+	}
+	if v.Network != "" {
+		return e.setNetworkValue(file, src)
 	}
 	values, err := e.values(file)
 	if err != nil {
@@ -117,18 +128,14 @@ type valueEdit struct {
 
 // byHand says what to change by hand when the edit refuses.
 func (e *valueEdit) byHand() string {
+	if e.v.Network != "" {
+		return fmt.Sprintf("set %s: %s under %s in network %s of %s by hand", propertyKey(e.v.Key), quoteJS(e.v.Value, '"'), e.v.Provider, e.v.Network, e.v.Class)
+	}
 	return fmt.Sprintf("set %s: %s in the %s values of %s by hand", propertyKey(e.v.Key), quoteJS(e.v.Value, '"'), e.v.Target, e.v.Class)
 }
 
-// errorAt is a refusal at node's position.
-func (e *valueEdit) errorAt(node *astNode, format string, args ...any) error {
-	line, col := lineCol(e.text, skipTrivia(e.text, node.Pos()))
-	return fmt.Errorf("%s:%d:%d: %s", e.fileName, line, col, fmt.Sprintf(format, args...))
-}
-
-// values returns the object literal of the class's target values: the
-// `<target>` property of its @environment decorator's object.
-func (e *valueEdit) values(file *astSourceFile) (*astNode, error) {
+// envObject returns the object literal passed to class v.Class's @environment decorator.
+func (e *valueEdit) envObject(file *astSourceFile) (*astNode, *astNode, error) {
 	v := e.v
 	var class *astNode
 	for _, stmt := range file.Statements.Nodes {
@@ -138,7 +145,7 @@ func (e *valueEdit) values(file *astSourceFile) (*astNode, error) {
 		}
 	}
 	if class == nil {
-		return nil, fmt.Errorf("%s declares no class %s; %s", e.fileName, v.Class, e.byHand())
+		return nil, nil, fmt.Errorf("%s declares no class %s; %s", e.fileName, v.Class, e.byHand())
 	}
 	var calls []*astNode
 	for _, d := range class.Decorators() {
@@ -152,21 +159,151 @@ func (e *valueEdit) values(file *astSourceFile) (*astNode, error) {
 	}
 	switch len(calls) {
 	case 0:
-		return nil, e.errorAt(class, "class %s has no @environment({...}) decorator; %s", v.Class, e.byHand())
+		return nil, nil, e.errorAt(class, "class %s has no @environment({...}) decorator; %s", v.Class, e.byHand())
 	case 1:
 	default:
-		return nil, e.errorAt(calls[1], "class %s has more than one @environment decorator; %s", v.Class, e.byHand())
+		return nil, nil, e.errorAt(calls[1], "class %s has more than one @environment decorator; %s", v.Class, e.byHand())
 	}
 	call := calls[0].AsCallExpression()
 	if call.Arguments == nil || len(call.Arguments.Nodes) != 1 || call.Arguments.Nodes[0].Kind != kindObjectLiteralExpression {
-		return nil, e.errorAt(calls[0], "the @environment decorator of class %s takes no object literal; %s", v.Class, e.byHand())
+		return nil, nil, e.errorAt(calls[0], "the @environment decorator of class %s takes no object literal; %s", v.Class, e.byHand())
 	}
-	prop, err := e.property(call.Arguments.Nodes[0], v.Target)
+	return calls[0], call.Arguments.Nodes[0], nil
+}
+
+// setNetworkValue sets v.Key to v.Value under v.Provider on the entry for
+// v.Network in class v.Class's `networks` array.
+func (e *valueEdit) setNetworkValue(file *astSourceFile, src []byte) ([]byte, string, bool, error) {
+	v := e.v
+	text := e.text
+	callNode, envObj, err := e.envObject(file)
+	if err != nil {
+		return nil, "", false, err
+	}
+	netProp, err := e.property(envObj, "networks")
+	if err != nil {
+		return nil, "", false, err
+	}
+	if netProp == nil {
+		return nil, "", false, e.errorAt(callNode, "the @environment decorator of class %s sets no networks; %s", v.Class, e.byHand())
+	}
+	arr := netProp.AsPropertyAssignment().Initializer
+	if arr == nil || arr.Kind != kindArrayLiteralExpression {
+		return nil, "", false, e.errorAt(netProp, "networks of class %s is not an array literal; %s", v.Class, e.byHand())
+	}
+	var entry *astNode
+	for _, el := range arr.AsArrayLiteralExpression().Elements.Nodes {
+		if el.Kind != kindObjectLiteralExpression {
+			continue
+		}
+		ofProp, err := e.property(el, "of")
+		if err != nil {
+			return nil, "", false, err
+		}
+		if ofProp == nil {
+			continue
+		}
+		init := ofProp.AsPropertyAssignment().Initializer
+		if init != nil && init.Kind == kindIdentifier && init.Text() == v.Network {
+			entry = el
+			break
+		}
+	}
+	if entry == nil {
+		return nil, "", false, e.errorAt(arr, "networks of class %s has no entry for %s; %s", v.Class, v.Network, e.byHand())
+	}
+	if v.Provider == "" {
+		return nil, "", false, e.errorAt(entry, "network %s of class %s has no provider key; %s", v.Network, v.Class, e.byHand())
+	}
+	provProp, err := e.property(entry, v.Provider)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if provProp == nil {
+		// Provider values object does not exist yet on `{ of: DeviceMesh, provider: "tailscale" }`.
+		// Insert `<provider>: { <key>: "<value>" }` right after `provider` (or `of`).
+		anchor, err := e.property(entry, "provider")
+		if err != nil {
+			return nil, "", false, err
+		}
+		if anchor == nil {
+			anchor, _ = e.property(entry, "of")
+		}
+		if anchor == nil {
+			return nil, "", false, e.errorAt(entry, "network %s of class %s has no anchor property; %s", v.Network, v.Class, e.byHand())
+		}
+		quote := byte('"')
+		if init := anchor.AsPropertyAssignment().Initializer; init != nil && init.Kind == kindStringLiteral {
+			quote = text[skipTrivia(text, init.Pos())]
+		}
+		propText := propertyKey(v.Provider) + ": { " + propertyKey(v.Key) + ": " + quoteJS(v.Value, quote) + " }"
+		edited, err := e.insertPropAfter(entry, anchor, propText)
+		if err != nil {
+			return nil, "", false, err
+		}
+		return []byte(edited), "", false, nil
+	}
+	values := provProp.AsPropertyAssignment().Initializer
+	if values == nil || values.Kind != kindObjectLiteralExpression {
+		return nil, "", false, e.errorAt(provProp, "the %s values of network %s in class %s are not an object literal; %s", v.Provider, v.Network, v.Class, e.byHand())
+	}
+	prop, err := e.property(values, v.Key)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if prop != nil {
+		init := prop.AsPropertyAssignment().Initializer
+		if init == nil || init.Kind != kindStringLiteral {
+			return nil, "", false, e.errorAt(prop, "%s in network %s (%s) of class %s is not a string literal; %s", v.Key, v.Network, v.Provider, v.Class, e.byHand())
+		}
+		previous := init.Text()
+		if previous == v.Value {
+			return src, previous, true, nil
+		}
+		start := skipTrivia(text, init.Pos())
+		return []byte(text[:start] + quoteJS(v.Value, text[start]) + text[init.End():]), previous, true, nil
+	}
+	props := values.AsObjectLiteralExpression().Properties
+	if props == nil || len(props.Nodes) == 0 {
+		// Empty `{}` object literal: replace inner whitespace with ` key: "value" `.
+		start := skipTrivia(text, values.Pos())
+		propText := "{ " + propertyKey(v.Key) + ": " + quoteJS(v.Value, '"') + " }"
+		return []byte(text[:start] + propText + text[values.End():]), "", false, nil
+	}
+	var anchor *astNode
+	if v.Beside != "" {
+		anchor, _ = e.property(values, v.Beside)
+	}
+	if anchor == nil {
+		anchor = props.Nodes[len(props.Nodes)-1]
+	}
+	edited, err := e.insertAfter(values, anchor)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return []byte(edited), "", false, nil
+}
+
+// errorAt is a refusal at node's position.
+func (e *valueEdit) errorAt(node *astNode, format string, args ...any) error {
+	line, col := lineCol(e.text, skipTrivia(e.text, node.Pos()))
+	return fmt.Errorf("%s:%d:%d: %s", e.fileName, line, col, fmt.Sprintf(format, args...))
+}
+
+// values returns the object literal of the class's target values: the
+// `<target>` property of its @environment decorator's object.
+func (e *valueEdit) values(file *astSourceFile) (*astNode, error) {
+	v := e.v
+	callNode, envObj, err := e.envObject(file)
+	if err != nil {
+		return nil, err
+	}
+	prop, err := e.property(envObj, v.Target)
 	if err != nil {
 		return nil, err
 	}
 	if prop == nil {
-		return nil, e.errorAt(calls[0], "the @environment decorator of class %s sets no %s values; %s", v.Class, v.Target, e.byHand())
+		return nil, e.errorAt(callNode, "the @environment decorator of class %s sets no %s values; %s", v.Class, v.Target, e.byHand())
 	}
 	values := prop.AsPropertyAssignment().Initializer
 	if values == nil || values.Kind != kindObjectLiteralExpression {
@@ -241,6 +378,13 @@ func (e *valueEdit) insertAfter(values, beside *astNode) (string, error) {
 		quote = text[skipTrivia(text, init.Pos())]
 	}
 	prop := propertyKey(e.v.Key) + ": " + quoteJS(e.v.Value, quote)
+	return e.insertPropAfter(values, beside, prop)
+}
+
+// insertPropAfter inserts an already formatted property string right after
+// beside inside object literal values, preserving single-line or multi-line layout.
+func (e *valueEdit) insertPropAfter(values, beside *astNode, prop string) (string, error) {
+	text := e.text
 	end := beside.End()
 	next := skipTrivia(text, end)
 	if next >= len(text) {

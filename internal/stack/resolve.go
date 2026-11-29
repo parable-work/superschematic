@@ -171,6 +171,14 @@ type resolver struct {
 	// unplaced are the apps the environment turns off on a target that
 	// places no app, which dropUnplaced leaves out of it (D78).
 	unplaced []string
+
+	// networks are the enabled private networks of this environment, keyed by
+	// @network class name; disabledNetworks records networks explicitly set to
+	// enabled: false; nextForwardPort tracks deterministic 18000+ localhost
+	// port allocation per deployable across peer forwards and private EdgeHTTP.
+	networks         map[string]*resolvedNetwork
+	disabledNetworks map[string]bool
+	nextForwardPort  map[string]int
 }
 
 // deployable is one deployable while it is resolved.
@@ -230,6 +238,7 @@ type effectiveEnv struct {
 	values     map[string]any
 	domain     string
 	dns        *ir.DNSPlacement
+	networks   map[string]*effectiveNetwork
 	parameters []string
 }
 
@@ -272,6 +281,7 @@ func (r *resolver) resolve() *ir.ResolvedEnvironment {
 	r.checkBehaviorQueues()
 	r.runDerivers()
 	r.runApps()
+	r.resolveNetworks()
 	if r.failed() {
 		return nil
 	}
@@ -363,7 +373,7 @@ func (r *resolver) resolveEnvironment() bool {
 		}
 		cur = parent
 	}
-	eff := effectiveEnv{chain: chain, values: map[string]any{}}
+	eff := effectiveEnv{chain: chain, values: map[string]any{}, networks: map[string]*effectiveNetwork{}}
 	seenParams := map[string]bool{}
 	for _, e := range chain {
 		if e.Target != "" {
@@ -377,6 +387,39 @@ func (r *resolver) resolveEnvironment() bool {
 		}
 		if e.DNS != nil {
 			eff.dns = e.DNS
+		}
+		seenNet := map[string]bool{}
+		for _, np := range e.Networks {
+			if np == nil {
+				continue
+			}
+			if np.Of == "" {
+				r.fail(CodeInvalidStack, "environment %s has a networks entry with no network class", e.Name)
+				continue
+			}
+			if seenNet[np.Of] {
+				r.fail(CodeInvalidStack, "environment %s places network %s twice", e.Name, np.Of)
+				continue
+			}
+			seenNet[np.Of] = true
+			cur, ok := eff.networks[np.Of]
+			if !ok {
+				cur = &effectiveNetwork{of: np.Of, enabled: true, values: map[string]any{}, from: e.Name}
+				eff.networks[np.Of] = cur
+			}
+			cur.from = e.Name
+			if np.Enabled != nil {
+				cur.enabled = *np.Enabled
+			}
+			if np.Provider != "" {
+				if cur.provider != "" && cur.provider != np.Provider {
+					cur.values = map[string]any{}
+				}
+				cur.provider = np.Provider
+			}
+			for key, value := range np.Values {
+				cur.values[key] = deepCopy(value)
+			}
 		}
 		for _, param := range e.Parameters {
 			if !parameterPattern.MatchString(param) {
@@ -1384,8 +1427,43 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 			copied := *b
 			copied.Value = deepCopy(b.Value)
 			copied.Edges = slices.Clone(b.Edges)
+			if b.Peer != nil {
+				cp := *b.Peer
+				copied.Peer = &cp
+			}
 			c.Bindings[i] = &copied
 		}
+	}
+	if d.Networks != nil {
+		c.Networks = make([]*ir.ResolvedNetworkAttachment, len(d.Networks))
+		for i, att := range d.Networks {
+			ca := *att
+			ca.Forwards = slices.Clone(att.Forwards)
+			if att.Inbound != nil {
+				ci := *att.Inbound
+				ci.FromPeers = slices.Clone(att.Inbound.FromPeers)
+				ci.FromMembers = slices.Clone(att.Inbound.FromMembers)
+				ca.Inbound = &ci
+			}
+			if att.Runtime != nil {
+				cr := *att.Runtime
+				if att.Runtime.Env != nil {
+					cr.Env = deepCopy(att.Runtime.Env).(map[string]any)
+				}
+				if att.Runtime.Secrets != nil {
+					cr.Secrets = make([]ir.NetworkSecretRef, len(att.Runtime.Secrets))
+					for j, sec := range att.Runtime.Secrets {
+						cr.Secrets[j] = ir.NetworkSecretRef{Env: sec.Env, Value: deepCopy(sec.Value)}
+					}
+				}
+				ca.Runtime = &cr
+			}
+			c.Networks[i] = &ca
+		}
+	}
+	if d.Host != nil {
+		ch := *d.Host
+		c.Host = &ch
 	}
 	return c
 }

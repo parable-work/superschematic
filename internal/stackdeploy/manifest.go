@@ -90,6 +90,10 @@ type Manifest struct {
 	// not finish keeps the bundle the previous deploy recorded, and a
 	// deploy given an earlier digest with --bundle runs those files again.
 	Bundles map[string]*Bundle `json:"bundles,omitempty"`
+
+	// Hosts holds the release digest each managed BYO host deployable
+	// (ArtifactHost, e.g. `tailscale.host`) last rolled out, by deployable.
+	Hosts map[string]string `json:"hosts,omitempty"`
 }
 
 // AppliedSchema is the schema one DB service's database holds, as the
@@ -228,6 +232,14 @@ func (m *Manifest) setBundle(deployable string, b Bundle) {
 	m.Bundles[deployable] = &Bundle{Digest: b.Digest, Files: maps.Clone(b.Files)}
 }
 
+// setHost records the release digest a managed BYO host deployable runs.
+func (m *Manifest) setHost(deployable, release string) {
+	if m.Hosts == nil {
+		m.Hosts = map[string]string{}
+	}
+	m.Hosts[deployable] = release
+}
+
 // readManifest returns the run's manifest, or nil when the run was never
 // deployed. It refuses a manifest of another run.
 func readManifest(ctx context.Context, store registry.StateStore, run registry.Run) (*Manifest, error) {
@@ -277,6 +289,9 @@ func nextManifest(prev *Manifest, run registry.Run, digests map[string]string) *
 			}
 			if image, ok := prev.Images[d.Name]; ok && d.HasImage() {
 				m.setImage(d.Name, image, prev.Contexts[d.Name])
+			}
+			if rel, ok := prev.Hosts[d.Name]; ok && d.HasHost() {
+				m.setHost(d.Name, rel)
 			}
 		case ir.DeployableDatabase:
 			for _, svc := range d.Services {

@@ -157,6 +157,8 @@ func (r *resolver) slotValue(d *deployable, slot string) (string, bool) {
 	switch {
 	case set && value.Parameter != "":
 		return "", false
+	case set && value.Peer != nil:
+		return "", false
 	case set:
 		if value.Value == nil {
 			return "", true

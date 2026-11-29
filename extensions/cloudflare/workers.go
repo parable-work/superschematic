@@ -341,7 +341,7 @@ func configBindings(ctx registry.PlatformContext, v accountValues) ([]any, error
 	}
 	for _, b := range d.Bindings {
 		switch b.Source {
-		case ir.BindingLiteral:
+		case ir.BindingLiteral, ir.BindingPeer:
 			value, err := literalValue(b.Value)
 			if err != nil {
 				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
