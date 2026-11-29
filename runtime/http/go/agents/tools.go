@@ -49,6 +49,7 @@ func problem(status int, code, detail string, approval string) CallOutcome {
 
 // ToolSet is the MCP tool set a run's principal is served.
 type ToolSet struct {
+	plane string
 	tools []MCPTool
 	calls map[string]func(ctx context.Context, args map[string]any) (CallOutcome, error)
 }
@@ -58,6 +59,9 @@ func (s *ToolSet) List() []MCPTool { return s.tools }
 
 // Call runs the tool named name with args.
 func (s *ToolSet) Call(ctx context.Context, name string, args map[string]any) (CallOutcome, error) {
+	if s.plane == PlaneProduct && IsPlatformToolName(name) {
+		return problem(403, "plane_escalation_forbidden", "Plane 1 product agent cannot invoke Plane 2 tool "+name, ""), nil
+	}
 	call, ok := s.calls[name]
 	if !ok {
 		return problem(404, "not_found", "no tool "+name, ""), nil
@@ -66,6 +70,9 @@ func (s *ToolSet) Call(ctx context.Context, name string, args map[string]any) (C
 }
 
 func (s *ToolSet) add(tool MCPTool, call func(ctx context.Context, args map[string]any) (CallOutcome, error)) {
+	if s.plane == PlaneProduct && IsPlatformToolName(tool.Name) {
+		return
+	}
 	s.tools = append(s.tools, tool)
 	s.calls[tool.Name] = call
 }
@@ -170,6 +177,11 @@ func codeOf(status int) string {
 // tools its definition allows and its permissions reach, search,
 // message_party and ask_principal.
 func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet, error) {
+	if a.Plane() == PlanePlatform {
+		if err := RequirePlane2Caller(principal.Principal, principal.Plane, PermissionPlatformDevelop); err != nil {
+			return nil, err
+		}
+	}
 	run, err := a.runOf(ctx, principal)
 	if err != nil {
 		return nil, err
@@ -182,7 +194,7 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 		return nil, refuse(404, "not_found", "the run's agent is gone")
 	}
 	runID := run.Str("id")
-	set := &ToolSet{calls: map[string]func(context.Context, map[string]any) (CallOutcome, error){}}
+	set := &ToolSet{plane: a.Plane(), calls: map[string]func(context.Context, map[string]any) (CallOutcome, error){}}
 	names := make([]string, 0, len(a.opts.Tools))
 	for name := range a.opts.Tools {
 		names = append(names, name)

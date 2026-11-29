@@ -79,6 +79,7 @@
 pub mod actions;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod dispatcher;
+pub mod plane;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod queue;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -99,6 +100,11 @@ pub use dispatcher::{
     AgentsError, AskDeadline, AskThread, Clock, FollowUp, GateOutcome, McpBridge, OnReturn,
     PendingToolCall, PrincipalRef, RunAuthenticator, RunCheckpoint, SandboxExtra, SandboxSpecOf,
     SteeringMessage, TranscriptEntry, TranscriptStore,
+};
+pub use plane::{
+    has_explicit_platform_permission, is_blocked_builder_secret_name, is_platform_permission,
+    is_platform_tool_name, platform_permissions, require_plane2_caller, strip_builder_prod_secrets,
+    strip_platform_permissions, AgentPlane, PlaneEscalationError,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use queue::AgentsQueue;
