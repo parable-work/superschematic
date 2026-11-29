@@ -712,6 +712,30 @@ func TestNotifications(t *testing.T) {
 		}
 	})
 
+	t.Run("a subscription's brief is dated from its wall start, which reads as its text", func(t *testing.T) {
+		fixed := time.Date(2027, 3, 10, 23, 30, 0, 0, time.UTC)
+		next := fixed.Add(8*time.Hour + 30*time.Minute)
+		var asked notify.ExpandInput
+		w := newWorld(t, options{now: func() time.Time { return fixed }, expand: func(input notify.ExpandInput) ([]time.Time, error) {
+			asked = input
+			return []time.Time{next}, nil
+		}})
+		// The start is a wall date-time (Temporal.LocalDateTime), a
+		// TIMESTAMP with no zone: the notifier hands the core its
+		// canonical text, and no instant.
+		var id string
+		check(t, w.pool.QueryRow(ctx, `INSERT INTO subscription (name, principal, subject_table, rule, start, time_zone, channels) VALUES ('Open tickets', $1, 'Ticket', 'FREQ=DAILY;BYHOUR=8;BYMINUTE=0', '2026-01-05 08:00', 'America/New_York', '{email}') RETURNING id::text`, rowrefs.UUIDToDB(w.ben)).Scan(&id))
+		check(t, w.notifier.ScheduleSubscription(ctx, nil, rowrefs.UUIDFromDB(id)))
+		if asked.Anchor != "calendar" || asked.Rule != "FREQ=DAILY;BYHOUR=8;BYMINUTE=0" || asked.Start != "2026-01-05T08:00:00" || asked.TimeZone != "America/New_York" {
+			t.Fatalf("the expansion was asked %+v", asked)
+		}
+		var nextAt time.Time
+		check(t, w.pool.QueryRow(ctx, `SELECT next_at FROM subscription WHERE id = $1`, id).Scan(&nextAt))
+		if !nextAt.Equal(next) {
+			t.Fatalf("the subscription goes out next at %s, want %s", nextAt, next)
+		}
+	})
+
 	t.Run("a delivery's statuses move it on and a cleared reference is recorded on its holder", func(t *testing.T) {
 		w := newWorld(t, options{})
 		w.overdue()

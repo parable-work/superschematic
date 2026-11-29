@@ -30,6 +30,9 @@ pub type IdentityUUID = superscalar::Uuid;
 /// ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.
 pub type TemporalDateTime = superscalar::DateTime;
 
+/// Date and time of day with no zone or offset (a wall-clock reading), normalized to 'YYYY-MM-DDTHH:MM:SS'. Accepts 'T', 't' or a space between the date and the time, and a time without seconds. Refuses a value that carries a zone or an offset.
+pub type TemporalLocalDateTime = String;
+
 /// RFC 5545 recurrence rule, without DTSTART
 pub type TemporalRecurrenceRule = String;
 

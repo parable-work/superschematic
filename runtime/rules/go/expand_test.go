@@ -67,7 +67,7 @@ func TestExpandTyped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(expansion.Occurrences) != 1 || expansion.Occurrences[0].Due != "2026-10-30T00:00" || expansion.Occurrences[0].Key != "2026-10-30T00:00" {
+	if len(expansion.Occurrences) != 1 || expansion.Occurrences[0].Due != "2026-10-30T00:00:00" || expansion.Occurrences[0].Key != "2026-10-30T00:00" {
 		t.Fatalf("%+v", expansion)
 	}
 	if _, err := rules.Expand(rules.ExpandInput{Anchor: "weekly"}); err == nil {

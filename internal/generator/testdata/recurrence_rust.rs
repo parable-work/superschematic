@@ -287,7 +287,7 @@ impl App {
     async fn occurrences(&self, id: &str) -> Vec<Occurrence> {
         let ms = |column: &str| format!("(extract(epoch from {column}) * 1000)::bigint");
         let sql = format!(
-            "SELECT key, due, {}, {}, {}, {}, state, revision, shifted, {}, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1::text::uuid ORDER BY due_at, key",
+            "SELECT key, to_jsonb(due) #>> '{{}}', {}, {}, {}, {}, state, revision, shifted, {}, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1::text::uuid ORDER BY due_at, key",
             ms("due_at"),
             ms("opens_at"),
             ms("remind_at"),
@@ -432,7 +432,7 @@ async fn recurrence_on_postgres() {
         assert_eq!(rows[0].shifted.as_deref(), Some("holiday"));
         // A monthly rule's later occurrences fall on any day: some move off
         // a weekend, and each has its key.
-        assert_ne!(rows[0].due.as_deref(), Some(start.as_str()));
+        assert_ne!(rows[0].due.as_deref(), Some(format!("{start}:00").as_str()));
         assert!(rows.iter().all(|row| row.state == "upcoming"));
         let armed = app.deadlines(&id).await;
         assert_eq!(armed.get("open").copied(), rows[0].opens_at);
@@ -629,7 +629,7 @@ async fn recurrence_on_postgres() {
             day += 1;
         }
         let start = format!("{}T09:00", date(day * DAY));
-        let (sunday, monday) = (format!("{}T09:00", date((day + 1) * DAY)), format!("{}T09:00", date((day + 2) * DAY)));
+        let (sunday, monday) = (format!("{}T09:00:00", date((day + 1) * DAY)), format!("{}T09:00:00", date((day + 2) * DAY)));
         for (calendar, want) in [("gulf", sunday), ("", monday)] {
             let id = app.new_filing(json!({ "holidayCalendar": calendar })).await;
             let (status, _) = app.call(&manager, &id, "set-recurrence", json!({ "anchor": "calendar", "rule": "FREQ=YEARLY", "start": start })).await;

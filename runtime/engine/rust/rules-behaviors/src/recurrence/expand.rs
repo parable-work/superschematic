@@ -110,7 +110,8 @@ pub struct ExpandInput {
 pub struct Occurrence {
     /// Its nominal wall date-time, before the adjustment: its key.
     pub key: String,
-    /// The wall date-time it falls due at, after the adjustment.
+    /// The wall date-time it falls due at, after the adjustment, in its
+    /// canonical text ([`wall_canonical`]).
     pub due: String,
     /// When it falls due, in epoch milliseconds.
     pub due_at: i64,
@@ -266,6 +267,28 @@ pub fn wall_text(at: DateTime) -> String {
     } else {
         format!("{base}:{:02}", at.second())
     }
+}
+
+/// A wall date-time's canonical text (`Temporal.LocalDateTime`), as an
+/// occurrence's due has it: `2026-10-31T09:00:00`, the seconds always and
+/// a fraction only when not zero.
+pub fn wall_canonical(at: DateTime) -> String {
+    let mut text = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        at.year(),
+        at.month(),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    );
+    let nanos = at.subsec_nanosecond();
+    if nanos != 0 {
+        let fraction = format!("{nanos:09}");
+        text.push('.');
+        text.push_str(fraction.trim_end_matches('0'));
+    }
+    text
 }
 
 /// The time zone of a name in the bundled database, UTC when absent.
@@ -444,7 +467,7 @@ impl Plan {
         };
         Ok(Step::Kept(Occurrence {
             key: wall_text(nominal),
-            due: wall_text(due),
+            due: wall_canonical(due),
             due_at,
             opens_at: before(self.opens_before, "opensBefore")?,
             remind_at: before(self.remind_before, "remindBefore")?,
@@ -723,9 +746,9 @@ mod tests {
         assert_eq!(
             due,
             vec![
-                json!("2026-10-01T09:00"),
-                json!("2026-11-01T09:00"),
-                json!("2026-12-01T09:00")
+                json!("2026-10-01T09:00:00"),
+                json!("2026-11-01T09:00:00"),
+                json!("2026-12-01T09:00:00")
             ]
         );
         // 09:00 EDT is 13:00Z; 09:00 EST is 14:00Z.
@@ -741,17 +764,17 @@ mod tests {
         after["adjust"] = json!("after");
         assert_eq!(
             run(after)["occurrences"][0]["due"],
-            json!("2026-11-02T00:00")
+            json!("2026-11-02T00:00:00")
         );
         let mut before = base.clone();
         before["adjust"] = json!("before");
         assert_eq!(
             run(before.clone())["occurrences"][0]["due"],
-            json!("2026-10-30T00:00")
+            json!("2026-10-30T00:00:00")
         );
         before["holidays"] = json!(["2026-10-30"]);
         let out = run(before);
-        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-29T00:00"));
+        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-29T00:00:00"));
         assert_eq!(out["occurrences"][0]["shifted"], json!("weekend"));
         assert_eq!(out["occurrences"][0]["key"], json!("2026-10-31T00:00"));
     }
@@ -762,7 +785,7 @@ mod tests {
         // closes on Friday and Saturday, in place of weekendDays.
         let calendar = json!({"anchor": "relative", "date": "2026-10-31", "timeZone": "UTC", "adjust": "before", "weekendDays": ["sunday"], "holidays": ["friday", "Saturday", "2026-10-29"]});
         let out = run(calendar.clone());
-        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-28T00:00"));
+        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-28T00:00:00"));
         assert_eq!(out["occurrences"][0]["shifted"], json!("weekend"));
         let mut sunday = calendar;
         sunday["date"] = json!("2026-11-01");

@@ -20,6 +20,11 @@ const (
 	// milliseconds: bound and read as a time.Time on Postgres, and as the
 	// text Date.prototype.toISOString writes on SQLite.
 	ConvertEpochMillis Convert = "epochMillis"
+	// ConvertLocalDateTime is a wall date-time (Temporal.LocalDateTime)
+	// the core holds as its canonical text, 2026-10-31T09:00:00: bound as
+	// the text, and read back as it from a Postgres TIMESTAMP's time.Time
+	// and from SQLite's text in whichever form it holds.
+	ConvertLocalDateTime Convert = "localDateTime"
 )
 
 // Layout is a database's layout document, as internal/generator/behaviorlayout

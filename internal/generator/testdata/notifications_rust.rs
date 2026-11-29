@@ -747,6 +747,49 @@ async fn notifications() {
     }
 
     {
+        case("a subscription's brief is dated from its wall start, which reads as its text");
+        // 2027-03-10T23:30:00Z.
+        let fixed = UNIX_EPOCH + Duration::from_secs(1_804_721_400);
+        let next = i64::try_from((fixed + Duration::from_secs(30_600)).duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+        let asked = Arc::new(Mutex::new(Value::Null));
+        let seen = asked.clone();
+        let expand: Expand = Arc::new(move |input| {
+            *seen.lock().unwrap() = input.clone();
+            vec![next]
+        });
+        let w = world(Options { now: Some(fixed), expand: Some(expand) }).await;
+        let ben = w.ben.clone();
+        // The start is a wall date-time (Temporal.LocalDateTime), a
+        // TIMESTAMP with no zone: the notifier hands the core its
+        // canonical text, and no instant.
+        let created = w
+            .tx(async |r| {
+                r.table("Subscription")?
+                    .create_one(&values(json!({
+                        "name": "Open tickets", "principal": ben, "subjectTable": "Ticket",
+                        "rule": "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", "start": "2026-01-05T08:00:00",
+                        "timeZone": "America/New_York", "channels": ["email"],
+                    })))
+                    .await
+            })
+            .await
+            .unwrap();
+        let id = text(&created, "id");
+        {
+            let mut client = w.store.client().await.unwrap();
+            let tx = client.transaction().await.unwrap();
+            w.notifier.schedule_subscription(tx.db(), &id).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let input = asked.lock().unwrap().clone();
+        assert_eq!(input["anchor"], json!("calendar"));
+        assert_eq!(input["start"], json!("2026-01-05T08:00:00"), "{input}");
+        assert_eq!(input["timeZone"], json!("America/New_York"));
+        let row = &w.rows("Subscription", json!({ "id": { "eq": id } }), None).await[0];
+        assert!(text(row, "nextAt").starts_with("2027-03-11T08:00:00"), "{row:?}");
+    }
+
+    {
         case("quiet hours hold a normal notice, digests batch, and record sends nothing");
         // 2027-03-10T23:30:00Z.
         let fixed = UNIX_EPOCH + Duration::from_secs(1_804_721_400);

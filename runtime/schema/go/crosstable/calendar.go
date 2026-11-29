@@ -206,6 +206,18 @@ func asText(sqlite bool, expr string) string {
 	return expr + "::text"
 }
 
+// asWallText is a wall date-time's column as its canonical text
+// (Temporal.LocalDateTime), 2026-10-31T09:00:00. SQLite's column holds
+// that text. Postgres writes a TIMESTAMP's text with a space, and its JSON
+// with the T and a fraction only when not zero, which is the canonical
+// form; a text column's JSON is its text as it is.
+func asWallText(sqlite bool, expr string) string {
+	if sqlite {
+		return "CAST(" + expr + " AS TEXT)"
+	}
+	return "(to_jsonb(" + expr + ") #>> '{}')"
+}
+
 func where(conditions []string) string {
 	if len(conditions) == 0 {
 		return ""
@@ -317,9 +329,9 @@ func rowsOf(ctx context.Context, h Host, typeName string, table CalendarTable, s
 func occurrencesOf(ctx context.Context, h Host, typeName string, table CalendarTable, source CalendarSource, from, to time.Time, limit int, mine bool, caller Caller) ([]CalendarEntry, bool, error) {
 	occ := source.Occurrences
 	sqlite := onSQLite(h)
-	due := "NULL"
+	due := asText(sqlite, "NULL")
 	if occ.Due != "" {
-		due = occ.Due
+		due = asWallText(sqlite, occ.Due)
 	}
 	window := []any{from, to}
 	p1, p2 := "$1", "$2"
@@ -330,7 +342,7 @@ func occurrencesOf(ctx context.Context, h Host, typeName string, table CalendarT
 		p1, p2 = "?1", "?2"
 	}
 	rows, err := h.Query(h.System(ctx), fmt.Sprintf("SELECT %s AS row, %s AS key, %s AS due, %s AS due_at, %s AS state FROM %s WHERE %s >= %s AND %s < %s ORDER BY %s, %s LIMIT %d",
-		asText(sqlite, occ.Row), asText(sqlite, occ.Key), asText(sqlite, due), occ.DueAt, asText(sqlite, occ.State), occ.Table, occ.DueAt, p1, occ.DueAt, p2, occ.DueAt, occ.Key, limit+1), window...)
+		asText(sqlite, occ.Row), asText(sqlite, occ.Key), due, occ.DueAt, asText(sqlite, occ.State), occ.Table, occ.DueAt, p1, occ.DueAt, p2, occ.DueAt, occ.Key, limit+1), window...)
 	if err != nil {
 		return nil, false, err
 	}

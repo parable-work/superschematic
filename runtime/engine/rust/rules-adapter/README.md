@@ -289,7 +289,13 @@ A timestamp the core holds as epoch milliseconds (`convert: "epochMillis"`)
 binds as the text `Date.prototype.toISOString` writes (UTC, three fraction
 digits), which a Postgres `TIMESTAMPTZ` parses and a SQLite `TEXT` holds,
 and reads back from RFC 3339 text with any offset, any fraction (past the
-third digit dropped) and `T` or a space. A UUID is base62 in the core and
+third digit dropped) and `T` or a space. A wall date-time
+(`convert: "localDateTime"`, a `Temporal.LocalDateTime`) is its canonical
+text in the core, `2026-10-31T09:00:00`, the seconds always and a fraction
+only when not zero: it binds as that text, which a Postgres `TIMESTAMP`
+parses and a SQLite `TEXT` holds, and reads back as it from text with `T`
+or a space, with or without seconds; text with a zone or an offset is
+refused. A UUID is base62 in the core and
 lowercase hyphenated text in its column (D79). An object or an array binds
 as its JSON text; a boolean as 1 or 0 on SQLite. A JSON column's value,
 whatever it is (a string, a number and a boolean among them), binds as its

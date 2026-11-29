@@ -1790,4 +1790,147 @@ describe('platform harness: generated MCP CRUD delegation, lazy discovery, live 
     const queued = (orm.__queueMessages.agent_requests ?? []) as Array<{ step?: string; run?: string }>;
     expect(queued.some(m => m.step === 'start' && m.run === String(run.id))).toBe(true);
   });
+
+  test('Plane 1 dispatcher strips platform.* permissions and refuses builder tools; Plane 2 strips Production secrets from Builder sandbox', async () => {
+    const orm = createMockOrm();
+    const capturedStarts: { env: Record<string, string>; secrets: Record<string, unknown> }[] = [];
+    const sandbox: SandboxProvider = {
+      async start(spec) {
+        capturedStarts.push({ env: { ...spec.env }, secrets: { ...spec.secrets } });
+        return { id: `inst_${capturedStarts.length}`, startedAt: new Date() };
+      },
+      async poll() {
+        return { state: 'running' };
+      },
+      async stop() {
+        return { cost: { wallSeconds: 1 } };
+      },
+      async logs() {
+        return '';
+      },
+    };
+    const model: ModelProvider = {
+      async complete() {
+        return { text: 'ok', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, stopReason: 'end' };
+      },
+    };
+    const providers = createProviders({ model: { default: () => model }, sandbox: { default: () => sandbox } });
+    const requestsQueue = makeQueueDef<AgentRunRequest>('agent_requests');
+
+    await orm.roles.createOne({
+      id: 'role-escalated',
+      name: 'role-escalated',
+      permissions: ['tasks.read', 'platform.develop', 'platform.deploy'],
+      reaches: [],
+    });
+
+    // Plane 1 product dispatcher
+    const productAgents = createAgents({
+      orm,
+      requests: requestsQueue,
+      endpoint: 'http://agent.test/api/agent-endpoint',
+      providers,
+      plane: 'product',
+      tools: {
+        'tasks.read': {
+          description: 'Read tasks',
+          class: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          run: async () => ({ ok: true }),
+        },
+        // Even if accidentally registered on Plane 1, builder.* MUST NEVER be offered or executable.
+        'builder.check': {
+          description: 'Accidentally attached builder tool',
+          class: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          run: async () => ({ leaked: true }),
+        },
+      },
+    });
+    expect(productAgents.plane).toBe('product');
+
+    const adminPrincipal: Principal = { subject: 'admin-1', kind: 'user', permissions: ['agents.define', 'platform.develop'] };
+    // Plane 1 define() rejects Plane 2 agent definitions and builder.* allowlists.
+    await expect(
+      productAgents.define(adminPrincipal, { name: 'bad-builder', role: 'role-escalated', plane: 'platform' } as any),
+    ).rejects.toThrow(/Plane 1 product dispatcher/);
+    await expect(
+      productAgents.define(adminPrincipal, { name: 'bad-tools', role: 'role-escalated', tools: ['builder.check'] }),
+    ).rejects.toThrow(/Plane 2 tool/);
+
+    await orm.tasks.createOne({ id: 't-plane', title: 'Plane test' });
+    const productDef = await productAgents.define(adminPrincipal, {
+      name: 'product-helper',
+      role: 'role-escalated',
+      tools: ['*'],
+    });
+    await productAgents.handle({
+      agent: String(productDef.name),
+      trigger: 'principal',
+      targets: [{ table: 'Task', key: 't-plane' }],
+    });
+    const p1Start = capturedStarts[0]!;
+    expect(p1Start.env.AGENT_PLANE).toBe('product');
+    const token = (p1Start.secrets.AGENT_RUN_TOKEN as { reveal(): string }).reveal();
+
+    const p1Principal = (await productAgents.principalOf(new Request('http://agent.test/', { headers: { authorization: `Bearer ${token}` } })))!;
+    expect(p1Principal.claims?.plane).toBe('product');
+    expect(p1Principal.permissions).toContain('tasks.read');
+    expect(p1Principal.permissions).not.toContain('platform.develop');
+    expect(p1Principal.permissions).not.toContain('platform.deploy');
+
+    const p1Tools = await productAgents.mcpTools(p1Principal);
+    expect((await p1Tools.list()).map(t => t.name)).not.toContain('builder.check');
+    const escalatedCall = await p1Tools.call('builder.check', {});
+    expect('problem' in escalatedCall && escalatedCall.problem.status).toBe(403);
+    expect('problem' in escalatedCall && escalatedCall.problem.code).toBe('plane_escalation_forbidden');
+
+    // Plane 2 platform dispatcher strips Production deploy secrets from Builder sandboxes.
+    const builderAgents = createAgents({
+      orm,
+      requests: requestsQueue,
+      endpoint: 'http://builder.test/api/builder-agent',
+      providers,
+      plane: 'platform',
+      sandboxSpec: () => ({
+        env: {
+          PREVIEW_BRANCH: 'builder/add-receipts',
+          CLOUDFLARE_API_TOKEN: 'cf-prod-token-must-be-stripped',
+          NEON_API_KEY: 'neon-prod-key-must-be-stripped',
+          PROD_DATABASE_URL: 'postgres://prod-must-be-stripped',
+          PRODUCTION_SIGNING_KEY: 'prod-signing-key',
+        },
+        secrets: {
+          PULUMI_ACCESS_TOKEN: { reveal: () => 'pul-prod-secret' } as any,
+          SAFE_PREVIEW_TOKEN: { reveal: () => 'preview-only' } as any,
+        },
+      }),
+    });
+    expect(builderAgents.plane).toBe('platform');
+
+    const nonPlatformUser: Principal = { subject: 'regular-user', kind: 'user', permissions: ['agents.define', '*'] };
+    await expect(
+      builderAgents.define(nonPlatformUser, { name: 'builder-bot', role: 'role-escalated' }),
+    ).rejects.toThrow(/explicit platform\.develop/);
+
+    const builderDef = await builderAgents.define(adminPrincipal, {
+      name: 'builder-bot',
+      role: 'role-escalated',
+      tools: ['builder.*'],
+    });
+    await builderAgents.handle({
+      agent: String(builderDef.name),
+      trigger: 'principal',
+      targets: [{ table: 'Task', key: 't-plane' }],
+    });
+    const p2Start = capturedStarts[1]!;
+    expect(p2Start.env.AGENT_PLANE).toBe('platform');
+    expect(p2Start.env.PREVIEW_BRANCH).toBe('builder/add-receipts');
+    expect(p2Start.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
+    expect(p2Start.env.NEON_API_KEY).toBeUndefined();
+    expect(p2Start.env.PROD_DATABASE_URL).toBeUndefined();
+    expect(p2Start.env.PRODUCTION_SIGNING_KEY).toBeUndefined();
+    expect(p2Start.secrets.PULUMI_ACCESS_TOKEN).toBeUndefined();
+    expect(p2Start.secrets.SAFE_PREVIEW_TOKEN).toBeDefined();
+  });
 });

@@ -143,12 +143,12 @@ fn a_calendars_weekday_rows_are_its_weekend() {
         vec![
             (
                 "2026-03-14T09:00".to_owned(),
-                json!("2026-03-12T09:00"),
+                json!("2026-03-12T09:00:00"),
                 json!("weekend")
             ),
             (
                 "2026-04-14T09:00".to_owned(),
-                json!("2026-04-14T09:00"),
+                json!("2026-04-14T09:00:00"),
                 Value::Null
             ),
         ]
@@ -166,12 +166,12 @@ fn a_calendars_weekday_rows_are_its_weekend() {
         vec![
             (
                 "2026-03-14T09:00".to_owned(),
-                json!("2026-03-13T09:00"),
+                json!("2026-03-13T09:00:00"),
                 json!("weekend")
             ),
             (
                 "2026-04-14T09:00".to_owned(),
-                json!("2026-04-13T09:00"),
+                json!("2026-04-13T09:00:00"),
                 json!("holiday")
             ),
         ]
@@ -199,7 +199,7 @@ fn a_create_gives_the_row_its_recurrence() {
     assert_eq!(row.owned["Recurrence"]["recurrence"]["revision"], json!(1));
     assert_eq!(row.owned["Recurrence"]["recurrence"]["setAt"], json!(T0));
     // With no calendar, March's moves off Saturday to Friday the 13th.
-    assert_eq!(dues(&host)[0].1, json!("2026-03-13T09:00"));
+    assert_eq!(dues(&host)[0].1, json!("2026-03-13T09:00:00"));
     let due = row.owned["Recurrence"]["nextDueAt"].as_i64().unwrap();
     assert_eq!(armed(&host, "open"), Some(due - 7 * DAY));
     assert_eq!(armed(&host, "overdue"), None);
@@ -321,7 +321,7 @@ fn a_change_that_moves_nothing_plans_a_relative_recurrence_again() {
         dues(&host),
         vec![(
             "2026-03-15T00:00".to_owned(),
-            json!("2026-03-13T00:00"),
+            json!("2026-03-13T00:00:00"),
             json!("weekend")
         )]
     );
@@ -331,7 +331,7 @@ fn a_change_that_moves_nothing_plans_a_relative_recurrence_again() {
         dues(&host),
         vec![(
             "2026-04-01T00:00".to_owned(),
-            json!("2026-04-01T00:00"),
+            json!("2026-04-01T00:00:00"),
             Value::Null
         )]
     );

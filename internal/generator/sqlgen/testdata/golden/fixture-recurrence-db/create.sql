@@ -40,7 +40,7 @@ CREATE TABLE filing_recurrence_occurrences (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   filing_id UUID NOT NULL,
   "key" TEXT NOT NULL,
-  due TEXT,
+  due TIMESTAMP,
   due_at TIMESTAMPTZ,
   opens_at TIMESTAMPTZ,
   remind_at TIMESTAMPTZ,

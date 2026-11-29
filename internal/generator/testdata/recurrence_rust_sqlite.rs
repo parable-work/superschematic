@@ -450,7 +450,7 @@ impl Db for Postgres {
     fn occurrences(&self, filing: &str) -> Vec<Occurrence> {
         let ms = |column: &str| format!("(extract(epoch from {column}) * 1000)::bigint");
         let sql = format!(
-            "SELECT key, due, {}, {}, {}, {}, state, revision, shifted, reminded_at, completed_at, completed_by_table, completed_by_key, completed_by_principal::text FROM filing_recurrence_occurrences WHERE filing_id = $1::uuid ORDER BY due_at, key",
+            "SELECT key, to_jsonb(due) #>> '{{}}', {}, {}, {}, {}, state, revision, shifted, reminded_at, completed_at, completed_by_table, completed_by_key, completed_by_principal::text FROM filing_recurrence_occurrences WHERE filing_id = $1::uuid ORDER BY due_at, key",
             ms("due_at"),
             ms("opens_at"),
             ms("remind_at"),
@@ -591,7 +591,7 @@ fn cases(db: &dyn Db) -> BTreeMap<&'static str, Value> {
         assert!(rows.len() >= 12, "{} occurrences, want a year's at least", rows.len());
         assert_eq!(rows[0].key, start);
         assert_eq!(rows[0].shifted, "holiday");
-        assert_ne!(rows[0].due, start);
+        assert_ne!(rows[0].due, format!("{start}:00"));
         // The occurrence two months on moves off the second holiday too.
         let moved = rows.iter().find(|row| row.key[..10] == date(keyed)).expect("the occurrence two months on");
         assert!(moved.due[..10] > *date(later), "{moved:?}");

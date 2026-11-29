@@ -324,6 +324,11 @@ pub enum Convert {
     /// `Date.prototype.toISOString` writes, which a Postgres `TIMESTAMPTZ`
     /// parses and a SQLite `TEXT` holds, and read back from either.
     EpochMillis,
+    /// A wall date-time (`Temporal.LocalDateTime`) the core holds as its
+    /// canonical text, `2026-10-31T09:00:00`: bound as the text, which a
+    /// Postgres `TIMESTAMP` parses and a SQLite `TEXT` holds, and read back
+    /// as it from either, whichever form the cell has.
+    LocalDateTime,
     /// A conversion this adapter does not know, from a newer generator: the
     /// value is bound and read as it is, as Go's and TypeScript's adapters
     /// read one, so the document still loads.

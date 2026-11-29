@@ -381,7 +381,7 @@ fn skip_move_one_and_list() {
         "moveOne",
         json!({"key": "2026-05-01T09:00", "due": "2026-05-04T10:00"}),
     ));
-    assert_eq!(moved["due"], json!("2026-05-04T10:00"));
+    assert_eq!(moved["due"], json!("2026-05-04T10:00:00"));
     assert_eq!(moved["moved"], json!(true));
     assert_eq!(moved["dueAt"], json!(1_777_903_200_000_i64));
     assert_eq!(moved["remindAt"], json!(1_777_903_200_000_i64 - 2 * DAY));
@@ -483,12 +483,12 @@ fn a_row_moves_its_due_dates_off_its_calendars_holidays() {
         vec![
             (
                 "2026-03-15T12:00".to_owned(),
-                json!("2026-03-16T12:00"),
+                json!("2026-03-16T12:00:00"),
                 json!("weekend")
             ),
             (
                 "2026-04-15T12:00".to_owned(),
-                json!("2026-04-16T12:00"),
+                json!("2026-04-16T12:00:00"),
                 json!("holiday")
             ),
         ]
@@ -509,7 +509,7 @@ fn a_row_moves_its_due_dates_off_its_calendars_holidays() {
         .collect();
     assert_eq!(
         dues,
-        vec![json!("2026-03-16T12:00"), json!("2026-04-15T12:00")]
+        vec![json!("2026-03-16T12:00:00"), json!("2026-04-15T12:00:00")]
     );
 }
 

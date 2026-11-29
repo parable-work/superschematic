@@ -1,5 +1,6 @@
 import type { SqlDatabase, SqlValue } from './d1.js';
 import type { OrmOptions, OrmQueryable } from './orm.js';
+import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
 import { HttpProblem } from './problem.js';
 import { wakeAfterEnqueue } from './queue-wake.js';
 import { readPermissions } from './rules-permissions.js';
@@ -475,8 +476,8 @@ export interface RulesCore {
 
 // ---- The layout document (internal/generator/behaviorlayout) ----
 
-/** How the adapter converts a value between the core's JSON and its column: epochMillis is a timestamp the core holds as epoch milliseconds, bound and read as a Date on Postgres and as Date.prototype.toISOString's text on SQLite. */
-export type RulesConvert = 'epochMillis';
+/** How the adapter converts a value between the core's JSON and its column: epochMillis is a timestamp the core holds as epoch milliseconds, bound and read as a Date on Postgres and as Date.prototype.toISOString's text on SQLite; localDateTime is a wall date-time (Temporal.LocalDateTime) the core holds as its canonical text, 2026-10-31T09:00:00, bound as the text and read back as it from a Postgres TIMESTAMP, whatever pg reads one as, and from SQLite's text in whichever form it holds. */
+export type RulesConvert = 'epochMillis' | 'localDateTime';
 
 /** A field of a table and the column that holds it. */
 export interface RulesColumn {
@@ -2465,7 +2466,8 @@ const INT64_TYPE = 'Generic.Int64';
 /**
  * A value of the core's as its column binds it: null for none; a
  * timestamp's epoch milliseconds as a Date on Postgres and its ISO text on
- * SQLite; a UUID's hyphenated text; a list of UUIDs (an @audience table's
+ * SQLite; a wall date-time's canonical text; a UUID's hyphenated text; a
+ * list of UUIDs (an @audience table's
  * ids, D156) as an array of their hyphenated texts on Postgres, which pg
  * binds as a uuid[], and its JSON text on SQLite; a JSON column's value,
  * whatever it is, as its JSON text, and an object or array in any other
@@ -2479,6 +2481,11 @@ function toColumn(value: unknown, column: RulesColumn, table: RulesTable, dialec
     const date = new Date(typeof value === 'number' ? value : Number(value));
     if (Number.isNaN(date.getTime())) throw internal(`${table.type}.${column.field}: ${JSON.stringify(value)} is no epoch milliseconds`);
     return dialect === 'postgres' ? date : date.toISOString();
+  }
+  if (column.convert === 'localDateTime') {
+    const wall = typeof value === 'string' ? wallDateTimeText(value) : undefined;
+    if (wall === undefined) throw internal(`${table.type}.${column.field}: ${JSON.stringify(value)} is no wall date-time`);
+    return wall;
   }
   if (column.type === JSON_TYPE) return JSON.stringify(value);
   if (UUID_TYPES.has(column.type) && (column.list || Array.isArray(value))) {
@@ -2495,7 +2502,8 @@ function toColumn(value: unknown, column: RulesColumn, table: RulesTable, dialec
 /**
  * A column's value as the core holds it: undefined for NULL, which the
  * row leaves absent; a timestamp as epoch milliseconds, from a Date on
- * Postgres and from ISO text on SQLite; a UUID as its base62 wire form,
+ * Postgres and from ISO text on SQLite; a wall date-time as its canonical
+ * text, from a TIMESTAMP's Date or text; a UUID as its base62 wire form,
  * and a list of UUIDs (an @audience table's ids, D156) as a list of them; a
  * boolean column's 1 or 0 as a boolean on SQLite; a JSON column's SQLite
  * text as the JSON it holds (pg reads a JSONB column already parsed, so on
@@ -2516,6 +2524,11 @@ function fromColumn(value: unknown, column: RulesColumn, table: RulesTable, dial
     const millis = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : Date.parse(String(value));
     if (Number.isNaN(millis)) throw internal(`${table.type}.${column.field}: ${JSON.stringify(String(value))} is no timestamp`);
     return millis;
+  }
+  if (column.convert === 'localDateTime') {
+    const wall = value instanceof Date ? localDateTimeOfDate(value) : wallDateTimeText(String(value));
+    if (wall === undefined) throw internal(`${table.type}.${column.field}: ${JSON.stringify(String(value))} is no wall date-time`);
+    return wall;
   }
   if (UUID_TYPES.has(column.type) && (column.list || Array.isArray(value))) return uuidsFromDb(value, column, table);
   if (UUID_TYPES.has(column.type)) return uuidFromDb(value);

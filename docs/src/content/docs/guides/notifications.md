@@ -244,8 +244,10 @@ that ended is kept 90 days, then `prune` deletes it; notices and replies
 stay.
 
 The dispatch queue's worker also runs digests and briefs. A subscription
-row is a saved query, a recurrence rule (dated by the core's expansion),
-a recipient and channels; the query runs as its recipient.
+row is a saved query, a recurrence rule (dated by the core's expansion)
+from its `start`, a wall date-time (`Temporal.LocalDateTime`,
+`2026-01-05T08:00:00`) read in its `timeZone`, a recipient and channels;
+the query runs as its recipient.
 
 ## Take replies
 

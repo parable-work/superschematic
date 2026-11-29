@@ -27,6 +27,15 @@ import type { Inbound, SendDecision, SendInput } from './inbound.js';
 import type { Notifier, ReplyAction } from './notify.js';
 import type { PlainRepository } from './orm.js';
 import { partyPrincipal } from './parties.js';
+import {
+  AGENT_PLANES,
+  PLATFORM_PERMISSIONS,
+  isPlatformToolName,
+  requirePlane2Caller,
+  stripBuilderProdSecrets,
+  stripPlatformPermissions,
+  type AgentPlane,
+} from './planes.js';
 import type { RequestContext } from './operation.js';
 import { useCredential, type CredentialProvider } from './providers/credentials.js';
 import type { ModelCompletion, ModelMessage, ModelStreamEvent, ModelTool, ModelUsage } from './providers/model.js';
@@ -360,6 +369,14 @@ export interface AgentsOptions {
   readonly credentialSlot?: string;
   /** Additional secret/env key patterns blocked from sandbox containers that hold bash capability. */
   readonly blockedBashSecretNames?: readonly RegExp[];
+  /**
+   * Execution plane for this agent dispatcher. Defaults to `'product'` (Plane 1).
+   * - `'product'` strips all `platform.*` permissions, blocks `builder.*`/`platform.*` tools, and refuses Plane 2 agent definitions.
+   * - `'platform'` requires explicit `platform.develop`, strips Production deploy secrets from Builder sandboxes, and never grants deploy authority to agents.
+   */
+  readonly plane?: AgentPlane;
+  /** Additional Production deploy secret env/key patterns stripped from Plane 2 Builder sandboxes. */
+  readonly blockedPlatformSecretNames?: readonly RegExp[];
   /** The app's tools, by name. */
   readonly tools?: Readonly<Record<string, AgentTool>>;
   /**
@@ -456,6 +473,8 @@ export type GateOutcome =
 
 /** The orchestration. */
 export interface Agents {
+  /** Execution plane this dispatcher enforces (`'product'` for Plane 1, `'platform'` for Plane 2). */
+  readonly plane: AgentPlane;
   /** Puts a run request on the dispatcher's queue in the caller's transaction; a principal of kind agent may not. */
   request(tx: any, input: AgentRunRequest, options?: { readonly delaySeconds?: number }): Promise<void>;
   /** Handles one message of the request queue: the dispatcher's worker handler. */
@@ -906,6 +925,10 @@ const wantsStream = (req: Request, body: Values): boolean => {
 /** Builds the orchestration over options.orm. */
 export function createAgents(options: AgentsOptions): Agents {
   const orm = options.orm;
+  const plane: AgentPlane = options.plane ?? 'product';
+  if (!AGENT_PLANES.includes(plane)) {
+    throw new AgentsError(400, 'invalid_plane', `plane ${String(plane)} must be one of ${AGENT_PLANES.join(', ')}`);
+  }
   const log = options.log ?? createLogger({ component: 'agents' });
   const now = options.now ?? (() => new Date());
   const meter = options.meter ?? 'cost';
@@ -1519,9 +1542,21 @@ export function createAgents(options: AgentsOptions): Agents {
     try {
       sandbox = await sandboxOf(definition);
       const extra = options.sandboxSpec?.(run, definition) ?? {};
+      let sandboxEnv: Record<string, string> = { ...(extra.env ?? {}) };
+      let sandboxSecrets: Record<string, SecretValue<string>> = { ...(extra.secrets ?? {}) };
+      if (plane === 'platform') {
+        const envStripped = stripBuilderProdSecrets(sandboxEnv, options.blockedPlatformSecretNames);
+        const secStripped = stripBuilderProdSecrets(sandboxSecrets, options.blockedPlatformSecretNames);
+        sandboxEnv = envStripped.clean;
+        sandboxSecrets = secStripped.clean;
+        const strippedKeys = [...envStripped.stripped, ...secStripped.stripped];
+        if (strippedKeys.length > 0) {
+          log.warn('stripped production deploy secrets from Plane 2 Builder sandbox', { run: runId, strippedKeys });
+        }
+      }
       if (bashEnabled) {
         const blockedPatterns = [...CREDENTIAL_SECRET_ENV_PATTERNS, ...(options.blockedBashSecretNames ?? [])];
-        const injectedKeys = [...Object.keys(extra.env ?? {}), ...Object.keys(extra.secrets ?? {})];
+        const injectedKeys = [...Object.keys(sandboxEnv), ...Object.keys(sandboxSecrets)];
         const forbiddenKey = injectedKeys.find(key => blockedPatterns.some(pattern => pattern.test(key)));
         if (forbiddenKey) {
           for (const id of grants) await revokeGrant(orm, id, now());
@@ -1539,10 +1574,11 @@ export function createAgents(options: AgentsOptions): Agents {
         enableInternet,
         ...(size ? { size } : {}),
         env: {
-          ...(extra.env ?? {}),
+          ...sandboxEnv,
           AGENT_RUN_ID: runId,
           AGENT_ENDPOINT: endpoint,
           AGENT_NAME: String(definition.name),
+          AGENT_PLANE: plane,
           AGENT_DEFINITION_VERSION: String(definition._version ?? 0),
           AGENT_CREDENTIALS: JSON.stringify(credList),
           AGENT_ENABLE_INTERNET: enableInternet ? '1' : '0',
@@ -1553,7 +1589,7 @@ export function createAgents(options: AgentsOptions): Agents {
           ...(definition.tools !== undefined && definition.tools !== null ? { AGENT_TOOLS: JSON.stringify(definition.tools) } : {}),
           ...(options.suspendOnApproval ? { AGENT_SUSPEND_ON_APPROVAL: '1' } : {}),
         },
-        secrets: { ...(extra.secrets ?? {}), AGENT_RUN_TOKEN: new SecretValue(token) },
+        secrets: { ...sandboxSecrets, AGENT_RUN_TOKEN: new SecretValue(token) },
         limits: {
           ...(limits.wallSeconds !== undefined ? { wallSeconds: Number(limits.wallSeconds) } : { wallSeconds: maxSeconds }),
           ...(resolvedCpu !== undefined ? { cpuSeconds: resolvedCpu } : {}),
@@ -1746,9 +1782,11 @@ export function createAgents(options: AgentsOptions): Agents {
         : reachesOfGrant;
       reaches.push({ id: String(grant.id), targetType: String(grant.targetType), targetId: String(grant.targetId), reaches: narrowed });
     }
-    const permissions = actingFor
+    const rawPermissions = actingFor
       ? narrow(base.permissions, await permissionsOf({ ...actingFor, ...(run.actingForTable ? { table: String(run.actingForTable) } : {}), ...(typeof input.grant === 'string' ? { grant: input.grant } : {}) }))
       : [...base.permissions];
+    // Hard Plane 1 -> Plane 2 wall: a product-plane run never carries platform.* permissions.
+    const permissions = plane === 'product' ? stripPlatformPermissions(rawPermissions) : rawPermissions;
     return {
       subject: base.subject,
       kind: 'agent',
@@ -1756,7 +1794,7 @@ export function createAgents(options: AgentsOptions): Agents {
       grants: reaches,
       ...(actingFor ? { actingFor } : {}),
       ...(base.credential ? { credential: base.credential } : {}),
-      claims: { run: String(run.id), agent: String(run.agent), definitionVersion: Number(run.definitionVersion), ...(run.trust ? { trust: String(run.trust) } : {}) },
+      claims: { run: String(run.id), agent: String(run.agent), definitionVersion: Number(run.definitionVersion), plane, ...(run.trust ? { trust: String(run.trust) } : {}) },
     };
   };
 
@@ -2042,12 +2080,16 @@ export function createAgents(options: AgentsOptions): Agents {
     };
 
   const mcpTools = async (principal: Principal, request?: Request): Promise<McpToolSet> => {
+    if (plane === 'platform') {
+      requirePlane2Caller(principal, PLATFORM_PERMISSIONS.develop);
+    }
     const run = await runOf(principal);
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const caller = callerOf(principal);
     const offered: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
     const offeredNames = new Set<string>();
     const addOffered = (entry: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }) => {
+      if (plane === 'product' && isPlatformToolName(entry.tool.name)) return;
       if (offeredNames.has(entry.tool.name)) return;
       offeredNames.add(entry.tool.name);
       offered.push(entry);
@@ -2420,6 +2462,9 @@ export function createAgents(options: AgentsOptions): Agents {
     return {
       list: () => offered.filter(isListed).map(o => o.tool),
       call: async (name, args) => {
+        if (plane === 'product' && isPlatformToolName(name)) {
+          return problem(403, 'plane_escalation_forbidden', `Plane 1 product agent cannot invoke Plane 2 tool ${name}`);
+        }
         let entry = offered.find(o => o.tool.name === name);
         if (!entry && lazyActive && (name === 'discover_tools' || name === 'search_tools')) {
           entry = offered.find(o => o.tool.name === discoveryToolName);
@@ -3661,6 +3706,22 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const define: Agents['define'] = async (principal, input) => {
     need(principal, AGENT_PERMISSIONS.define);
+    const requestedPlane = (input as Values).plane ?? ((input as Values).limits as Values | null)?.plane;
+    if (plane === 'product') {
+      if (requestedPlane !== undefined && requestedPlane !== null && String(requestedPlane).trim().toLowerCase() !== 'product') {
+        throw new AgentsError(403, 'plane_escalation_forbidden', 'Plane 1 product dispatcher cannot define Plane 2 platform agents');
+      }
+      if (Array.isArray(input.tools)) {
+        for (const entry of input.tools) {
+          const text = String(entry).trim();
+          if (!text.startsWith('!') && isPlatformToolName(text)) {
+            throw new AgentsError(403, 'plane_escalation_forbidden', `Plane 1 product agent cannot allowlist Plane 2 tool ${text}`);
+          }
+        }
+      }
+    } else {
+      requirePlane2Caller(principal, PLATFORM_PERMISSIONS.develop);
+    }
     const existing = typeof input.name === 'string' ? await defs().findOne({ name: { eq: input.name } }) : null;
     const credentialsChanged = input.credentials !== undefined && canonicalJson(input.credentials ?? null) !== canonicalJson(existing?.credentials ?? null);
     if (credentialsChanged) need(principal, AGENT_PERMISSIONS.credentials);
@@ -3747,12 +3808,22 @@ export function createAgents(options: AgentsOptions): Agents {
   const mcpGate: McpCallGate = async (ctx, tool, args) => {
     const principal = ctx.principal;
     if (!principal || principal.kind !== 'agent' || !principal.claims?.run) return undefined;
+    if (plane === 'product' && isPlatformToolName(tool.name)) {
+      return {
+        type: 'about:blank',
+        title: 'plane_escalation_forbidden',
+        status: 403,
+        detail: `Plane 1 product agent cannot invoke Plane 2 tool ${tool.name}`,
+        code: 'plane_escalation_forbidden',
+      };
+    }
     const gated = await gate(principal, tool.name, args, { class: tool.autonomy?.class ?? 'internalWrite', ...(tool.autonomy?.mode ? { mode: tool.autonomy.mode } : {}) });
     if (gated.run) return undefined;
     return { type: 'about:blank', title: gated.code, status: gated.status, detail: gated.detail, code: gated.code, ...(gated.approval ? { approval: gated.approval } : {}) };
   };
 
   return {
+    plane,
     request,
     handle,
     mcpGate,

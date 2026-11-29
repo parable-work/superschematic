@@ -283,6 +283,8 @@ function irType(jsonType: string): string {
 function sqlType(dialect: 'sqlite' | 'postgres', column: RulesColumn): string {
   const t = columnTypes(dialect);
   if (column.convert === 'epochMillis') return t.timestamp;
+  // A wall date-time is a TIMESTAMP with no zone on Postgres and its text on SQLite, as sqlgen writes one.
+  if (column.convert === 'localDateTime') return dialect === 'postgres' ? 'TIMESTAMP' : t.text;
   switch (column.type) {
     case 'string':
     // The scalars a declaration types a text field by (D201).
@@ -307,10 +309,16 @@ function camelOfKey(key: string): string {
   return key.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 }
 
+/** How the layout converts a declared field of a type, as behaviorlayout.ConvertOf says: a date-time is epoch milliseconds in the core, a wall date-time its canonical text. */
+function convertOf(type: string | undefined): { convert?: 'epochMillis' | 'localDateTime' } {
+  if (type === 'Temporal.DateTime') return { convert: 'epochMillis' };
+  if (type === 'Temporal.LocalDateTime') return { convert: 'localDateTime' };
+  return {};
+}
+
 /** A declared field as the column the layout rule gives it in a sub-table: its name in snake case, epoch milliseconds for a date-time. */
 function subField(field: { name: string; type?: string }): RulesOwnedField {
-  const convert = field.type === 'Temporal.DateTime' ? ({ convert: 'epochMillis' } as const) : {};
-  return { name: field.name, field: field.name, column: snake(field.name), type: field.type ?? 'string', ...convert };
+  return { name: field.name, field: field.name, column: snake(field.name), type: field.type ?? 'string', ...convertOf(field.type) };
 }
 
 /**
@@ -340,8 +348,7 @@ function usesOf(type: Scenario['types'][number], table: string): { uses: RulesUs
         .map(field => {
           const value = anchor !== undefined && field.name === declaration.value;
           const column = anchor === undefined ? `${storageKey(use.behavior)}_${snake(field.name)}` : value ? snake(anchor) : `${snake(anchor)}_${snake(field.name)}`;
-          const convert = field.type === 'Temporal.DateTime' ? ({ convert: 'epochMillis' } as const) : {};
-          return { name: field.name, field: camel(column), column, type: field.type!, ...(value ? { value: true } : {}), ...convert };
+          return { name: field.name, field: camel(column), column, type: field.type!, ...(value ? { value: true } : {}), ...convertOf(field.type) };
         });
       // A use's operations of a row and of the table as a whole (D104), a
       // namespace's left out, as the layout lists them.

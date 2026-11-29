@@ -123,6 +123,61 @@ func uuidToWire(text string) (string, error) {
 // three fraction digits.
 const isoFormat = "2006-01-02T15:04:05.000Z"
 
+// localDateTimeLayout is a wall date-time's canonical text: the seconds
+// always, a fraction only when not zero.
+const localDateTimeLayout = "2006-01-02T15:04:05.999999999"
+
+// localDateTimeText is a wall date-time's canonical text
+// (Temporal.LocalDateTime), 2026-10-31T09:00:00, of any text of one: a T,
+// a t or a space between the date and the time, the seconds or none, a
+// fraction of up to nine digits, and no zone or offset. False for any
+// other text.
+func localDateTimeText(text string) (string, bool) {
+	sep := strings.IndexAny(text, "Tt ")
+	if sep < 10 {
+		return "", false
+	}
+	date, clock := text[:sep], text[sep+1:]
+	year := len(date) - 6
+	if !digits(date[:year]) || date[year] != '-' || !digits(date[year+1:year+3]) || date[year+3] != '-' || !digits(date[year+4:]) {
+		return "", false
+	}
+	if len(clock) < 5 || !digits(clock[:2]) || clock[2] != ':' || !digits(clock[3:5]) {
+		return "", false
+	}
+	seconds, fraction := "00", ""
+	if rest := clock[5:]; rest != "" {
+		if len(rest) < 3 || rest[0] != ':' || !digits(rest[1:3]) {
+			return "", false
+		}
+		seconds = rest[1:3]
+		if rest = rest[3:]; rest != "" {
+			if len(rest) < 2 || len(rest) > 10 || rest[0] != '.' || !digits(rest[1:]) {
+				return "", false
+			}
+			fraction = strings.TrimRight(rest[1:], "0")
+		}
+	}
+	out := date + "T" + clock[:5] + ":" + seconds
+	if fraction != "" {
+		out += "." + fraction
+	}
+	return out, true
+}
+
+// digits reports whether text is one or more ASCII digits.
+func digits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // isoText is an instant as Date.prototype.toISOString writes it.
 func isoText(t time.Time) string {
 	return t.UTC().Format(isoFormat)
@@ -222,6 +277,15 @@ func toColumn(raw json.RawMessage, column Column, table *Table, dialect Dialect)
 			return t, nil
 		}
 		return isoText(t), nil
+	}
+	if column.Convert == ConvertLocalDateTime {
+		var text string
+		if err := json.Unmarshal(raw, &text); err == nil {
+			if wall, ok := localDateTimeText(text); ok {
+				return wall, nil
+			}
+		}
+		return nil, Internal("%s.%s: %s is no wall date-time", table.Type, column.Field, compactText(raw))
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if jsonTypes[column.Type] {
@@ -390,6 +454,24 @@ func fromColumn(value any, column Column, table *Table) (json.RawMessage, bool, 
 			return nil, false, Internal("%s.%s: %s is no timestamp", table.Type, column.Field, text)
 		}
 		return json.RawMessage(strconv.FormatInt(millis, 10)), true, nil
+	}
+	if column.Convert == ConvertLocalDateTime {
+		var wall string
+		ok := false
+		switch v := value.(type) {
+		case time.Time:
+			// A TIMESTAMP, which pgx reads as its wall reading in UTC.
+			wall, ok = v.Format(localDateTimeLayout), true
+		case string:
+			wall, ok = localDateTimeText(v)
+		case []byte:
+			wall, ok = localDateTimeText(string(v))
+		}
+		if !ok {
+			text, _ := json.Marshal(textOf(value))
+			return nil, false, Internal("%s.%s: %s is no wall date-time", table.Type, column.Field, text)
+		}
+		return marshalled(wall)
 	}
 	if (column.List && !jsonTypes[column.Type]) || (uuidTypes[column.Type] && isList(value)) {
 		return listFromColumn(value, column, table)

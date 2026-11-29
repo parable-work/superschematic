@@ -5,6 +5,7 @@ import { parseGenericDecimalStrict } from 'superscalar/scalars';
 import { PG_TYPES, canonicalDecimal, decodeRow, encodeParam, parseInt8, postgresTypeParsers, withTypeParsers, type RowField } from './pgcodec';
 import { uuidFromDb, uuidToDb } from './uuid';
 import { jsonMemberValue } from './queue-core';
+import { localDateTimeOfDate, wallDateTimeText } from './pgtext';
 
 /** The variable that names a Postgres the pool tests run against; they are skipped without it. */
 const dsn = process.env.SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL ?? '';
@@ -47,6 +48,27 @@ describe('the type parsers', () => {
     expect(numeric('-Infinity')).toBe('-Infinity');
     expect((postgresTypeParsers[PG_TYPES.numericArray] as (text: string) => unknown)('{1.50,NULL,2}')).toEqual(['1.5', null, '2']);
     expect((postgresTypeParsers[PG_TYPES.date] as (text: string) => unknown)('2026-10-25')).toBe('2026-10-25');
+  });
+
+  test("a wall date-time's canonical text has its seconds always and a fraction only when not zero, and no zone", () => {
+    for (const [text, want] of [
+      ['2026-10-31T09:00', '2026-10-31T09:00:00'],
+      ['2026-10-31T09:00:00', '2026-10-31T09:00:00'],
+      ['2026-10-31 09:00:30.250000', '2026-10-31T09:00:30.25'],
+      ['2026-10-31t09:00:05.000', '2026-10-31T09:00:05'],
+      ['12026-01-01T00:00', '12026-01-01T00:00:00'],
+      ['2026-10-31T09:00:00Z', undefined],
+      ['2026-10-31T09:00:00+01:00', undefined],
+      ['2026-10-31T09:00:00.', undefined],
+      ['2026-10-31T9:00', undefined],
+      ['2026-10-31', undefined],
+      ['soon', undefined],
+      ['', undefined],
+    ] as const) {
+      expect(wallDateTimeText(text)).toBe(want as string | undefined);
+    }
+    expect(localDateTimeOfDate(new Date(2026, 9, 31, 9, 0, 30, 250))).toBe('2026-10-31T09:00:30.25');
+    expect(localDateTimeOfDate(new Date(2026, 9, 31, 9, 0, 0, 0))).toBe('2026-10-31T09:00:00');
   });
 
   test("a TIMESTAMP, which has no zone, is its wall reading's text and never a Date", () => {

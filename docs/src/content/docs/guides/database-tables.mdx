@@ -83,8 +83,10 @@ reads `2026-10-31 09:00` as the same value, and SQLite holds and compares
 the text it is given. `Default<T, "now">` is refused on one, since a wall
 clock reads the time in a zone and the type names none. A list or a key
 of them in a table, a queue's message, a projection, a version graph's
-entity, a `FilterBy` field and a table that composes a behavior do not
-carry one yet, and the build says so.
+entity and a `FilterBy` field do not carry one yet, and the build says so.
+A table that composes a behavior holds one, and a behavior's own field of
+one, a Recurrence occurrence's `due` among them, is its canonical text to
+the behaviors' core on Postgres and on SQLite.
 
 The DDL says what the schema says about a column's values too, so a row
 written outside the generated code, by a script, a trigger or by hand, is
@@ -4328,7 +4330,8 @@ The build adds the owned fields `recurrence` (the row's rule as set),
 `nextDueAt` and `lastDoneAt`; the sub-table `filing_recurrence_occurrences`
 (`FilingRecurrenceOccurrences`), one row per occurrence, keyed by its
 nominal wall date-time before any adjustment (`2026-10-31T09:00`), with
-`due`, `due_at`, `opens_at`, `remind_at`, `overdue_at`, `state`,
+`due` (a `Temporal.LocalDateTime`, the wall date-time it falls due at:
+`2026-10-31T09:00:00`), `due_at`, `opens_at`, `remind_at`, `overdue_at`, `state`,
 `revision`, `shifted`, `moved`, `changed_at`, `reminded_at`,
 `fell_due_at`, `completed_at`, `completed_by_table`, `completed_by_key`,
 `completed_by_principal` and `note`; the deadline queue

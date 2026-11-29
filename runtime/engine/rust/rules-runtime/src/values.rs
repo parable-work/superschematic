@@ -15,7 +15,7 @@
 //! Postgres's `to_jsonb` of the column.
 
 use serde_json::{Number, Value};
-use superschematic_rules::Refusal;
+use superschematic_rules::{civil, Refusal};
 use superschematic_rules_adapter::{Column, Convert};
 use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::{base62, instant_of, iso_of, uuid_of};
@@ -243,6 +243,13 @@ pub(crate) fn core_to_column(
             .map(Value::String)
             .ok_or_else(|| internal(format!("{what}: {value} is no epoch milliseconds")));
     }
+    if column.convert == Some(Convert::LocalDateTime) {
+        return value
+            .as_str()
+            .and_then(civil::wall_text)
+            .map(Value::String)
+            .ok_or_else(|| internal(format!("{what}: {value} is no wall date-time")));
+    }
     if UUID_TYPES.contains(&column.type_name.as_str()) && value.is_string() {
         return uuid_text(value, what);
     }
@@ -267,6 +274,13 @@ pub(crate) fn core_from_column(
         return instant_of(value)
             .map(|ms| Some(Value::from(ms)))
             .ok_or_else(|| internal(format!("{what}: {value} is no timestamp")));
+    }
+    if column.convert == Some(Convert::LocalDateTime) {
+        return value
+            .as_str()
+            .and_then(civil::wall_text)
+            .map(|text| Some(Value::String(text)))
+            .ok_or_else(|| internal(format!("{what}: {value} is no wall date-time")));
     }
     if UUID_TYPES.contains(&column.type_name.as_str()) {
         return uuid_wire(value, what).map(Some);

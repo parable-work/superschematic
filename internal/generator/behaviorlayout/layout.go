@@ -108,13 +108,27 @@ const (
 	// on SQLite a TEXT of the instant as Date.prototype.toISOString writes
 	// it, read back with Date.parse.
 	ConvertEpochMillis Convert = "epochMillis"
+
+	// ConvertLocalDateTime is a wall date-time (Temporal.LocalDateTime),
+	// which names no instant and which the core holds as its canonical
+	// text, 2026-10-31T09:00:00: the seconds always, a fraction only when
+	// not zero. Its column is a TIMESTAMP on Postgres, bound as the text
+	// and read back as it, whatever the driver reads one as (a Date, a
+	// time.Time, 2026-10-31 09:00:00); on SQLite a TEXT of it, read back
+	// in the canonical form whichever form it holds.
+	ConvertLocalDateTime Convert = "localDateTime"
 )
 
 // ConvertOf is how an adapter converts a value of the IR type typeName: a
 // date-time type ([codegen.GuessScalarTraits]) is epoch milliseconds in
-// the core, and every other type is its value as it is.
+// the core, a wall date-time is its canonical text, and every other type
+// is its value as it is.
 func ConvertOf(typeName string) Convert {
-	if codegen.GuessScalarTraits(typeName).IsDateTimeLike {
+	traits := codegen.GuessScalarTraits(typeName)
+	switch {
+	case traits.IsLocalDateTimeLike:
+		return ConvertLocalDateTime
+	case traits.IsDateTimeLike:
 		return ConvertEpochMillis
 	}
 	return ConvertNone

@@ -84,6 +84,7 @@ var convertTable = &Table{Type: "Order"}
 func TestToColumn(t *testing.T) {
 	text := Column{Field: "title", Column: "title", Type: "string"}
 	stamp := Column{Field: "statusEnteredAt", Column: "status_entered_at", Type: "Temporal.DateTime", Convert: ConvertEpochMillis}
+	wall := Column{Field: "due", Column: "due", Type: "Temporal.LocalDateTime", Convert: ConvertLocalDateTime}
 	id := Column{Field: "ownerId", Column: "owner_id", Type: "Identity.UUID"}
 	data := Column{Field: "data", Column: "data", Type: "Generic.JSON"}
 	flag := Column{Field: "done", Column: "done", Type: "boolean"}
@@ -97,6 +98,8 @@ func TestToColumn(t *testing.T) {
 		{"null", text, nil, nil},
 		{"", text, nil, nil},
 		{"1000", stamp, time.UnixMilli(1000).UTC(), "1970-01-01T00:00:01.000Z"},
+		{`"2026-10-31T09:00"`, wall, "2026-10-31T09:00:00", "2026-10-31T09:00:00"},
+		{`"2026-10-31 09:00:30.250"`, wall, "2026-10-31T09:00:30.25", "2026-10-31T09:00:30.25"},
 		{`"1000"`, stamp, time.UnixMilli(1000).UTC(), "1970-01-01T00:00:01.000Z"},
 		{"1000.9", stamp, time.UnixMilli(1000).UTC(), "1970-01-01T00:00:01.000Z"},
 		{`"6fe1XoZ0UJpMNNdUOSMC2X"`, id, "db360f43-5530-c407-56da-9cd8e0c971dd", "db360f43-5530-c407-56da-9cd8e0c971dd"},
@@ -150,6 +153,7 @@ func TestToColumn(t *testing.T) {
 func TestFromColumn(t *testing.T) {
 	text := Column{Field: "title", Column: "title", Type: "string"}
 	stamp := Column{Field: "statusEnteredAt", Column: "status_entered_at", Type: "Temporal.DateTime", Convert: ConvertEpochMillis}
+	wall := Column{Field: "due", Column: "due", Type: "Temporal.LocalDateTime", Convert: ConvertLocalDateTime}
 	id := Column{Field: "ownerId", Column: "owner_id", Type: "Identity.UUID"}
 	data := Column{Field: "data", Column: "data", Type: "Generic.JSON"}
 	flag := Column{Field: "done", Column: "done", Type: "boolean"}
@@ -162,6 +166,11 @@ func TestFromColumn(t *testing.T) {
 		want   string
 	}{
 		{time.UnixMilli(1234), stamp, "1234"},
+		{time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC), wall, `"2026-10-31T09:00:00"`},
+		{time.Date(2026, 10, 31, 9, 0, 30, 250_000_000, time.UTC), wall, `"2026-10-31T09:00:30.25"`},
+		{"2026-10-31T09:00", wall, `"2026-10-31T09:00:00"`},
+		{"2026-10-31 09:00:00.000", wall, `"2026-10-31T09:00:00"`},
+		{[]byte("2026-10-31t09:00:05"), wall, `"2026-10-31T09:00:05"`},
 		{"1970-01-01T00:00:01.234Z", stamp, "1234"},
 		{"1970-01-01 00:00:01.234+00:00", stamp, "1234"},
 		{"1970-01-01T01:00:01+01:00", stamp, "1000"},
@@ -332,5 +341,25 @@ func TestTimeOfMillis(t *testing.T) {
 	}
 	if _, err := TimeOfMillis(json.RawMessage(`{"at": 1}`)); err == nil {
 		t.Error("an object read as epoch milliseconds")
+	}
+}
+
+// A wall date-time's column refuses text that is no wall date-time: a
+// zone, an offset, a date alone.
+func TestLocalDateTimeColumnRefusesAnInstant(t *testing.T) {
+	wall := Column{Field: "due", Column: "due", Type: "Temporal.LocalDateTime", Convert: ConvertLocalDateTime}
+	for _, text := range []string{"2026-10-31T09:00:00Z", "2026-10-31T09:00:00+01:00", "2026-10-31", "soon", "2026-10-31T9:00"} {
+		raw, _ := json.Marshal(text)
+		for _, dialect := range []Dialect{DialectPostgres, DialectSQLite} {
+			if _, err := toColumn(raw, wall, convertTable, dialect); err == nil || !strings.Contains(err.Error(), "is no wall date-time") {
+				t.Errorf("toColumn(%s) on %s = %v, want a refusal", raw, dialect, err)
+			}
+		}
+		if _, _, err := fromColumn(text, wall, convertTable); err == nil || !strings.Contains(err.Error(), "is no wall date-time") {
+			t.Errorf("fromColumn(%q) = %v, want a refusal", text, err)
+		}
+	}
+	if _, err := toColumn(json.RawMessage("1000"), wall, convertTable, DialectPostgres); err == nil {
+		t.Error("toColumn(1000) of a wall date-time was taken")
 	}
 }

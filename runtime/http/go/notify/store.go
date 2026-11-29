@@ -307,6 +307,17 @@ func (r row) str(field string) string {
 	return textOf(r[field])
 }
 
+// wall is a field of r as a wall date-time's text (Temporal.LocalDateTime),
+// "" for null: a TIMESTAMP, which the Postgres driver reads as a time.Time
+// of its wall reading in UTC, as 2026-01-05T08:00:00, the seconds always
+// and a fraction only when not zero; SQLite's text as it is.
+func (r row) wall(field string) string {
+	if t, ok := r[field].(time.Time); ok {
+		return t.Format("2006-01-02T15:04:05.999999999")
+	}
+	return r.str(field)
+}
+
 // textOf is a value as text, "" for null.
 func textOf(v any) string {
 	switch value := v.(type) {

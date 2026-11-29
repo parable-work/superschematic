@@ -265,6 +265,16 @@ func millisOf(t *testing.T, v any) int64 {
 	return 0
 }
 
+// wallOf is a wall date-time's column (Temporal.LocalDateTime) as its
+// canonical text: Postgres's TIMESTAMP, which the driver reads as a
+// time.Time of its wall reading in UTC, and SQLite's text as it is.
+func wallOf(v any) string {
+	if at, ok := v.(time.Time); ok {
+		return at.Format("2006-01-02T15:04:05.999999999")
+	}
+	return textOf(v)
+}
+
 func textOf(v any) string {
 	switch v := v.(type) {
 	case nil:
@@ -329,7 +339,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 		out := make([]occurrence, len(rows))
 		for i, r := range rows {
 			out[i] = occurrence{
-				Key: textOf(r[0]), Due: textOf(r[1]), DueAt: millisOf(t, r[2]), OpensAt: millisOf(t, r[3]), RemindAt: millisOf(t, r[4]), OverdueAt: millisOf(t, r[5]),
+				Key: textOf(r[0]), Due: wallOf(r[1]), DueAt: millisOf(t, r[2]), OpensAt: millisOf(t, r[3]), RemindAt: millisOf(t, r[4]), OverdueAt: millisOf(t, r[5]),
 				State: textOf(r[6]), Revision: intOf(r[7]), Shifted: textOf(r[8]), Reminded: r[9] != nil, Completed: r[10] != nil,
 				CompletedByTable: textOf(r[11]), CompletedByKey: textOf(r[12]), ByWho: textOf(r[13]),
 			}
@@ -356,7 +366,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 		t.Helper()
 		offsets := map[int]bool{}
 		for _, row := range rows {
-			wall, err := time.ParseInLocation("2006-01-02T15:04", row.Due, london)
+			wall, err := time.ParseInLocation("2006-01-02T15:04:05", row.Due, london)
 			if err != nil {
 				t.Fatalf("a due %q: %v", row.Due, err)
 			}
@@ -416,7 +426,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 		if len(rows) < 12 {
 			t.Fatalf("%d occurrences, want a year's at least", len(rows))
 		}
-		if rows[0].Key != start || rows[0].Shifted != "holiday" || rows[0].Due == start {
+		if rows[0].Key != start || rows[0].Shifted != "holiday" || rows[0].Due == start+":00" {
 			t.Errorf("the first occurrence: key %s, shifted %s, due %s", rows[0].Key, rows[0].Shifted, rows[0].Due)
 		}
 		for _, row := range rows {
@@ -509,7 +519,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 			t.Errorf("the done occurrence: %+v", rows[0])
 		}
 		next := rows[1]
-		wall, _ := time.ParseInLocation("2006-01-02T15:04", next.Due, london)
+		wall, _ := time.ParseInLocation("2006-01-02T15:04:05", next.Due, london)
 		if gap := wall.Sub(time.Now()); gap < 145*day || gap > 155*day {
 			t.Errorf("the next is due %s, not 150 days on", next.Due)
 		}
@@ -690,7 +700,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 				t.Fatal(err)
 			}
 			first := occurrences(t, id)[0]
-			if first.Key != start || first.Due != want.Format("2006-01-02")+"T09:00" || first.Shifted != "weekend" {
+			if first.Key != start || first.Due != want.Format("2006-01-02")+"T09:00:00" || first.Shifted != "weekend" {
 				t.Errorf("calendar %q: the first occurrence %+v, want due %s", calendar, first, want.Format("2006-01-02"))
 			}
 			dues = append(dues, first)

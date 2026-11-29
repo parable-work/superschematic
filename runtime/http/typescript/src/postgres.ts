@@ -600,6 +600,22 @@ export {
   type SelectActionBlock,
   type TextActionBlock,
 } from './agent-actions.js';
+export {
+  AGENT_PLANES,
+  BUILDER_BLOCKED_PROD_SECRET_PATTERNS,
+  PLATFORM_PERMISSIONS,
+  PLATFORM_TOOL_PREFIXES,
+  PlaneEscalationError,
+  hasExplicitPlatformPermission,
+  isBlockedBuilderSecretName,
+  isPlatformPermission,
+  isPlatformToolName,
+  requirePlane2Caller,
+  stripBuilderProdSecrets,
+  stripPlatformPermissions,
+  type AgentPlane,
+  type PlatformPermission,
+} from './planes.js';
 export type { EventDefinition } from './orm.js';
 // Outside parties and inbound messages (D157): the principal a party is,
 // the one path every inbound message takes, conversations whose messages

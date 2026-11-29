@@ -81,6 +81,7 @@ empty (D117).`,
 		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(newMigratePlanCmd(a))
+	cmd.AddCommand(newMigrateAnalyzeCmd(a))
 	cmd.AddCommand(newMigrateExportCmd(a))
 	return cmd
 }

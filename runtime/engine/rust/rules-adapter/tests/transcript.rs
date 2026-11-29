@@ -495,14 +495,16 @@ fn declarations(declared: &[Value]) -> Vec<Declared> {
         .collect()
 }
 
-/// A declared field's column by its declared name and IR type, a
-/// date-time held as epoch milliseconds.
+/// A declared field's column by its declared name and IR type, as
+/// behaviorlayout.ConvertOf converts it: a date-time held as epoch
+/// milliseconds, a wall date-time as its canonical text.
 fn column_of(name: &str, column: String, type_name: &str) -> Column {
     let column = Column::new(name, column, type_name);
-    if type_name == "Temporal.DateTime" {
-        return column.converted(Convert::EpochMillis);
+    match type_name {
+        "Temporal.DateTime" => column.converted(Convert::EpochMillis),
+        "Temporal.LocalDateTime" => column.converted(Convert::LocalDateTime),
+        _ => column,
     }
-    column
 }
 
 /// The uses of a type across its versions, each with the owned columns the
@@ -627,6 +629,11 @@ fn sql_type(postgres: bool, column: &Column) -> &'static str {
     let t = column_types(postgres);
     if column.convert == Some(Convert::EpochMillis) {
         return t.timestamp;
+    }
+    if column.convert == Some(Convert::LocalDateTime) {
+        // A wall date-time is a TIMESTAMP with no zone on Postgres and
+        // its text on SQLite, as sqlgen writes one.
+        return if postgres { "TIMESTAMP" } else { t.text };
     }
     match column.type_name.as_str() {
         // The scalars a declaration types a text field by (D201) are text.

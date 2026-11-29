@@ -155,10 +155,10 @@ async function raw(text: string, values: unknown[] = []): Promise<{ rows: Record
 const millis = (value: unknown) => (value === null || value === undefined ? value : value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : Number(value));
 const TIMES = ['due_at', 'opens_at', 'remind_at', 'overdue_at', 'reminded_at'];
 
-/** A filing's occurrences by SQL, in due order, each time as epoch milliseconds. */
+/** A filing's occurrences by SQL, in due order, each time as epoch milliseconds and its due as its canonical wall text: Postgres's TIMESTAMP through its JSON text, which node-postgres would read as a Date. */
 async function occurrences(id: string): Promise<Record<string, any>[]> {
   const { rows } = await raw(
-    `SELECT key, due, due_at, opens_at, remind_at, overdue_at, state, revision, shifted, reminded_at, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1 ORDER BY due_at, key`,
+    `SELECT key, ${onSQLite ? 'due' : "to_jsonb(due) #>> '{}' AS due"}, due_at, opens_at, remind_at, overdue_at, state, revision, shifted, reminded_at, completed_by_table, completed_by_key, completed_by_principal FROM filing_recurrence_occurrences WHERE filing_id = $1 ORDER BY due_at, key`,
     [uuidToDb(id)]
   );
   return rows.map(row => ({ ...row, ...Object.fromEntries(TIMES.map(column => [column, millis(row[column])])) }));
@@ -420,11 +420,11 @@ test('a holiday calendar whose weekend is Friday and Saturday moves a due date o
   const sunday = new Date(Date.parse(`${start.slice(0, 10)}T00:00:00Z`) + DAY).toISOString().slice(0, 10);
   const id = await newFiling({ holidayCalendar: 'gulf' });
   expect((await call('manager', id, 'set-recurrence', { anchor: 'calendar', rule: 'FREQ=YEARLY', start })).status).toBe(200);
-  expect((await occurrences(id))[0]).toMatchObject({ key: start, due: `${sunday}T09:00`, shifted: 'weekend' });
+  expect((await occurrences(id))[0]).toMatchObject({ key: start, due: `${sunday}T09:00:00`, shifted: 'weekend' });
   const plain = await newFiling();
   expect((await call('manager', plain, 'set-recurrence', { anchor: 'calendar', rule: 'FREQ=YEARLY', start })).status).toBe(200);
   const monday = new Date(Date.parse(`${sunday}T00:00:00Z`) + DAY).toISOString().slice(0, 10);
-  expect((await occurrences(plain))[0]).toMatchObject({ key: start, due: `${monday}T09:00`, shifted: 'weekend' });
+  expect((await occurrences(plain))[0]).toMatchObject({ key: start, due: `${monday}T09:00:00`, shifted: 'weekend' });
 });
 
 test('a write of a contract end date replans the relative recurrence of its filings with no call of the app', async () => {

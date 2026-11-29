@@ -587,9 +587,10 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
     key: string;
     /**
      * The wall date-time it falls due at, after the adjustment, in the
-     * recurrence's zone.
+     * recurrence's zone: its canonical text, the seconds always
+     * (2026-10-31T09:00:00).
      */
-    due: string;
+    due: Temporal.LocalDateTime;
     /** When it falls due, in epoch milliseconds. */
     dueAt: Temporal.DateTime;
     /** When it opens, in epoch milliseconds. */

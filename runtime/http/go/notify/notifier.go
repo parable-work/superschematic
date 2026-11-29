@@ -1439,7 +1439,7 @@ func (n *Notifier) ScheduleSubscription(ctx context.Context, tx any, id string) 
 	if err != nil || r == nil || r["enabled"] != true {
 		return err
 	}
-	due, err := n.opts.Expand(ExpandInput{Anchor: "calendar", Rule: r.str("rule"), Start: r.str("start"), TimeZone: r.str("timeZone"), From: n.now().Add(time.Second), Limit: 1})
+	due, err := n.opts.Expand(ExpandInput{Anchor: "calendar", Rule: r.str("rule"), Start: r.wall("start"), TimeZone: r.str("timeZone"), From: n.now().Add(time.Second), Limit: 1})
 	if err != nil || len(due) == 0 {
 		return err
 	}

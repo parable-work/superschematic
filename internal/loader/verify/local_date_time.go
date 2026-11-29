@@ -11,9 +11,9 @@ import (
 // SQLite, its text in a row of every repository, which filters and sorts
 // it; a payload's field of it is its text. What does not carry one yet is
 // refused here, by name, rather than read wrongly: a list of them and a
-// key in a table, a queue's message, a version graph's entity, a
-// projection, and a table that composes a behavior, whose adapters convert
-// a column by its layout and have no conversion for it. Its "now" has no
+// key in a table, a queue's message, a version graph's entity and a
+// projection. A table that composes a behavior holds one: the behaviors'
+// adapters convert its column by the layout's localDateTime. Its "now" has no
 // meaning: a wall clock reads the time in a zone, and the type names none.
 // An inherited field is checked on the class that declares it.
 func checkLocalDateTime(schema *ir.Schema, r *Result) {
@@ -40,8 +40,6 @@ func checkLocalDateTime(schema *ir.Schema, r *Result) {
 					r.errorf(td.Owner, "%s: a version graph's entity does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
 				case td.Projection != nil:
 					r.errorf(td.Owner, "%s: a projection does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
-				case len(td.TableBehaviors()) > 0:
-					r.errorf(td.Owner, "%s: %s composes a behavior, whose adapters do not convert a wall date-time (%s) column yet", where, td.Name, fd.TypeRef.Name)
 				case fd.TypeRef.IsArray:
 					r.errorf(td.Owner, "%s: a table does not hold a list of wall date-times (%s) yet; hold one, or a @jsonField list", where, fd.TypeRef.Name)
 				case fd.Key:

@@ -103,7 +103,8 @@ pub(crate) fn key_value(table: &Table, key: &str) -> Result<Bind, Refusal> {
 }
 
 /// A value of the core's as its column binds it: null for none; a
-/// timestamp's epoch milliseconds as its ISO text; a UUID's hyphenated
+/// timestamp's epoch milliseconds as its ISO text; a wall date-time's
+/// canonical text; a UUID's hyphenated
 /// text; a JSON column's value, whatever it is, as its JSON text, so a
 /// string, a number or a boolean reads back as the value it was (D104); an
 /// object or array in any other column as its JSON text; anything else as
@@ -122,6 +123,18 @@ pub(crate) fn to_column(value: &Value, column: &Column, table: &Table) -> Result
             .ok_or_else(|| {
                 internal(format!(
                     "{}.{}: {value} is no epoch milliseconds",
+                    table.type_name, column.field
+                ))
+            });
+    }
+    if column.convert == Some(Convert::LocalDateTime) {
+        return value
+            .as_str()
+            .and_then(civil::wall_text)
+            .map(Bind::Text)
+            .ok_or_else(|| {
+                internal(format!(
+                    "{}.{}: {value} is no wall date-time",
                     table.type_name, column.field
                 ))
             });
@@ -159,7 +172,8 @@ pub(crate) fn to_column(value: &Value, column: &Column, table: &Table) -> Result
 
 /// A column's value as the core holds it: `None` for NULL, which the row
 /// leaves absent; a timestamp as epoch milliseconds, from ISO text (any
-/// offset) or a number; a UUID as its base62 wire form; a boolean column's
+/// offset) or a number; a wall date-time as its canonical text; a UUID as
+/// its base62 wire form; a boolean column's
 /// 1 or 0 as a boolean; a JSON column's SQLite text as its JSON; a double
 /// that is a whole number as its digits.
 pub(crate) fn from_cell(
@@ -174,6 +188,21 @@ pub(crate) fn from_cell(
         return timestamp_of(&cell).map(Some).ok_or_else(|| {
             internal(format!(
                 "{}.{}: {} is no timestamp",
+                table.type_name,
+                column.field,
+                Value::from(shown(&cell))
+            ))
+        });
+    }
+    if column.convert == Some(Convert::LocalDateTime) {
+        let wall = match &cell {
+            Cell::Text(text) | Cell::Json(Value::String(text)) => civil::wall_text(text),
+            Cell::Blob(bytes) => std::str::from_utf8(bytes).ok().and_then(civil::wall_text),
+            _ => None,
+        };
+        return wall.map(|text| Some(Value::from(text))).ok_or_else(|| {
+            internal(format!(
+                "{}.{}: {} is no wall date-time",
                 table.type_name,
                 column.field,
                 Value::from(shown(&cell))
