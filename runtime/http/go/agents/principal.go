@@ -27,6 +27,7 @@ type RunPrincipal struct {
 	Agent             string
 	DefinitionVersion int64
 	Trust             string
+	Plane             string
 }
 
 // roleReaches are the paths the role named name reaches, by type.
@@ -167,6 +168,9 @@ func (a *Agents) PrincipalOf(ctx context.Context, token string) (*RunPrincipal, 
 		}
 		permissions = NarrowPermissions(base.Permissions, held)
 	}
+	if a.Plane() == PlaneProduct {
+		permissions = StripPlatformPermissions(permissions)
+	}
 	out := &RunPrincipal{
 		Principal: orchestration.Principal{
 			Principal:   access.Principal{Subject: base.Principal.Subject, Kind: access.KindAgent, ActingFor: acting, Grants: reaches, Credential: base.Principal.Credential},
@@ -175,6 +179,7 @@ func (a *Agents) PrincipalOf(ctx context.Context, token string) (*RunPrincipal, 
 		Run:               run.Str("id"),
 		Agent:             run.Str("agent"),
 		DefinitionVersion: run.Int("definitionVersion"),
+		Plane:             a.Plane(),
 	}
 	if trust := run.Str("trust"); trust != "" {
 		out.Trust = trust

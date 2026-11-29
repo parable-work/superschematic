@@ -398,3 +398,82 @@ func TestTaskOfSurfacesEventPayloadAndTurnSSEFraming(t *testing.T) {
 		t.Fatalf("unexpected steer SSE response: %s", steerRR.Body.String())
 	}
 }
+
+func TestTwoPlaneGuardrails(t *testing.T) {
+	stripped := StripPlatformPermissions([]string{"tasks.read", "platform.develop", "platform.deploy", "platform.*", "calendar.write"})
+	if len(stripped) != 2 || stripped[0] != "tasks.read" || stripped[1] != "calendar.write" {
+		t.Fatalf("unexpected StripPlatformPermissions: %+v", stripped)
+	}
+	if !IsPlatformToolName("builder.check") || !IsPlatformToolName("platform.deploy") || IsPlatformToolName("tasks.list") {
+		t.Fatalf("IsPlatformToolName classification mismatch")
+	}
+	if HasExplicitPlatformPermission([]string{"*"}, PermissionPlatformDevelop) {
+		t.Fatal("wildcard * must not satisfy explicit platform.develop")
+	}
+	if !HasExplicitPlatformPermission([]string{PermissionPlatformDevelop}, PermissionPlatformDevelop) {
+		t.Fatal("explicit platform.develop must match")
+	}
+
+	clean, removed := StripBuilderProdSecrets(map[string]string{
+		"AGENT_RUN_ID":         "run-1",
+		"CLOUDFLARE_API_TOKEN": "cf-secret",
+		"NEON_API_KEY":         "neon-secret",
+		"PROD_DATABASE_URL":    "postgres://prod",
+		"CUSTOM_PROD_SECRET":   "custom",
+	}, []string{"CUSTOM_PROD_SECRET"})
+	if len(clean) != 1 || clean["AGENT_RUN_ID"] != "run-1" {
+		t.Fatalf("unexpected clean env map: %+v", clean)
+	}
+	if len(removed) != 4 {
+		t.Fatalf("expected 4 stripped prod secrets, got %+v", removed)
+	}
+
+	productAgent := orchestration.Principal{
+		Principal:   access.Principal{Subject: "run-p1", Kind: access.KindAgent},
+		Permissions: []string{"*", PermissionPlatformDevelop, PermissionPlatformDeploy},
+	}
+	if err := RequirePlane2Caller(productAgent, PlaneProduct, PermissionPlatformDevelop); err == nil {
+		t.Fatal("Plane 1 agent must be refused Plane 2 access")
+	}
+	if err := RequirePlane2Caller(productAgent, "", PermissionPlatformDevelop); err == nil {
+		t.Fatal("unstamped agent must be refused Plane 2 access")
+	}
+
+	builderAgent := orchestration.Principal{
+		Principal:   access.Principal{Subject: "run-p2", Kind: access.KindAgent},
+		Permissions: []string{PermissionPlatformDevelop, PermissionPlatformDeploy, PermissionPlatformRollback},
+	}
+	if err := RequirePlane2Caller(builderAgent, PlanePlatform, PermissionPlatformDevelop); err != nil {
+		t.Fatalf("Plane 2 builder agent should be allowed platform.develop: %v", err)
+	}
+	if err := RequirePlane2Caller(builderAgent, PlanePlatform, PermissionPlatformDeploy); err == nil {
+		t.Fatal("Plane 2 builder agent must NEVER be allowed platform.deploy")
+	}
+	if err := RequirePlane2Caller(builderAgent, PlanePlatform, PermissionPlatformRollback); err == nil {
+		t.Fatal("Plane 2 builder agent must NEVER be allowed platform.rollback")
+	}
+
+	humanAdmin := orchestration.Principal{
+		Principal:   access.Principal{Subject: "admin-1", Kind: access.KindUser},
+		Permissions: []string{PermissionPlatformDeploy, PermissionPlatformRollback},
+	}
+	if err := RequirePlane2Caller(humanAdmin, "", PermissionPlatformDeploy); err != nil {
+		t.Fatalf("human admin with platform.deploy should pass: %v", err)
+	}
+	if err := RequirePlane2Caller(humanAdmin, "", PermissionPlatformRollback); err != nil {
+		t.Fatalf("human admin with platform.rollback should pass: %v", err)
+	}
+
+	// Plane 1 ToolSet drops builder.* tools on add and returns 403 plane_escalation_forbidden on Call.
+	set := &ToolSet{plane: PlaneProduct, calls: map[string]func(context.Context, map[string]any) (CallOutcome, error){}}
+	set.add(MCPTool{Name: "builder.check"}, func(context.Context, map[string]any) (CallOutcome, error) {
+		return CallOutcome{Result: "leaked"}, nil
+	})
+	if len(set.List()) != 0 {
+		t.Fatalf("expected Plane 1 ToolSet to suppress builder.check, got %+v", set.List())
+	}
+	out, err := set.Call(context.Background(), "builder.check", nil)
+	if err != nil || out.Problem == nil || out.Problem.Status != 403 || out.Problem.Code != "plane_escalation_forbidden" {
+		t.Fatalf("expected 403 plane_escalation_forbidden, got out=%+v err=%v", out, err)
+	}
+}

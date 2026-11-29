@@ -19,6 +19,9 @@ use super::dispatcher::{
     as_number, number, obj, opt, string, targets_of, AgentRunRequest, AgentToolContext, Agents,
     AgentsError, GateOutcome,
 };
+use super::plane::{
+    is_platform_tool_name, platform_permissions, require_plane2_caller, AgentPlane,
+};
 use super::{is_tool_allowed, params_hash, Autonomy, OperationClass};
 use crate::auth::{covers, Principal};
 use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
@@ -111,6 +114,10 @@ fn tool_of(name: &str, description: &str, input_schema: Value, untrusted: bool) 
 impl Agents {
     /// The MCP tool set a run's principal is served.
     pub(super) async fn mcp_tools(&self, principal: &Principal) -> Result<RunTools, AgentsError> {
+        if self.plane() == AgentPlane::Platform {
+            require_plane2_caller(principal, platform_permissions::DEVELOP)
+                .map_err(|e| AgentsError::new(e.status, e.code, e.message))?;
+        }
         let run = self.run_of(principal).await?;
         let definition = self
             .definition_row(&string(&run, "agent"))
@@ -262,6 +269,9 @@ impl Agents {
                     },
                 });
             }
+        }
+        if self.plane() == AgentPlane::Product {
+            offered.retain(|o| !is_platform_tool_name(&o.tool.name));
         }
         let threshold = self.inner.lazy_tool_threshold;
         let listed = if threshold > 0 && offered.len() > threshold {
@@ -1277,6 +1287,14 @@ impl ToolSet for RunTools {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
+        if self.agents.plane() == AgentPlane::Product && is_platform_tool_name(name) {
+            return Ok(problem(
+                403,
+                "plane_escalation_forbidden",
+                &format!("Plane 1 product agent cannot invoke Plane 2 tool {name}"),
+                None,
+            ));
+        }
         let mut offered_hit = self.offered.iter().find(|o| o.tool.name == name);
         if offered_hit.is_none() && (name == "discover_tools" || name == "search_tools") {
             offered_hit = self
