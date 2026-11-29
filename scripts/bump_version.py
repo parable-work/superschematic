@@ -119,6 +119,7 @@ Version sites (relative to the repository root):
                                       .../extensions/embedded vX.Y.Z,
                                       .../extensions/resolvers vX.Y.Z and
                                       .../extensions/pulumi vX.Y.Z
+  extensions/tailscale/tailscale.go   DefaultSidecarImage tag vX.Y.Z
 
 The Go requires carry the release version so a consumer at a tag resolves
 the sibling modules from their own tags (ir/vX.Y.Z and so on, all cut on the
@@ -584,6 +585,15 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",
+        )
+    )
+    # The Tailscale zero-VM companion image tag tracks the release version
+    # published to GHCR by release.yml's publish-container job.
+    out.append(
+        (
+            ROOT / "extensions" / "tailscale" / "tailscale.go",
+            [(r'(\tDefaultSidecarImage = "ghcr\.io/parable-work/superschematic-net-tailscale:v)' + V + r'(")', 1)],
+            "semver",
         )
     )
     return out

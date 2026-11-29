@@ -81,6 +81,10 @@ class BumpVersionTest(unittest.TestCase):
         self.assertEqual(len(before), len(after))
         changed = [a for b, a in zip(before, after) if b != a]
         self.assertEqual(changed, ['version = "1.2.3b4"'])
+        self.assertIn(
+            'DefaultSidecarImage = "ghcr.io/parable-work/superschematic-net-tailscale:v1.2.3-beta.4"',
+            self.read(Path("extensions", "tailscale", "tailscale.go")),
+        )
         self.assertEqual(bump_version.check(expect="1.2.3-beta.4"), "1.2.3-beta.4")
 
     def test_every_go_module_is_tagged_and_requires_its_siblings_at_the_version(self):

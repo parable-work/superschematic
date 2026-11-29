@@ -4,8 +4,8 @@ name: release
 #
 #   preflight -> build-archives [linux-x64, linux-arm64, darwin-arm64,
 #     darwin-x64], verify (full ci.yml) -> build [the same four],
-#     build-migrate -> assemble -> github-release -> publish-npm,
-#     publish-pypi, publish-crates, docs-deploy
+#     build-migrate, build-net-tailscale -> assemble -> github-release ->
+#     publish-npm, publish-pypi, publish-crates, publish-container, docs-deploy
 #
 # preflight reads the version from the tag and refuses a tag whose version the
 # tree does not carry (scripts/bump_version.py against versions.env).
@@ -492,9 +492,88 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-net-tailscale:
+    name: build superschematic-net-tailscale (binaries + multi-arch OCI check)
+    needs: [preflight, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: cmd/superschematic-net-tailscale/go.sum
+
+      - name: Build the Tailscale network companion binaries
+        working-directory: cmd/superschematic-net-tailscale
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$GITHUB_WORKSPACE/dist"
+          for target in linux-x64:linux:amd64 linux-arm64:linux:arm64 darwin-arm64:darwin:arm64 darwin-x64:darwin:amd64; do
+            IFS=: read -r name goos goarch <<<"$target"
+            out="$dist/superschematic-net-tailscale_${VERSION}_${name}"
+            mkdir -p "$out"
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.version=$VERSION" \
+              -o "$out/superschematic-net-tailscale" .
+            meta="$(go version -m "$out/superschematic-net-tailscale" | awk '$1 == "build" { print $2 }')"
+            for want in "GOOS=$goos" "GOARCH=$goarch" CGO_ENABLED=0; do
+              if ! grep -qx "$want" <<<"$meta"; then
+                echo "$out/superschematic-net-tailscale was not built with $want" >&2
+                exit 1
+              fi
+            done
+            cp "$GITHUB_WORKSPACE/LICENSE" "$out/"
+            cp README.md "$out/README.md"
+            printf '%s\n' "$GITHUB_SHA" > "$out/BUILD_COMMIT"
+            tar -C "$dist" -czf "$dist/superschematic-net-tailscale_${VERSION}_${name}.tar.gz" "superschematic-net-tailscale_${VERSION}_${name}"
+          done
+          got="$("$dist/superschematic-net-tailscale_${VERSION}_linux-x64/superschematic-net-tailscale" version)"
+          if [ "$got" != "superschematic-net-tailscale $VERSION" ]; then
+            echo "the linux-x64 companion binary reports \"$got\", not superschematic-net-tailscale $VERSION" >&2
+            exit 1
+          fi
+          ls -l "$dist"
+
+      - name: Verify multi-arch OCI image build (linux/amd64, linux/arm64)
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx create --name net-tailscale-builder --driver docker-container --use
+          trap 'docker buildx rm net-tailscale-builder >/dev/null 2>&1 || true' EXIT
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg "GO_VERSION=${GO_VERSION}" \
+            --build-arg "VERSION=${VERSION}" \
+            --output type=oci,dest=/tmp/superschematic-net-tailscale.oci.tar \
+            cmd/superschematic-net-tailscale
+          ls -lh /tmp/superschematic-net-tailscale.oci.tar
+
+      - name: Upload the tarballs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-net-tailscale
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   assemble:
     name: assemble (one commit, checksums, npm tarballs, PyPI dists)
-    needs: [preflight, build, build-migrate]
+    needs: [preflight, build, build-migrate, build-net-tailscale]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -581,8 +660,9 @@ jobs:
           mv builds/*.tar.gz release-assets/
           cd release-assets
           # Four tarballs each of the CLI, superschematic-topcoat, the
-          # identity runner, the migration runner and the archives.
-          for bin in superschematic superschematic-topcoat superschematic-identity superschematic-migrate superschematic-archives; do
+          # identity runner, the migration runner, the Tailscale network
+          # companion, and the archives.
+          for bin in superschematic superschematic-topcoat superschematic-identity superschematic-migrate superschematic-net-tailscale superschematic-archives; do
             count="$(ls "${bin}_${VERSION}"_*.tar.gz | wc -l)"
             if [ "$count" -ne 4 ]; then
               echo "expected 4 $bin tarballs, found $count" >&2
@@ -725,7 +805,8 @@ jobs:
           {
             echo "## Artifacts"
             echo
-            echo "The CLI is \`superschematic_${VERSION}_<platform>.tar.gz\`, the CLI with the Topcoat extension linked too \`superschematic-topcoat_${VERSION}_<platform>.tar.gz\`, the identity runner \`superschematic-identity_${VERSION}_<platform>.tar.gz\` and the migration runner \`superschematic-migrate_${VERSION}_<platform>.tar.gz\`, for linux-x64, linux-arm64, darwin-x64 and darwin-arm64."
+            echo "The CLI is \`superschematic_${VERSION}_<platform>.tar.gz\`, the CLI with the Topcoat extension linked too \`superschematic-topcoat_${VERSION}_<platform>.tar.gz\`, the identity runner \`superschematic-identity_${VERSION}_<platform>.tar.gz\`, the migration runner \`superschematic-migrate_${VERSION}_<platform>.tar.gz\`, and the zero-VM Tailscale network companion \`superschematic-net-tailscale_${VERSION}_<platform>.tar.gz\`, for linux-x64, linux-arm64, darwin-x64 and darwin-arm64."
+            echo "The multi-arch (\`linux/amd64\`, \`linux/arm64\`) Tailscale companion container image is \`ghcr.io/${GITHUB_REPOSITORY_OWNER}/superschematic-net-tailscale:v${VERSION}\`."
             echo "\`superschematic-archives_${VERSION}_<platform>.tar.gz\` holds the static archives a generated Go server links through cgo, superscalar's, the version graph's, the engine's and the behaviors' core's, under \`lib/\`, and the engine's and the behaviors' core's C ABI headers under \`include/\`: build with \`CGO_LDFLAGS=-L<dir>/lib\`. The CLI pins each one's digest in the Dockerfiles and workflows it generates."
             echo "\`@superschematic/engine\` installs the engine's prebuilt Node-API addon from \`@superschematic/engine-<target>\`, one npm package per platform: darwin-arm64, darwin-x64, linux-x64-gnu and linux-arm64-gnu."
             echo "Every binary was built from commit \`$GITHUB_SHA\` and is listed in \`SHA256SUMS\`."
@@ -921,6 +1002,68 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
+
+  publish-container:
+    name: publish GHCR container (superschematic-net-tailscale)
+    needs: [preflight, github-release]
+    if: needs.preflight.outputs.dry_run == 'false' && vars.RELEASE_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Load pinned tool versions
+        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Build and push multi-arch OCI image (linux/amd64, linux/arm64)
+        id: push
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+          IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/superschematic-net-tailscale
+        run: |
+          set -euo pipefail
+          IMAGE="$(printf '%s' "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          docker buildx create --name net-tailscale-publisher --driver docker-container --use
+          trap 'docker buildx rm net-tailscale-publisher >/dev/null 2>&1 || true' EXIT
+          tags=(--tag "${IMAGE}:${TAG}")
+          if [ "$PRERELEASE" != "true" ]; then
+            tags+=(--tag "${IMAGE}:latest")
+          fi
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --push \
+            --build-arg "GO_VERSION=${GO_VERSION}" \
+            --build-arg "VERSION=${VERSION}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --metadata-file metadata.json \
+            "${tags[@]}" \
+            cmd/superschematic-net-tailscale
+          digest="$(python3 -c 'import json; print(json.load(open("metadata.json"))["containerimage.digest"])')"
+          echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest container image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
   docs-deploy:
     name: docs (Starlight) to GitHub Pages

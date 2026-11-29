@@ -606,15 +606,28 @@ func (r *resolver) lowerNetworks(out *ir.ResolvedEnvironment) {
 		rn := r.networks[netName]
 		members := make([]ir.ResolvedDeployable, len(rn.members))
 		memberSet := map[string]*deployable{}
+		identities := map[string]*registry.OIDCIdentity{}
+		stackEnv := r.stackEnvironment()
 		for i, m := range rn.members {
-			members[i] = cloneDeployable(m.res)
+			cloned := cloneDeployable(m.res)
+			members[i] = cloned
 			memberSet[m.res.Name] = m
+			if m.platform.WorkloadIdentity != nil {
+				if ident := m.platform.WorkloadIdentity(registry.PlatformContext{
+					Environment: stackEnv,
+					Deployable:  cloned,
+				}); ident != nil {
+					copied := *ident
+					identities[m.res.Name] = &copied
+				}
+			}
 		}
 		netCopy := cloneResolvedNetwork(rn.res)
 		ctx := registry.NetworkContext{
-			Environment: r.stackEnvironment(),
-			Network:     netCopy,
-			Members:     members,
+			Environment:      stackEnv,
+			Network:          netCopy,
+			Members:          members,
+			MemberIdentities: identities,
 		}
 		if rn.spec.Credentials != nil {
 			rn.res.Credentials = r.networkCredentials(netName, rn.spec.Name, rn.spec.Credentials(ctx), usedSecrets, usedEnvs, usedConfigs)

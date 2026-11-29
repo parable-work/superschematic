@@ -27,13 +27,17 @@ import (
 	"tailscale.com/tsnet"
 )
 
-const version = "0.0.0"
+var version = "0.0.0"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(argv []string) int {
+	if len(argv) == 1 && argv[0] == "version" {
+		fmt.Printf("superschematic-net-tailscale %s\n", version)
+		return 0
+	}
 	fs := flag.NewFlagSet("superschematic-net-tailscale", flag.ContinueOnError)
 	configPath := fs.String("config", "", "path to JSON config file (defaults to SUPERSCHEMATIC_NET_CONFIG env var)")
 	execMode := fs.Bool("exec", false, "run remaining arguments after -- as the child application process once ready")

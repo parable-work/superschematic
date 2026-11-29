@@ -16,6 +16,8 @@ const (
 	DefaultStateDir   = "/tmp/tsnet"
 	DefaultWIFAud     = "https://api.tailscale.com"
 	DefaultAPIBase    = "https://api.tailscale.com"
+
+	EnvWIFClientID = "SUPERSCHEMATIC_TS_WIF_CLIENT_ID"
 )
 
 // Config is the JSON configuration passed via SUPERSCHEMATIC_NET_CONFIG (or --config).
@@ -73,6 +75,14 @@ func LoadConfig(configPath string, getenv func(string) string) (Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse network config JSON: %w", err)
+	}
+	if cfg.AuthMode == AuthModeGCPWIF {
+		if cfg.WIF == nil {
+			cfg.WIF = &WIFConfig{}
+		}
+		if strings.TrimSpace(cfg.WIF.ClientID) == "" && getenv != nil {
+			cfg.WIF.ClientID = strings.TrimSpace(getenv(EnvWIFClientID))
+		}
 	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {

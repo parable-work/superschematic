@@ -253,7 +253,32 @@ type PlatformSpec struct {
 	// platform directly on BYO hosts (ArtifactHost, e.g., `tailscale.host`).
 	HostDeployer HostDeployer
 
+	// WorkloadIdentity optionally returns the deployable's native cloud OIDC
+	// identity (for example, a GCP Cloud Run service account's Google OIDC
+	// token) so private network providers can federate workload auth with zero
+	// static secrets. Pure; nil when the platform exposes no native OIDC identity.
+	WorkloadIdentity func(PlatformContext) *OIDCIdentity
+
 	compiledSettings *validator.Schema
+}
+
+// OIDCIdentity describes a workload's native cloud OIDC identity so private
+// network providers (such as Tailscale Workload Identity Federation) can trust
+// short-lived platform tokens instead of minting static workload secrets.
+type OIDCIdentity struct {
+	// Provider names the metadata/OIDC provider (e.g., "gcp").
+	Provider string
+
+	// Issuer is the OIDC issuer URL (e.g., "https://accounts.google.com").
+	Issuer string
+
+	// Subject is the expected JWT `sub` claim (literal string or ir.Output,
+	// such as a GCP service account's `uniqueId`).
+	Subject any
+
+	// Audience is an optional default JWT `aud` claim when the network
+	// provider does not supply one.
+	Audience string
 }
 
 // ValidateSettings checks a deployable's settings against the platform's
@@ -568,6 +593,10 @@ type NetworkContext struct {
 	// name, with their negotiated NetworkAttachment (Mode, HealthPort, Forwards,
 	// Inbound) populated. Lower fills each member's Runtime spec.
 	Members []ir.ResolvedDeployable
+
+	// MemberIdentities maps deployable name to its platform's native OIDC
+	// identity (from PlatformSpec.WorkloadIdentity), when available.
+	MemberIdentities map[string]*OIDCIdentity
 }
 
 // NetworkLowered is what a network platform's Lower returns for one network.
