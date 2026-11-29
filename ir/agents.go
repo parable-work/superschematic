@@ -54,10 +54,25 @@ const (
 	// AgentControls is one row per agent and one for every agent (its
 	// agent null): whether it is paused, and its budget.
 	AgentControls = "controls"
+	// AgentActions is the optional durable table of ephemeral dynamic
+	// secure UI links (/a/<id>) created by request_action.
+	AgentActions = "actions"
 )
 
-// AgentParts are the parts, in order. Every one is required.
+// AgentParts are the required parts, in order. Every one is required when a
+// schema uses the agent orchestration.
 var AgentParts = []string{AgentDefinitions, AgentRuns, AgentRequests, AgentPolicies, AgentApprovals, AgentControls}
+
+// OptionalAgentParts are optional parts a schema may declare beside AgentParts.
+var OptionalAgentParts = []string{AgentActions}
+
+// AllAgentParts are every valid @agents("<part>") name (required and optional).
+var AllAgentParts = []string{AgentDefinitions, AgentRuns, AgentRequests, AgentPolicies, AgentApprovals, AgentControls, AgentActions}
+
+// IsAgentPart reports whether part is a valid @agents("<part>") name.
+func IsAgentPart(part string) bool {
+	return slices.Contains(AllAgentParts, part)
+}
 
 // OriginAgents marks a field the loader added to an @agents class (D158).
 const OriginAgents = "agents"
@@ -200,8 +215,8 @@ func validateAgents(td *TypeDef) []error {
 		return nil
 	}
 	var errs []error
-	if !slices.Contains(AgentParts, td.Agents.Part) {
-		errs = append(errs, fmt.Errorf("%s: @agents part %q is none of %v", td.Name, td.Agents.Part, AgentParts))
+	if !IsAgentPart(td.Agents.Part) {
+		errs = append(errs, fmt.Errorf("%s: @agents part %q is none of %v", td.Name, td.Agents.Part, AllAgentParts))
 	}
 	if td.Notifier != nil || td.ChannelIdentities != nil {
 		errs = append(errs, fmt.Errorf("%s: a class is one of the agent orchestration's tables or the notifier's, not both", td.Name))

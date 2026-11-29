@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::super::inbound::{
-    Inbound, InboundError, RunRequest, SendApproval, SendDecision, SendInput,
+    Inbound, InboundError, RunRequest, SendApproval, SendDecision, SendInput, SteerRun,
+    SteerRunInput, SteerRunOutcome,
 };
 use super::super::notify::{Notifier, NotifierError, RaiseInput, ReplyAction, ReplyContext};
-use super::super::parties::{party_principal, role_named, PartyRef};
+use super::super::parties::{party_principal, role_named, same_uuid, PartyRef};
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::rowfeatures::RowRef;
@@ -29,6 +30,11 @@ use super::super::{
     rfc3339_millis, AccessCaller, Caller, Definition, Error, FindOptions, OrderBy, Values,
     WriteOptions, ACCESS_ROLES,
 };
+use super::actions::{
+    build_action_record, ActionError, ActionRecord, ActionSpec, ActionStore, ActionTarget,
+    EphemeralSecretStore, MemoryActionStore, MemoryEphemeralSecretStore,
+    RunEphemeralCredentialProvider,
+};
 use super::{
     best_policy, budget_crossing, default_autonomy, effective_autonomy, narrow_permissions,
     narrow_reaches, params_hash, permissions, redact_text, trust_of, Autonomy, OperationClass,
@@ -37,11 +43,12 @@ use super::{
 use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
 use crate::auth::{covers, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
-use crate::mcp::canonical_json;
+use crate::mcp::{canonical_json, ToolSet};
 use crate::orm::routes::acting;
 use crate::providers::{
-    ModelUsage, Providers, RuntimeInterface, SandboxCost, SandboxLimits, SandboxProvider,
-    SandboxSpec, SandboxState, SecretValue,
+    default_internet_for_profile, profile_allows_bash, sandbox_size_preset, ModelUsage, Providers,
+    RuntimeInterface, SandboxCost, SandboxLimits, SandboxProvider, SandboxSpec, SandboxState,
+    SecretValue,
 };
 use crate::queue::{QueueDefinition, QueueError};
 use crate::uuid62::parse_uuid;
@@ -243,16 +250,83 @@ fn wire_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<S
     Ok(text.map(|id| super::super::notify::same_id(&id)))
 }
 
+impl From<ActionError> for AgentsError {
+    fn from(err: ActionError) -> Self {
+        Self::new(err.status, err.code, err.message)
+    }
+}
+
 impl From<RunRequest> for AgentRunRequest {
     fn from(request: RunRequest) -> Self {
+        let mut input = Values::new();
+        if let Some(thread_id) = request.thread_id {
+            input.insert("threadId".to_owned(), Value::String(thread_id));
+        }
+        if request.is_group {
+            input.insert("isGroup".to_owned(), Value::Bool(true));
+        }
         Self {
             trigger: Some(request.trigger),
             party: Some(RowRef::new(request.party.table, request.party.key)),
             message: Some(Value::String(request.message)),
             grant: Some(request.grant),
+            input: (!input.is_empty()).then_some(input),
             ..Self::default()
         }
     }
+}
+
+/// A tool call paused at an approval or ephemeral action boundary.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+}
+
+/// Durable Pi session checkpoint persisted across suspend-and-resume.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCheckpoint {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+    pub suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspended_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_entries: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_tool_calls: Vec<PendingToolCall>,
+}
+
+/// Live mid-run steering message delivered into an active agent run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteeringMessage {
+    pub seq: i64,
+    pub at: String,
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub message: String,
+}
+
+/// Optional bridge exposing a service's generated MCP CRUD toolset to agent runs.
+#[async_trait]
+pub trait McpBridge: Send + Sync {
+    async fn tools_for(
+        &self,
+        principal: &Principal,
+    ) -> std::result::Result<Arc<dyn ToolSet>, BoxError>;
 }
 
 /// One entry of a run's transcript, redacted as it is written.
@@ -261,12 +335,20 @@ impl From<RunRequest> for AgentRunRequest {
 pub struct TranscriptEntry {
     #[serde(default)]
     pub at: String,
-    /// `task`, `message`, `completion`, `call`, `credential` or `note`.
+    /// `task`, `message`, `completion`, `call`, `credential`, `compaction` or `note`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ModelUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,6 +590,14 @@ pub(super) struct Inner {
     /// member and target.
     pub total: Option<(String, String)>,
     pub messages: Option<String>,
+    pub suspend_on_approval: bool,
+    pub lazy_tool_threshold: usize,
+    pub action_store: Arc<dyn ActionStore>,
+    pub action_secrets: Arc<dyn EphemeralSecretStore>,
+    pub action_base_url: Option<String>,
+    pub action_default_ttl_seconds: u64,
+    pub raw_secret_env_keys: Vec<String>,
+    pub mcp: OnceLock<Arc<dyn McpBridge>>,
 }
 
 /// The agent orchestration (D158). Build one with [`Agents::new`] and its
@@ -682,6 +772,9 @@ impl Agents {
                     "the agents: the endpoint {endpoint} is no URL with a path"
                 ))
             })?;
+        let action_store: Arc<dyn ActionStore> = Arc::new(MemoryActionStore::new());
+        let action_secrets: Arc<dyn EphemeralSecretStore> =
+            Arc::new(MemoryEphemeralSecretStore::new(None).map_err(AgentsError::from)?);
         Ok(Self {
             inner: Arc::new(Inner {
                 tables,
@@ -721,6 +814,14 @@ impl Agents {
                 parts,
                 total,
                 messages,
+                suspend_on_approval: false,
+                lazy_tool_threshold: 30,
+                action_store,
+                action_secrets,
+                action_base_url: None,
+                action_default_ttl_seconds: 900,
+                raw_secret_env_keys: Vec::new(),
+                mcp: OnceLock::new(),
             }),
         })
     }
@@ -790,6 +891,76 @@ impl Agents {
     #[must_use]
     pub fn with_thread(self, thread: Arc<dyn AskThread>) -> Self {
         self.edit(|inner| inner.thread = Some(thread))
+    }
+
+    /// Enables durable suspend-and-resume on `428 approval_required` and ephemeral actions.
+    #[must_use]
+    pub fn with_suspend_on_approval(self, enabled: bool) -> Self {
+        self.edit(|inner| inner.suspend_on_approval = enabled)
+    }
+
+    /// Configures the lazy tool discovery threshold (`search_tools`); 0 disables lazy mode.
+    #[must_use]
+    pub fn with_lazy_tool_threshold(self, threshold: usize) -> Self {
+        self.edit(|inner| inner.lazy_tool_threshold = threshold)
+    }
+
+    /// Configures a shared persistent [`ActionStore`].
+    #[must_use]
+    pub fn with_action_store(self, store: Arc<dyn ActionStore>) -> Self {
+        self.edit(|inner| inner.action_store = store)
+    }
+
+    /// Configures a shared encrypted [`EphemeralSecretStore`].
+    #[must_use]
+    pub fn with_action_secrets(self, secrets: Arc<dyn EphemeralSecretStore>) -> Self {
+        self.edit(|inner| inner.action_secrets = secrets)
+    }
+
+    /// Base URL prefixed to ephemeral action links (`https://<site>/a/<id>`).
+    #[must_use]
+    pub fn with_action_base_url(self, base_url: impl Into<String>) -> Self {
+        let url = base_url.into();
+        self.edit(|inner| inner.action_base_url = Some(url))
+    }
+
+    /// Default TTL (in seconds) for newly created ephemeral action links.
+    #[must_use]
+    pub fn with_action_ttl_seconds(self, ttl_seconds: u64) -> Self {
+        self.edit(|inner| inner.action_default_ttl_seconds = ttl_seconds.clamp(30, 86_400))
+    }
+
+    /// Additional env/secret keys blocked from bash-enabled sandboxes.
+    #[must_use]
+    pub fn with_raw_secret_env_keys(self, keys: Vec<String>) -> Self {
+        self.edit(|inner| inner.raw_secret_env_keys = keys)
+    }
+
+    /// Attaches a generated API MCP CRUD bridge once the router is built.
+    pub fn attach_mcp(&self, bridge: Arc<dyn McpBridge>) -> bool {
+        self.inner.mcp.set(bridge).is_ok()
+    }
+
+    /// Returns the ephemeral action store.
+    pub fn action_store(&self) -> Arc<dyn ActionStore> {
+        self.inner.action_store.clone()
+    }
+
+    /// Returns the one-shot encrypted secret store.
+    pub fn action_secrets(&self) -> Arc<dyn EphemeralSecretStore> {
+        self.inner.action_secrets.clone()
+    }
+
+    /// Returns a [`CredentialProvider`] scoped to `run_id`'s one-shot ephemeral secrets.
+    pub fn ephemeral_credential_provider_for_run(
+        &self,
+        run_id: impl Into<String>,
+    ) -> RunEphemeralCredentialProvider {
+        RunEphemeralCredentialProvider {
+            store: self.inner.action_secrets.clone(),
+            run_id: run_id.into(),
+            now: self.inner.now.clone(),
+        }
     }
 
     /// What makes the follow-up row of an ask nobody answered.
@@ -1558,6 +1729,9 @@ impl Agents {
         // The lease is given back once the run has ended, so its end moves
         // no state of a run in flight.
         self.lease_call(run_id, "release").await;
+        // Hard-wipe any one-shot sealed secrets and clear any checkpoint for the ended run.
+        let _ = self.inner.action_secrets.wipe_run(run_id).await;
+        let _ = self.clear_checkpoint(run_id, &run).await;
         // The instance's cost counts once the run has ended, so a cap it
         // reaches pauses the agent without ending this run again.
         self.meter_usage(&string(&run, "agent"), spent).await?;
@@ -1774,38 +1948,57 @@ impl Agents {
         Ok(Ok(out))
     }
 
-    fn task_of(run: &Values, definition: &Values) -> String {
+    pub(super) fn task_of(run: &Values, definition: &Values) -> String {
         let input = run
             .get("input")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        if let Some(task) = input.get("task").and_then(Value::as_str) {
-            return task.to_owned();
-        }
-        if let Some(text) = input.get("inboundText").and_then(Value::as_str) {
-            return text.to_owned();
-        }
-        match input.get("message") {
-            Some(Value::String(message)) => return format!("An inbound message, {message}"),
-            Some(Value::Object(message)) => {
-                if let Some(body) = message.get("body").and_then(Value::as_str) {
-                    return body.to_owned();
-                }
+        let mut base = if let Some(task) = input.get("task").and_then(Value::as_str) {
+            task.to_owned()
+        } else if let Some(text) = input.get("inboundText").and_then(Value::as_str) {
+            text.to_owned()
+        } else {
+            match input.get("message") {
+                Some(Value::String(message)) => format!("An inbound message, {message}"),
+                Some(Value::Object(message)) => message
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_default(),
+                _ => String::new(),
             }
-            _ => {}
+        };
+        if base.is_empty() {
+            base = opt(definition, "task")
+                .or_else(|| opt(definition, "purpose"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "Work on {} {}",
+                        opt(run, "triggerTable").unwrap_or_else(|| "the task".to_owned()),
+                        string(run, "triggerKey")
+                    )
+                    .trim()
+                    .to_owned()
+                });
         }
-        opt(definition, "task")
-            .or_else(|| opt(definition, "purpose"))
-            .unwrap_or_else(|| {
-                format!(
-                    "Work on {} {}",
-                    opt(run, "triggerTable").unwrap_or_else(|| "the task".to_owned()),
-                    string(run, "triggerKey")
-                )
-                .trim()
-                .to_owned()
-            })
+        // Surface structured run.event payload (e.g., recurrence.opened occurrence key/due).
+        if let Some(ev) = run.get("event").and_then(Value::as_object) {
+            let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default();
+            if let Some(payload) = ev.get("payload").filter(|p| !p.is_null()) {
+                let raw = payload.to_string();
+                if raw != "{}" {
+                    if !kind.is_empty() {
+                        base.push_str(&format!("\n\nEvent ({kind}): {raw}"));
+                    } else {
+                        base.push_str(&format!("\n\nEvent: {raw}"));
+                    }
+                }
+            } else if !kind.is_empty() {
+                base.push_str(&format!("\n\nEvent: {kind}"));
+            }
+        }
+        base
     }
 
     async fn enqueue(&self, request: &AgentRunRequest, delay: Duration) -> Result<()> {
@@ -2186,9 +2379,70 @@ impl Agents {
             "AGENT_CREDENTIALS".to_owned(),
             serde_json::to_string(&credentials).unwrap_or_else(|_| "[]".to_owned()),
         );
+        let max_turns = limits
+            .get("maxTurns")
+            .map(|v| as_number(Some(v)))
+            .filter(|&n| n > 0)
+            .unwrap_or(40);
+        env.insert("AGENT_MAX_TURNS".to_owned(), max_turns.to_string());
+        let profile = limits
+            .get("capabilityProfile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("app-only")
+            .to_owned();
+        env.insert("AGENT_CAPABILITY_PROFILE".to_owned(), profile.clone());
+        let enable_internet = limits
+            .get("enableInternet")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| default_internet_for_profile(&profile));
+        env.insert(
+            "AGENT_ENABLE_INTERNET".to_owned(),
+            if enable_internet { "1" } else { "0" }.to_owned(),
+        );
+        let size = limits
+            .get("sandboxSize")
+            .or_else(|| limits.get("size"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(sz) = &size {
+            env.insert("AGENT_SANDBOX_SIZE".to_owned(), sz.clone());
+        }
+        if let Some(tools) = definition.get("tools").and_then(Value::as_array) {
+            if let Ok(encoded) = serde_json::to_string(tools) {
+                env.insert("AGENT_TOOLS".to_owned(), encoded);
+            }
+        }
+        if self.inner.suspend_on_approval {
+            env.insert("AGENT_SUSPEND_ON_APPROVAL".to_owned(), "1".to_owned());
+        }
         let mut secrets = extra.secrets;
         secrets.insert("AGENT_RUN_TOKEN".to_owned(), SecretValue::new(token));
+        // Hard security wall: never pass raw 1Password/vault tokens into a bash-enabled container.
+        if profile_allows_bash(&profile) {
+            for key in [
+                "OP_SERVICE_ACCOUNT_TOKEN",
+                "ONEPASSWORD_TOKEN",
+                "VAULT_TOKEN",
+            ]
+            .into_iter()
+            .chain(self.inner.raw_secret_env_keys.iter().map(String::as_str))
+            {
+                if key.is_empty() {
+                    continue;
+                }
+                if env.contains_key(key) || secrets.contains_key(key) {
+                    return Err(format!(
+                        "raw credential key {key:?} cannot be passed into bash-enabled profile {profile:?}"
+                    ));
+                }
+            }
+        }
         let seconds = |member: &str| limits.get(member).map(|v| as_number(Some(v)).max(0) as u64);
+        let preset = size.as_deref().and_then(sandbox_size_preset);
         let spec = SandboxSpec {
             run_id,
             image: opt(definition, "image"),
@@ -2208,10 +2462,19 @@ impl Agents {
             env,
             secrets,
             limits: SandboxLimits {
-                wall_seconds: Some(seconds("wallSeconds").unwrap_or(max_seconds)),
-                cpu_seconds: seconds("cpuSeconds"),
-                memory_mb: seconds("memoryMb"),
+                wall_seconds: Some(
+                    seconds("wallSeconds")
+                        .or_else(|| preset.as_ref().and_then(|p| p.wall_seconds))
+                        .unwrap_or(max_seconds),
+                ),
+                cpu_seconds: seconds("cpuSeconds")
+                    .or_else(|| preset.as_ref().and_then(|p| p.cpu_seconds)),
+                memory_mb: seconds("memoryMb")
+                    .or_else(|| preset.as_ref().and_then(|p| p.memory_mb)),
             },
+            capability_profile: Some(profile),
+            enable_internet: Some(enable_internet),
+            size,
         };
         let instance = provider.start(&spec).await.map_err(|err| err.to_string())?;
         Ok((slot, instance))
@@ -2311,6 +2574,13 @@ impl Agents {
                     .await
             }
             SandboxState::Succeeded => {
+                // If the container exited cleanly after durably suspending for an approval
+                // or ephemeral action, stay in waiting until decide() / action submit resumes it.
+                if string(&run, "status") == "waiting"
+                    && Self::checkpoint_of(&run).is_some_and(|cp| cp.suspended)
+                {
+                    return Ok(());
+                }
                 let reported = opt(&run, "outcome").unwrap_or_else(|| "done".to_owned());
                 self.finish(run_id, &reported, None).await
             }
@@ -3067,38 +3337,538 @@ impl Agents {
             }
         }
         if string(&approval, "operation") == "agents.overBudget" {
-            if let Some(run) = opt(&approval, "run") {
-                let step = if state == "approved" {
-                    "start"
-                } else {
-                    "watch"
-                };
-                let request = AgentRunRequest {
-                    step: Some(step.to_owned()),
-                    run: Some(run.clone()),
-                    ..AgentRunRequest::default()
-                };
-                match client {
-                    Some(client) => {
-                        client
-                            .enqueue(&self.inner.requests, &request, Duration::ZERO)
-                            .await?
+            self.resume_over_budget_on_approval(client, &approval, state)
+                .await?;
+        } else {
+            // If the run durably suspended on this approval, resume it immediately in a fresh container.
+            self.resume_suspended_on_approval(client, &approval, id)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn resume_over_budget_on_approval<C: PgClient>(
+        &self,
+        client: Option<Db<'_, C>>,
+        approval: &Values,
+        state: &str,
+    ) -> Result<()> {
+        let Some(run) = opt(approval, "run") else {
+            return Ok(());
+        };
+        let step = if state == "approved" {
+            "start"
+        } else {
+            "watch"
+        };
+        let request = AgentRunRequest {
+            step: Some(step.to_owned()),
+            run: Some(run.clone()),
+            ..AgentRunRequest::default()
+        };
+        match client {
+            Some(client) => {
+                client
+                    .enqueue(&self.inner.requests, &request, Duration::ZERO)
+                    .await?
+            }
+            None => self.enqueue(&request, Duration::ZERO).await?,
+        }
+        if state == "denied" {
+            self.finish(
+                &run,
+                "refused",
+                Some("its approval to run past the budget was denied"),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn resume_suspended_on_approval<C: PgClient>(
+        &self,
+        client: Option<Db<'_, C>>,
+        approval: &Values,
+        approval_id: &str,
+    ) -> Result<()> {
+        let Some(run_id) = opt(approval, "run") else {
+            return Ok(());
+        };
+        let Some(run) = self.run_row(&run_id).await? else {
+            return Ok(());
+        };
+        let Some(cp) = Self::checkpoint_of(&run) else {
+            return Ok(());
+        };
+        let matches = cp.suspended
+            && cp
+                .approval_id
+                .as_deref()
+                .is_none_or(|aid| aid.is_empty() || same_uuid(aid, approval_id));
+        if !matches {
+            return Ok(());
+        }
+        let request = AgentRunRequest {
+            step: Some("start".to_owned()),
+            run: Some(run_id),
+            ..AgentRunRequest::default()
+        };
+        match client {
+            Some(client) => {
+                client
+                    .enqueue(&self.inner.requests, &request, Duration::ZERO)
+                    .await?
+            }
+            None => self.enqueue(&request, Duration::ZERO).await?,
+        }
+        Ok(())
+    }
+
+    // ---- durable checkpoints, steering, and ephemeral actions ----
+
+    pub(super) fn checkpoint_of(row: &Values) -> Option<RunCheckpoint> {
+        let raw = row.get("input")?.as_object()?.get("_checkpoint")?;
+        if raw.is_null() {
+            return None;
+        }
+        serde_json::from_value(raw.clone()).ok()
+    }
+
+    pub(super) async fn read_checkpoint(&self, row: &Values) -> Option<RunCheckpoint> {
+        let mut cp = Self::checkpoint_of(row)?;
+        if let (Some(object), Some(store)) = (&cp.object, &self.inner.transcripts) {
+            if let Ok(Some(text)) = store.get(object).await {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    if let Some(entries) = parsed.get("sessionEntries").and_then(Value::as_array) {
+                        cp.session_entries = entries.clone();
                     }
-                    None => self.enqueue(&request, Duration::ZERO).await?,
                 }
-                if state == "denied" {
-                    self.finish(
-                        &run,
-                        "refused",
-                        Some("its approval to run past the budget was denied"),
-                    )
-                    .await?;
+            }
+        }
+        Some(cp)
+    }
+
+    pub(super) async fn write_checkpoint(
+        &self,
+        run_id: &str,
+        row: &Values,
+        mut cp: RunCheckpoint,
+    ) -> Result<RunCheckpoint> {
+        cp.version = 1;
+        let mut stored = cp.clone();
+        if let Some(store) = &self.inner.transcripts {
+            if !cp.session_entries.is_empty() {
+                let object_key = format!("agent-runs/{run_id}/checkpoint.json");
+                let payload = self.redact(&json!({ "sessionEntries": cp.session_entries }));
+                store
+                    .put(&object_key, payload.to_string())
+                    .await
+                    .map_err(AgentsError::failed)?;
+                stored.object = Some(object_key);
+                stored.session_entries.clear();
+            }
+        } else if !cp.session_entries.is_empty() {
+            if let Value::Array(arr) = self.redact(&Value::Array(cp.session_entries)) {
+                stored.session_entries = arr;
+            }
+        }
+        if !cp.pending_tool_calls.is_empty() {
+            if let Ok(redacted) = serde_json::from_value(self.redact(&json!(cp.pending_tool_calls)))
+            {
+                stored.pending_tool_calls = redacted;
+            }
+        }
+        let mut input = row
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        input.insert("_checkpoint".to_owned(), json!(stored));
+        self.update(&self.inner.parts.runs, run_id, json!({ "input": input }))
+            .await?;
+        Ok(stored)
+    }
+
+    pub(super) async fn clear_checkpoint(&self, run_id: &str, row: &Values) -> Result<()> {
+        let Some(cp) = Self::checkpoint_of(row) else {
+            return Ok(());
+        };
+        if let (Some(object), Some(store)) = (cp.object, &self.inner.transcripts) {
+            let _ = store.delete(&object).await;
+        }
+        let mut input = row
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        input.remove("_checkpoint");
+        self.update(&self.inner.parts.runs, run_id, json!({ "input": input }))
+            .await?;
+        Ok(())
+    }
+
+    pub(super) fn steering_of(row: &Values) -> Vec<SteeringMessage> {
+        row.get("input")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("_steering"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) async fn append_steering(
+        &self,
+        run_id: &str,
+        msg: SteeringMessage,
+    ) -> Result<SteeringMessage> {
+        let mut client = self.store().client().await?;
+        let tx = client.transaction().await?;
+        let saved = {
+            let repositories = self.sys_tx(tx.db(), None)?;
+            let runs = repositories.table(&self.inner.parts.runs)?;
+            let row = runs
+                .find_one(
+                    Some(&obj(json!({ "id": { "eq": run_id } }))),
+                    &FindOptions::default(),
+                )
+                .await?
+                .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))?;
+            let mut list = Self::steering_of(&row);
+            let next_seq = list.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
+            let saved = SteeringMessage {
+                seq: next_seq,
+                at: rfc3339_millis(self.now()),
+                from: msg.from,
+                channel: msg.channel,
+                thread_id: msg.thread_id,
+                message: self.redact_text(&msg.message),
+            };
+            list.push(saved.clone());
+            let mut input = row
+                .get("input")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            input.insert("_steering".to_owned(), json!(list));
+            runs.update_one(
+                &key(run_id),
+                &obj(json!({ "input": input })),
+                &WriteOptions::default(),
+            )
+            .await?;
+            saved
+        };
+        tx.commit().await?;
+        let _ = self
+            .append(
+                run_id,
+                vec![json!({
+                    "kind": "note",
+                    "role": "user",
+                    "content": format!("[steer from {}]: {}", saved.from, saved.message),
+                })],
+            )
+            .await;
+        Ok(saved)
+    }
+
+    /// Appends a live steering directive to an active (`queued`/`running`/`waiting`) run.
+    pub async fn steer(
+        &self,
+        as_: &Principal,
+        run_id: &str,
+        message: &str,
+        channel: Option<&str>,
+        from: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<SteeringMessage> {
+        if as_.kind == PrincipalKind::Agent {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                "an agent run may not administer agents",
+            ));
+        }
+        if !as_
+            .permissions
+            .iter()
+            .any(|p| covers(p, permissions::STEER))
+        {
+            return Err(AgentsError::new(
+                403,
+                "forbidden",
+                format!("this needs {}", permissions::STEER),
+            ));
+        }
+        if message.trim().is_empty() {
+            return Err(AgentsError::new(
+                400,
+                "invalid_message",
+                "steering message must not be empty",
+            ));
+        }
+        let Some(run) = self.run_row(run_id).await? else {
+            return Err(AgentsError::new(404, "not_found", "no such run"));
+        };
+        if ended(&string(&run, "status")) {
+            return Err(AgentsError::new(
+                409,
+                "run_ended",
+                "cannot steer a finished run",
+            ));
+        }
+        self.append_steering(
+            run_id,
+            SteeringMessage {
+                seq: 0,
+                at: String::new(),
+                from: from.unwrap_or(&as_.subject).to_owned(),
+                channel: channel.map(str::to_owned),
+                thread_id: thread_id.map(str::to_owned),
+                message: message.to_owned(),
+            },
+        )
+        .await
+    }
+
+    /// Finds the most recent active run bound to a group/chat `thread_id`.
+    pub async fn find_active_run_by_thread(&self, thread_id: &str) -> Result<Option<Values>> {
+        if thread_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let active = self
+            .find_many(
+                &self.inner.parts.runs,
+                json!({ "status": { "in": ["running", "waiting", "queued"] } }),
+                &many(200),
+            )
+            .await?;
+        for row in active.into_iter().rev() {
+            let tid = row
+                .get("input")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("threadId"))
+                .and_then(Value::as_str);
+            if tid == Some(thread_id) {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Verifies the inbound sender's DB RBAC permissions (`agents.steer`) and routes
+    /// their update into the active run bound to `input.thread_id`.
+    pub async fn steer_from_inbound(
+        &self,
+        input: &SteerRunInput,
+    ) -> Result<Option<SteerRunOutcome>> {
+        let Some(thread_id) = input.thread_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        if input.body.trim().is_empty() {
+            return Ok(None);
+        }
+        let Some(run) = self.find_active_run_by_thread(thread_id).await? else {
+            return Ok(None);
+        };
+        let perms = self
+            .permissions_of(
+                &input.sender.kind,
+                &input.sender.subject,
+                input.sender.table.as_deref(),
+                None,
+            )
+            .await?;
+        if !perms.iter().any(|p| covers(p, permissions::STEER)) {
+            return Ok(None);
+        }
+        let kind = match input.sender.kind.as_str() {
+            "party" => PrincipalKind::Party,
+            _ => PrincipalKind::User,
+        };
+        let principal = Principal {
+            subject: input.sender.subject.clone(),
+            kind,
+            permissions: perms,
+            ..Principal::default()
+        };
+        let run_id = string(&run, "id");
+        if self
+            .steer(
+                &principal,
+                &run_id,
+                &input.body,
+                Some(&input.channel),
+                Some(&input.from),
+                Some(thread_id),
+            )
+            .await
+            .is_ok()
+        {
+            return Ok(Some(SteerRunOutcome {
+                steered: true,
+                run_id,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn action_url(&self, id: &str) -> String {
+        match self
+            .inner
+            .action_base_url
+            .as_deref()
+            .map(|u| u.trim_end_matches('/'))
+            .filter(|u| !u.is_empty())
+        {
+            Some(base) => format!("{base}/a/{id}"),
+            None => format!("/a/{id}"),
+        }
+    }
+
+    /// Creates a validated ephemeral action link (`/a/<id>`) for `run`.
+    pub async fn request_action(
+        &self,
+        run: &Values,
+        spec: ActionSpec,
+        ttl_seconds: Option<u64>,
+    ) -> Result<(ActionRecord, String)> {
+        let fallback_target = targets_of(run).into_iter().next().map(|t| ActionTarget {
+            table: t.table,
+            key: t.key,
+        });
+        let ttl = ttl_seconds.unwrap_or(self.inner.action_default_ttl_seconds);
+        let rec = build_action_record(
+            &string(run, "id"),
+            &string(run, "agent"),
+            &string(run, "agentName"),
+            spec,
+            fallback_target,
+            ttl,
+            self.now(),
+        )
+        .map_err(AgentsError::from)?;
+        let created = self
+            .inner
+            .action_store
+            .create(rec)
+            .await
+            .map_err(AgentsError::failed)?;
+        let url = self.action_url(&created.id);
+        Ok((created, url))
+    }
+
+    pub(super) async fn can_see_target(
+        &self,
+        principal: &Principal,
+        target: Option<&ActionTarget>,
+    ) -> Result<bool> {
+        let Some(target) = target.filter(|t| !t.table.is_empty() && !t.key.is_empty()) else {
+            return Ok(true);
+        };
+        if self.inner.definition.table(&target.table).is_err() {
+            return Ok(true);
+        }
+        let mut client = self.store().client().await?;
+        let tx = client.transaction().await?;
+        let repos = self.as_principal(tx.db(), principal)?;
+        let table = repos.table(&target.table)?;
+        let found = table
+            .find_one(
+                Some(&obj(json!({ "id": { "eq": target.key } }))),
+                &FindOptions::default(),
+            )
+            .await?;
+        Ok(found.is_some())
+    }
+
+    pub(super) async fn resume_after_action(
+        &self,
+        rec: &ActionRecord,
+        outcome: &str,
+        by: &str,
+    ) -> Result<()> {
+        if rec.run_id.is_empty() {
+            return Ok(());
+        }
+        let payload = json!({
+            "actionId": rec.id,
+            "state": outcome,
+            "by": by,
+            "values": rec.values,
+            "ephemeralRefs": rec.ephemeral_refs,
+            "approvals": rec.approval_decisions,
+        });
+        let _ = self
+            .append_steering(
+                &rec.run_id,
+                SteeringMessage {
+                    seq: 0,
+                    at: String::new(),
+                    from: by.to_owned(),
+                    channel: Some("action".to_owned()),
+                    thread_id: None,
+                    message: format!("Ephemeral action {} {outcome} by {by}: {payload}", rec.id),
+                },
+            )
+            .await;
+        if let Some(run) = self.run_row(&rec.run_id).await? {
+            if let Some(cp) = Self::checkpoint_of(&run) {
+                if cp.suspended
+                    && cp
+                        .action_id
+                        .as_deref()
+                        .is_none_or(|aid| aid.is_empty() || aid == rec.id)
+                {
+                    let req = AgentRunRequest {
+                        step: Some("start".to_owned()),
+                        run: Some(rec.run_id.clone()),
+                        ..AgentRunRequest::default()
+                    };
+                    self.enqueue(&req, Duration::ZERO).await?;
                 }
             }
         }
         Ok(())
     }
 
+    /// Marks overdue open ephemeral actions expired, wipes their sealed secrets,
+    /// and wakes any suspended runs waiting on those actions.
+    pub async fn expire_actions(&self) -> Result<usize> {
+        let expired = self
+            .inner
+            .action_store
+            .expire_due(self.now())
+            .await
+            .map_err(AgentsError::failed)?;
+        for rec in &expired {
+            let _ = self.inner.action_secrets.wipe_action(&rec.id).await;
+            let _ = self.resume_after_action(rec, "expired", "system").await;
+        }
+        Ok(expired.len())
+    }
+
+    pub(super) async fn suspend_lease_release(&self, run_id: &str) {
+        self.lease_call(run_id, "release").await;
+    }
+
+    pub(super) async fn move_run_status(&self, run_id: &str, status: &str) -> Result<()> {
+        self.move_run(run_id, status, json!({})).await
+    }
+}
+
+#[async_trait]
+impl SteerRun for Agents {
+    async fn steer_run(
+        &self,
+        input: &SteerRunInput,
+    ) -> std::result::Result<Option<SteerRunOutcome>, BoxError> {
+        self.steer_from_inbound(input)
+            .await
+            .map_err(|err| Box::new(err) as BoxError)
+    }
+}
+
+impl Agents {
     /// Approves an approval as `principal`, which holds its permission and
     /// is no agent run, on `via` (`api` unless given).
     pub async fn approve(&self, principal: &Principal, id: &str, via: Option<&str>) -> Result<()> {

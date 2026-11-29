@@ -260,7 +260,13 @@ async function build(): Promise<Handle> {
   const {{ .ManualRoutes }} = await construct({{ tsQuote .Service }}, 'manual routes', () => {{ .Impl }}.createManualRoutes({{ .Deps }}));
 {{- end }}
 {{- template "ts-runtime-routes" . }}
+{{- if .Router }}
+  const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }});
+  {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}) }{{ end }}));
+  app.route('/', {{ .Router }});
+{{- else }}
   app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }}));
+{{- end }}
 {{- end }}
   app.notFound(notFoundHandler());
   app.onError(errorHandler());

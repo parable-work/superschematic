@@ -56,8 +56,10 @@ impl ModelProvider for Stub {
                     usage: ModelUsage {
                         input_tokens,
                         output_tokens: 1,
-                        amount: None,
+                        ..ModelUsage::default()
                     },
+                    model: turn.model.clone(),
+                    thinking: None,
                     provider_state: None,
                 });
             }
@@ -76,8 +78,10 @@ impl ModelProvider for Stub {
             usage: ModelUsage {
                 input_tokens,
                 output_tokens,
-                amount: None,
+                ..ModelUsage::default()
             },
+            model: turn.model.clone(),
+            thinking: None,
             provider_state: None,
         })
     }
@@ -109,7 +113,7 @@ impl ModelProvider for Stub {
             usage: Some(ModelUsage {
                 input_tokens: request.texts.iter().map(|t| words(t)).sum(),
                 output_tokens: 0,
-                amount: None,
+                ..ModelUsage::default()
             }),
         }))
     }

@@ -30,6 +30,10 @@ export interface OutboundMessage {
   readonly references?: readonly string[];
   /** Where a reply goes: the deployment's inbound address, for email (D157). */
   readonly replyTo?: string;
+  /** Group or multi-party chat thread identifier (e.g. iMessage BlueBubbles chatGuid) so replies target the group thread. */
+  readonly threadId?: string;
+  /** True when delivering to a group chat thread rather than a 1:1 DM. */
+  readonly isGroup?: boolean;
 }
 
 /** What send answers. */
@@ -81,6 +85,14 @@ export interface InboundMessage {
    * address's identities and sends nothing to an address that opted out.
    */
   readonly optOut?: 'out' | 'in';
+  /**
+   * Group or multi-party chat thread identifier (e.g. BlueBubbles iMessage chatGuid).
+   * Outbound replies target `threadId` while auth, permissions, and approvals still
+   * resolve strictly to the individual `from` sender identity.
+   */
+  readonly threadId?: string;
+  /** True when the message originated inside a multi-party group chat thread. */
+  readonly isGroup?: boolean;
 }
 
 /** An email's authentication results, as an inbound adapter's service reports them (D157). */

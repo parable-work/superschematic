@@ -55,6 +55,12 @@ pub struct OutboundMessage {
     /// Where a reply goes: the deployment's inbound address, for email.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Group or threaded chat identifier (e.g. BlueBubbles iMessage `chatGuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Whether this outbound message targets a group chat thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_group: bool,
 }
 
 /// What `send` answers.
@@ -136,6 +142,10 @@ pub struct InboundMessage {
     pub attachments: Vec<InboundAttachment>,
     /// An opt-out or opt-in keyword it carried (D157).
     pub opt_out: Option<OptOut>,
+    /// Group or threaded chat identifier (e.g. BlueBubbles iMessage `chatGuid`).
+    pub thread_id: Option<String>,
+    /// Whether this message arrived in a group chat thread.
+    pub is_group: bool,
 }
 
 /// A request a `@webhook` route received from the adapter's service, as

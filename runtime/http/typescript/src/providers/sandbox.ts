@@ -8,6 +8,28 @@ only what the instance wrote through the API outlives it. A provider for a
 container platform, a VM service or a local process implements it.
 */
 
+/** Per-agent capability profile governing local tools, egress defaults, and credential isolation. */
+export type CapabilityProfile = 'mcp-only' | 'readonly' | 'coding' | 'browser' | 'credentialed';
+
+export const CAPABILITY_PROFILES: readonly CapabilityProfile[] = ['mcp-only', 'readonly', 'coding', 'browser', 'credentialed'];
+
+/** Container sizing tier for sandbox execution. */
+export type SandboxSize = 'lite' | 'standard-1' | 'standard-2';
+
+export const SANDBOX_SIZES: readonly SandboxSize[] = ['lite', 'standard-1', 'standard-2'];
+
+/** Default resource limits per container sizing tier. */
+export const SANDBOX_SIZE_LIMITS: Readonly<Record<SandboxSize, { readonly memoryMb: number; readonly cpuSeconds: number }>> = {
+  lite: { memoryMb: 512, cpuSeconds: 120 },
+  'standard-1': { memoryMb: 2048, cpuSeconds: 600 },
+  'standard-2': { memoryMb: 4096, cpuSeconds: 1200 },
+};
+
+/** Default outbound internet policy for each capability profile when not explicitly overridden. */
+export function defaultInternetForProfile(profile: CapabilityProfile | null | undefined): boolean {
+  return profile === 'browser' || profile === 'credentialed';
+}
+
 /** What one run's instance gets. */
 export interface SandboxSpec {
   /** The run the instance serves, which its records name. */
@@ -19,6 +41,12 @@ export interface SandboxSpec {
   readonly env?: Readonly<Record<string, string>>;
   /** Secrets the instance reads, the run token among them, which the provider passes without logging. */
   readonly secrets?: Readonly<Record<string, Revealable<string>>>;
+  /** Capability profile controlling which local tools and isolation boundaries apply. */
+  readonly capabilityProfile?: CapabilityProfile;
+  /** Whether outbound internet egress (beyond AGENT_ENDPOINT) is allowed for this instance. */
+  readonly enableInternet?: boolean;
+  /** Container sizing tier (e.g., 'lite' for MCP agents, 'standard-1' for Playwright/builds). */
+  readonly size?: SandboxSize;
   /** Limits the provider enforces. */
   readonly limits?: {
     readonly wallSeconds?: number;

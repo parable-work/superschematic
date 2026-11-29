@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/parable-work/superschematic/runtime/http/go/inbound"
 	"github.com/parable-work/superschematic/runtime/schema/go/crosstable"
@@ -70,12 +71,12 @@ func (s *ToolSet) add(tool MCPTool, call func(ctx context.Context, args map[stri
 }
 
 // allowed reports whether definition lets the run use the tool name: every
-// tool for a definition that lists none.
+// tool for a definition that lists none, or area wildcards / !exclusions via IsToolAllowed.
 func allowed(definition orchestration.Row, name string) bool {
 	if definition.IsNull("tools") {
 		return true
 	}
-	return contains(definition.Strings("tools"), name)
+	return IsToolAllowed(definition.Strings("tools"), name)
 }
 
 func counter(class string) string {
@@ -89,6 +90,8 @@ func counter(class string) string {
 }
 
 // record counts a call on the run and writes it to the transcript.
+// Consecutive duplicate approval_required polls for the same tool & args are deduplicated
+// so polling does not flood the run's JSONB transcript column.
 func (a *Agents) record(ctx context.Context, runID, name string, args any, outcome string, counts map[string]int64) error {
 	if len(counts) > 0 {
 		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
@@ -103,6 +106,17 @@ func (a *Agents) record(ctx context.Context, runID, name string, args any, outco
 			return a.write(a.self(ctx), h, a.runs, runID, update)
 		}); err != nil {
 			return err
+		}
+	}
+	if outcome == "approval_required" {
+		if row, err := a.run(ctx, a.host, runID); err == nil && row != nil {
+			existing := entriesOf(row["transcript"])
+			if len(existing) > 0 {
+				last := existing[len(existing)-1]
+				if last.Kind == "call" && last.Tool == name && last.Outcome == "approval_required" && CanonicalJSON(last.Args) == CanonicalJSON(args) {
+					return nil
+				}
+			}
 		}
 	}
 	return a.appendEntries(ctx, runID, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome})
@@ -277,6 +291,148 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 			return a.askPrincipal(ctx, principal, run, args)
 		})
 	}
+	if allowed(definition, "request_action") {
+		set.add(MCPTool{
+			Name:        "request_action",
+			Description: "Generates a short ephemeral secure UI link (/a/<id>) to collect structured input, approvals, and one-shot sealed secrets (card/OTP) from an authenticated user.",
+			InputSchema: map[string]any{
+				"type": "object", "additionalProperties": false, "required": []string{"spec"},
+				"properties": map[string]any{
+					"spec":              map[string]any{"type": "object"},
+					"ttlSeconds":        map[string]any{"type": "integer", "minimum": 30, "maximum": 86400},
+					"waitForSubmission": map[string]any{"type": "boolean"},
+				},
+			},
+		}, func(ctx context.Context, args map[string]any) (CallOutcome, error) {
+			rawSpec, err := json.Marshal(args["spec"])
+			if err != nil {
+				return problem(400, "invalid_action_spec", "spec must be a valid JSON object", ""), nil
+			}
+			var spec ActionSpec
+			if err := json.Unmarshal(rawSpec, &spec); err != nil {
+				return problem(400, "invalid_action_spec", "spec is malformed: "+err.Error(), ""), nil
+			}
+			ttl := 0
+			if v, ok := args["ttlSeconds"]; ok && v != nil {
+				ttl = int(orchestration.IntOf(v))
+			}
+			rec, actionURL, err := a.RequestAction(ctx, run, spec, ttl)
+			if err != nil {
+				var refusal *Error
+				if errors.As(err, &refusal) {
+					return problem(refusal.Status, refusal.Code, refusal.Message, ""), nil
+				}
+				return CallOutcome{}, err
+			}
+			_ = a.record(ctx, runID, "request_action", map[string]any{"actionId": rec.ID, "blocks": len(spec.Blocks)}, "created", map[string]int64{"writes": 1})
+			waitForSubmission, _ := args["waitForSubmission"].(bool)
+			return CallOutcome{Result: map[string]any{
+				"actionId":          rec.ID,
+				"url":               actionURL,
+				"state":             rec.State,
+				"expiresAt":         rec.ExpiresAt,
+				"waitForSubmission": waitForSubmission,
+			}}, nil
+		})
+	}
+	// Merge attached generated API MCP CRUD catalog tools, filtered by per-agent allowlists and AutonomyPolicy.
+	if bridge := a.mcpOf(); bridge != nil {
+		bridged, err := bridge(ctx, principal)
+		if err != nil {
+			return nil, err
+		}
+		if bridged != nil {
+			for _, tool := range bridged.List() {
+				if _, exists := set.calls[tool.Name]; exists {
+					continue
+				}
+				if !allowed(definition, tool.Name) {
+					continue
+				}
+				t := tool
+				set.add(t, func(ctx context.Context, args map[string]any) (CallOutcome, error) {
+					class := InternalWrite
+					mode := ""
+					if autoMap, ok := t.Meta["autonomy"].(map[string]any); ok {
+						if c := orchestration.TextOf(autoMap["class"]); c != "" {
+							class = c
+						}
+						mode = orchestration.TextOf(autoMap["mode"])
+					} else if method := strings.ToUpper(orchestration.TextOf(t.Meta["method"])); method == "GET" || method == "HEAD" || method == "OPTIONS" {
+						class = Read
+					}
+					gated, err := a.Gate(ctx, principal, t.Name, args, GateOptions{Class: class, Mode: mode})
+					if err != nil {
+						return CallOutcome{}, err
+					}
+					if !gated.Run {
+						_ = a.record(ctx, runID, t.Name, args, gated.Code, nil)
+						return problem(gated.Status, gated.Code, gated.Detail, gated.Approval), nil
+					}
+					outcome, err := bridged.Call(ctx, t.Name, args)
+					if err != nil {
+						return CallOutcome{}, err
+					}
+					if outcome.Problem != nil {
+						_ = a.record(ctx, runID, t.Name, args, outcome.Problem.Code, nil)
+						return outcome, nil
+					}
+					_ = a.record(ctx, runID, t.Name, args, "done", map[string]int64{counter(class): 1})
+					return outcome, nil
+				})
+			}
+		}
+	}
+	// Lazy tool discovery when catalog exceeds threshold: expose search_tools so generalist agents
+	// avoid bloating every prompt with 300+ tool schemas while still being able to invoke any allowed tool.
+	threshold := a.opts.LazyToolThreshold
+	if threshold == 0 {
+		threshold = 30
+	}
+	if threshold > 0 && len(set.tools) > threshold {
+		allTools := append([]MCPTool{}, set.tools...)
+		searchTool := MCPTool{
+			Name:        "search_tools",
+			Description: "Searches the full catalog of allowed platform tools by keyword or area prefix and returns their full input schemas for immediate calling.",
+			InputSchema: map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+					"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+				},
+			},
+		}
+		searchCall := func(_ context.Context, args map[string]any) (CallOutcome, error) {
+			q := strings.ToLower(strings.TrimSpace(orchestration.TextOf(args["query"])))
+			limit := 20
+			if v, ok := args["limit"]; ok && v != nil {
+				if n := int(orchestration.IntOf(v)); n > 0 && n <= 50 {
+					limit = n
+				}
+			}
+			var matches []MCPTool
+			for _, t := range allTools {
+				if q == "" || strings.Contains(strings.ToLower(t.Name), q) || strings.Contains(strings.ToLower(t.Description), q) {
+					matches = append(matches, t)
+					if len(matches) >= limit {
+						break
+					}
+				}
+			}
+			return CallOutcome{Result: map[string]any{"total": len(allTools), "matches": matches, "activated": matches}}, nil
+		}
+		set.calls[searchTool.Name] = searchCall
+		set.calls["discover_tools"] = searchCall
+		core := make([]MCPTool, 0, 8)
+		coreNames := map[string]bool{"search": true, "message_party": true, "ask_principal": true, "request_action": true}
+		for _, t := range allTools {
+			if coreNames[t.Name] {
+				core = append(core, t)
+			}
+		}
+		core = append(core, searchTool)
+		set.tools = core
+	}
 	return set, nil
 }
 
@@ -360,7 +516,7 @@ func (a *Agents) askPrincipal(ctx context.Context, principal RunPrincipal, run o
 	row := rowrefs.RowRef{Table: orchestration.TextOf(args["table"]), Key: orchestration.TextOf(args["key"])}
 	inScope := false
 	for _, t := range targetsOf(run) {
-		if t.Table == row.Table && t.Key == row.Key {
+		if t.Table == row.Table && (t.Key == row.Key || orchestration.SameUUID(t.Key, row.Key)) {
 			inScope = true
 		}
 	}

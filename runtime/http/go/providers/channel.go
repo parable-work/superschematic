@@ -52,6 +52,11 @@ type OutboundMessage struct {
 	// ReplyTo is where a reply goes: the deployment's inbound address, for
 	// email (D157).
 	ReplyTo string `json:"replyTo,omitempty"`
+	// ThreadID identifies a group or threaded chat (e.g. BlueBubbles iMessage chatGuid).
+	ThreadID string `json:"threadId,omitempty"`
+	// IsGroup marks a group chat thread where outbound replies go to ThreadID
+	// while permissions and approvals still resolve to individual senders.
+	IsGroup bool `json:"isGroup,omitempty"`
 }
 
 // SendResult is what Send answers.
@@ -120,6 +125,10 @@ type InboundMessage struct {
 	// OptOut is an opt-out or opt-in keyword of the channel the adapter
 	// read (D157): OptOut for STOP and its kin, OptIn for START.
 	OptOut string `json:"optOut,omitempty"`
+	// ThreadID identifies a group or threaded chat (e.g. BlueBubbles iMessage chatGuid).
+	ThreadID string `json:"threadId,omitempty"`
+	// IsGroup marks a message arriving in a group chat thread.
+	IsGroup bool `json:"isGroup,omitempty"`
 }
 
 // WebhookRequest is a request a @webhook route received from the

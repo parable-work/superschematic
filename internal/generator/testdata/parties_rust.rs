@@ -181,6 +181,8 @@ impl ChannelAdapter for SmsRelay {
                 authentication: None,
                 attachments,
                 opt_out,
+                thread_id: None,
+                is_group: false,
             });
         }
         Ok(out)
@@ -248,6 +250,8 @@ impl ChannelAdapter for MailRelay {
                 authentication,
                 attachments,
                 opt_out: None,
+                thread_id: None,
+                is_group: false,
             });
         }
         Ok(out)

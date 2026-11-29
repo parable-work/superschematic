@@ -260,3 +260,57 @@ func TestAutonomyRefusesMoneyWithoutAsking(t *testing.T) {
 		t.Fatalf("load = %v, want the refusal of money that moves on its own", err)
 	}
 }
+
+// TestAgentsOptionalActionsTableLoads verifies that adding an optional
+// @agents("actions") table to an agents database expands all action fields
+// and indexes while leaving databases without it untouched.
+func TestAgentsOptionalActionsTableLoads(t *testing.T) {
+	base, err := os.ReadFile(filepath.Join(fixtures, fixture, "src", "agents.schema.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(fixtures, "tmp-agents-actions-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	copyDir(t, filepath.Join(fixtures, fixture), dir)
+	withActions := string(base) + "\n\n@agents(\"actions\")\nexport abstract class AgentAction {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "src", "agents.schema.ts"), []byte(withActions), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := loader.LoadService(dir, loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatalf("load with @agents(\"actions\"): %v", err)
+	}
+	td := db.AgentsTable(ir.AgentActions)
+	if td == nil {
+		t.Fatal("expected @agents(\"actions\") table to be present")
+	}
+	wantFields := []string{
+		"id", "run", "agent", "agentName", "state", "spec",
+		"targetTable", "targetKey", "values", "ephemeralRefs", "approvalDecisions",
+		"expiresAt", "submittedAt", "submittedBy", "cancelledAt", "cancelledBy",
+		"expiredAt", "createdAt",
+	}
+	if names := fieldNames(td); !containsAll(names, wantFields) {
+		t.Errorf("AgentAction fields = %v, want all of %v", names, wantFields)
+	}
+	for _, fd := range td.Fields {
+		if slices.Contains(wantFields, fd.Name) && fd.Origin != ir.OriginAgents {
+			t.Errorf("AgentAction.%s origin = %q, want %q", fd.Name, fd.Origin, ir.OriginAgents)
+		}
+	}
+	if len(td.Indexes) < 2 {
+		t.Errorf("AgentAction indexes = %d, want at least 2", len(td.Indexes))
+	}
+
+	// Duplicate @agents("actions") is refused.
+	dup := withActions + "\n@agents(\"actions\")\nexport abstract class SecondAction {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "src", "agents.schema.ts"), []byte(dup), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.LoadService(dir, loader.WithRegistry(registry.New(naming.Default()))); err == nil || !strings.Contains(err.Error(), "marks AgentAction and SecondAction") {
+		t.Fatalf("duplicate actions load = %v, want duplicate part refusal", err)
+	}
+}

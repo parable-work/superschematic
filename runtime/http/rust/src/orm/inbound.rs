@@ -141,6 +141,7 @@ type Result<T, E = InboundError> = std::result::Result<T, E>;
 /// The message of the `@runRequests` queue an inbound message from a party
 /// with an active grant puts on it (D157).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RunRequest {
     /// `inbound`.
     pub trigger: String,
@@ -154,6 +155,12 @@ pub struct RunRequest {
     /// ran under, while it is active, else the party's newest active grant.
     #[serde(deserialize_with = "wire_id")]
     pub grant: String,
+    /// Group or threaded chat identifier (e.g. BlueBubbles `chatGuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Whether this inbound message arrived in a group chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_group: bool,
 }
 
 /// A key read from a queue's `UUID` column, hyphenated there, in the form
@@ -183,6 +190,8 @@ pub struct ReceivedMessage {
     pub authentication: Option<InboundAuthentication>,
     pub attachments: Vec<InboundAttachment>,
     pub opt_out: Option<OptOut>,
+    pub thread_id: Option<String>,
+    pub is_group: bool,
 }
 
 impl ReceivedMessage {
@@ -217,6 +226,8 @@ impl ReceivedMessage {
             authentication: message.authentication,
             attachments: message.attachments,
             opt_out: message.opt_out,
+            thread_id: message.thread_id,
+            is_group: message.is_group,
         }
     }
 }
@@ -224,7 +235,7 @@ impl ReceivedMessage {
 /// What [`Inbound::receive`] came to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboundOutcome {
-    /// `reply`, `run`, `timeline`, `unknown`, `lapsed`, `optOut`,
+    /// `reply`, `run`, `steered`, `timeline`, `unknown`, `lapsed`, `optOut`,
     /// `verified` or `ignored`.
     pub outcome: String,
     /// The message's row; none for a reply (the notifier's) and an email
@@ -237,6 +248,10 @@ pub struct InboundOutcome {
     pub grant: Option<String>,
     /// A user's reply, as the notifier answered it.
     pub reply: Option<ReplyOutcome>,
+    /// Active agent run ID steered mid-flight when `outcome == "steered"`.
+    pub steered_run: Option<String>,
+    /// Group or threaded chat identifier carried by the inbound message.
+    pub thread_id: Option<String>,
     pub detail: Option<String>,
 }
 
@@ -260,6 +275,10 @@ pub struct SendInput {
     pub channel: String,
     pub body: String,
     pub subject: Option<String>,
+    /// Group or threaded chat identifier (e.g. BlueBubbles `chatGuid`).
+    pub thread_id: Option<String>,
+    /// Whether this outbound message targets a group chat thread.
+    pub is_group: bool,
     /// The rows it is about, which list it in their backlinks.
     pub about: Vec<RowRef>,
 }
@@ -278,9 +297,44 @@ impl SendInput {
             channel: channel.into(),
             body: body.into(),
             subject: None,
+            thread_id: None,
+            is_group: false,
             about: Vec::new(),
         }
     }
+}
+
+/// Identifies the individual sender of a live steering message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteerSender {
+    pub kind: String,
+    pub subject: String,
+    pub table: Option<String>,
+}
+
+/// Input delivered to [`SteerRun`] when an inbound message may redirect an active agent run.
+#[derive(Clone, Debug)]
+pub struct SteerRunInput {
+    pub sender: SteerSender,
+    pub channel: String,
+    pub from: String,
+    pub body: String,
+    pub thread_id: Option<String>,
+    pub is_group: bool,
+    pub party: Option<PartyRef>,
+}
+
+/// Outcome returned by [`SteerRun::steer_run`] when a live run was steered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteerRunOutcome {
+    pub steered: bool,
+    pub run_id: String,
+}
+
+/// Optional live mid-run steering hook plugged into [`Inbound`].
+#[async_trait]
+pub trait SteerRun: Send + Sync {
+    async fn steer_run(&self, input: &SteerRunInput) -> Result<Option<SteerRunOutcome>, BoxError>;
 }
 
 /// What [`Inbound::send`] and [`Inbound::release`] came to.
@@ -426,6 +480,7 @@ struct Inner {
     send_permission: String,
     triage_permission: String,
     approve: OnceLock<Arc<dyn SendApproval>>,
+    steer_run: OnceLock<Arc<dyn SteerRun>>,
     rate_messages: u32,
     rate_seconds: u64,
     address_kinds: BTreeMap<String, String>,
@@ -502,6 +557,7 @@ impl Inbound {
                 send_permission: "parties.message".to_owned(),
                 triage_permission: "parties.triage".to_owned(),
                 approve: OnceLock::new(),
+                steer_run: OnceLock::new(),
                 rate_messages: 20,
                 rate_seconds: 3600,
                 address_kinds: BTreeMap::new(),
@@ -598,6 +654,18 @@ impl Inbound {
     /// changes nothing, and answers false.
     pub fn set_approval(&self, approve: Arc<dyn SendApproval>) -> bool {
         self.inner.approve.set(approve).is_ok()
+    }
+
+    /// Configures a live mid-run steering hook for inbound user/party messages.
+    #[must_use]
+    pub fn with_steer_run(self, steer: Arc<dyn SteerRun>) -> Self {
+        let _ = self.inner.steer_run.set(steer);
+        self
+    }
+
+    /// Sets the live mid-run steering hook on an already-shared inbound path.
+    pub fn set_steer_run(&self, steer: Arc<dyn SteerRun>) -> bool {
+        self.inner.steer_run.set(steer).is_ok()
     }
 
     fn now(&self) -> SystemTime {
@@ -1101,6 +1169,45 @@ impl Inbound {
             });
         };
         let grant_id = same_id(&string(&grant, "id"));
+        if let Some(steer) = self.inner.steer_run.get() {
+            let steer_in = SteerRunInput {
+                sender: SteerSender {
+                    kind: "party".to_owned(),
+                    subject: party.key.clone(),
+                    table: Some(party.table.clone()),
+                },
+                channel: input.channel.clone(),
+                from: address.to_owned(),
+                body: input.body.clone(),
+                thread_id: input.thread_id.clone(),
+                is_group: input.is_group,
+                party: Some(party.clone()),
+            };
+            if let Some(steered) = steer
+                .steer_run(&steer_in)
+                .await
+                .map_err(|err| InboundError::Failed(err.to_string()))?
+            {
+                if steered.steered {
+                    base.insert("disposition".to_owned(), json!("steered"));
+                    base.insert("grant".to_owned(), json!(grant_id));
+                    let (message, held) = self
+                        .record_inbound(input, address, base, Some(&party), conversation)
+                        .await?;
+                    let id = string(&message, "id");
+                    self.refer(&id, &party_row, "from").await;
+                    return Ok(InboundOutcome {
+                        message: Some(id),
+                        conversation: Some(string(&held, "id")),
+                        party: Some(party),
+                        grant: Some(grant_id),
+                        steered_run: Some(steered.run_id),
+                        thread_id: input.thread_id.clone(),
+                        ..InboundOutcome::of("steered")
+                    });
+                }
+            }
+        }
         base.insert("disposition".to_owned(), json!("run"));
         base.insert("grant".to_owned(), json!(grant_id));
         let (message, held) = self
@@ -1113,6 +1220,8 @@ impl Inbound {
             party: party.clone(),
             message: same_id(&id),
             grant: grant_id.clone(),
+            thread_id: input.thread_id.clone(),
+            is_group: input.is_group,
         };
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
@@ -1125,6 +1234,7 @@ impl Inbound {
             conversation: Some(string(&held, "id")),
             party: Some(party),
             grant: Some(grant_id),
+            thread_id: input.thread_id.clone(),
             ..InboundOutcome::of("run")
         })
     }
@@ -1245,26 +1355,59 @@ impl Inbound {
             return self.held(&input, &address, "unknown", &detail, None).await;
         }
         let resolved = self.inner.notifier.resolve_sender(&kind, &address).await?;
-        let users = resolved
+        let user_identities: Vec<&Values> = resolved
             .iter()
             .filter(|i| string(i, "principalKind") == "user" || opt(i, "principalKind").is_none())
-            .count();
+            .collect();
         let party_identities: Vec<&Values> = resolved
             .iter()
             .filter(|i| string(i, "principalKind") == "party")
             .collect();
-        if users > 0 && party_identities.is_empty() {
+        if !user_identities.is_empty() && party_identities.is_empty() {
             let reply = self
                 .inner
                 .notifier
                 .reply(Self::reply_input(&input, &address, true))
                 .await?;
+            if reply.outcome != "acted" && reply.outcome != "verified" {
+                if let Some(steer) = self.inner.steer_run.get() {
+                    let subject = string(user_identities[0], "principal");
+                    let steer_in = SteerRunInput {
+                        sender: SteerSender {
+                            kind: "user".to_owned(),
+                            subject,
+                            table: None,
+                        },
+                        channel: input.channel.clone(),
+                        from: address.clone(),
+                        body: input.body.clone(),
+                        thread_id: input.thread_id.clone(),
+                        is_group: input.is_group,
+                        party: None,
+                    };
+                    if let Some(steered) = steer
+                        .steer_run(&steer_in)
+                        .await
+                        .map_err(|err| InboundError::Failed(err.to_string()))?
+                    {
+                        if steered.steered {
+                            return Ok(InboundOutcome {
+                                reply: Some(reply),
+                                steered_run: Some(steered.run_id),
+                                thread_id: input.thread_id,
+                                ..InboundOutcome::of("steered")
+                            });
+                        }
+                    }
+                }
+            }
             return Ok(InboundOutcome {
                 reply: Some(reply),
+                thread_id: input.thread_id,
                 ..InboundOutcome::of("reply")
             });
         }
-        if users > 0 {
+        if !user_identities.is_empty() {
             return self
                 .held(
                     &input,
@@ -1488,7 +1631,12 @@ impl Inbound {
     }
 
     /// Sends an outbound message's row through a channel of its kind.
-    async fn deliver(&self, row: &Values) -> Result<SendOutcome> {
+    async fn deliver(
+        &self,
+        row: &Values,
+        thread_id: Option<String>,
+        is_group: bool,
+    ) -> Result<SendOutcome> {
         let id = string(row, "id");
         let channel = string(row, "via");
         let Some((slot, adapter)) = self.slot_of_kind(&channel).await else {
@@ -1506,6 +1654,8 @@ impl Inbound {
             body: string(row, "body"),
             subject: opt(row, "subject"),
             idempotency_key: Some(id.clone()),
+            thread_id,
+            is_group,
             ..OutboundMessage::default()
         };
         if self.address_kind_of(&channel) == "email" {
@@ -1765,7 +1915,7 @@ impl Inbound {
                 detail: None,
             });
         }
-        self.deliver(&row).await
+        self.deliver(&row, input.thread_id, input.is_group).await
     }
 
     async fn awaiting(&self, id: &str) -> Result<Values> {
@@ -1802,7 +1952,7 @@ impl Inbound {
                 }),
             )
             .await?;
-        self.deliver(&queued).await
+        self.deliver(&queued, None, false).await
     }
 
     /// Refuses a message held awaiting approval, with `detail` (`not

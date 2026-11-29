@@ -34,9 +34,30 @@ export type {
   SendResult,
   WebhookRequest,
 } from './channel.js';
-export type { SandboxCost, SandboxInstance, SandboxProvider, SandboxSpec, SandboxState, SandboxStatus } from './sandbox.js';
-export { runAgentInstance, type AgentInstanceOptions, type AgentInstanceResult, type SandboxToolContext, type SandboxToolHandler } from './agent-runner.js';
-export type { ModelCompletion, ModelEmbedding, ModelEmbedRequest, ModelMessage, ModelProvider, ModelTool, ModelToolCall, ModelTurn, ModelUsage } from './model.js';
+export {
+  CAPABILITY_PROFILES,
+  defaultInternetForProfile,
+  SANDBOX_SIZE_LIMITS,
+  SANDBOX_SIZES,
+  type CapabilityProfile,
+  type SandboxCost,
+  type SandboxInstance,
+  type SandboxProvider,
+  type SandboxSize,
+  type SandboxSpec,
+  type SandboxState,
+  type SandboxStatus,
+} from './sandbox.js';
+export {
+  runAgentInstance,
+  type AgentInstanceOptions,
+  type AgentInstanceResult,
+  type BrokeredFetchRequest,
+  type BrokeredFetchResponse,
+  type SandboxToolContext,
+  type SandboxToolHandler,
+} from './agent-runner.js';
+export type { ModelCompletion, ModelEmbedding, ModelEmbedRequest, ModelMessage, ModelProvider, ModelStreamEvent, ModelTool, ModelToolCall, ModelTurn, ModelUsage } from './model.js';
 export { readsMediaType, type ExtractedText, type FileInput, type FileProcessor, type Preview, type PreviewOptions } from './files.js';
 export {
   checkProviderInstance,

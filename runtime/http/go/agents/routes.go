@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,9 +73,12 @@ func refusal(w http.ResponseWriter, status int, code, detail string) {
 }
 
 // turnBody is what an instance posts to <endpoint>/turn: the tool results
-// and messages it has since its last turn.
+// and messages it has since its last turn, plus optional SSE stream flag
+// and Pi compaction metadata.
 type turnBody struct {
-	Messages []providers.ModelMessage `json:"messages"`
+	Messages   []providers.ModelMessage `json:"messages"`
+	Stream     bool                     `json:"stream,omitempty"`
+	Compaction map[string]any           `json:"compaction,omitempty"`
 }
 
 func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody) (int, any) {
@@ -119,15 +124,18 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		untrustedCalls[id] = true
 	}
 	var incoming []TranscriptEntry
+	if body.Compaction != nil {
+		incoming = append(incoming, TranscriptEntry{Kind: "compaction", Compaction: body.Compaction})
+	}
 	outside := int64(0)
 	for _, m := range body.Messages {
 		if m.Role != providers.RoleTool && m.Role != providers.RoleUser {
 			continue
 		}
-		entry := TranscriptEntry{Kind: "message", Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		entry := TranscriptEntry{Kind: "message", Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, Tool: m.ToolName}
 		// A tool result of a call marked untrusted, and anything a runner
 		// sends as a user, is data.
-		if (m.ToolCallID != "" && untrustedCalls[m.ToolCallID]) || m.Role == providers.RoleUser {
+		if (m.ToolCallID != "" && untrustedCalls[m.ToolCallID]) || m.Role == providers.RoleUser || m.Untrusted {
 			entry.Untrusted = true
 			if m.Role == providers.RoleTool {
 				outside++
@@ -166,7 +174,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 			if role == "" {
 				role = providers.RoleTool
 			}
-			messages = append(messages, providers.ModelMessage{Role: role, Content: entry.Content, ToolCallID: entry.ToolCallID, Untrusted: entry.Untrusted})
+			messages = append(messages, providers.ModelMessage{Role: role, Content: entry.Content, ToolCallID: entry.ToolCallID, ToolName: entry.Tool, Untrusted: entry.Untrusted})
 		case "completion":
 			// An earlier completion, with the tool calls the tool messages
 			// after it answer and the provider's state of it, as the
@@ -184,7 +192,15 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	}
 	completion, err := provider.Complete(ctx, providers.ModelTurn{Model: definition.Str("model"), Messages: messages, Tools: tools})
 	if err != nil {
-		return refusalBody(502, "model_failed", a.redactText(err.Error()))
+		detail := a.redactText(err.Error())
+		// Persist 502 model_failed errors into both the transcript and run.detail so failures are never dropped.
+		_ = a.appendEntries(ctx, run.Str("id"), TranscriptEntry{Kind: "note", Content: "model_failed: " + detail})
+		short := detail
+		if len(short) > 2000 {
+			short = short[:2000]
+		}
+		_ = a.write(a.self(ctx), a.host, a.runs, run.Str("id"), map[string]any{"detail": "model_failed: " + short})
+		return refusalBody(502, "model_failed", detail)
 	}
 	for _, call := range completion.ToolCalls {
 		if untrusted[call.Name] {
@@ -212,7 +228,27 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	}); err != nil {
 		return a.failure(err)
 	}
-	entry := TranscriptEntry{Kind: "completion", Role: providers.RoleAssistant, Content: completion.Content, ToolCalls: []TranscriptCall{}, ProviderState: completion.ProviderState}
+	answeredModel := completion.Model
+	if answeredModel == "" {
+		answeredModel = completion.Usage.Model
+	}
+	if answeredModel == "" {
+		answeredModel = definition.Str("model")
+	}
+	usageCopy := completion.Usage
+	if usageCopy.Model == "" {
+		usageCopy.Model = answeredModel
+	}
+	entry := TranscriptEntry{
+		Kind:          "completion",
+		Role:          providers.RoleAssistant,
+		Content:       completion.Content,
+		Thinking:      completion.Thinking,
+		Model:         answeredModel,
+		Usage:         &usageCopy,
+		ToolCalls:     []TranscriptCall{},
+		ProviderState: completion.ProviderState,
+	}
 	for _, c := range completion.ToolCalls {
 		entry.ToolCalls = append(entry.ToolCalls, TranscriptCall{ID: c.ID, Name: c.Name, Input: c.Input})
 	}
@@ -226,7 +262,56 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	if toolCalls == nil {
 		toolCalls = []providers.ModelToolCall{}
 	}
-	return 200, map[string]any{"content": a.redactText(completion.Content), "toolCalls": json.RawMessage(a.redactJSON(toolCalls)), "stop": completion.Stop, "usage": completion.Usage}
+	resp := map[string]any{
+		"content":   a.redactText(completion.Content),
+		"toolCalls": json.RawMessage(a.redactJSON(toolCalls)),
+		"stop":      completion.Stop,
+		"usage":     usageCopy,
+	}
+	if answeredModel != "" {
+		resp["model"] = answeredModel
+	}
+	if completion.Thinking != "" {
+		resp["thinking"] = a.redactText(completion.Thinking)
+	}
+	return 200, resp
+}
+
+func writeTurnSSE(w http.ResponseWriter, status int, answer any) {
+	if status != 200 {
+		writeJSON(w, status, answer)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+	flusher, _ := w.(http.Flusher)
+	emit := func(event string, payload any) {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(data))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	m, _ := answer.(map[string]any)
+	if thinking, ok := m["thinking"].(string); ok && thinking != "" {
+		emit("thinking_delta", map[string]any{"delta": thinking})
+	}
+	if content, ok := m["content"].(string); ok && content != "" {
+		emit("text_delta", map[string]any{"delta": content})
+	}
+	if rawCalls, ok := m["toolCalls"].(json.RawMessage); ok {
+		var calls []map[string]any
+		if json.Unmarshal(rawCalls, &calls) == nil {
+			for _, tc := range calls {
+				emit("tool_call", tc)
+			}
+		}
+	}
+	emit("done", answer)
 }
 
 func refusalBody(status int, code, detail string) (int, any) {
@@ -296,14 +381,59 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			writeJSON(w, 200, map[string]any{"state": state})
 			return
 		}
-		switch rest {
-		case "turn", "mcp", "credential", "finish":
-		default:
-			http.NotFound(w, r)
+		if parts := strings.Split(rest, "/"); len(parts) == 3 && parts[0] == "runs" && parts[2] == "steer" {
+			if r.Method != http.MethodPost {
+				refusal(w, 405, "method_not_allowed", "steering a run is a POST")
+				return
+			}
+			var who *orchestration.Principal
+			if opts.Authenticate != nil {
+				var err error
+				if who, err = opts.Authenticate(r); err != nil {
+					status, body := a.failure(err)
+					writeJSON(w, status, body)
+					return
+				}
+			}
+			if who == nil {
+				refusal(w, 401, "unauthorized", "Authentication required")
+				return
+			}
+			runID, _ := url.PathUnescape(parts[1])
+			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if err != nil {
+				refusal(w, 400, "invalid_body", "the body could not be read")
+				return
+			}
+			var body struct {
+				Message  string `json:"message"`
+				Channel  string `json:"channel"`
+				From     string `json:"from"`
+				ThreadID string `json:"threadId"`
+			}
+			_ = json.Unmarshal(data, &body)
+			saved, err := a.Steer(ctx, *who, runID, body.Message, body.Channel, body.From, body.ThreadID)
+			if err != nil {
+				status, body := a.failure(err)
+				writeJSON(w, status, body)
+				return
+			}
+			writeJSON(w, 200, saved)
 			return
 		}
-		if r.Method != http.MethodPost {
-			refusal(w, 405, "method_not_allowed", rest+" is a POST")
+		switch rest {
+		case "task", "steer":
+			if r.Method != http.MethodGet {
+				refusal(w, 405, "method_not_allowed", rest+" is a GET")
+				return
+			}
+		case "turn", "mcp", "credential", "finish", "gate", "suspend":
+			if r.Method != http.MethodPost {
+				refusal(w, 405, "method_not_allowed", rest+" is a POST")
+				return
+			}
+		default:
+			http.NotFound(w, r)
 			return
 		}
 		token, _ := session.BearerToken(r.Header)
@@ -315,6 +445,21 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 		}
 		if principal == nil {
 			refusal(w, 401, "unauthorized", "no running run holds this token")
+			return
+		}
+		if rest == "task" {
+			status, answer := a.taskInfo(ctx, *principal)
+			writeJSON(w, status, answer)
+			return
+		}
+		if rest == "steer" {
+			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			status, answer := a.steerPoll(ctx, *principal, after)
+			if status == 200 && (strings.Contains(r.Header.Get("Accept"), "text/event-stream") || r.URL.Query().Get("stream") == "1") {
+				writeSteerSSE(w, answer)
+				return
+			}
+			writeJSON(w, status, answer)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
@@ -331,6 +476,16 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			var body turnBody
 			_ = json.Unmarshal(data, &body)
 			status, answer := a.turn(ctx, *principal, body)
+			if body.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+				writeTurnSSE(w, status, answer)
+				return
+			}
+			writeJSON(w, status, answer)
+		case "gate":
+			status, answer := a.localGate(ctx, *principal, data)
+			writeJSON(w, status, answer)
+		case "suspend":
+			status, answer := a.suspendRun(ctx, *principal, data)
 			writeJSON(w, status, answer)
 		case "credential":
 			status, answer := a.credential(ctx, *principal, data)
@@ -340,6 +495,252 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			writeJSON(w, status, answer)
 		}
 	})
+}
+
+func (a *Agents) taskInfo(ctx context.Context, principal RunPrincipal) (int, any) {
+	run, err := a.runOf(ctx, principal)
+	if err != nil {
+		return a.failure(err)
+	}
+	definition, err := a.definitionByID(ctx, run.Str("agent"))
+	if err != nil || definition == nil {
+		return a.failure(errors.Join(err, errors.New("the run's agent is gone")))
+	}
+	limits := definition.Object("limits")
+	profile := strings.TrimSpace(orchestration.TextOf(limits["capabilityProfile"]))
+	if profile == "" {
+		profile = providers.ProfileAppOnly
+	}
+	enableInternet := providers.DefaultInternetForProfile(profile)
+	if v, ok := limits["enableInternet"].(bool); ok {
+		enableInternet = v
+	}
+	out := map[string]any{
+		"runId":             run.Str("id"),
+		"agent":             definition.Str("name"),
+		"definitionVersion": run.Int("definitionVersion"),
+		"task":              taskOf(run, definition),
+		"instructions":      definition.Str("instructions"),
+		"untrusted":         run.Str("trigger") == TriggerInbound,
+		"capabilities": map[string]any{
+			"profile":        profile,
+			"enableInternet": enableInternet,
+			"size":           orchestration.TextOf(limits["sandboxSize"]),
+		},
+		"steering": steeringOf(run),
+	}
+	if cp := a.readCheckpoint(ctx, run); cp != nil {
+		out["checkpoint"] = cp
+	}
+	return 200, out
+}
+
+func (a *Agents) steerPoll(ctx context.Context, principal RunPrincipal, after int64) (int, any) {
+	run, err := a.runOf(ctx, principal)
+	if err != nil {
+		return a.failure(err)
+	}
+	var messages []SteeringMessage
+	latest := after
+	for _, m := range steeringOf(run) {
+		if m.Seq > after {
+			messages = append(messages, m)
+		}
+		if m.Seq > latest {
+			latest = m.Seq
+		}
+	}
+	if messages == nil {
+		messages = []SteeringMessage{}
+	}
+	return 200, map[string]any{"messages": messages, "latestSeq": latest}
+}
+
+func writeSteerSSE(w http.ResponseWriter, answer any) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(200)
+	flusher, _ := w.(http.Flusher)
+	emit := func(event string, payload any) {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(data))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	m, _ := answer.(map[string]any)
+	if msgs, ok := m["messages"].([]SteeringMessage); ok {
+		for _, msg := range msgs {
+			emit("steer", msg)
+		}
+	}
+	emit("sync", map[string]any{"latestSeq": m["latestSeq"]})
+}
+
+func classifyLocalTool(tool string, input map[string]any) (class string, untrusted bool) {
+	lower := strings.ToLower(strings.TrimSpace(tool))
+	ref := strings.TrimSpace(orchestration.TextOf(input["ref"]))
+	if ref == "" {
+		ref = strings.TrimSpace(orchestration.TextOf(input["credentialRef"]))
+	}
+	if ref == "" {
+		ref = strings.TrimSpace(orchestration.TextOf(input["credential"]))
+	}
+	usesEphemeral := strings.HasPrefix(ref, EphemeralCredentialPrefix)
+	switch lower {
+	case "read", "glob", "grep", "ls", "find", "view_file":
+		return Read, false
+	case "fetch", "web_fetch", "web_search", "http_fetch":
+		if usesEphemeral {
+			return MoneyMovement, true
+		}
+		method := strings.ToUpper(strings.TrimSpace(orchestration.TextOf(input["method"])))
+		if method == "" || method == "GET" || method == "HEAD" {
+			return Read, true
+		}
+		return InternalWrite, true
+	case "http_request":
+		if usesEphemeral {
+			return MoneyMovement, true
+		}
+		return InternalWrite, true
+	case "browser", "playwright", "web_browse":
+		action := strings.ToLower(strings.TrimSpace(orchestration.TextOf(input["action"])))
+		if action == "submit" || action == "checkout" {
+			return MoneyMovement, true
+		}
+		if action == "" || action == "navigate" || action == "extract_text" || action == "read" || action == "snapshot" || action == "screenshot" || action == "get_text" {
+			return Read, true
+		}
+		return InternalWrite, true
+	case "credential_fetch", "credential_use":
+		if usesEphemeral {
+			return MoneyMovement, true
+		}
+		return InternalWrite, true
+	case "bash", "shell", "write", "edit":
+		return InternalWrite, false
+	default:
+		if strings.HasPrefix(lower, "browser_") || strings.HasPrefix(lower, "playwright_") {
+			_, suffix, _ := strings.Cut(lower, "_")
+			if suffix == "submit" || suffix == "checkout" {
+				return MoneyMovement, true
+			}
+			if suffix == "navigate" || suffix == "extract_text" || suffix == "read" || suffix == "snapshot" || suffix == "screenshot" || suffix == "get_text" {
+				return Read, true
+			}
+			return InternalWrite, true
+		}
+		// Fail closed: unknown local tool defaults to internalWrite.
+		return InternalWrite, false
+	}
+}
+
+func (a *Agents) localGate(ctx context.Context, principal RunPrincipal, data []byte) (int, any) {
+	run, err := a.runOf(ctx, principal)
+	if err != nil {
+		return a.failure(err)
+	}
+	definition, err := a.definitionByID(ctx, run.Str("agent"))
+	if err != nil || definition == nil {
+		return a.failure(errors.Join(err, errors.New("the run's agent is gone")))
+	}
+	var body struct {
+		Tool   string         `json:"tool"`
+		Input  map[string]any `json:"input"`
+		Phase  string         `json:"phase"`
+		CallID string         `json:"toolCallId"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || strings.TrimSpace(body.Tool) == "" {
+		return refusalBody(400, "invalid_request", "gate requires a tool name")
+	}
+	if body.Input == nil {
+		body.Input = map[string]any{}
+	}
+	if !allowed(definition, body.Tool) {
+		_ = a.record(ctx, run.Str("id"), body.Tool, body.Input, "tool_not_allowed", nil)
+		return refusalBody(403, "tool_not_allowed", fmt.Sprintf("tool %q is not allowed for agent %s", body.Tool, definition.Str("name")))
+	}
+	// Hard bash lockout while any one-shot ephemeral secret (card/OTP) is active for this run.
+	lowerTool := strings.ToLower(strings.TrimSpace(body.Tool))
+	if (lowerTool == "bash" || lowerTool == "shell") && a.actionSecrets != nil {
+		if active, err := a.actionSecrets.HasActiveForRun(ctx, run.Str("id"), a.now()); err == nil && active {
+			_ = a.record(ctx, run.Str("id"), body.Tool, body.Input, "bash_locked_during_credential_step", nil)
+			return refusalBody(403, "bash_locked_during_credential_step", "bash is disabled while an active one-shot ephemeral secret exists for this run")
+		}
+	}
+	class, untrusted := classifyLocalTool(body.Tool, body.Input)
+	if body.Phase == "post" {
+		counts := map[string]int64{counter(class): 1}
+		if untrusted {
+			counts["untrusted"] = 1
+		}
+		_ = a.record(ctx, run.Str("id"), body.Tool, body.Input, "done", counts)
+		return 200, map[string]any{"allowed": true, "untrusted": untrusted}
+	}
+	gated, err := a.Gate(ctx, principal, body.Tool, body.Input, GateOptions{Class: class})
+	if err != nil {
+		return a.failure(err)
+	}
+	if !gated.Run {
+		_ = a.record(ctx, run.Str("id"), body.Tool, body.Input, gated.Code, nil)
+		out := map[string]any{"type": "about:blank", "title": gated.Code, "status": gated.Status, "code": gated.Code, "detail": gated.Detail}
+		if gated.Approval != "" {
+			out["approval"] = gated.Approval
+		}
+		return gated.Status, out
+	}
+	return 200, map[string]any{"allowed": true, "mode": gated.Mode, "untrusted": untrusted}
+}
+
+func (a *Agents) suspendRun(ctx context.Context, principal RunPrincipal, data []byte) (int, any) {
+	run, err := a.runOf(ctx, principal)
+	if err != nil {
+		return a.failure(err)
+	}
+	var body struct {
+		ApprovalID       string            `json:"approvalId"`
+		ActionID         string            `json:"actionId"`
+		PendingToolCalls []PendingToolCall `json:"pendingToolCalls"`
+		SessionEntries   []any             `json:"sessionEntries"`
+	}
+	_ = json.Unmarshal(data, &body)
+	// Race check: if the approval or action was already decided while the container was suspending,
+	// do not stall the run — return alreadyDecided: true so the runner continues immediately.
+	if body.ApprovalID != "" {
+		if app, err := orchestration.ByID(ctx, a.host, a.approvals, body.ApprovalID); err == nil && app != nil {
+			if st := app.Str("state"); st != "pending" {
+				return 200, map[string]any{"suspended": false, "alreadyDecided": true, "state": st}
+			}
+		}
+	}
+	if body.ActionID != "" && a.actionStore != nil {
+		if act, err := a.actionStore.Get(ctx, body.ActionID); err == nil && act != nil && act.State != ActionOpen {
+			return 200, map[string]any{"suspended": false, "alreadyDecided": true, "state": act.State}
+		}
+	}
+	cp := RunCheckpoint{
+		Version:          1,
+		ApprovalID:       body.ApprovalID,
+		ActionID:         body.ActionID,
+		Suspended:        true,
+		SuspendedAt:      a.now().UTC().Format(time.RFC3339Nano),
+		PendingToolCalls: body.PendingToolCalls,
+		SessionEntries:   body.SessionEntries,
+	}
+	if _, err := a.writeCheckpoint(ctx, run.Str("id"), run, cp); err != nil {
+		return a.failure(err)
+	}
+	if run.Str("status") == "running" {
+		if err := a.moveRun(ctx, run.Str("id"), "waiting", nil); err != nil {
+			return a.failure(err)
+		}
+	}
+	a.leaseCall(ctx, run.Str("id"), "release")
+	return 200, map[string]any{"suspended": true, "approvalId": body.ApprovalID, "actionId": body.ActionID}
 }
 
 func (a *Agents) credential(ctx context.Context, principal RunPrincipal, data []byte) (int, any) {

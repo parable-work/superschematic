@@ -452,6 +452,17 @@ func (a *Agents) decide(ctx context.Context, h orchestration.Host, principal orc
 			return a.finish(ctx, runID, "refused", "its approval to run past the budget was denied")
 		}
 	}
+	// If the run durably suspended on this approval, resume it immediately in a fresh container.
+	if runID := approval.Str("run"); runID != "" && approval.Str("operation") != overBudget {
+		run, err := a.run(ctx, h, runID)
+		if err == nil && run != nil {
+			if cp := checkpointOf(run); cp != nil && cp.Suspended && (cp.ApprovalID == "" || orchestration.SameUUID(cp.ApprovalID, id)) {
+				if err := a.enqueue(ctx, h, Request{Step: "start", Run: runID}, 0); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return nil
 }
 
