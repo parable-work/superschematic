@@ -35,6 +35,10 @@ use super::actions::{
     EphemeralSecretStore, MemoryActionStore, MemoryEphemeralSecretStore,
     RunEphemeralCredentialProvider,
 };
+use super::plane::{
+    is_platform_tool_name, platform_permissions, require_plane2_caller, strip_builder_prod_secrets,
+    strip_platform_permissions, AgentPlane,
+};
 use super::{
     best_policy, budget_crossing, default_autonomy, effective_autonomy, narrow_permissions,
     narrow_reaches, params_hash, permissions, redact_text, trust_of, Autonomy, OperationClass,
@@ -597,6 +601,8 @@ pub(super) struct Inner {
     pub action_base_url: Option<String>,
     pub action_default_ttl_seconds: u64,
     pub raw_secret_env_keys: Vec<String>,
+    pub plane: AgentPlane,
+    pub blocked_platform_secret_keys: Vec<String>,
     pub mcp: OnceLock<Arc<dyn McpBridge>>,
 }
 
@@ -821,6 +827,8 @@ impl Agents {
                 action_base_url: None,
                 action_default_ttl_seconds: 900,
                 raw_secret_env_keys: Vec::new(),
+                plane: AgentPlane::Product,
+                blocked_platform_secret_keys: Vec::new(),
                 mcp: OnceLock::new(),
             }),
         })
@@ -831,6 +839,23 @@ impl Agents {
             change(inner);
         }
         self
+    }
+
+    /// Selects Plane 1 (`AgentPlane::Product`, default) or Plane 2 (`AgentPlane::Platform`).
+    #[must_use]
+    pub fn with_plane(self, plane: AgentPlane) -> Self {
+        self.edit(|inner| inner.plane = plane)
+    }
+
+    /// Adds extra Production deploy secret key names to strip from Plane 2 Builder sandboxes.
+    #[must_use]
+    pub fn with_blocked_platform_secret_keys(self, keys: Vec<String>) -> Self {
+        self.edit(|inner| inner.blocked_platform_secret_keys = keys)
+    }
+
+    /// The execution plane enforced by this dispatcher.
+    pub fn plane(&self) -> AgentPlane {
+        self.inner.plane
     }
 
     /// The orchestration with the environment's providers (D159): the
@@ -2367,10 +2392,19 @@ impl Agents {
             })
             .unwrap_or_default();
         let mut env = extra.env;
+        let mut secrets = extra.secrets;
+        if self.inner.plane == AgentPlane::Platform {
+            strip_builder_prod_secrets(&mut env, &self.inner.blocked_platform_secret_keys);
+            strip_builder_prod_secrets(&mut secrets, &self.inner.blocked_platform_secret_keys);
+        }
         let run_id = string(run, "id");
         env.insert("AGENT_RUN_ID".to_owned(), run_id.clone());
         env.insert("AGENT_ENDPOINT".to_owned(), self.inner.endpoint.clone());
         env.insert("AGENT_NAME".to_owned(), string(definition, "name"));
+        env.insert(
+            "AGENT_PLANE".to_owned(),
+            self.inner.plane.as_str().to_owned(),
+        );
         env.insert(
             "AGENT_DEFINITION_VERSION".to_owned(),
             number(definition, "_version").to_string(),
@@ -2419,7 +2453,6 @@ impl Agents {
         if self.inner.suspend_on_approval {
             env.insert("AGENT_SUSPEND_ON_APPROVAL".to_owned(), "1".to_owned());
         }
-        let mut secrets = extra.secrets;
         secrets.insert("AGENT_RUN_TOKEN".to_owned(), SecretValue::new(token));
         // Hard security wall: never pass raw 1Password/vault tokens into a bash-enabled container.
         if profile_allows_bash(&profile) {
@@ -2947,7 +2980,7 @@ impl Agents {
                 reaches: narrowed,
             });
         }
-        let permissions = match &acting_for {
+        let raw_permissions = match &acting_for {
             Some((kind, subject)) => {
                 let actor = self
                     .permissions_of(
@@ -2960,6 +2993,11 @@ impl Agents {
                 narrow_permissions(&base.permissions, &actor)
             }
             None => base.permissions.clone(),
+        };
+        let permissions = if self.inner.plane == AgentPlane::Product {
+            strip_platform_permissions(&raw_permissions)
+        } else {
+            raw_permissions
         };
         let mut principal = Principal::new(base.subject.clone(), permissions)
             .of_kind(PrincipalKind::Agent)
@@ -2987,6 +3025,9 @@ impl Agents {
             "definitionVersion".to_owned(),
             json!(number(&run, "definitionVersion")),
         );
+        principal
+            .claims
+            .insert("plane".to_owned(), json!(self.inner.plane.as_str()));
         if let Some(trust) = opt(&run, "trust") {
             principal.claims.insert("trust".to_owned(), json!(trust));
         }
@@ -4099,11 +4140,51 @@ impl Agents {
         Ok(())
     }
 
+    fn check_define_plane(&self, principal: &Principal, input: &Values) -> Result<()> {
+        if self.inner.plane == AgentPlane::Platform {
+            return require_plane2_caller(principal, platform_permissions::DEVELOP)
+                .map_err(|e| AgentsError::new(e.status, e.code, e.message));
+        }
+        let requested_plane = input
+            .get("plane")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                input
+                    .get("limits")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get("plane"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if requested_plane.is_some_and(|p| !p.eq_ignore_ascii_case("product")) {
+            return Err(AgentsError::new(
+                403,
+                "plane_escalation_forbidden",
+                "Plane 1 product dispatcher cannot define Plane 2 platform agents",
+            ));
+        }
+        if let Some(tools) = input.get("tools").and_then(Value::as_array) {
+            for entry in tools.iter().filter_map(Value::as_str) {
+                let text = entry.trim();
+                if !text.starts_with('!') && is_platform_tool_name(text) {
+                    return Err(AgentsError::new(
+                        403,
+                        "plane_escalation_forbidden",
+                        format!("Plane 1 product agent cannot allowlist Plane 2 tool {text}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Writes or edits an agent's definition, by its name; its credential
     /// references need `agents.credentials` too, and each is a reference
     /// alone.
     pub async fn define(&self, principal: &Principal, input: Values) -> Result<Values> {
         Self::need(principal, permissions::DEFINE)?;
+        self.check_define_plane(principal, &input)?;
         let defs = self.inner.parts.definitions.clone();
         let existing = match input.get("name").and_then(Value::as_str) {
             Some(name) => {

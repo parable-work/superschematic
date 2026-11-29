@@ -322,6 +322,10 @@ type Options struct {
 	Actions *ActionOptions
 	// RawSecretEnvKeys lists extra env/secret keys forbidden in bash-enabled sandboxes.
 	RawSecretEnvKeys []string
+	// Plane selects Plane 1 ("product", default) or Plane 2 ("platform") isolation.
+	Plane string
+	// BlockedPlatformSecretKeys lists extra Production secret keys stripped from Plane 2 Builder sandboxes.
+	BlockedPlatformSecretKeys []string
 	// Search is search across tables (D155) as the tool search, run as the
 	// run's principal; nil offers none.
 	Search *crosstable.SearchOptions
@@ -463,7 +467,23 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 	if a.opts.Tools == nil {
 		a.opts.Tools = map[string]Tool{}
 	}
+	switch strings.ToLower(strings.TrimSpace(a.opts.Plane)) {
+	case "", PlaneProduct:
+		a.opts.Plane = PlaneProduct
+	case PlanePlatform:
+		a.opts.Plane = PlanePlatform
+	default:
+		return nil, fmt.Errorf("agents: invalid Plane %q; want %q or %q", a.opts.Plane, PlaneProduct, PlanePlatform)
+	}
 	return a, nil
+}
+
+// Plane returns the execution plane enforced by this dispatcher ("product" or "platform").
+func (a *Agents) Plane() string {
+	if a.opts.Plane == PlanePlatform {
+		return PlanePlatform
+	}
+	return PlaneProduct
 }
 
 // SetNotifier gives the dispatcher the notifier, which is built after it
@@ -1512,9 +1532,18 @@ func (a *Agents) startInstance(ctx context.Context, run, definition orchestratio
 	for k, v := range extra.Env {
 		env[k] = v
 	}
+	secrets := map[string]providers.SecretValue{}
+	for k, v := range extra.Secrets {
+		secrets[k] = v
+	}
+	if a.Plane() == PlanePlatform {
+		env, _ = StripBuilderProdSecrets(env, a.opts.BlockedPlatformSecretKeys)
+		secrets, _ = StripBuilderProdSecrets(secrets, a.opts.BlockedPlatformSecretKeys)
+	}
 	env["AGENT_RUN_ID"] = runID
 	env["AGENT_ENDPOINT"] = a.endpoint
 	env["AGENT_NAME"] = definition.Str("name")
+	env["AGENT_PLANE"] = a.Plane()
 	env["AGENT_DEFINITION_VERSION"] = fmt.Sprint(definition.Int("_version"))
 	env["AGENT_CREDENTIALS"] = string(credentialsJSON)
 	maxTurns := int64(40)
@@ -1550,10 +1579,6 @@ func (a *Agents) startInstance(ctx context.Context, run, definition orchestratio
 	}
 	if a.opts.SuspendOnApproval {
 		env["AGENT_SUSPEND_ON_APPROVAL"] = "1"
-	}
-	secrets := map[string]providers.SecretValue{}
-	for k, v := range extra.Secrets {
-		secrets[k] = v
 	}
 	secrets["AGENT_RUN_TOKEN"] = providers.NewSecret(token)
 	// Hard security wall: never expose raw 1Password / vault tokens in a bash-enabled container.
@@ -2284,6 +2309,30 @@ func (a *Agents) SetBudget(ctx context.Context, as orchestration.Principal, agen
 func (a *Agents) Define(ctx context.Context, as orchestration.Principal, definition map[string]any) (orchestration.Row, error) {
 	if err := need(as, PermissionDefine); err != nil {
 		return nil, err
+	}
+	if a.Plane() == PlaneProduct {
+		reqPlane := strings.ToLower(strings.TrimSpace(orchestration.TextOf(definition["plane"])))
+		if reqPlane == "" {
+			if lm, ok := definition["limits"].(map[string]any); ok {
+				reqPlane = strings.ToLower(strings.TrimSpace(orchestration.TextOf(lm["plane"])))
+			}
+		}
+		if reqPlane != "" && reqPlane != PlaneProduct {
+			return nil, refuse(403, "plane_escalation_forbidden", "Plane 1 product dispatcher cannot define Plane 2 platform agents")
+		}
+		if rawTools, ok := definition["tools"]; ok && rawTools != nil {
+			list, _ := normalise(rawTools).([]any)
+			for _, item := range list {
+				text := strings.TrimSpace(orchestration.TextOf(item))
+				if text != "" && !strings.HasPrefix(text, "!") && IsPlatformToolName(text) {
+					return nil, refuse(403, "plane_escalation_forbidden", "Plane 1 product agent cannot allowlist Plane 2 tool %q", text)
+				}
+			}
+		}
+	} else {
+		if err := RequirePlane2Caller(as, "", PermissionPlatformDevelop); err != nil {
+			return nil, err
+		}
 	}
 	var existing orchestration.Row
 	if name, ok := definition["name"].(string); ok {

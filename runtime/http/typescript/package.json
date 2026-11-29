@@ -38,6 +38,10 @@
       "types": "./dist/providers/sandbox-tools.d.ts",
       "import": "./dist/providers/sandbox-tools.js"
     },
+    "./builder": {
+      "types": "./dist/builder.d.ts",
+      "import": "./dist/builder.js"
+    },
     "./identity": {
       "types": "./dist/identity/index.d.ts",
       "import": "./dist/identity/index.js"
