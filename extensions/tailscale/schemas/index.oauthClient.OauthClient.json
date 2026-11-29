@@ -1,0 +1,26 @@
+{
+  "token": "tailscale:index/oauthClient:OauthClient",
+  "terraform": {
+    "type": "tailscale_oauth_client"
+  },
+  "inputProperties": {
+    "description": {
+      "type": "string"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "requiredInputs": [
+    "scopes"
+  ]
+}

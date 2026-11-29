@@ -454,13 +454,36 @@ func (p *Provisioner) open(ctx context.Context, req registry.ProvisionRequest, c
 	if err := r.keepSecretsProvider(ctx, req.Backend.SecretsProvider); err != nil {
 		return r, err
 	}
-	if len(env.Parameters) > 0 {
+	if len(env.Parameters) > 0 || len(r.prog.configs) > 0 {
 		config := auto.ConfigMap{}
 		for _, param := range env.Parameters {
 			config[param] = auto.ConfigValue{Value: req.Parameters[param]}
 		}
-		if err := r.stack.SetAllConfig(ctx, config); err != nil {
-			return r, fmt.Errorf("pulumi: set the parameters of %s: %w", r.name, err)
+		bindCredConfig := func(c *ir.PlatformCredential) {
+			if c == nil || c.Config == "" || c.Env == "" {
+				return
+			}
+			if val, ok := req.Env[c.Env]; ok {
+				config[c.Config] = auto.ConfigValue{Value: val, Secret: true}
+			}
+		}
+		if env.DNS != nil {
+			for _, c := range env.DNS.Credentials {
+				bindCredConfig(c)
+			}
+		}
+		for _, net := range env.Networks {
+			if net == nil {
+				continue
+			}
+			for _, c := range net.Credentials {
+				bindCredConfig(c)
+			}
+		}
+		if len(config) > 0 {
+			if err := r.stack.SetAllConfig(ctx, config); err != nil {
+				return r, fmt.Errorf("pulumi: set the config of %s: %w", r.name, err)
+			}
 		}
 	}
 	return r, nil

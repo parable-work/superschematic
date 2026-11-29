@@ -195,7 +195,7 @@ func embeddedBound(d *ir.ResolvedDeployable, edges map[string]*ir.Edge) ([]serve
 	var out []servergen.EmbeddedVariable
 	for _, b := range d.Bindings {
 		switch b.Source {
-		case ir.BindingLiteral:
+		case ir.BindingLiteral, ir.BindingPeer:
 			out = append(out, servergen.EmbeddedVariable{Name: b.Field, Value: literalVariable(b.Value), Server: d.Name})
 		case ir.BindingDerived:
 			if b.CallersOf != "" {

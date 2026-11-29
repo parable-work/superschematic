@@ -63,6 +63,9 @@ func checkNothingPublic(env *ir.ResolvedEnvironment) []string {
 	}
 	var out []string
 	for _, res := range env.Resources.Resources {
+		// Private network sidecars run on loopback inside the pod namespace and
+		// must never expose ingress ports, even on an exposed service.
+		out = append(out, checkSidecarPorts(res)...)
 		if exposed(res) {
 			continue
 		}
@@ -101,6 +104,46 @@ func checkNothingPublic(env *ir.ResolvedEnvironment) []string {
 				out = append(out, fmt.Sprintf("%s grants %v to %s on behalf of %s, which is not an exposed server", res.ID, res.Properties["role"], member, owners))
 			}
 		}
+	}
+	return out
+}
+
+// checkSidecarPorts refuses any private network sidecar container that opens
+// ingress ports on a Cloud Run service, job, or worker pool.
+func checkSidecarPorts(res *ir.Resource) []string {
+	var containers []any
+	switch res.Type {
+	case TypeService, TypeWorkerPool:
+		tmpl, _ := res.Properties["template"].(map[string]any)
+		containers, _ = tmpl["containers"].([]any)
+	case TypeJob:
+		outer, _ := res.Properties["template"].(map[string]any)
+		inner, _ := outer["template"].(map[string]any)
+		containers, _ = inner["containers"].([]any)
+	default:
+		return nil
+	}
+	var out []string
+	for _, item := range containers {
+		c, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := c["name"].(string)
+		if !strings.HasPrefix(name, "net-") {
+			continue
+		}
+		ports, has := c["ports"]
+		if !has || ports == nil {
+			continue
+		}
+		if list, ok := ports.([]any); ok && len(list) == 0 {
+			continue
+		}
+		if m, ok := ports.(map[string]any); ok && len(m) == 0 {
+			continue
+		}
+		out = append(out, fmt.Sprintf("Cloud Run %s %s sidecar container %s opens ingress ports, which private network sidecars must not do", res.Type, res.ID, name))
 	}
 	return out
 }

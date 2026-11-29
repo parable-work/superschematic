@@ -183,58 +183,77 @@ func (Extension) Name() string { return Name }
 // generated CI's sign-in through Workload Identity Federation, a job's
 // run on demand as an execution of its Cloud Run job (D52), and a site's
 // files' upload to its bucket (D55).
+func gcpWorkloadIdentity(ctx registry.PlatformContext) *registry.OIDCIdentity {
+	return &registry.OIDCIdentity{
+		Provider: "gcp",
+		Issuer:   "https://accounts.google.com",
+		Subject:  ir.Output{Resource: ctx.Deployable.Name + ".account", Name: "uniqueId"},
+	}
+}
+
 func (e Extension) Register(r *registry.Registry) error {
+	sidecarModes := []registry.NetworkMode{registry.NetworkModeSidecar}
 	for _, spec := range []registry.PlatformSpec{
 		{
-			Name:      CloudRun,
-			Extension: Name,
-			Kind:      ir.DeployableServer,
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			Settings:  json.RawMessage(cloudRunSettings),
-			NameOf:    serviceName,
-			AddressOf: serviceAddress,
+			Name:             CloudRun,
+			Extension:        Name,
+			Kind:             ir.DeployableServer,
+			Languages:        []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes:     sidecarModes,
+			WorkloadIdentity: gcpWorkloadIdentity,
+			Settings:         json.RawMessage(cloudRunSettings),
+			NameOf:           serviceName,
+			AddressOf:        serviceAddress,
 			// Where a browser reaches an exposed server: what a site's
 			// config holds for it (D55).
 			PublicAddressOf: servicePublicAddress,
 			Lower:           lowerService,
 		},
 		{
-			Name:      CloudRunJob,
-			Extension: Name,
-			Kind:      ir.DeployableJob,
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			Settings:  json.RawMessage(cloudRunJobSettings),
-			NameOf:    serviceName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerJob,
+			Name:             CloudRunJob,
+			Extension:        Name,
+			Kind:             ir.DeployableJob,
+			Languages:        []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes:     sidecarModes,
+			WorkloadIdentity: gcpWorkloadIdentity,
+			Settings:         json.RawMessage(cloudRunJobSettings),
+			NameOf:           serviceName,
+			AddressOf:        func(registry.PlatformContext) any { return nil },
+			Lower:            lowerJob,
 		},
 		{
-			Name:      CloudRunWorker,
-			Extension: Name,
-			Kind:      ir.DeployableWorker,
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			Settings:  json.RawMessage(cloudRunWorkerSettings),
-			NameOf:    serviceName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerWorker,
+			Name:             CloudRunWorker,
+			Extension:        Name,
+			Kind:             ir.DeployableWorker,
+			Languages:        []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes:     sidecarModes,
+			WorkloadIdentity: gcpWorkloadIdentity,
+			Settings:         json.RawMessage(cloudRunWorkerSettings),
+			NameOf:           serviceName,
+			AddressOf:        func(registry.PlatformContext) any { return nil },
+			Lower:            lowerWorker,
 		},
 		{
 			Name:      CloudRunDeriver,
 			Extension: Name,
 			Kind:      ir.DeployableDeriver,
 			// In its API's language, TypeScript, Rust or Go (D146).
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			Settings:  json.RawMessage(cloudRunPoolSettings),
-			NameOf:    serviceName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerDeriver,
+			Languages:        []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes:     sidecarModes,
+			WorkloadIdentity: gcpWorkloadIdentity,
+			Settings:         json.RawMessage(cloudRunPoolSettings),
+			NameOf:           serviceName,
+			AddressOf:        func(registry.PlatformContext) any { return nil },
+			Lower:            lowerDeriver,
 		},
 		{
 			Name:      CloudRunApp,
 			Extension: Name,
 			Kind:      ir.DeployableApp,
 			// An app runs on a Rust API (D78).
-			Languages: []string{registry.APILanguageRust},
+			Languages:        []string{registry.APILanguageRust},
+			NetworkModes:     sidecarModes,
+			WorkloadIdentity: gcpWorkloadIdentity,
 			// A Cloud Run service's, as a server's.
 			Settings:        json.RawMessage(cloudRunSettings),
 			NameOf:          serviceName,

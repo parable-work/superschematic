@@ -45,6 +45,9 @@ const (
 	// Target is the target's name.
 	Target = "local"
 
+	// NetworkPlatform is the core's local development network provider.
+	NetworkPlatform = "local"
+
 	// Provider is the provider each platform of the target runs on: the
 	// machine at hand. Its http edges are its own connector's, so the
 	// generic connector never serves two of its platforms (D63).
@@ -245,6 +248,7 @@ func Register(r *registry.Registry) error {
 			// cookie: the session cookie of an API over the user model
 			// (D50) is session, without Secure.
 			IdentityConfig: identityConfig,
+			NetworkModes:   []registry.NetworkMode{registry.NetworkModeLocal},
 			NameOf:         processName,
 			AddressOf:      processAddress,
 			// A browser on this machine reaches an exposed server where
@@ -269,29 +273,32 @@ func Register(r *registry.Registry) error {
 			Kind: ir.DeployableJob,
 			// A job is written in its API's language, as a server is
 			// (D52, D65).
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			NameOf:    processName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerJob,
+			Languages:    []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes: []registry.NetworkMode{registry.NetworkModeLocal},
+			NameOf:       processName,
+			AddressOf:    func(registry.PlatformContext) any { return nil },
+			Lower:        lowerJob,
 		},
 		{
 			Name: WorkerPlatform,
 			Kind: ir.DeployableWorker,
 			// In its API's language, as a job is (D53, D65).
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			NameOf:    processName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerWorker,
+			Languages:    []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes: []registry.NetworkMode{registry.NetworkModeLocal},
+			NameOf:       processName,
+			AddressOf:    func(registry.PlatformContext) any { return nil },
+			Lower:        lowerWorker,
 		},
 		{
 			Name: DeriverPlatform,
 			Kind: ir.DeployableDeriver,
 			// In its API's language, TypeScript or Rust (D74), or Go for a
 			// deriver of tables (D146).
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
-			NameOf:    processName,
-			AddressOf: func(registry.PlatformContext) any { return nil },
-			Lower:     lowerDeriver,
+			Languages:    []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+			NetworkModes: []registry.NetworkMode{registry.NetworkModeLocal},
+			NameOf:       processName,
+			AddressOf:    func(registry.PlatformContext) any { return nil },
+			Lower:        lowerDeriver,
 		},
 		{
 			Name: AppPlatform,
@@ -303,6 +310,7 @@ func Register(r *registry.Registry) error {
 			// The app serves its API's pages over plain HTTP, as the API's
 			// server does, so its session cookie goes without Secure.
 			IdentityConfig: identityConfig,
+			NetworkModes:   []registry.NetworkMode{registry.NetworkModeLocal},
 			NameOf:         processName,
 			// An app the environment turns off runs no process, so it has
 			// no address.
@@ -381,6 +389,14 @@ func Register(r *registry.Registry) error {
 	if err := r.RegisterProvisioner(registry.ProvisionerSpec{Name: ProvisionerName, Provisioner: &Provisioner{}}); err != nil {
 		return err
 	}
+	if err := r.RegisterNetworkPlatform(registry.NetworkPlatformSpec{
+		Name:   NetworkPlatform,
+		Modes:  []registry.NetworkMode{registry.NetworkModeLocal},
+		Values: json.RawMessage(localNetworkValues),
+		Lower:  func(registry.NetworkContext) (registry.NetworkLowered, error) { return registry.NetworkLowered{}, nil },
+	}); err != nil {
+		return err
+	}
 	types := make(map[string]json.RawMessage, len(resourceTypes))
 	for typ, schema := range resourceTypes {
 		types[typ] = json.RawMessage(schema)
@@ -409,6 +425,19 @@ func Register(r *registry.Registry) error {
 		},
 	})
 }
+
+// localNetworkValues is the schema of the core `local` network provider's values:
+// optional peer-name -> host/IP overrides (defaulting to 127.0.0.1).
+const localNetworkValues = `{
+  "type": "object",
+  "properties": {
+    "peers": {
+      "type": "object",
+      "additionalProperties": {"type": "string", "minLength": 1}
+    }
+  },
+  "additionalProperties": false
+}`
 
 // targetValues is the schema of a local environment's values: the
 // Postgres image and the host port its container publishes, the storage

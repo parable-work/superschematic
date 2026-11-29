@@ -63,6 +63,15 @@ const (
 	stackImageSchema = `{"type":"object","required":["of"],"additionalProperties":false,"properties":{"of":` + stackRefSchema + `,` +
 		`"job":{"type":"string","minLength":1},"worker":{"type":"string","minLength":1},"deriver":{"type":"string","minLength":1},"app":{"type":"string","minLength":1},` +
 		`"packages":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},"extend":{"type":"string","minLength":1}}}`
+	// stackMemberSchema is one member of @network: a handle, a declared
+	// server class, or `{ of: <API handle>, job | worker | deriver | app }`.
+	stackMemberSchema = `{"oneOf":[` + stackHandleSchema + `,{"type":"object","required":["class"],"additionalProperties":false,"properties":{"class":{"type":"string","minLength":1}}},` +
+		`{"type":"object","required":["of"],"additionalProperties":false,"properties":{"of":` + stackHandleSchema + `,` +
+		`"job":{"type":"string","minLength":1},"worker":{"type":"string","minLength":1},"deriver":{"type":"string","minLength":1},"app":{"type":"string","minLength":1}}}]}`
+	// stackClassRefSchema matches a class reference (`{"class": "DeviceMesh"}`).
+	stackClassRefSchema = `{"type":"object","required":["class"],"additionalProperties":false,"properties":{"class":{"type":"string","minLength":1}}}`
+	// stackPeerEnvSchema matches `{ peer: { network: DeviceMesh, peer: "macMini", port: "imessage" } }`.
+	stackPeerEnvSchema = `{"type":"object","required":["peer"],"additionalProperties":false,"properties":{"peer":{"type":"object","required":["network","peer","port"],"additionalProperties":false,"properties":{"network":` + stackClassRefSchema + `,"peer":{"type":"string","minLength":1},"port":{"type":"string","minLength":1}}}}}`
 )
 
 var (
@@ -89,6 +98,33 @@ var (
 		"additionalProperties": false,
 		"properties": {"hosts": {"type": "array", "minItems": 1, "items": ` + stackHandleSchema + `}}
 	}`)
+	networkArgs = json.RawMessage(`{
+		"type": "object",
+		"required": ["members"],
+		"additionalProperties": false,
+		"properties": {
+			"members": {"type": "array", "minItems": 1, "items": ` + stackMemberSchema + `},
+			"peers": {"type": "object", "additionalProperties": {
+				"type": "object",
+				"additionalProperties": false,
+				"properties": {
+					"description": {"type": "string"},
+					"os": {"enum": ["macos", "linux", "windows"]},
+					"ssh": {"type": "boolean"},
+					"ports": {"type": "object", "additionalProperties": {
+						"type": "object",
+						"required": ["port", "protocol"],
+						"additionalProperties": false,
+						"properties": {
+							"port": {"type": "integer", "minimum": 1, "maximum": 65535},
+							"protocol": {"enum": ["http", "https", "tcp"]}
+						}
+					}},
+					"calls": {"type": "array", "items": ` + stackExposeSchema + `}
+				}
+			}}
+		}
+	}`)
 	// Every key of @environment's argument other than those named here
 	// holds the values of the target the environment names, under the
 	// target's name (`gcp: { project, region }`). A settings element's keys
@@ -109,6 +145,16 @@ var (
 			"target": {"type": "string", "minLength": 1},
 			"domain": {"type": "string", "minLength": 1},
 			"dns": {"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": {"type": "object"}},
+			"networks": {"type": "array", "items": {
+				"type": "object",
+				"required": ["of"],
+				"additionalProperties": {"type": "object"},
+				"properties": {
+					"of": ` + stackClassRefSchema + `,
+					"provider": {"type": "string", "minLength": 1},
+					"enabled": {"type": "boolean"}
+				}
+			}},
 			"parameters": {"type": "array", "items": {"type": "string", "minLength": 1}},
 			"settings": {"type": "array", "items": {
 				"type": "object",
@@ -128,7 +174,8 @@ var (
 					"platform": {"type": "string", "minLength": 1},
 					"env": {"type": "object", "additionalProperties": {"oneOf": [
 						{"type": ["string", "number", "boolean"]},
-						{"type": "object", "required": ["parameter"], "additionalProperties": false, "properties": {"parameter": {"type": "string", "minLength": 1}}}
+						{"type": "object", "required": ["parameter"], "additionalProperties": false, "properties": {"parameter": {"type": "string", "minLength": 1}}},
+						` + stackPeerEnvSchema + `
 					]}}
 				}
 			}}
@@ -150,7 +197,7 @@ func stackDecorators() []DecoratorSpec {
 			Name: name, Packages: []string{pkgStack}, Target: TargetType, Kinds: stack, Args: args,
 			Apply: func(n Node, args []any, _ Site) error {
 				if other := stackDeclaration(n.Type); other != "" {
-					return fmt.Errorf("class %s is already an @%s class; a class takes one of @stack, @server, @database and @environment", n.Type.Name, other)
+					return fmt.Errorf("class %s is already an @%s class; a class takes one of @stack, @server, @database, @network and @environment", n.Type.Name, other)
 				}
 				if len(args) != 1 {
 					return fmt.Errorf("@%s takes exactly one argument", name)
@@ -177,6 +224,7 @@ func stackDecorators() []DecoratorSpec {
 			td.Database = &decl
 			return nil
 		}),
+		spec("network", networkArgs, applyNetwork),
 		spec("environment", environmentArgs, applyEnvironment),
 	}
 }
@@ -190,10 +238,95 @@ func stackDeclaration(td *ir.TypeDef) string {
 		return "server"
 	case td.Database != nil:
 		return "database"
+	case td.Network != nil:
+		return "network"
 	case td.Environment != nil:
 		return "environment"
 	}
 	return ""
+}
+
+// applyNetwork reads @network({ members, peers }).
+func applyNetwork(td *ir.TypeDef, arg any) error {
+	raw, ok := arg.(map[string]any)
+	if !ok {
+		return ArgErrorf(0, "@network takes an object")
+	}
+	decl := &ir.NetworkDecl{}
+	if members, ok := raw["members"].([]any); ok {
+		for i, v := range members {
+			ref, err := networkMemberRef(v)
+			if err != nil {
+				return ArgErrorf(0, "@network members[%d]: %v", i, err)
+			}
+			decl.Members = append(decl.Members, ref)
+		}
+	}
+	if peersMap, ok := raw["peers"].(map[string]any); ok && len(peersMap) > 0 {
+		decl.Peers = map[string]*ir.NetworkPeer{}
+		for _, peerName := range slices.Sorted(maps.Keys(peersMap)) {
+			pObj, _ := peersMap[peerName].(map[string]any)
+			peer := &ir.NetworkPeer{}
+			peer.Description, _ = pObj["description"].(string)
+			peer.OS, _ = pObj["os"].(string)
+			peer.SSH, _ = pObj["ssh"].(bool)
+			if portsMap, ok := pObj["ports"].(map[string]any); ok && len(portsMap) > 0 {
+				peer.Ports = map[string]*ir.NetworkPort{}
+				for _, alias := range slices.Sorted(maps.Keys(portsMap)) {
+					portObj, _ := portsMap[alias].(map[string]any)
+					portNum, _ := portObj["port"].(float64)
+					proto, _ := portObj["protocol"].(string)
+					peer.Ports[alias] = &ir.NetworkPort{Port: int(portNum), Protocol: proto}
+				}
+			}
+			if calls, ok := pObj["calls"].([]any); ok {
+				for i, v := range calls {
+					ref, err := exposedRef(v)
+					if err != nil {
+						return ArgErrorf(0, "@network peers.%s.calls[%d]: %v", peerName, i, err)
+					}
+					peer.Calls = append(peer.Calls, ref)
+				}
+			}
+			decl.Peers[peerName] = peer
+		}
+	}
+	td.Network = decl
+	return nil
+}
+
+// networkMemberRef reads a @network member: a handle, a declared deployable's
+// class, or `{ of: <API handle>, job | worker | deriver | app }`.
+func networkMemberRef(v any) (ir.DeployableRef, error) {
+	if obj, ok := v.(map[string]any); ok {
+		if _, hasOf := obj["of"]; hasOf {
+			ref, err := deployableRef(obj["of"])
+			if err != nil {
+				return ir.DeployableRef{}, fmt.Errorf("of: %w", err)
+			}
+			for _, key := range []string{"job", "worker", "deriver", "app"} {
+				name, _ := obj[key].(string)
+				if name == "" {
+					continue
+				}
+				if ref.Service == nil {
+					return ir.DeployableRef{}, fmt.Errorf("%s %s names a %s of an API service, but of names no service; write `{ of: <API handle>, %s: %q }`", key, name, key, key, name)
+				}
+				switch key {
+				case "job":
+					ref.Job = name
+				case "worker":
+					ref.Worker = name
+				case "deriver":
+					ref.Deriver = name
+				case "app":
+					ref.App = name
+				}
+			}
+			return ref, nil
+		}
+	}
+	return deployableRef(v)
 }
 
 // applyStack reads @stack({ deploy, expose, origins, images, search }).
@@ -320,6 +453,14 @@ func applyEnvironment(td *ir.TypeDef, arg any) error {
 			for platform, values := range value.(map[string]any) {
 				decl.DNS = &ir.DNSPlacement{Platform: platform, Values: nonEmpty(values.(map[string]any))}
 			}
+		case "networks":
+			for i, element := range value.([]any) {
+				netPlacement, err := networkPlacement(element.(map[string]any))
+				if err != nil {
+					return ArgErrorf(0, "@environment networks[%d]: %v", i, err)
+				}
+				decl.Networks = append(decl.Networks, netPlacement)
+			}
 		case "parameters":
 			for _, p := range value.([]any) {
 				decl.Parameters = append(decl.Parameters, p.(string))
@@ -411,9 +552,25 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 					settings.Env = map[string]ir.EnvValue{}
 				}
 				v := value.(map[string]any)[field]
-				if param, ok := v.(map[string]any); ok {
-					settings.Env[field] = ir.EnvValue{Parameter: param["parameter"].(string)}
-					continue
+				if obj, ok := v.(map[string]any); ok {
+					if param, ok := obj["parameter"].(string); ok {
+						settings.Env[field] = ir.EnvValue{Parameter: param}
+						continue
+					}
+					if peerObj, ok := obj["peer"].(map[string]any); ok {
+						netClass, err := DecodeClassRef(peerObj["network"])
+						if err != nil {
+							return nil, fmt.Errorf("env.%s.peer.network: %w", field, err)
+						}
+						peerName, _ := peerObj["peer"].(string)
+						portAlias, _ := peerObj["port"].(string)
+						settings.Env[field] = ir.EnvValue{Peer: &ir.PeerRef{
+							Network: netClass,
+							Peer:    peerName,
+							Port:    portAlias,
+						}}
+						continue
+					}
 				}
 				settings.Env[field] = ir.EnvValue{Value: v}
 			}
@@ -506,6 +663,42 @@ func deployableRef(v any) (ir.DeployableRef, error) {
 	return ir.DeployableRef{Service: &handle}, nil
 }
 
+// networkPlacement reads one element of @environment's `networks`:
+// `{ of: DeviceMesh, provider: "tailscale", enabled?: boolean, <provider>?: {...} }`.
+func networkPlacement(element map[string]any) (*ir.NetworkPlacement, error) {
+	netClass, err := DecodeClassRef(element["of"])
+	if err != nil {
+		return nil, fmt.Errorf("of: %w", err)
+	}
+	placement := &ir.NetworkPlacement{Of: netClass}
+	placement.Provider, _ = element["provider"].(string)
+	if enabled, ok := element["enabled"].(bool); ok {
+		placement.Enabled = &enabled
+	}
+	var valuesKey string
+	for _, key := range slices.Sorted(maps.Keys(element)) {
+		switch key {
+		case "of", "provider", "enabled":
+			continue
+		}
+		if valuesKey != "" {
+			return nil, fmt.Errorf("holds provider values under both %q and %q; a network entry takes one provider's values", valuesKey, key)
+		}
+		if placement.Provider != "" && key != placement.Provider {
+			return nil, fmt.Errorf("holds values under %q, but its provider is %s; the values of a network provider are keyed by its name", key, placement.Provider)
+		}
+		valuesKey = key
+		vals, _ := element[key].(map[string]any)
+		placement.Values = nonEmpty(vals)
+		if placement.Provider == "" {
+			// When extending an environment and overriding values without repeating provider,
+			// preserve the provider key so resolution can check it matches the inherited provider.
+			placement.Provider = key
+		}
+	}
+	return placement, nil
+}
+
 // nonEmpty returns m, or nil when it is empty, as the data forms leave out
 // an empty object.
 func nonEmpty(m map[string]any) map[string]any {
@@ -545,7 +738,8 @@ func verifyStack(schema *ir.Schema, r VerifyReporter) {
 			set  bool
 		}{
 			{"stack", td.Stack != nil}, {"server", td.Server != nil},
-			{"database", td.Database != nil}, {"environment", td.Environment != nil},
+			{"database", td.Database != nil}, {"network", td.Network != nil},
+			{"environment", td.Environment != nil},
 		} {
 			if d.set {
 				declared = append(declared, "@"+d.name)
@@ -553,7 +747,7 @@ func verifyStack(schema *ir.Schema, r VerifyReporter) {
 		}
 		switch len(declared) {
 		case 0:
-			r.Errorf(td.Owner, "class %s declares nothing; every class of a Stack schema is a @stack, @server, @database or @environment class", name)
+			r.Errorf(td.Owner, "class %s declares nothing; every class of a Stack schema is a @stack, @server, @database, @network or @environment class", name)
 			continue
 		case 1:
 		default:
@@ -633,13 +827,44 @@ func verifyStack(schema *ir.Schema, r VerifyReporter) {
 				}
 			}
 		}
+		if td.Network != nil {
+			checkNetworkDecl(name, td.Owner, td.Network, checkRef, r)
+		}
 		if td.Environment != nil {
+			for i, net := range td.Environment.Networks {
+				if net == nil {
+					continue
+				}
+				where := fmt.Sprintf("@environment class %s networks[%d]", name, i)
+				if net.Of == "" {
+					r.Errorf(td.Owner, "%s names no @network class", where)
+				} else if target := schema.Types[net.Of]; target == nil || target.Network == nil {
+					r.Errorf(td.Owner, "%s names class %s, which is not an @network class of this schema", where, net.Of)
+				}
+			}
 			for i, settings := range td.Environment.Settings {
 				if settings != nil {
 					where := fmt.Sprintf("@environment class %s settings[%d]", name, i)
 					checkRef(where+" of", settings.Of)
 					checkJobSettings(where, td.Owner, settings, r)
 					checkWorkerSettings(where, td.Owner, settings, r)
+					for _, field := range slices.Sorted(maps.Keys(settings.Env)) {
+						ev := settings.Env[field]
+						if ev.Peer == nil {
+							continue
+						}
+						if ev.Peer.Network == "" {
+							r.Errorf(td.Owner, "%s env.%s peer names no @network class", where, field)
+						} else if target := schema.Types[ev.Peer.Network]; target == nil || target.Network == nil {
+							r.Errorf(td.Owner, "%s env.%s peer names class %s, which is not an @network class of this schema", where, field, ev.Peer.Network)
+						}
+						if ev.Peer.Peer == "" {
+							r.Errorf(td.Owner, "%s env.%s peer names no peer", where, field)
+						}
+						if ev.Peer.Port == "" {
+							r.Errorf(td.Owner, "%s env.%s peer names no port", where, field)
+						}
+					}
 				}
 			}
 			switch order := td.Environment.Order; {
@@ -767,4 +992,57 @@ func CheckWorkerMode(mode, idle string) error {
 		}
 	}
 	return nil
+}
+
+var (
+	networkPeerNamePattern  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
+	networkPortAliasPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,31}$`)
+)
+
+// checkNetworkDecl validates an @network class declaration in every form (TS, JSON, YAML).
+func checkNetworkDecl(name, owner string, decl *ir.NetworkDecl, checkRef func(string, ir.DeployableRef), r VerifyReporter) {
+	if len(decl.Members) == 0 {
+		r.Errorf(owner, "@network class %s has no members; list at least one deployable in members", name)
+	}
+	for i, member := range decl.Members {
+		checkRef(fmt.Sprintf("@network class %s members[%d]", name, i), member)
+	}
+	for _, peerName := range slices.Sorted(maps.Keys(decl.Peers)) {
+		if !networkPeerNamePattern.MatchString(peerName) {
+			r.Errorf(owner, "@network class %s peer %q must match ^[A-Za-z][A-Za-z0-9_-]{0,31}$ (letters, digits, hyphens and underscores, starting with a letter)", name, peerName)
+		}
+		peer := decl.Peers[peerName]
+		if peer == nil {
+			continue
+		}
+		switch peer.OS {
+		case "", "macos", "linux", "windows":
+		default:
+			r.Errorf(owner, "@network class %s peer %s has os %q (want macos, linux or windows)", name, peerName, peer.OS)
+		}
+		for _, alias := range slices.Sorted(maps.Keys(peer.Ports)) {
+			if !networkPortAliasPattern.MatchString(alias) {
+				r.Errorf(owner, "@network class %s peer %s port alias %q must match ^[A-Za-z][A-Za-z0-9_-]{0,31}$", name, peerName, alias)
+			}
+			port := peer.Ports[alias]
+			if port == nil {
+				continue
+			}
+			if port.Port < 1 || port.Port > 65535 {
+				r.Errorf(owner, "@network class %s peer %s port %s has port %d (want 1..65535)", name, peerName, alias, port.Port)
+			}
+			switch port.Protocol {
+			case ir.NetworkProtocolHTTP, ir.NetworkProtocolHTTPS, ir.NetworkProtocolTCP:
+			default:
+				r.Errorf(owner, "@network class %s peer %s port %s has protocol %q (want http, https or tcp)", name, peerName, alias, port.Protocol)
+			}
+		}
+		for i, called := range peer.Calls {
+			where := fmt.Sprintf("@network class %s peer %s calls[%d]", name, peerName, i)
+			checkRef(where, called)
+			if called.Job != "" || called.Worker != "" || called.Deriver != "" {
+				r.Errorf(owner, "%s names a job, worker or deriver; a peer may only call a server or an app", where)
+			}
+		}
+	}
 }

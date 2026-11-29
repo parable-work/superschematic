@@ -1,0 +1,276 @@
+---
+title: Private networks and external peers
+description: Connect managed cloud containers on GCP or Cloudflare Containers to unmanaged hosts like an office Mac Mini over platform-managed private overlay networks.
+sidebar:
+  order: 5.7
+---
+
+SuperSchematic lets you declare private overlay networks at the stack level with
+`@network` and bind each environment to one or more network providers—such as
+`local` in development and platform-managed `tailscale` in staging or
+production. Managed deployables and unmanaged external hosts (such as an office
+Mac Mini running an iMessage bridge) join the same isolated overlay network
+without exposing public ports or running standalone bastion VMs.
+
+## Declare a network in a stack
+
+Use `@network` alongside `@stack` to declare which deployables join the mesh
+(`members`) and which unmanaged external hosts (`peers`) participate. External
+peers declare the ports they expose (`ports`) and optionally the managed servers
+they may call (`calls`).
+
+```ts
+import { environment, network, stack } from '@superschematic/stack';
+import { DeviceBridge } from '@acme/device-bridge';
+
+@network({
+  members: [DeviceBridge],
+  peers: {
+    macMini: {
+      description: 'Office Mac Mini running iMessage bridge',
+      os: 'macos',
+      ports: {
+        imessage: { port: 8090, protocol: 'http' },
+      },
+      calls: [DeviceBridge],
+    },
+  },
+})
+export abstract class DeviceMesh {}
+
+@stack({
+  deploy: [DeviceBridge],
+  expose: [DeviceBridge],
+})
+export abstract class BridgeStack {}
+```
+
+## Bind networks per environment
+
+Each `@environment` accepts a `networks` array so one stack can attach multiple
+independent networks (and swap providers per environment). Any `@envVars` field
+can point directly to an external peer port using `{ peer: { network, peer, port } }`:
+
+```ts
+@environment({
+  target: 'local',
+  settings: [
+    {
+      of: DeviceBridge,
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'local', local: { peers: { macMini: '127.0.0.1' } } },
+  ],
+})
+export abstract class Dev {}
+
+@environment({
+  target: 'gcp',
+  gcp: { project: 'acme-staging', region: 'us-east1' },
+  settings: [
+    {
+      of: DeviceBridge,
+      gcp: { minInstances: 1 },
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'tailscale', tailscale: { displayName: 'staging-mesh' } },
+  ],
+})
+export abstract class Staging {}
+```
+
+During resolution, `{ peer }` resolves to a deterministic loopback address
+(`http://127.0.0.1:18000` in cloud environments, or `http://127.0.0.1:8090` under
+`local`), so your application code makes ordinary HTTP or TCP calls with zero
+Tailscale SDK code.
+
+## Hosting-model validation and Cloudflare Containers
+
+Not every compute platform can run a private network companion:
+
+- **GCP Cloud Run** (`gcp.cloudrun`, `gcp.cloudrunjob`, `gcp.cloudrunworker`,
+  `gcp.cloudrunderiver`, `gcp.cloudrunapp`) attaches the zero-VM `tsnet`
+  companion (`superschematic-net-tailscale`) as a **sidecar container** sharing
+  the pod's loopback namespace, with startup-probe ordering (`dependsOns`). By
+  default (`authMode: 'auto'`), GCP workloads authenticate to Tailscale using
+  **Workload Identity Federation** (`tailscale:index/federatedIdentity:FederatedIdentity`
+  bound to each workload's GCP service account `uniqueId`), requiring zero
+  static Tailscale workload secrets in Secret Manager. Set `authMode: 'oauth'`
+  on the network placement to opt back into Secret Manager–backed OAuth client
+  credentials.
+- **Cloudflare Workers** (`cloudflare.workers`) runs inside V8 isolates with no
+  sidecar or raw socket runtime, so attaching a Worker to `tailscale` is refused
+  offline during schema validation and suggests switching that deployable to
+  `cloudflare.container`.
+- **Cloudflare Containers** (`cloudflare.container` for HTTP servers and
+  `cloudflare.container-worker` for background workers) runs full Linux OCI
+  images (Go, TypeScript, or Rust) backed by a Durable Object proxy and wraps
+  the container entrypoint with the companion binary in `in-container` mode
+  (`superschematic-net-tailscale --exec -- <app>`).
+
+```ts
+@environment({
+  target: 'cloudflare',
+  cloudflare: { accountId: '0123456789abcdef0123456789abcdef' },
+  settings: [
+    {
+      of: DeviceBridge,
+      platform: 'cloudflare.container',
+      cloudflare: { instanceType: 'standard-1', minInstances: 1 },
+      env: {
+        IMESSAGE_URL: { peer: { network: DeviceMesh, peer: 'macMini', port: 'imessage' } },
+      },
+    },
+  ],
+  networks: [
+    { of: DeviceMesh, provider: 'tailscale', tailscale: { displayName: 'edge-mesh' } },
+  ],
+})
+export abstract class EdgeProd {}
+```
+
+When an external peer declares inbound `calls` to a cloud deployable, resolution
+also requires `minInstances >= 1` so the companion stays online to receive
+inbound connections.
+
+## Bootstrap, deploy, and onboard an external peer
+
+1. **Bootstrap the environment** (with org-level Tailscale credentials in
+   `TAILSCALE_ORG_OAUTH_CLIENT_ID` and `TAILSCALE_ORG_OAUTH_CLIENT_SECRET`, or a
+   pre-created `tailnetId`):
+
+   ```sh
+   superschematic stack bootstrap Staging
+   ```
+
+   Bootstrap creates an isolated tailnet for the environment, stores the
+   single-tailnet-scoped OAuth credentials in the target's secret store (Secret
+   Manager on GCP or Secrets Store on Cloudflare), and records `tailnetId` back
+   into `stack.schema.ts`.
+
+2. **Deploy the stack** as usual (`superschematic stack deploy Staging`). Pulumi
+   provisions the tailnet ACL policy, DNS preferences, tailnet settings, and
+   least-privilege per-member workload OAuth clients through an explicit
+   `pulumi:providers:tailscale` provider—never leaking plaintext secrets into
+   `environment.json` or `Pulumi.yaml`.
+
+3. **Onboard an unmanaged or BYO host** (such as a Mac Mini):
+
+   ```sh
+   superschematic stack network join Staging DeviceMesh macMini --ttl 1h
+   ```
+
+   This mints a single-use, pre-authorized, tag-scoped auth key and prints
+   OS-specific copy-paste setup instructions (`tailscale up --auth-key=...`,
+   including `--ssh` whenever the peer sets `ssh: true`).
+
+4. **Inspect or revoke peers**:
+
+   ```sh
+   superschematic stack network status Staging DeviceMesh
+   superschematic stack network revoke Staging DeviceMesh macMini
+   ```
+
+## Deploy managed services onto BYO hosts (`tailscale.host`)
+
+Instead of managing a local bridge script by hand on an external machine, you
+can deploy a SuperSchematic server (`tailscale.host`) or background worker
+(`tailscale.host-worker`) directly onto an onboarded peer over Tailscale SSH.
+
+1. Opt the peer into Tailscale SSH in `@network` by setting `ssh: true`:
+
+   ```ts
+   @network({
+     members: [MainApi, ImessageApi, EventsApi],
+     peers: {
+       macMini: {
+         description: 'Office Mac Mini running managed iMessage service',
+         os: 'macos',
+         ssh: true,
+       },
+     },
+   })
+   export abstract class DeviceMesh {}
+   ```
+
+2. Place the deployable on `tailscale.host` (or `tailscale.host-worker`) in your
+   `@environment`'s `settings`:
+
+   ```ts
+   @environment({
+     target: 'cloudflare',
+     cloudflare: { accountId: '0123456789abcdef0123456789abcdef' },
+     networks: [
+       { of: DeviceMesh, provider: 'tailscale', tailscale: { displayName: 'edge-mesh' } },
+     ],
+     settings: [
+       { of: MainApi, platform: 'cloudflare.container', instanceType: 'standard-1' },
+       { of: EventsApi, platform: 'cloudflare.container', instanceType: 'standard-1', minInstances: 1 },
+       {
+         of: ImessageApi,
+         platform: 'tailscale.host',
+         host: 'macMini',
+         os: 'macos',
+         port: 8090,
+       },
+     ],
+   })
+   export abstract class EdgeProd {}
+   ```
+
+Managed BYO host deployables:
+
+- Stay strictly private to their overlay network (`@stack`'s `expose` is refused
+  offline).
+- Emit zero fake Pulumi resources; during `stack deploy`, `StepInfrastructure`
+  applies the Tailscale ACL (including least-privilege `ssh` rules and exact
+  port grants) and per-edge Ed25519 keys first, and then the host deployable
+  rolls out in its topological wave over `tailscale ssh`.
+- Automatically cross-compile Go (`go build`), TypeScript (`bun build --compile`
+  standalone executables), and Rust (`cargo build --release --target`) artifacts
+  for `macos`/`linux` (`arm64`/`amd64`), upload the release binary to
+  `<installDir>/releases/<digest>/`, write resolved `Secret<T>` values and
+  Ed25519 keys to a mode-`0600` env file sourced by a `0700` wrapper script
+  (keeping secrets out of `launchd` plists, `systemd` unit files,
+  `environment.json`, `Pulumi.yaml`, and logs), flip the current symlink
+  atomically, reload `launchd` (macOS) or `systemd` (Linux), verify `/healthz`,
+  and roll back automatically on failure.
+- Are inspected and controlled from any machine on the tailnet via:
+
+  ```sh
+  superschematic stack host status EdgeProd
+  superschematic stack host logs EdgeProd imessage-api --lines 100
+  superschematic stack host restart EdgeProd imessage-api
+  superschematic stack host uninstall EdgeProd imessage-api
+  ```
+
+## Private cross-provider service calls (`calls`)
+
+When two APIs on different providers (for example, `cloudflare.container`,
+`gcp.cloudrun`, and `tailscale.host`) belong to the same enabled private
+`@network`, standard `calls` edges between them automatically route privately
+through the `network.http` connector without requiring public exposure in
+`@stack`'s `expose`:
+
+- Each private edge mints a dedicated Ed25519 key pair
+  (`tls:index/privateKey:PrivateKey`) for service-to-service token verification
+  on top of WireGuard transport encryption.
+- Cloud callers dial a deterministic loopback forward (`127.0.0.1:18000+`)
+  tunneled by their `tsnet` companion, while managed BYO host callers dial
+  directly over MagicDNS (`http://<service-hostname>:<port>`).
+- Serverless callees (Cloud Run, Cloudflare Containers) receiving private calls
+  require `minInstances >= 1`; always-on BYO hosts (`tailscale.host`) do not.
+- Same-provider native connectors (such as Cloud Run IAM or Cloudflare service
+  bindings) continue to take precedence when both services share a provider.
+
+See the [CLI reference](/superschematic/reference/cli/#stack-network-join-status-and-revoke)
+and [Stacks and deploys](/superschematic/guides/stacks/) for full command flags
+and deployment details.

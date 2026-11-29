@@ -1,0 +1,46 @@
+{
+  "token": "tailscale:index/federatedIdentity:FederatedIdentity",
+  "terraform": {
+    "type": "tailscale_federated_identity",
+    "renames": {
+      "customClaimRules": "custom_claim_rules"
+    }
+  },
+  "inputProperties": {
+    "audience": {
+      "type": "string"
+    },
+    "customClaimRules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "description": {
+      "type": "string"
+    },
+    "issuer": {
+      "type": "string"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subject": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "requiredInputs": [
+    "issuer",
+    "scopes",
+    "subject"
+  ]
+}

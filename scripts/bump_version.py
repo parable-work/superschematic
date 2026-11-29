@@ -90,6 +90,8 @@ Version sites (relative to the repository root):
                                       .../superschematic/ir vX.Y.Z
   extensions/cloudflare/go.mod        require .../superschematic vX.Y.Z and
                                       .../superschematic/ir vX.Y.Z
+  extensions/tailscale/go.mod         require .../superschematic vX.Y.Z and
+                                      .../superschematic/ir vX.Y.Z
   extensions/embedded/go.mod          require .../superschematic vX.Y.Z and
                                       .../superschematic/ir vX.Y.Z
   extensions/resolvers/go.mod         require .../superschematic vX.Y.Z and
@@ -103,6 +105,7 @@ Version sites (relative to the repository root):
                                       .../superschematic/ir vX.Y.Z,
                                       .../extensions/gcp vX.Y.Z,
                                       .../extensions/cloudflare vX.Y.Z,
+                                      .../extensions/tailscale vX.Y.Z,
                                       .../extensions/embedded vX.Y.Z,
                                       .../extensions/resolvers vX.Y.Z and
                                       .../extensions/pulumi vX.Y.Z
@@ -112,9 +115,11 @@ Version sites (relative to the repository root):
                                       official extensions its binary links),
                                       .../extensions/gcp vX.Y.Z,
                                       .../extensions/cloudflare vX.Y.Z,
+                                      .../extensions/tailscale vX.Y.Z,
                                       .../extensions/embedded vX.Y.Z,
                                       .../extensions/resolvers vX.Y.Z and
                                       .../extensions/pulumi vX.Y.Z
+  extensions/tailscale/tailscale.go   DefaultSidecarImage tag vX.Y.Z
 
 The Go requires carry the release version so a consumer at a tag resolves
 the sibling modules from their own tags (ir/vX.Y.Z and so on, all cut on the
@@ -171,10 +176,12 @@ GO_MODULES = [
     "",
     "extensions/gcp",
     "extensions/cloudflare",
+    "extensions/tailscale",
     "extensions/embedded",
     "extensions/resolvers",
     "extensions/pulumi",
     "cmd/superschematic",
+    "cmd/superschematic-net-tailscale",
     "extensions/topcoat",
 ]
 
@@ -521,7 +528,7 @@ def sites():
     # The extension modules and the installed binary, for the same reason,
     # and because each is tagged: a consumer at a tag resolves its siblings
     # from theirs.
-    for ext in ("gcp", "cloudflare", "embedded", "resolvers"):
+    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers"):
         out.append(
             (
                 ROOT / "extensions" / ext / "go.mod",
@@ -552,6 +559,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/ir"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/gcp"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/cloudflare"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
@@ -571,11 +579,21 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/cmd/superschematic"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/gcp"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/cloudflare"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",
+        )
+    )
+    # The Tailscale zero-VM companion image tag tracks the release version
+    # published to GHCR by release.yml's publish-container job.
+    out.append(
+        (
+            ROOT / "extensions" / "tailscale" / "tailscale.go",
+            [(r'(\tDefaultSidecarImage = "ghcr\.io/parable-work/superschematic-net-tailscale:v)' + V + r'(")', 1)],
+            "semver",
         )
     )
     return out

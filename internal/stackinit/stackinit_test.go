@@ -264,3 +264,24 @@ func TestTheSchemaExposesEveryApp(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(schema), "every app")
 }
+
+func TestNetworkTypes(t *testing.T) {
+	spec := registry.NetworkPlatformSpec{
+		Name: "tailscale",
+		Values: []byte(`{
+			"type": "object",
+			"properties": {
+				"tailnetId": {"type": "string"},
+				"displayName": {"type": "string"}
+			},
+			"additionalProperties": false
+		}`),
+	}
+	out, err := stackinit.NetworkTypes(spec, naming.Default())
+	require.NoError(t, err)
+	text := string(out)
+	assert.Contains(t, text, `declare module "@superschematic/stack"`)
+	assert.Contains(t, text, "interface Networks")
+	assert.Contains(t, text, "tailscale: { tailnetId?: string; displayName?: string };")
+	assert.Equal(t, "src/tailscale-network.ts", stackinit.NetworkTypesFile("tailscale"))
+}

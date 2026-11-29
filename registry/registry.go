@@ -156,22 +156,37 @@ type (
 	// target bundles a platform per deployable kind with its values
 	// schema, resource type schemas and policy rules, a DNS platform holds
 	// a domain's records, and a provisioner applies the resource graph.
-	PlatformSpec     = registry.PlatformSpec
-	PlatformContext  = registry.PlatformContext
-	Lowered          = registry.Lowered
-	ConnectorSpec    = registry.ConnectorSpec
-	ConnectorContext = registry.ConnectorContext
-	Connected        = registry.Connected
-	TargetSpec       = registry.TargetSpec
-	PolicyRule       = registry.PolicyRule
-	DNSPlatformSpec  = registry.DNSPlatformSpec
-	DNSContext       = registry.DNSContext
-	ProvisionerSpec  = registry.ProvisionerSpec
-	Provisioner      = registry.Provisioner
-	ProvisionRequest = registry.ProvisionRequest
-	StateBackend     = registry.StateBackend
-	PlannedChange    = registry.PlannedChange
-	StackEnvironment = registry.StackEnvironment
+	PlatformSpec            = registry.PlatformSpec
+	PlatformContext         = registry.PlatformContext
+	Lowered                 = registry.Lowered
+	ConnectorSpec           = registry.ConnectorSpec
+	ConnectorContext        = registry.ConnectorContext
+	Connected               = registry.Connected
+	TargetSpec              = registry.TargetSpec
+	PolicyRule              = registry.PolicyRule
+	DNSPlatformSpec         = registry.DNSPlatformSpec
+	DNSContext              = registry.DNSContext
+	NetworkMode             = registry.NetworkMode
+	NetworkPlatformSpec     = registry.NetworkPlatformSpec
+	NetworkContext          = registry.NetworkContext
+	NetworkLowered          = registry.NetworkLowered
+	NetworkBootstrapRequest = registry.NetworkBootstrapRequest
+	NetworkBootstrapper     = registry.NetworkBootstrapper
+	PeerJoinRequest         = registry.PeerJoinRequest
+	PeerJoinResult          = registry.PeerJoinResult
+	PeerStatus              = registry.PeerStatus
+	PeerManager             = registry.PeerManager
+	HostDeployRequest       = registry.HostDeployRequest
+	HostDeployResult        = registry.HostDeployResult
+	HostServiceStatus       = registry.HostServiceStatus
+	HostDeployer            = registry.HostDeployer
+	OIDCIdentity            = registry.OIDCIdentity
+	ProvisionerSpec         = registry.ProvisionerSpec
+	Provisioner             = registry.Provisioner
+	ProvisionRequest        = registry.ProvisionRequest
+	StateBackend            = registry.StateBackend
+	PlannedChange           = registry.PlannedChange
+	StackEnvironment        = registry.StackEnvironment
 
 	// A Provisioner that is a SecretOutputReader reads a secret output of
 	// an applied node, which a bootstrap hands on: the cloudflare target's
@@ -354,6 +369,14 @@ const (
 	// database platform declares.
 	SQLDialectPostgres = registry.SQLDialectPostgres
 	SQLDialectSQLite   = registry.SQLDialectSQLite
+
+	// NetworkModeSidecar, NetworkModeInContainer, NetworkModeLocal and
+	// NetworkModeHost are the private overlay network attachment modes a
+	// compute platform or network platform may declare.
+	NetworkModeSidecar     = registry.NetworkModeSidecar
+	NetworkModeInContainer = registry.NetworkModeInContainer
+	NetworkModeLocal       = registry.NetworkModeLocal
+	NetworkModeHost        = registry.NetworkModeHost
 
 	// CIPlanner and CIDeployer are the roles a CI job signs in as;
 	// PackageManagerBun and PackageManagerNPM the package managers a

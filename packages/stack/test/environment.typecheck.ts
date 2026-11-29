@@ -3,10 +3,15 @@
 // runs, checks it, and fails on an @ts-expect-error that no longer errors.
 import type { Default, Secret } from "@superschematic/schema";
 import { SchemaKind, service } from "@superschematic/schema-config";
-import { database, environment, server, stack } from "../src/index";
+import { database, environment, network, server, stack } from "../src/index";
 
 // A target's authoring package augments Targets; this one stands in for it.
 declare module "../src/index" {
+  interface Networks {
+    tailscale: {
+      values: { tailnetId?: string; displayName?: string };
+    };
+  }
   interface Targets {
     fake: {
       values: { project: string; region: string; production?: boolean };
@@ -652,3 +657,110 @@ export abstract class ImageWithARunLine {}
   images: [{ of: ShopApi, packages: [1] }],
 })
 export abstract class ImageWithANumber {}
+
+// Private overlay networks (@network, networks in @environment, and { peer } env bindings).
+@network({
+  members: [
+    ShopApi,
+    Backend,
+    { of: ShopCart, job: "ExpireCarts" },
+    { of: ShopFulfilment, worker: "FulfilOrders" },
+  ],
+  peers: {
+    macMini: {
+      description: "Office Mac Mini running iMessage bridge",
+      os: "macos",
+      ports: {
+        imessage: { port: 8090, protocol: "http" },
+        ssh: { port: 22, protocol: "tcp" },
+      },
+      calls: [ShopApi],
+    },
+  },
+})
+export abstract class DeviceMesh {}
+
+@environment({
+  target: "local",
+  networks: [
+    { of: DeviceMesh, provider: "local", local: { peers: { macMini: "127.0.0.1" } } },
+  ],
+  settings: [
+    {
+      of: ShopApi,
+      env: {
+        PREVIEW_ID: { peer: { network: DeviceMesh, peer: "macMini", port: "imessage" } },
+      },
+    },
+  ],
+})
+export abstract class NetworkDev {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  networks: [
+    { of: DeviceMesh, provider: "tailscale", tailscale: { tailnetId: "T123456CNTRL" } },
+  ],
+  settings: [
+    {
+      of: ShopApi,
+      minInstances: 1,
+      env: {
+        PREVIEW_ID: { peer: { network: DeviceMesh, peer: "macMini", port: "imessage" } },
+      },
+    },
+  ],
+})
+export abstract class NetworkProd {}
+
+@environment({
+  networks: [{ of: DeviceMesh, enabled: false }],
+})
+export abstract class NetworkPreview extends NetworkProd {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  networks: [
+    // @ts-expect-error unknown network provider
+    { of: DeviceMesh, provider: "wireguard" },
+  ],
+})
+export abstract class NetworkUnknownProvider {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  networks: [
+    // @ts-expect-error unknown value key on tailscale provider
+    { of: DeviceMesh, provider: "tailscale", tailscale: { bogus: 1 } },
+  ],
+})
+export abstract class NetworkBadValues {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  settings: [
+    {
+      of: ShopApi,
+      env: {
+        // @ts-expect-error peer endpoints resolve to strings, not numbers
+        MAX_PAGE: { peer: { network: DeviceMesh, peer: "macMini", port: "imessage" } },
+      },
+    },
+  ],
+})
+export abstract class NetworkPeerOnNumberField {}
+
+@network({
+  members: [ShopApi],
+  peers: {
+    macMini: {
+      os: "macos",
+      ssh: true,
+    },
+  },
+})
+export abstract class ManagedHostMesh {}

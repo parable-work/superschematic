@@ -3,6 +3,7 @@ package gcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -148,7 +149,13 @@ func lowerRunService(ctx registry.PlatformContext, probes func(container map[str
 	// a minimum leaves out minInstanceCount. A job's task always has its
 	// CPU and takes no cpuIdle.
 	if always, _ := d.Settings["cpuAlwaysAllocated"].(bool); !always {
-		container["resources"].(map[string]any)["cpuIdle"] = true
+		for _, item := range w.containers() {
+			if c, ok := item.(map[string]any); ok {
+				if resources, ok := c["resources"].(map[string]any); ok {
+					resources["cpuIdle"] = true
+				}
+			}
+		}
 	}
 	// Cloud Run returns no minInstanceCount for a service without a
 	// minimum, so a 0 in the template would differ from the service on
@@ -166,7 +173,7 @@ func lowerRunService(ctx registry.PlatformContext, probes func(container map[str
 	if n, ok := d.Settings["concurrency"]; ok {
 		template["maxInstanceRequestConcurrency"] = n
 	}
-	template["containers"] = []any{container}
+	template["containers"] = w.containers()
 
 	// A server that a site's origin serves (D91) and the stack does not
 	// expose takes traffic from load balancers alone, the site's among
@@ -208,13 +215,44 @@ type workload struct {
 	// the Cloud SQL mount; the platform adds what only its resource takes.
 	container map[string]any
 
+	// sidecars are private network companion containers attached to the
+	// workload's pod namespace. Empty when the deployable joins no network.
+	sidecars []any
+
 	// template has the account the container runs as, the Cloud SQL
-	// volume and the VPC egress; the platform adds the container.
+	// volume and the VPC egress; the platform adds the containers.
 	template map[string]any
 
 	// labels are the Cloud Run resource's: the deployable's whole name
 	// when its name was shortened (D97), else none.
 	labels map[string]any
+}
+
+// containers returns the workload's application container followed by any
+// private network sidecars.
+func (w workload) containers() []any {
+	out := make([]any, 0, 1+len(w.sidecars))
+	out = append(out, w.container)
+	out = append(out, w.sidecars...)
+	return out
+}
+
+const (
+	defaultSidecarCPU    = "250m"
+	defaultSidecarMemory = "128Mi"
+)
+
+// networkSidecarName returns a Cloud Run-valid container name for a private
+// network sidecar (lowercase alphanumeric and hyphens, <= 63 characters).
+func networkSidecarName(network string) string {
+	name := "net-" + kebab(network)
+	if len(name) > 63 {
+		name = name[:63]
+		for len(name) > 0 && name[len(name)-1] == '-' {
+			name = name[:len(name)-1]
+		}
+	}
+	return name
 }
 
 // labeled returns props, the Cloud Run resource's, with the workload's
@@ -287,7 +325,7 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 	var envs, instances []any
 	for _, b := range d.Bindings {
 		switch b.Source {
-		case ir.BindingLiteral:
+		case ir.BindingLiteral, ir.BindingPeer:
 			value, err := envValue(b.Value)
 			if err != nil {
 				return registry.Lowered{}, workload{}, fmt.Errorf("binding %s: %w", b.Field, err)
@@ -368,6 +406,63 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 			}},
 		}
 	}
+	if len(d.Networks) > 0 {
+		var sidecarNames []any
+		for _, att := range d.Networks {
+			if att.Mode != ir.NetworkModeSidecar {
+				return registry.Lowered{}, workload{}, fmt.Errorf("deployable %s: gcp Cloud Run supports only %q network attachments, got %q for network %s", d.Name, ir.NetworkModeSidecar, att.Mode, att.Network)
+			}
+			if att.Runtime == nil || att.Runtime.Image == "" {
+				return registry.Lowered{}, workload{}, fmt.Errorf("deployable %s: network %s attachment is missing a sidecar runtime image", d.Name, att.Network)
+			}
+			sidecarName := networkSidecarName(att.Network)
+			sidecarNames = append(sidecarNames, sidecarName)
+
+			var sidecarEnvs []any
+			for _, k := range slices.Sorted(maps.Keys(att.Runtime.Env)) {
+				val, err := sidecarEnvValue(att.Runtime.Env[k])
+				if err != nil {
+					return registry.Lowered{}, workload{}, fmt.Errorf("deployable %s: network %s env %s: %w", d.Name, att.Network, k, err)
+				}
+				sidecarEnvs = append(sidecarEnvs, map[string]any{"name": k, "value": val})
+			}
+			for _, ref := range att.Runtime.Secrets {
+				if ref.Env == "" || ref.Value == nil {
+					return registry.Lowered{}, workload{}, fmt.Errorf("deployable %s: network %s secret ref is missing env name or value", d.Name, att.Network)
+				}
+				nodes, source := networkSecretNodes(env, v, d, att.Network, ref.Env, ref.Value, member)
+				add(nodes...)
+				sidecarEnvs = append(sidecarEnvs, map[string]any{"name": ref.Env, "valueSource": source})
+			}
+
+			sidecar := map[string]any{
+				"name":  sidecarName,
+				"image": att.Runtime.Image,
+				"resources": map[string]any{"limits": map[string]any{
+					"cpu":    defaultSidecarCPU,
+					"memory": defaultSidecarMemory,
+				}},
+			}
+			if len(sidecarEnvs) > 0 {
+				sidecar["envs"] = sidecarEnvs
+			}
+			if att.HealthPort > 0 {
+				sidecar["startupProbe"] = map[string]any{
+					"httpGet": map[string]any{
+						"path": "/readyz",
+						"port": att.HealthPort,
+					},
+					"initialDelaySeconds": 1,
+					"periodSeconds":       2,
+					"timeoutSeconds":      2,
+					"failureThreshold":    30,
+				}
+			}
+			w.sidecars = append(w.sidecars, sidecar)
+		}
+		w.container["name"] = "app"
+		w.container["dependsOns"] = sidecarNames
+	}
 	return out, w, nil
 }
 
@@ -410,6 +505,18 @@ func envValue(v any) (any, error) {
 	default:
 		data, err := json.Marshal(v)
 		return string(data), err
+	}
+}
+
+// sidecarEnvValue keeps string values and IR references (Output, Concat,
+// Parameter, Config) as-is and formats scalar literals as strings for Cloud
+// Run's string-typed env var values.
+func sidecarEnvValue(v any) (any, error) {
+	switch v.(type) {
+	case string, ir.Output, ir.Concat, ir.Parameter, ir.Config:
+		return v, nil
+	default:
+		return envValue(v)
 	}
 }
 

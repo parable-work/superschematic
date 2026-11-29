@@ -6923,3 +6923,34 @@ the environment's port until Ctrl-C.
 - A route's own body limit, rate limit and timeout, which are the
   host's: `main.rs` holds every request to one body limit.
 - Installing the binary as a service, signing it and updating it.
+
+---
+
+## 20. Private overlay networks and Cloudflare Containers
+
+A stack may declare one or more private overlay networks with `@network({ members, peers })` to connect managed cloud deployables with unmanaged external hosts (for example, an office Mac Mini running a local bridge service).
+
+### 20.1 Provider-agnostic model and compatibility checks
+
+- Each `@environment` attaches networks through a `networks: [...]` array. Multiple networks—using the same provider or different providers (`local`, `tailscale`, or future VPN/VPC extensions)—may coexist in one environment.
+- Each compute `PlatformSpec` declares the `NetworkModes` it supports (`sidecar`, `in-container`, `local`, `host`), and each `NetworkPlatformSpec` declares the modes it implements. Resolution intersects the two offline and fails with `unrealizable` when empty—refusing `cloudflare.workers` with a recommendation to switch to `cloudflare.container`.
+- External peer endpoints are bound into ordinary `@envVars` fields via `{ peer: { network, peer, port } }`. Resolution allocates deterministic loopback forward ports (`18000+`) and companion health ports (`19000+`), and requires `minInstances >= 1` whenever an external peer or private network member initiates inbound calls to a serverless cloud deployable.
+
+### 20.2 Platform-managed Tailscale (`extensions/tailscale`) and `superschematic-net-tailscale`
+
+- `stack bootstrap <environment>` invokes each network platform's `NetworkBootstrapper`. For `tailscale`, it provisions an isolated tailnet via the Tailscale Tailnets API (or uses a dedicated pre-created `tailnetId`), stores the single-tailnet-scoped OAuth credentials in the target's `SecretStore`, and records `tailnetId` back into `stack.schema.ts`.
+- Lowering emits an explicit `pulumi:providers:tailscale` instance configured via secret Pulumi config variables (`ir.Config`), `tailscale:index/acl:Acl`, `tailscale:index/dnsPreferences:DnsPreferences`, `tailscale:index/tailnetSettings:TailnetSettings`, and least-privilege per-member workload auth: on GCP Cloud Run platforms (which expose `PlatformSpec.WorkloadIdentity` for their service account's `uniqueId`), `authMode: "auto"` (default) emits `tailscale:index/federatedIdentity:FederatedIdentity` with `authMode: "gcp-wif"` and `SUPERSCHEMATIC_TS_WIF_CLIENT_ID`—storing zero static Tailscale workload secrets in Secret Manager; on platforms without GCP WIF (such as Cloudflare Containers) or when `authMode: "oauth"` is requested, it emits `tailscale:index/oauthClient:OauthClient` whose `key` output stays encrypted in Pulumi state and is materialized via `secret_text` bindings or Secret Manager. Host-mode members (`NetworkModeHost`) run directly on their already-onboarded peer host, inherit `tag:peer-<host>`, and mint neither a federated identity nor an OAuth client.
+- `cmd/superschematic-net-tailscale` is a standalone zero-VM `tsnet` companion binary published alongside every release as platform tarballs and a multi-arch (`linux/amd64`, `linux/arm64`) OCI image at `ghcr.io/parable-work/superschematic-net-tailscale:v<version>` (version-tracked by `scripts/bump_version.py`, with build provenance attestation), run as a Cloud Run sidecar container (`net-<network>`, ordered via `startupProbe` + `dependsOns`, with zero ingress ports enforced by `PolicyNothingPublic`) or as the PID 1 `--exec` wrapper inside Cloudflare Containers.
+- `superschematic stack network join|status|revoke` delegates through `registry.PeerManager` to mint single-use tag-scoped auth keys with OS-specific onboarding instructions (appending `--ssh` when `peer.ssh` is enabled), inspect live connectivity, and revoke compromised external peer devices.
+
+### 20.3 Cloudflare Containers (`cloudflare.container` and `cloudflare.container-worker`)
+
+- `cloudflare.container` (`DeployableServer`) and `cloudflare.container-worker` (`DeployableWorker`) run Go, TypeScript, or Rust Linux OCI images (`ArtifactImage`) backed by an embedded Durable Object Worker shim (`container-proxy.js`), declaring `containers: [{ className: "AppContainer" }]` and `migrations: { newSqliteClasses: ["AppContainer"], newTag: "v1" }` on `cloudflare:index/workerVersion:WorkerVersion`.
+- `TargetSpec.Builder` builds the OCI image, injects the `in-container` network companion wrapper stage when attached to a private network, pushes to `registry.cloudflare.com`, pins `CONTAINER_IMAGE` to an immutable digest, and syncs the Container Application via Cloudflare's REST API.
+
+### 20.4 Managed BYO hosts (`tailscale.host`, `tailscale.host-worker`) and private `EdgeHTTP` (`network.http`)
+
+- `ir.ArtifactHost` (`"host"`) and `ir.NetworkModeHost` (`"host"`) model deployables installed directly onto an onboarded BYO machine without marking the environment as an embedded single-binary target (`HasImage() == false`, `InBinary() == false`, `HasHost() == true`).
+- `tailscale.host` (`DeployableServer`) and `tailscale.host-worker` (`DeployableWorker`) refuse public exposure (`Exposed == true`), validate `os` / `serviceManager` compatibility (`macos`+`launchd`, `linux`+`systemd`) and peer `ssh: true` opt-in, emit zero fake Pulumi resources, populate `ir.ResolvedDeployable.Host`, and register `PlatformSpec.HostDeployer` + `PlatformSpec.PrivateEndpoint`.
+- When two deployables on different providers share an enabled private overlay network (and have no native same-provider connector), `EdgeHTTP` resolution routes privately via the core `network.http` connector (`ConnectorSpec.PrivateNetwork`), emitting a per-edge Ed25519 `tls:index/privateKey:PrivateKey`, wiring deterministic loopback forwards for sidecar/in-container callers or direct MagicDNS addresses for host callers, and updating the callee's `Inbound.FromMembers` and Tailscale ACL grants without requiring public exposure.
+- During `stackdeploy.Deploy`, `StepRollout` invokes `HostDeployer.DeployHost` in each host deployable's exact topological wave (after `StepInfrastructure` applies ACLs, SSH rules, and Ed25519 keys), resolving `Secret<T>` from `SecretStore` and secret outputs via `SecretOutputReader`, uploading a mode-`0600` POSIX env file and `0700` exec wrapper over `tailscale ssh` (keeping secrets out of `launchd` plists, `systemd` units, `environment.json`, `Pulumi.yaml`, and logs), flipping the release symlink atomically, checking `/healthz` with automatic rollback on failure, and recording the immutable release digest in `Manifest.Hosts`. `stackdeploy.Destroy` uninstalls managed host services before tearing down network ACLs, and `superschematic stack host status|logs|restart|uninstall` exposes day-2 operations over `HostDeployer`.

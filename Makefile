@@ -34,7 +34,7 @@ export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell script
 # replay links in place of the core's (it is never shipped).
 ENGINE_REPLAY_LIB := $(CURDIR)/runtime/engine/go/lib/testkit/$(shell go env GOOS)_$(shell go env GOARCH)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/engine/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/embedded extensions/resolvers extensions/pulumi extensions/topcoat cmd/superschematic
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/engine/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -55,7 +55,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 .PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
-        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check generic-schemas generic-schemas-check ts python rust engine-rust \
+        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust engine-rust \
         engine-rust-soak engine-archive engine-go engine-link-check rules-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
@@ -179,6 +179,14 @@ cloudflare-schemas:
 
 cloudflare-schemas-check:
 	cd extensions/cloudflare && go run ./internal/tools/providerschemas -check
+
+# The Tailscale extension's pinned provider schemas (extensions/tailscale/
+# schemas), from the pulumi-tailscale release its pulumi-tailscale.json pins.
+tailscale-schemas:
+	cd extensions/tailscale && go run ./internal/tools/providerschemas
+
+tailscale-schemas-check:
+	cd extensions/tailscale && go run ./internal/tools/providerschemas -check
 
 # The core's generic connector's pinned provider schema (internal/stack/
 # generic/schemas, D63), from the pulumi-tls release its pulumi-tls.json

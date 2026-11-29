@@ -36,9 +36,11 @@ import (
 // The names the core registers.
 const (
 	// HTTPConnector serves an http edge between platforms of two
-	// providers; SiteConnector a site edge.
-	HTTPConnector = "generic.http"
-	SiteConnector = "generic.site"
+	// providers; SiteConnector a site edge; NetworkHTTPConnector an http edge
+	// routed privately over a shared overlay network.
+	HTTPConnector        = "generic.http"
+	SiteConnector        = "generic.site"
+	NetworkHTTPConnector = "network.http"
 )
 
 // The key node of an http edge.
@@ -92,6 +94,15 @@ func Register(r *registry.Registry) error {
 	}); err != nil {
 		return err
 	}
+	if err := r.RegisterConnector(registry.ConnectorSpec{
+		Name:           NetworkHTTPConnector,
+		Edge:           ir.EdgeHTTP,
+		PrivateNetwork: true,
+		ResourceTypes:  types,
+		Connect:        connectNetworkHTTP,
+	}); err != nil {
+		return err
+	}
 	return r.RegisterConnector(registry.ConnectorSpec{
 		Name:    SiteConnector,
 		Edge:    ir.EdgeSite,
@@ -135,6 +146,65 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		}},
 		Value: ir.ServiceEndpoint{
 			URL: to.PublicAddress,
+			Credential: &ir.ServiceCredential{
+				Source:   ir.CredentialSignedToken,
+				Audience: to.Name,
+				Issuer:   from.Name,
+				Key:      ir.Output{Resource: key, Name: PrivateKeyOutput},
+			},
+		},
+		Callee: ir.ServiceAuthIssuer{
+			Issuer:             from.Name,
+			Audience:           to.Name,
+			Algorithms:         []string{ir.AlgorithmEdDSA},
+			Keys:               []ir.ServiceAuthKey{{PEM: ir.Output{Resource: key, Name: PublicKeyOutput}}},
+			MaxLifetimeSeconds: SignedTokenLifetime,
+			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
+		},
+	}, nil
+}
+
+// connectNetworkHTTP realizes an http edge privately over a shared overlay
+// network (such as GCP Cloud Run <-> Cloudflare Container <-> Tailscale BYO
+// host). The callee does NOT need to be publicly exposed: callers dial the
+// deterministic loopback forwarder (sidecar / in-container) or direct overlay
+// MagicDNS address (host mode), still authenticated with a per-edge Ed25519
+// signed JWT (D37/D63) for defense-in-depth alongside overlay WireGuard + ACLs.
+func connectNetworkHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
+	from, to := ctx.From, ctx.To
+	netName := ctx.Edge.Network
+	if netName == "" {
+		return registry.Connected{}, errors.New("private-network http edge names no shared network")
+	}
+	var targetURL string
+	for _, att := range from.Networks {
+		if att.Network != netName {
+			continue
+		}
+		for _, fwd := range att.Forwards {
+			if fwd.Member == to.Name && fwd.Address != "" {
+				targetURL = fwd.Address
+				break
+			}
+		}
+	}
+	if targetURL == "" {
+		return registry.Connected{}, errors.New("caller has no resolved private network forward to callee " + to.Name + " on network " + netName)
+	}
+	key := KeyPairID(from.Name, to.Name)
+	serves := make([]string, len(from.Services))
+	for i, ref := range from.Services {
+		serves[i] = ref.Name
+	}
+	return registry.Connected{
+		Resources: []*ir.Resource{{
+			ID:         key,
+			Type:       TypeKeyPair,
+			Properties: map[string]any{"algorithm": KeyAlgorithm},
+			Phase:      ir.PhaseInfrastructure,
+		}},
+		Value: ir.ServiceEndpoint{
+			URL: targetURL,
 			Credential: &ir.ServiceCredential{
 				Source:   ir.CredentialSignedToken,
 				Audience: to.Name,

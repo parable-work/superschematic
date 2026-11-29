@@ -300,14 +300,92 @@ type BootstrapResult struct {
 // says so when it differs, and leaves the schema alone when it matches. A
 // person may correct it by hand like any value.
 type BootstrapValue struct {
-	// Key is the value's key in the target's values (`projectNumber`),
-	// and Value the value, a string.
+	// Network, when non-empty, names the `@network` class whose provider values
+	// in the environment's `networks` entry this value belongs to (such as
+	// `tailnetId` on `DeviceMesh`). Empty records the value in the target's
+	// environment values (`gcp`, `cloudflare`).
+	Network string
+
+	// Provider, when Network is set, names the network provider key under which
+	// the value is written (`tailscale`).
+	Provider string
+
+	// Key is the value's key in the target's or network provider's values
+	// (`projectNumber`, `tailnetId`), and Value the value, a string.
 	Key   string
 	Value string
 
-	// Beside is the key of the value it belongs with (`project`); a new
-	// property is written after that one's.
+	// Beside is the key of the value it belongs with (`project`, `provider`);
+	// a new property is written after that one's.
 	Beside string
+}
+
+// NetworkBootstrapRequest is one bootstrap of a managed private overlay network
+// in an environment (run during `stack bootstrap` after target bootstrap).
+type NetworkBootstrapRequest struct {
+	Environment *ir.ResolvedEnvironment
+	Network     *ir.ResolvedNetwork
+	Credentials []Credential
+	Secrets     SecretStore
+	Log         io.Writer
+	Reveal      io.Writer
+}
+
+// NetworkBootstrapper creates or initializes a managed private network during
+// `stack bootstrap` (e.g., creating an isolated Tailscale tailnet and storing
+// its single-tailnet OAuth credentials in req.Secrets). It is idempotent.
+type NetworkBootstrapper interface {
+	BootstrapNetwork(ctx context.Context, req NetworkBootstrapRequest) (*BootstrapResult, error)
+}
+
+// PeerJoinRequest requests single-use onboarding credentials and instructions
+// for an external peer declared on a private network.
+type PeerJoinRequest struct {
+	Environment *ir.ResolvedEnvironment
+	Network     *ir.ResolvedNetwork
+	Peer        *ir.ResolvedPeer
+	Secrets     SecretStore
+	TTL         time.Duration
+	Log         io.Writer
+}
+
+// PeerJoinResult holds the freshly minted single-use join details and
+// OS-tailored instructions printed once to the operator's terminal.
+type PeerJoinResult struct {
+	Peer         string
+	Network      string
+	Tag          string
+	Hostname     string
+	AuthKey      string
+	ExpiresAt    time.Time
+	InstallCmd   string
+	JoinCmd      string
+	ExpectedPort []string
+	Notes        []string
+}
+
+// PeerStatus describes the live status of one external peer or managed member
+// on a private overlay network.
+type PeerStatus struct {
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"` // "peer" or "member"
+	Hostname  string    `json:"hostname"`
+	Tag       string    `json:"tag"`
+	Online    bool      `json:"online"`
+	Addresses []string  `json:"addresses,omitempty"`
+	DNSName   string    `json:"dnsName,omitempty"`
+	OS        string    `json:"os,omitempty"`
+	LastSeen  time.Time `json:"lastSeen,omitempty"`
+	DeviceID  string    `json:"deviceId,omitempty"`
+}
+
+// PeerManager manages external peers on a private overlay network: minting
+// single-use join keys (`stack network join`), querying live connectivity
+// (`stack network status`), and revoking peer devices (`stack network revoke`).
+type PeerManager interface {
+	JoinPeer(ctx context.Context, req PeerJoinRequest) (*PeerJoinResult, error)
+	ListStatus(ctx context.Context, env *ir.ResolvedEnvironment, net *ir.ResolvedNetwork, secrets SecretStore) ([]PeerStatus, error)
+	RevokePeer(ctx context.Context, env *ir.ResolvedEnvironment, net *ir.ResolvedNetwork, peer *ir.ResolvedPeer, secrets SecretStore, log io.Writer) (int, error)
 }
 
 // MigrationPlan is one DB service's migration plan, as the plan document
@@ -706,6 +784,59 @@ type DestroyPreparer interface {
 	PrepareDestroy(ctx context.Context, run Run, log io.Writer) error
 }
 
+// HostDeployRequest is what a managed BYO host platform's HostDeployer
+// receives during `stack deploy` to roll out a deployable onto a host joined
+// to a private overlay network (such as a Mac Mini or Linux box over
+// Tailscale SSH).
+type HostDeployRequest struct {
+	Run        Run
+	Deployable ir.ResolvedDeployable
+	Host       ir.ResolvedHost
+
+	// Env holds the deployable's fully resolved runtime environment variables
+	// (literals, parameters, peer addresses, resolved Secret<T> values, and
+	// resolved derived/Pulumi output values such as Ed25519 keys). Must only
+	// be written to a mode-0600 file on the target host and never logged.
+	Env map[string]string
+
+	// ArtifactPath is an optional prebuilt binary/bundle path to upload. When
+	// empty, the deployer builds or locates the artifact from OutputRoot.
+	ArtifactPath string
+	OutputRoot   string
+	Log          io.Writer
+}
+
+// HostDeployResult is returned by HostDeployer.DeployHost on a successful
+// rollout.
+type HostDeployResult struct {
+	// Release is an immutable release identifier (e.g., sha256:<hex>) recorded
+	// in the deploy manifest for auditability and rollbacks.
+	Release string
+}
+
+// HostServiceStatus reports live supervisor and health status of a managed
+// deployable running on a BYO host.
+type HostServiceStatus struct {
+	Deployable string `json:"deployable"`
+	Host       string `json:"host"`
+	Hostname   string `json:"hostname"`
+	UnitName   string `json:"unitName"`
+	Release    string `json:"release,omitempty"`
+	Active     bool   `json:"active"`
+	Healthy    bool   `json:"healthy"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+// HostDeployer deploys, inspects, restarts, and uninstalls services running on
+// managed BYO hosts (ArtifactHost, such as `tailscale.host`).
+type HostDeployer interface {
+	DeployHost(ctx context.Context, req HostDeployRequest) (*HostDeployResult, error)
+	HostStatus(ctx context.Context, run Run, d ir.ResolvedDeployable) (*HostServiceStatus, error)
+	HostLogs(ctx context.Context, run Run, d ir.ResolvedDeployable, lines int) (string, error)
+	RestartHost(ctx context.Context, run Run, d ir.ResolvedDeployable) error
+	UninstallHost(ctx context.Context, run Run, d ir.ResolvedDeployable) error
+}
+
 // Credential is a secret a platform needs to write its resources, such
 // as the API token of the Cloudflare DNS platform (section 6.9): not an
 // application secret a server reads, but one the provisioner hands its
@@ -719,6 +850,10 @@ type Credential struct {
 	// Env is the environment variable the provider reads the value from
 	// (`CLOUDFLARE_API_TOKEN`). Empty when the provider reads it otherwise.
 	Env string
+
+	// Config is an optional secret provisioner config key for explicit
+	// multi-instance provider resources.
+	Config string
 
 	// Description says what to enter; bootstrap prompts with it.
 	Description string

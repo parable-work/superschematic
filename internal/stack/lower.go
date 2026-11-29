@@ -33,10 +33,15 @@ func (r *resolver) produce(owner string, phase ir.ResourcePhase, resources []*ir
 	}
 }
 
-// lower asks each deployable's platform for its resources and its DNS
-// records, then the DNS platform for the records' resources, and merges
-// everything into the graph.
+// lower asks each network platform for its resources and per-member runtime
+// specs, then each deployable's platform for its resources and DNS records,
+// then the DNS platform for the records' resources, and merges everything into
+// the graph.
 func (r *resolver) lower(out *ir.ResolvedEnvironment) {
+	r.lowerNetworks(out)
+	if r.failed() {
+		return
+	}
 	var records []*ir.DNSRecord
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
@@ -56,6 +61,10 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 			phase = ir.PhaseRollout
 		}
 		r.produce(name, phase, lowered.Resources)
+		if lowered.Host != nil {
+			h := *lowered.Host
+			d.res.Host = &h
+		}
 		if len(lowered.Records) == 0 {
 			continue
 		}
@@ -178,12 +187,16 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			continue
 		}
 		res := &ir.Resource{
-			ID:        src.ID,
-			Type:      src.Type,
-			Phase:     src.Phase,
-			Inherited: src.Inherited,
-			Owners:    []string{p.owner},
+			ID:            src.ID,
+			Type:          src.Type,
+			Phase:         src.Phase,
+			Inherited:     src.Inherited,
+			Provider:      src.Provider,
+			SecretOutputs: slices.Clone(src.SecretOutputs),
+			Owners:        []string{p.owner},
 		}
+		slices.Sort(res.SecretOutputs)
+		res.SecretOutputs = slices.Compact(res.SecretOutputs)
 		if res.Phase == "" {
 			res.Phase = p.phase
 		}
@@ -226,7 +239,7 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 }
 
 func sameResource(a, b *ir.Resource) bool {
-	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || !slices.Equal(a.DependsOn, b.DependsOn) {
+	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || a.Provider != b.Provider || !slices.Equal(a.SecretOutputs, b.SecretOutputs) || !slices.Equal(a.DependsOn, b.DependsOn) {
 		return false
 	}
 	pa, errA := json.Marshal(a.Properties)
@@ -253,9 +266,34 @@ func (r *resolver) checkGraph(out *ir.ResolvedEnvironment) {
 			}
 		}
 	}
+	declaredConfigs := map[string]bool{}
+	if out.DNS != nil {
+		for _, c := range out.DNS.Credentials {
+			if c != nil && c.Config != "" {
+				declaredConfigs[c.Config] = true
+			}
+		}
+	}
+	for _, net := range out.Networks {
+		if net == nil {
+			continue
+		}
+		for _, c := range net.Credentials {
+			if c != nil && c.Config != "" {
+				declaredConfigs[c.Config] = true
+			}
+		}
+	}
 	for _, res := range graph.Resources {
 		if res.Phase.Rank() < 0 {
 			r.fail(CodeGraph, "resource %s has phase %q (want %s, %s or %s)", res.ID, res.Phase, ir.PhaseInfrastructure, ir.PhaseRollout, ir.PhaseExposure)
+		}
+		if res.Provider != "" {
+			if res.Provider == res.ID {
+				r.fail(CodeGraph, "resource %s uses itself as its provider", res.ID)
+			} else if _, ok := ids[res.Provider]; !ok {
+				r.fail(CodeGraph, "resource %s uses provider %s, which no platform, connector, network or DNS platform produced", res.ID, res.Provider)
+			}
 		}
 		for _, dep := range res.DependsOn {
 			if dep == res.ID {
@@ -265,6 +303,11 @@ func (r *resolver) checkGraph(out *ir.ResolvedEnvironment) {
 			}
 		}
 		r.checkParameters(fmt.Sprintf("resource %s references", res.ID), res.Properties)
+		for _, cfg := range ir.ConfigRefs(res.Properties) {
+			if !declaredConfigs[cfg] {
+				r.fail(CodeGraph, "resource %s references secret config key %s, which no platform credential declares", res.ID, cfg)
+			}
+		}
 		ok, err := r.reg.ValidateResource(res)
 		switch {
 		case !ok:
@@ -281,6 +324,14 @@ func (r *resolver) checkGraph(out *ir.ResolvedEnvironment) {
 		checkOutputs(fmt.Sprintf("the name of %s", d.Name), d.ResourceName)
 		for _, b := range d.Bindings {
 			checkOutputs(fmt.Sprintf("binding %s of %s", b.Field, d.Name), b.Value)
+		}
+		for _, att := range d.Networks {
+			if att != nil && att.Runtime != nil {
+				checkOutputs(fmt.Sprintf("network %s runtime env of %s", att.Network, d.Name), att.Runtime.Env)
+				for _, sec := range att.Runtime.Secrets {
+					checkOutputs(fmt.Sprintf("network %s runtime secret %s of %s", att.Network, sec.Env, d.Name), sec.Value)
+				}
+			}
 		}
 	}
 	if out.DNS != nil {
@@ -341,7 +392,11 @@ func findCycle(graph *ir.ResourceGraph) []string {
 		stack = append(stack, id)
 		res := graph.Resource(id)
 		if res != nil {
-			for _, dep := range res.DependsOn {
+			deps := res.DependsOn
+			if res.Provider != "" {
+				deps = append([]string{res.Provider}, deps...)
+			}
+			for _, dep := range deps {
 				if graph.Resource(dep) == nil {
 					continue
 				}
