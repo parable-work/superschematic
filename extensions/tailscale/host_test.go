@@ -547,3 +547,363 @@ func TestHostDeployerLifecycleAndAutomaticRollback(t *testing.T) {
 		t.Fatalf("expected --ssh flag in join command for ssh-enabled peer, got: %s", joinRes.JoinCmd)
 	}
 }
+
+func TestDefaultSidecarImageDigestPinning(t *testing.T) {
+	orig := sidecarImageDigest
+	t.Cleanup(func() { sidecarImageDigest = orig })
+
+	sidecarImageDigest = ""
+	if got := DefaultSidecarImageRef(); got != DefaultSidecarImage {
+		t.Fatalf("unpinned = %q, want %q", got, DefaultSidecarImage)
+	}
+	validDigest := "sha256:" + strings.Repeat("a", 64)
+	sidecarImageDigest = validDigest
+	want := DefaultSidecarImage + "@" + validDigest
+	if got := DefaultSidecarImageRef(); got != want {
+		t.Fatalf("pinned = %q, want %q", got, want)
+	}
+	sidecarImageDigest = "sha256:not-a-valid-digest"
+	if got := DefaultSidecarImageRef(); got != DefaultSidecarImage {
+		t.Fatalf("invalid digest fell back to %q, want %q", got, DefaultSidecarImage)
+	}
+}
+
+func TestHostArtifactAutoBuildGoTypeScriptRust(t *testing.T) {
+	// 1. Target mappings and Cargo.toml parser.
+	for _, tc := range []struct {
+		os, arch, wantBun, wantRust string
+	}{
+		{"macos", "arm64", "bun-darwin-arm64", "aarch64-apple-darwin"},
+		{"macos", "amd64", "bun-darwin-x64", "x86_64-apple-darwin"},
+		{"linux", "arm64", "bun-linux-arm64", "aarch64-unknown-linux-gnu"},
+		{"linux", "amd64", "bun-linux-x64", "x86_64-unknown-linux-gnu"},
+	} {
+		bunT, err := BunCompileTarget(tc.os, tc.arch)
+		if err != nil || bunT != tc.wantBun {
+			t.Fatalf("BunCompileTarget(%s, %s) = %q, %v; want %q", tc.os, tc.arch, bunT, err, tc.wantBun)
+		}
+		rustT, err := RustTargetTriple(tc.os, tc.arch)
+		if err != nil || rustT != tc.wantRust {
+			t.Fatalf("RustTargetTriple(%s, %s) = %q, %v; want %q", tc.os, tc.arch, rustT, err, tc.wantRust)
+		}
+	}
+	if _, err := BunCompileTarget("windows", "amd64"); err == nil {
+		t.Fatal("expected unsupported Bun target error")
+	}
+	if _, err := RustTargetTriple("windows", "amd64"); err == nil {
+		t.Fatal("expected unsupported Rust target error")
+	}
+
+	binName, err := cargoBinaryName("[package]\nname = \"my-pkg\"\nversion = \"0.1.0\"\n")
+	if err != nil || binName != "my-pkg" {
+		t.Fatalf("cargoBinaryName(package) = %q, %v", binName, err)
+	}
+	binName, err = cargoBinaryName("[package]\nname = \"my-pkg\"\n[[bin]]\nname = \"imsg-srv\"\npath = \"src/main.rs\"\n")
+	if err != nil || binName != "imsg-srv" {
+		t.Fatalf("cargoBinaryName(bin) = %q, %v", binName, err)
+	}
+
+	type localCall struct {
+		dir  string
+		env  []string
+		name string
+		args []string
+	}
+
+	runAutoBuildCase := func(t *testing.T, lang, hostOS, arch string, setup func(outRoot, srcDir string), onExec func(c localCall) error) []localCall {
+		t.Helper()
+		outRoot := t.TempDir()
+		srcDir := filepath.Join(outRoot, "server", "App", "imessage-api")
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setup(outRoot, srcDir)
+
+		var calls []localCall
+		tr := &fakeHostTransport{}
+		reg, err := registry.Assemble(registry.DefaultNaming(), Extension{
+			HostTransport: tr,
+			LocalExec: func(_ context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
+				c := localCall{dir: dir, env: append([]string(nil), env...), name: name, args: append([]string(nil), args...)}
+				calls = append(calls, c)
+				if err := onExec(c); err != nil {
+					return []byte(err.Error()), err
+				}
+				return []byte("ok"), nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, _ := reg.Platform(HostServer)
+		svcMgr := "launchd"
+		installDir := "/usr/local/var/superschematic"
+		if hostOS == "linux" {
+			svcMgr = "systemd"
+			installDir = "/opt/superschematic"
+		}
+		host := ir.ResolvedHost{
+			Network:        "DeviceMesh",
+			Host:           "macMini",
+			Hostname:       "mac-mini",
+			OS:             hostOS,
+			Arch:           arch,
+			Port:           8090,
+			ServiceManager: svcMgr,
+			User:           "bridge",
+			InstallDir:     installDir,
+			UnitName:       "com.superschematic.app.prod.imessage-api",
+		}
+		dep := ir.ResolvedDeployable{
+			Name:     "imessage-api",
+			Kind:     ir.DeployableServer,
+			Platform: HostServer,
+			Artifact: ir.ArtifactHost,
+			Language: lang,
+			Host:     &host,
+		}
+		res, err := spec.HostDeployer.DeployHost(context.Background(), registry.HostDeployRequest{
+			Run:        registry.Run{Environment: &ir.ResolvedEnvironment{Stack: "App", Environment: "Prod"}},
+			Deployable: dep,
+			Host:       host,
+			Env:        map[string]string{"PORT": "8090"},
+			OutputRoot: outRoot,
+		})
+		if err != nil {
+			t.Fatalf("DeployHost (%s %s/%s): %v", lang, hostOS, arch, err)
+		}
+		if !strings.HasPrefix(res.Release, "sha256:") {
+			t.Fatalf("unexpected release: %q", res.Release)
+		}
+		if len(tr.uploads) != 4 || string(tr.uploads[0].data) != "compiled-"+strings.ToLower(lang) {
+			t.Fatalf("expected uploaded binary for %s, got %q (%d uploads)", lang, string(tr.uploads[0].data), len(tr.uploads))
+		}
+		return calls
+	}
+
+	// 2. Go cross-compile for macOS arm64.
+	goCalls := runAutoBuildCase(t, registry.APILanguageGo, "macos", "arm64",
+		func(_, _ string) {},
+		func(c localCall) error {
+			for i, a := range c.args {
+				if a == "-o" && i+1 < len(c.args) {
+					return os.WriteFile(c.args[i+1], []byte("compiled-go"), 0o755)
+				}
+			}
+			return errors.New("missing -o flag")
+		},
+	)
+	if len(goCalls) != 1 || goCalls[0].name != "go" || !strings.Contains(strings.Join(goCalls[0].env, ","), "GOOS=darwin,GOARCH=arm64") {
+		t.Fatalf("unexpected go build call: %+v", goCalls)
+	}
+
+	// 3. TypeScript `bun install --frozen-lockfile` + `bun build --compile --target=bun-darwin-arm64`.
+	tsCalls := runAutoBuildCase(t, registry.APILanguageTypeScript, "macos", "arm64",
+		func(outRoot, srcDir string) {
+			_ = os.WriteFile(filepath.Join(outRoot, "package.json"), []byte(`{"name":"ws"}`), 0o644)
+			_ = os.WriteFile(filepath.Join(outRoot, "bun.lock"), []byte("{}"), 0o644)
+			_ = os.WriteFile(filepath.Join(srcDir, "main.ts"), []byte("console.log('hi')"), 0o644)
+		},
+		func(c localCall) error {
+			if c.args[0] == "install" {
+				return nil
+			}
+			for _, a := range c.args {
+				if outPath, ok := strings.CutPrefix(a, "--outfile="); ok {
+					return os.WriteFile(outPath, []byte("compiled-typescript"), 0o755)
+				}
+			}
+			return errors.New("missing --outfile flag")
+		},
+	)
+	if len(tsCalls) != 2 || tsCalls[0].name != "bun" || tsCalls[0].args[0] != "install" || tsCalls[0].args[1] != "--frozen-lockfile" {
+		t.Fatalf("expected bun install --frozen-lockfile first, got: %+v", tsCalls)
+	}
+	if tsCalls[1].name != "bun" || !strings.Contains(strings.Join(tsCalls[1].args, " "), "build --compile --target=bun-darwin-arm64") {
+		t.Fatalf("unexpected bun compile call: %+v", tsCalls[1])
+	}
+
+	// 4. Rust `cargo build --release --target aarch64-unknown-linux-gnu --locked`.
+	rustCalls := runAutoBuildCase(t, registry.APILanguageRust, "linux", "arm64",
+		func(outRoot, srcDir string) {
+			_ = os.WriteFile(filepath.Join(outRoot, "Cargo.toml"), []byte("[workspace]\nmembers = [\"server/App/imessage-api\"]\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(outRoot, "Cargo.lock"), []byte("# lock\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(srcDir, "Cargo.toml"), []byte("[package]\nname = \"imsg-crate\"\n[[bin]]\nname = \"imsg-srv\"\n"), 0o644)
+		},
+		func(c localCall) error {
+			for i, a := range c.args {
+				if a == "--target-dir" && i+1 < len(c.args) {
+					bin := filepath.Join(c.args[i+1], "aarch64-unknown-linux-gnu", "release", "imsg-srv")
+					if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+						return err
+					}
+					return os.WriteFile(bin, []byte("compiled-rust"), 0o755)
+				}
+			}
+			return errors.New("missing --target-dir")
+		},
+	)
+	if len(rustCalls) != 1 || rustCalls[0].name != "cargo" {
+		t.Fatalf("unexpected cargo calls: %+v", rustCalls)
+	}
+	joinedRust := strings.Join(rustCalls[0].args, " ")
+	for _, want := range []string{"build --release", "--target aarch64-unknown-linux-gnu", "--locked"} {
+		if !strings.Contains(joinedRust, want) {
+			t.Fatalf("cargo args missing %q: %s", want, joinedRust)
+		}
+	}
+}
+
+type wifTargetExtension struct{}
+
+func (wifTargetExtension) Name() string { return "test-wif-target" }
+
+func (wifTargetExtension) Register(r *registry.Registry) error {
+	if err := r.RegisterPlatform(registry.PlatformSpec{
+		Name:         "wif.run",
+		Extension:    "test-wif-target",
+		Provider:     "gcp",
+		Kind:         ir.DeployableServer,
+		Languages:    []string{registry.APILanguageGo},
+		Settings:     json.RawMessage(`{"type":"object","properties":{"minInstances":{"type":"integer","minimum":0}},"additionalProperties":false}`),
+		NetworkModes: []registry.NetworkMode{registry.NetworkModeSidecar},
+		WorkloadIdentity: func(ctx registry.PlatformContext) *registry.OIDCIdentity {
+			return &registry.OIDCIdentity{
+				Provider: "gcp",
+				Issuer:   "https://accounts.google.com",
+				Subject:  ir.Output{Resource: ctx.Deployable.Name + ".account", Name: "uniqueId"},
+			}
+		},
+		NameOf:    func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
+		AddressOf: func(ctx registry.PlatformContext) any { return "https://" + ctx.Deployable.Name + ".run.app" },
+		Lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+			return registry.Lowered{
+				Resources: []*ir.Resource{
+					{
+						ID:         ctx.Deployable.Name + ".account",
+						Type:       "wif:iam:Account",
+						Phase:      ir.PhaseInfrastructure,
+						Properties: map[string]any{"name": ctx.Deployable.ResourceName},
+					},
+					{
+						ID:         ctx.Deployable.Name + ".service",
+						Type:       "wif:run:Service",
+						Properties: map[string]any{"name": ctx.Deployable.ResourceName},
+					},
+				},
+			}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	return r.RegisterTarget(registry.TargetSpec{
+		Name:      "wifcloud",
+		Extension: "test-wif-target",
+		Platforms: map[ir.DeployableKind]string{ir.DeployableServer: "wif.run"},
+		ResourceTypes: map[string]json.RawMessage{
+			"wif:iam:Account": json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}`),
+			"wif:run:Service": json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}`),
+		},
+	})
+}
+
+func TestGCPWIFFederatedIdentityLowering(t *testing.T) {
+	reg, err := registry.Assemble(registry.DefaultNaming(), Extension{}, wifTargetExtension{}, sidecarTargetExtension{})
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	apiRef := ir.ServiceRef{Name: "main-api", Kind: ir.SchemaKindAPI}
+	services := []stack.Service{{
+		Name:     "main-api",
+		Kind:     ir.SchemaKindAPI,
+		Language: registry.APILanguageGo,
+	}}
+
+	makeStack := func(target, authMode string) *ir.Stack {
+		vals := map[string]any{"tailnetId": "T777CNTRL"}
+		if authMode != "" {
+			vals["authMode"] = authMode
+		}
+		return &ir.Stack{
+			Name:   "App",
+			Deploy: []ir.ServiceRef{apiRef},
+			Networks: []*ir.Network{{
+				Name:    "DeviceMesh",
+				Members: []ir.DeployableRef{{Service: &apiRef}},
+				Peers: map[string]*ir.NetworkPeer{
+					"macMini": {OS: "macos", Ports: map[string]*ir.NetworkPort{"imsg": {Port: 8090, Protocol: ir.NetworkProtocolHTTP}}},
+				},
+			}},
+			Environments: []*ir.Environment{{
+				Name:   "Prod",
+				Target: target,
+				Networks: []*ir.NetworkPlacement{{
+					Of:       "DeviceMesh",
+					Provider: Platform,
+					Values:   vals,
+				}},
+			}},
+		}
+	}
+
+	// 1. Default (auto) on WIF-capable GCP platform lowers to FederatedIdentity with zero static secrets.
+	env, err := stack.Resolve(reg, stack.Input{Stack: makeStack("wifcloud", ""), Services: services, Environment: "Prod"})
+	if err != nil {
+		t.Fatalf("resolve WIF auto: %v", err)
+	}
+	var wifRes *ir.Resource
+	for _, res := range env.Resources.Resources {
+		if res.Type == TypeOAuthClient {
+			t.Fatalf("WIF mode must not emit OauthClient, found %s", res.ID)
+		}
+		if res.Type == TypeFederatedIdentity {
+			wifRes = res
+		}
+	}
+	if wifRes == nil {
+		t.Fatal("expected tailscale:index/federatedIdentity:FederatedIdentity resource")
+	}
+	if wifRes.Properties["issuer"] != "https://accounts.google.com" || wifRes.Properties["audience"] != "https://api.tailscale.com" {
+		t.Fatalf("unexpected FederatedIdentity properties: %+v", wifRes.Properties)
+	}
+	subj, ok := wifRes.Properties["subject"].(ir.Output)
+	if !ok || subj.Resource != "main-api.account" || subj.Name != "uniqueId" {
+		t.Fatalf("unexpected FederatedIdentity subject: %#v", wifRes.Properties["subject"])
+	}
+	rt := env.Deployable("main-api").Networks[0].Runtime
+	if len(rt.Secrets) != 0 {
+		t.Fatalf("expected zero static secrets in WIF mode, got: %+v", rt.Secrets)
+	}
+	cfgJSON, _ := rt.Env["SUPERSCHEMATIC_NET_CONFIG"].(string)
+	if !strings.Contains(cfgJSON, `"authMode":"gcp-wif"`) || !strings.Contains(cfgJSON, `"tailnet":"T777CNTRL"`) {
+		t.Fatalf("unexpected WIF runtime config: %s", cfgJSON)
+	}
+	cidOut, ok := rt.Env["SUPERSCHEMATIC_TS_WIF_CLIENT_ID"].(ir.Output)
+	if !ok || cidOut.Resource != wifRes.ID || cidOut.Name != "id" {
+		t.Fatalf("unexpected SUPERSCHEMATIC_TS_WIF_CLIENT_ID: %#v", rt.Env["SUPERSCHEMATIC_TS_WIF_CLIENT_ID"])
+	}
+
+	// 2. Explicit authMode: "oauth" falls back to OauthClient + secret even on WIF-capable platform.
+	oauthEnv, err := stack.Resolve(reg, stack.Input{Stack: makeStack("wifcloud", "oauth"), Services: services, Environment: "Prod"})
+	if err != nil {
+		t.Fatalf("resolve explicit oauth: %v", err)
+	}
+	var sawOAuth bool
+	for _, res := range oauthEnv.Resources.Resources {
+		if res.Type == TypeFederatedIdentity {
+			t.Fatalf("explicit oauth mode must not emit FederatedIdentity")
+		}
+		if res.Type == TypeOAuthClient {
+			sawOAuth = true
+		}
+	}
+	if !sawOAuth || len(oauthEnv.Deployable("main-api").Networks[0].Runtime.Secrets) != 1 {
+		t.Fatalf("expected OauthClient and 1 secret ref in explicit oauth mode")
+	}
+
+	// 3. Explicit authMode: "wif" on a platform without WorkloadIdentity fails cleanly.
+	_, err = stack.Resolve(reg, stack.Input{Stack: makeStack("testcloud", "wif"), Services: services, Environment: "Prod"})
+	if err == nil || !strings.Contains(err.Error(), "no GCP workload OIDC identity") {
+		t.Fatalf("expected WIF refusal on non-WIF platform, got: %v", err)
+	}
+}

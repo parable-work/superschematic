@@ -17,6 +17,7 @@ package tailscale
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -84,6 +85,10 @@ type Extension struct {
 	// BuildHostArtifact optionally builds or locates the host binary for a
 	// managed BYO host rollout (for tests or custom toolchains).
 	BuildHostArtifact func(ctx context.Context, req registry.HostDeployRequest) (string, error)
+
+	// LocalExec overrides local build tool execution (`go`, `bun`, `cargo`)
+	// when cross-compiling managed BYO host artifacts (for tests).
+	LocalExec LocalCommandExec
 }
 
 // Name returns the extension's name.
@@ -163,6 +168,30 @@ func (e Extension) client() Client {
 	return &httpClient{}
 }
 
+// sidecarImageDigest is an optional immutable OCI manifest digest
+// (`sha256:<64-hex>`) stamped at release build time via -ldflags -X so release
+// binaries pin DefaultSidecarImage by digest. Empty in local checkouts.
+var sidecarImageDigest string
+
+// DefaultSidecarImageRef returns the default zero-VM tsnet companion image
+// reference, pinned by sidecarImageDigest when a valid digest was stamped at
+// build time.
+func DefaultSidecarImageRef() string {
+	if isValidImageDigest(sidecarImageDigest) {
+		return DefaultSidecarImage + "@" + sidecarImageDigest
+	}
+	return DefaultSidecarImage
+}
+
+func isValidImageDigest(d string) bool {
+	hexPart, ok := strings.CutPrefix(d, "sha256:")
+	if !ok || len(hexPart) != 64 || strings.ToLower(hexPart) != hexPart {
+		return false
+	}
+	_, err := hex.DecodeString(hexPart)
+	return err == nil
+}
+
 func (e Extension) sidecarImage() string {
 	if e.SidecarImage != "" {
 		return e.SidecarImage
@@ -170,7 +199,7 @@ func (e Extension) sidecarImage() string {
 	if env := strings.TrimSpace(e.getenv(EnvSidecarImage)); env != "" {
 		return env
 	}
-	return DefaultSidecarImage
+	return DefaultSidecarImageRef()
 }
 
 const networkValuesSchema = `{
@@ -178,7 +207,8 @@ const networkValuesSchema = `{
   "properties": {
     "tailnetId": {"type": "string", "minLength": 1},
     "displayName": {"type": "string", "minLength": 1},
-    "sidecarImage": {"type": "string", "minLength": 1}
+    "sidecarImage": {"type": "string", "minLength": 1},
+    "authMode": {"enum": ["auto", "oauth", "wif"]}
   },
   "additionalProperties": false
 }`

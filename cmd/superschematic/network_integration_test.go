@@ -130,13 +130,63 @@ func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
 	for _, want := range []string{
 		"pulumi:providers:tailscale",
 		"tailscale:index/acl:Acl",
-		"tailscale:index/oauthClient:OauthClient",
+		"tailscale:index/federatedIdentity:FederatedIdentity",
+		"https://accounts.google.com",
+		"uniqueId",
+		"SUPERSCHEMATIC_TS_WIF_CLIENT_ID",
+		"gcp-wif",
 		"gcp:cloudrunv2/service:Service",
-		"gcp:secretmanager/secretVersion:SecretVersion",
 		"net-device-mesh",
 	} {
 		if !strings.Contains(gcpYAML, want) {
-			t.Fatalf("GCP+Tailscale Pulumi.yaml missing %q", want)
+			t.Fatalf("GCP+Tailscale (WIF) Pulumi.yaml missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"tailscale:index/oauthClient:OauthClient",
+		"gcp:secretmanager/secretVersion:SecretVersion",
+	} {
+		if strings.Contains(gcpYAML, unwanted) {
+			t.Fatalf("GCP+Tailscale (WIF) Pulumi.yaml should not emit static secret resource %q", unwanted)
+		}
+	}
+
+	// 2b. GCP Cloud Run + Tailscale with explicit authMode: "oauth" still supports OAuth fallback.
+	gcpOAuthStack := makeStack(&ir.Environment{
+		Name:   "StagingOAuth",
+		Target: gcp.Target,
+		Values: map[string]any{"project": "acme-staging", "region": "us-east1"},
+		Settings: []*ir.DeployableSettings{{
+			Of:     stacktest.Of(bridgeRef),
+			Values: map[string]any{"minInstances": float64(1)},
+			Env: map[string]ir.EnvValue{
+				"IMESSAGE_URL": {Peer: &ir.PeerRef{Network: "DeviceMesh", Peer: "macMini", Port: "imessage"}},
+			},
+		}},
+		Networks: []*ir.NetworkPlacement{{
+			Of:       "DeviceMesh",
+			Provider: tailscale.Platform,
+			Values:   map[string]any{"tailnetId": "T999CNTRL", "authMode": "oauth"},
+		}},
+	})
+	gcpOAuthEnv, err := stack.Resolve(reg, stack.Input{Stack: gcpOAuthStack, Environment: "StagingOAuth", Services: services})
+	if err != nil {
+		t.Fatalf("GCP + Tailscale (oauth) resolve failed: %v", err)
+	}
+	gcpOAuthDir := t.TempDir()
+	if err := prov.Render(gcpOAuthEnv, gcpOAuthDir); err != nil {
+		t.Fatalf("pulumi Render (GCP + Tailscale oauth): %v", err)
+	}
+	gcpOAuthYAMLBytes, err := os.ReadFile(filepath.Join(gcpOAuthDir, "Pulumi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"tailscale:index/oauthClient:OauthClient",
+		"gcp:secretmanager/secretVersion:SecretVersion",
+	} {
+		if !strings.Contains(string(gcpOAuthYAMLBytes), want) {
+			t.Fatalf("GCP+Tailscale (oauth) Pulumi.yaml missing %q", want)
 		}
 	}
 
@@ -206,6 +256,29 @@ func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
 		if !strings.Contains(cfYAML, want) {
 			t.Fatalf("Cloudflare Container+Tailscale Pulumi.yaml missing %q", want)
 		}
+	}
+
+	// 4b. Explicit authMode: "wif" on Cloudflare Containers is refused offline.
+	cfWIFStack := makeStack(&ir.Environment{
+		Name:   "EdgeWIF",
+		Target: cloudflare.Target,
+		Values: map[string]any{"accountId": "0123456789abcdef0123456789abcdef", "workersSubdomain": "acme"},
+		Settings: []*ir.DeployableSettings{{
+			Of:       stacktest.Of(bridgeRef),
+			Platform: cloudflare.Container,
+			Values:   map[string]any{"instanceType": "standard-1", "minInstances": float64(1)},
+			Env: map[string]ir.EnvValue{
+				"IMESSAGE_URL": {Peer: &ir.PeerRef{Network: "DeviceMesh", Peer: "macMini", Port: "imessage"}},
+			},
+		}},
+		Networks: []*ir.NetworkPlacement{{
+			Of:       "DeviceMesh",
+			Provider: tailscale.Platform,
+			Values:   map[string]any{"tailnetId": "T999CNTRL", "authMode": "wif"},
+		}},
+	})
+	if _, err := stack.Resolve(reg, stack.Input{Stack: cfWIFStack, Environment: "EdgeWIF", Services: services}); err == nil || !strings.Contains(err.Error(), "no GCP workload OIDC identity") {
+		t.Fatalf("expected Cloudflare Container + authMode=wif refusal, got: %v", err)
 	}
 
 	// 5. CLI `stack network --help` and `stack host --help` are wired in the shipping binary.

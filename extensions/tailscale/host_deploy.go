@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -288,32 +287,7 @@ func (d hostDeployer) resolveArtifact(ctx context.Context, req registry.HostDepl
 	if req.OutputRoot == "" {
 		return "", noop, fmt.Errorf("no ArtifactPath or OutputRoot supplied to build %s", req.Deployable.Name)
 	}
-	if req.Deployable.Language != registry.APILanguageGo {
-		return "", noop, fmt.Errorf("automatic host cross-compilation is built in for Go; supply an ArtifactPath or BuildHostArtifact hook for %s (%s)", req.Deployable.Name, req.Deployable.Language)
-	}
-	goos := req.Host.OS
-	if goos == "macos" {
-		goos = "darwin"
-	}
-	srcDir := filepath.Join(req.OutputRoot, "server", req.Run.Environment.Stack, req.Deployable.Name)
-	tmpDir, err := os.MkdirTemp("", "superschematic-host-build-*")
-	if err != nil {
-		return "", noop, err
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-	outBin := filepath.Join(tmpDir, slug(req.Deployable.Name))
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", outBin, ".")
-	cmd.Dir = srcDir
-	cmd.Env = append(os.Environ(),
-		"CGO_ENABLED=0",
-		"GOOS="+goos,
-		"GOARCH="+req.Host.Arch,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		cleanup()
-		return "", noop, fmt.Errorf("go build %s (%s/%s): %w: %s", srcDir, goos, req.Host.Arch, err, strings.TrimSpace(string(out)))
-	}
-	return outBin, cleanup, nil
+	return d.buildHostArtifact(ctx, req)
 }
 
 // HostStatus queries the remote OS service manager and release symlink.

@@ -258,3 +258,21 @@ func TestRunExecExitCodeAndOutput(t *testing.T) {
 		t.Fatalf("stdout = %q, want hi-from-app", out.String())
 	}
 }
+
+func TestLoadConfigWIFClientIDFromEnv(t *testing.T) {
+	cfgJSON := `{"hostname":"shop-prod-api","tags":["tag:ss-api"],"authMode":"gcp-wif","wif":{"tailnet":"T123"}}`
+	env := map[string]string{
+		"SUPERSCHEMATIC_NET_CONFIG": cfgJSON,
+		EnvWIFClientID:              "kFedClient123",
+	}
+	cfg, err := LoadConfig("", func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadConfig with %s: %v", EnvWIFClientID, err)
+	}
+	if cfg.WIF == nil || cfg.WIF.ClientID != "kFedClient123" || cfg.WIF.Audience != DefaultWIFAud || cfg.WIF.Tailnet != "T123" {
+		t.Fatalf("unexpected WIF config: %+v", cfg.WIF)
+	}
+	if code := run([]string{"version"}); code != 0 {
+		t.Fatalf("run(version) = %d, want 0", code)
+	}
+}

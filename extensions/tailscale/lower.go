@@ -35,14 +35,22 @@ func credentials(ctx registry.NetworkContext) []ir.PlatformCredential {
 	return []ir.PlatformCredential{idCred, secretCred}
 }
 
+const defaultWIFAudience = "https://api.tailscale.com"
+
 // netRuntimeConfig mirrors cmd/superschematic-net-tailscale's Config JSON schema.
 type netRuntimeConfig struct {
 	Hostname   string             `json:"hostname"`
 	Tags       []string           `json:"tags"`
 	HealthAddr string             `json:"healthAddr"`
 	AuthMode   string             `json:"authMode"`
+	WIF        *netWIFConfig      `json:"wif,omitempty"`
 	Forwards   []netForwardConfig `json:"forwards,omitempty"`
 	Inbound    *netInboundConfig  `json:"inbound,omitempty"`
+}
+
+type netWIFConfig struct {
+	Audience string `json:"audience,omitempty"`
+	Tailnet  string `json:"tailnet,omitempty"`
 }
 
 type netForwardConfig struct {
@@ -159,6 +167,11 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 		image = override
 	}
 
+	authModePref, _ := ctx.Network.Values["authMode"].(string)
+	if authModePref == "" {
+		authModePref = "auto"
+	}
+
 	runtimes := map[string]*ir.NetworkRuntimeSpec{}
 	for _, member := range ctx.Members {
 		var att *ir.ResolvedNetworkAttachment
@@ -175,20 +188,24 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 		}
 
 		tag := memberTag(member.Name)
-		oauthID := "net." + netSlug + ".oauth." + slug(member.Name)
-		resources = append(resources, &ir.Resource{
-			ID:            oauthID,
-			Type:          TypeOAuthClient,
-			Phase:         ir.PhaseInfrastructure,
-			Provider:      provID,
-			DependsOn:     []string{aclID},
-			SecretOutputs: []string{"key"},
-			Properties: map[string]any{
-				"description": fmt.Sprintf("superschematic %s %s %s", ctx.Environment.Stack, ctx.Environment.Name, member.Name),
-				"scopes":      []any{"auth_keys"},
-				"tags":        []any{tag},
-			},
-		})
+		ident := ctx.MemberIdentities[member.Name]
+		hasGCPWIF := ident != nil && ident.Provider == "gcp" && ident.Issuer != "" && ident.Subject != nil
+
+		var useWIF bool
+		switch authModePref {
+		case "auto":
+			useWIF = hasGCPWIF
+		case "wif":
+			if !hasGCPWIF {
+				return registry.NetworkLowered{}, registry.Unrealizable("network %s sets authMode \"wif\", but %s %s on %s exposes no GCP workload OIDC identity; use authMode \"auto\" or \"oauth\"",
+					ctx.Network.Name, member.Kind, member.Name, member.Platform)
+			}
+			useWIF = true
+		case "oauth":
+			useWIF = false
+		default:
+			return registry.NetworkLowered{}, registry.Unrealizable("network %s has unsupported authMode %q (want auto, oauth or wif)", ctx.Network.Name, authModePref)
+		}
 
 		forwards := make([]netForwardConfig, 0, len(att.Forwards))
 		for _, fwd := range att.Forwards {
@@ -225,6 +242,66 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 				Backend: "127.0.0.1:8080",
 			}
 		}
+
+		if useWIF {
+			wifID := "net." + netSlug + ".wif." + slug(member.Name)
+			aud := ident.Audience
+			if aud == "" {
+				aud = defaultWIFAudience
+			}
+			resources = append(resources, &ir.Resource{
+				ID:        wifID,
+				Type:      TypeFederatedIdentity,
+				Phase:     ir.PhaseInfrastructure,
+				Provider:  provID,
+				DependsOn: []string{aclID},
+				Properties: map[string]any{
+					"description": fmt.Sprintf("superschematic %s %s %s", ctx.Environment.Stack, ctx.Environment.Name, member.Name),
+					"issuer":      ident.Issuer,
+					"audience":    aud,
+					"subject":     ident.Subject,
+					"scopes":      []any{"auth_keys"},
+					"tags":        []any{tag},
+				},
+			})
+
+			wifTailnet := tailnetID
+			if wifTailnet == "" {
+				wifTailnet = "-"
+			}
+			rtCfg.AuthMode = "gcp-wif"
+			rtCfg.WIF = &netWIFConfig{
+				Audience: aud,
+				Tailnet:  wifTailnet,
+			}
+			cfgJSON, err := json.Marshal(rtCfg)
+			if err != nil {
+				return registry.NetworkLowered{}, fmt.Errorf("marshal runtime config for %s: %w", member.Name, err)
+			}
+			runtimes[member.Name] = &ir.NetworkRuntimeSpec{
+				Image: image,
+				Env: map[string]any{
+					"SUPERSCHEMATIC_NET_CONFIG":       string(cfgJSON),
+					"SUPERSCHEMATIC_TS_WIF_CLIENT_ID": ir.Output{Resource: wifID, Name: "id"},
+				},
+			}
+			continue
+		}
+
+		oauthID := "net." + netSlug + ".oauth." + slug(member.Name)
+		resources = append(resources, &ir.Resource{
+			ID:            oauthID,
+			Type:          TypeOAuthClient,
+			Phase:         ir.PhaseInfrastructure,
+			Provider:      provID,
+			DependsOn:     []string{aclID},
+			SecretOutputs: []string{"key"},
+			Properties: map[string]any{
+				"description": fmt.Sprintf("superschematic %s %s %s", ctx.Environment.Stack, ctx.Environment.Name, member.Name),
+				"scopes":      []any{"auth_keys"},
+				"tags":        []any{tag},
+			},
+		})
 		cfgJSON, err := json.Marshal(rtCfg)
 		if err != nil {
 			return registry.NetworkLowered{}, fmt.Errorf("marshal runtime config for %s: %w", member.Name, err)

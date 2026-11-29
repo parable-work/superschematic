@@ -180,6 +180,7 @@ type (
 	HostDeployResult        = registry.HostDeployResult
 	HostServiceStatus       = registry.HostServiceStatus
 	HostDeployer            = registry.HostDeployer
+	OIDCIdentity            = registry.OIDCIdentity
 	ProvisionerSpec         = registry.ProvisionerSpec
 	Provisioner             = registry.Provisioner
 	ProvisionRequest        = registry.ProvisionRequest

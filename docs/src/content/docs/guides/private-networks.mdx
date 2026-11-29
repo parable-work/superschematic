@@ -99,8 +99,13 @@ Not every compute platform can run a private network companion:
 - **GCP Cloud Run** (`gcp.cloudrun`, `gcp.cloudrunjob`, `gcp.cloudrunworker`,
   `gcp.cloudrunderiver`, `gcp.cloudrunapp`) attaches the zero-VM `tsnet`
   companion (`superschematic-net-tailscale`) as a **sidecar container** sharing
-  the pod's loopback namespace, with startup-probe ordering (`dependsOns`) and
-  Secret Manager credential injection.
+  the pod's loopback namespace, with startup-probe ordering (`dependsOns`). By
+  default (`authMode: 'auto'`), GCP workloads authenticate to Tailscale using
+  **Workload Identity Federation** (`tailscale:index/federatedIdentity:FederatedIdentity`
+  bound to each workload's GCP service account `uniqueId`), requiring zero
+  static Tailscale workload secrets in Secret Manager. Set `authMode: 'oauth'`
+  on the network placement to opt back into Secret Manager–backed OAuth client
+  credentials.
 - **Cloudflare Workers** (`cloudflare.workers`) runs inside V8 isolates with no
   sidecar or raw socket runtime, so attaching a Worker to `tailscale` is refused
   offline during schema validation and suggests switching that deployable to
@@ -229,12 +234,15 @@ Managed BYO host deployables:
   applies the Tailscale ACL (including least-privilege `ssh` rules and exact
   port grants) and per-edge Ed25519 keys first, and then the host deployable
   rolls out in its topological wave over `tailscale ssh`.
-- Cross-compile or upload the release binary to `<installDir>/releases/<digest>/`,
-  write resolved `Secret<T>` values and Ed25519 keys to a mode-`0600` env file
-  sourced by a `0700` wrapper script (keeping secrets out of `launchd` plists,
-  `systemd` unit files, `environment.json`, `Pulumi.yaml`, and logs), flip the
-  current symlink atomically, reload `launchd` (macOS) or `systemd` (Linux),
-  verify `/healthz`, and roll back automatically on failure.
+- Automatically cross-compile Go (`go build`), TypeScript (`bun build --compile`
+  standalone executables), and Rust (`cargo build --release --target`) artifacts
+  for `macos`/`linux` (`arm64`/`amd64`), upload the release binary to
+  `<installDir>/releases/<digest>/`, write resolved `Secret<T>` values and
+  Ed25519 keys to a mode-`0600` env file sourced by a `0700` wrapper script
+  (keeping secrets out of `launchd` plists, `systemd` unit files,
+  `environment.json`, `Pulumi.yaml`, and logs), flip the current symlink
+  atomically, reload `launchd` (macOS) or `systemd` (Linux), verify `/healthz`,
+  and roll back automatically on failure.
 - Are inspected and controlled from any machine on the tailnet via:
 
   ```sh
