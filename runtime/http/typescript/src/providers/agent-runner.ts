@@ -150,18 +150,36 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
     credentials,
     ...(enableInternet !== undefined ? { enableInternet } : {}),
     async useCredential(ref, target, runner) {
-      if (!options.credentials) throw new Error('the instance has no credential provider');
+      if (!options.credentials && target.kind !== 'fill') {
+        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
+      }
       if (!credentials.some(c => c.ref === ref)) throw new Error(`the run holds no credential ${ref}`);
-      return useCredential({
-        provider: options.credentials.provider,
-        providerName: options.credentials.name,
+      if (options.credentials) {
+        return useCredential({
+          provider: options.credentials.provider,
+          providerName: options.credentials.name,
+          ref,
+          target,
+          runner,
+          record: async use => {
+            await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
+          },
+        });
+      }
+      if (target.kind !== 'fill') {
+        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
+      }
+      const response = await post('credential-fill', { ref, site: target.site, selector: target.selector });
+      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fill failed (${response.status})`));
+      const payload = (await response.json()) as { ref?: string; provider?: string; value?: string };
+      if (typeof payload.value !== 'string') throw new Error('credential-fill returned no value');
+      await runner.fill(target.selector, payload.value);
+      return {
         ref,
+        provider: payload.provider ?? 'broker',
         target,
-        runner,
-        record: async use => {
-          await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
-        },
-      });
+        usedAt: new Date(),
+      };
     },
     async brokeredFetch(request) {
       const response = await post('credential-fetch', request);

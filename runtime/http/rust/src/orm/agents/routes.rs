@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use super::actions::{
     default_block_permission, evaluate_action_view, ActionRecord, EphemeralRefInfo,
     SealSecretInput, ACTION_CANCELLED, ACTION_EXPIRED, ACTION_OPEN, ACTION_SUBMITTED,
+    EPHEMERAL_CREDENTIAL_PREFIX,
 };
 use super::dispatcher::{
     at_text, number, obj, opt, string, Agents, PendingToolCall, RunCheckpoint,
@@ -30,7 +31,10 @@ use crate::auth::{bearer_token, covers, Authenticator, Principal, PrincipalKind}
 use crate::civil::parse_rfc3339;
 use crate::mcp::{serve, CallGate, Options, Problem, RouteTool, ServerInfo, MCP_MAX_BODY_BYTES};
 use crate::orm::rfc3339_millis;
-use crate::providers::default_internet_for_profile;
+use crate::providers::{
+    apply_injection, default_internet_for_profile, profile_allows_bash, InjectionRunner,
+    InjectionTarget,
+};
 use crate::BoxError;
 
 /// What [`Agents::routes`] serves from: the orchestration, and the
@@ -133,6 +137,7 @@ impl Agents {
             "gate",
             "suspend",
             "credential",
+            "credential-fill",
             "finish",
         ] {
             router = router.route(&format!("{base}/{rest}"), any(run_route));
@@ -270,6 +275,7 @@ async fn serve_run(routes: Arc<AgentRoutes>, request: Request) -> Response {
         }
         "gate" => serve_local_gate(agents, &principal, &body).await,
         "suspend" => serve_suspend(agents, &principal, &body).await,
+        "credential-fill" => serve_credential_fill(agents, &principal, &body).await,
         _ => match recorded(agents, &principal, &rest, &body).await {
             Ok(()) => json_response(200, &json!({ "recorded": true })),
             Err(err) => refusal(err.status, &err.code, &err.message),
@@ -642,6 +648,209 @@ async fn serve_suspend(agents: &Agents, principal: &Principal, body: &Value) -> 
         200,
         &json!({ "suspended": true, "approvalId": approval_id, "actionId": action_id }),
     )
+}
+
+struct FillCaptureRunner {
+    value: std::sync::Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl InjectionRunner for FillCaptureRunner {
+    async fn fill(&self, _selector: &str, value: &str) -> Result<(), BoxError> {
+        *self.value.lock().unwrap() = Some(value.to_owned());
+        Ok(())
+    }
+
+    async fn set_header(&self, _name: &str, _value: &str) -> Result<(), BoxError> {
+        Ok(())
+    }
+}
+
+fn definition_allows_bash(definition: &Map<String, Value>) -> bool {
+    let profile = definition
+        .get("limits")
+        .and_then(Value::as_object)
+        .and_then(|l| l.get("capabilityProfile"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("app-only");
+    if profile_allows_bash(profile) {
+        return true;
+    }
+    definition
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("bash")))
+        && allowed(definition, "bash")
+}
+
+fn parse_http_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return None;
+    }
+    let host = rest.split(['/', '?', '#']).next()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme_lower}://{host}"))
+}
+
+async fn serve_credential_fill(agents: &Agents, principal: &Principal, body: &Value) -> Response {
+    let run = match agents.run_of(principal).await {
+        Ok(run) => run,
+        Err(err) => return refusal(err.status, &err.code, &err.message),
+    };
+    let run_id = string(&run, "id");
+    if !matches!(string(&run, "status").as_str(), "running" | "waiting") {
+        return refusal(409, "run_ended", "the run has ended");
+    }
+    let definition = match agents.definition_row(&string(&run, "agent")).await {
+        Ok(Some(def)) => def,
+        Ok(None) => return refusal(404, "not_found", "the run's agent is gone"),
+        Err(err) => return refusal(err.status, &err.code, &err.message),
+    };
+    let reference = body
+        .get("ref")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let site = body
+        .get("site")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let selector = body
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if definition_allows_bash(&definition) {
+        let _ = agents
+            .record(
+                &run_id,
+                "credential_fill",
+                &obj(json!({ "ref": reference, "site": site, "selector": selector })),
+                "bash_secret_wall",
+                &[],
+            )
+            .await;
+        return refusal(
+            403,
+            "bash_secret_wall",
+            "credential-fill is forbidden for bash-capable agents; use a non-bash browser profile or an out-of-process browser sidecar",
+        );
+    }
+    if reference.is_empty() || site.is_empty() || selector.is_empty() {
+        return refusal(
+            400,
+            "invalid_request",
+            "credential-fill requires ref, site, and selector",
+        );
+    }
+    let Some(origin) = parse_http_origin(site) else {
+        return refusal(
+            400,
+            "invalid_url",
+            "site must be a valid absolute HTTP(S) URL or origin",
+        );
+    };
+    if !reference.starts_with(EPHEMERAL_CREDENTIAL_PREFIX) {
+        return refusal(
+            501,
+            "broker_not_configured",
+            "credential-fill supports ephemeral:// one-shot secrets unless a credential broker is configured",
+        );
+    }
+    let args = obj(json!({ "ref": reference, "site": origin, "selector": selector }));
+    match agents
+        .gate(
+            principal,
+            "credential_fill",
+            &Value::Object(args.clone()),
+            Some(OperationClass::InternalWrite),
+            None,
+        )
+        .await
+    {
+        Ok(outcome) if outcome.runs() => {}
+        Ok(outcome) => {
+            if let Some(problem) = outcome.problem() {
+                let status = problem.get("status").and_then(Value::as_u64).unwrap_or(403) as u16;
+                return json_response(status, &problem);
+            }
+            return refusal(403, "forbidden", "credential-fill refused");
+        }
+        Err(err) => return refusal(err.status, &err.code, &err.message),
+    }
+    let target = InjectionTarget::Fill {
+        site: origin.clone(),
+        selector: selector.to_owned(),
+    };
+    let injection = match agents
+        .action_secrets()
+        .consume(reference, &run_id, &target, agents.now())
+        .await
+    {
+        Ok(inj) => inj,
+        Err(err) => {
+            let _ = agents
+                .record(
+                    &run_id,
+                    "credential_fill",
+                    &args,
+                    "ephemeral_credential_gone",
+                    &[],
+                )
+                .await;
+            return refusal(410, "ephemeral_credential_gone", &err.to_string());
+        }
+    };
+    let capture = FillCaptureRunner {
+        value: std::sync::Mutex::new(None),
+    };
+    if let Err(err) = apply_injection(injection, &capture).await {
+        return refusal(502, "credential_failed", &err.to_string());
+    }
+    let Some(value) = capture.value.lock().unwrap().take() else {
+        return refusal(
+            502,
+            "credential_failed",
+            "credential provider returned no fill value",
+        );
+    };
+    let target_json = json!({ "kind": "fill", "site": origin, "selector": selector });
+    let _ = agents
+        .append(
+            &run_id,
+            vec![json!({
+                "kind": "credential",
+                "ref": reference,
+                "content": format!("used {reference} on {target_json} (fill)"),
+            })],
+        )
+        .await;
+    let _ = agents
+        .record(
+            &run_id,
+            "credential_fill",
+            &args,
+            "done",
+            &[("writes", 1), ("untrusted", 1)],
+        )
+        .await;
+    let mut resp = json_response(
+        200,
+        &json!({ "ref": reference, "provider": "ephemeral", "value": value }),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    resp
 }
 
 /// What the sandbox reports: a credential it used, its reference and

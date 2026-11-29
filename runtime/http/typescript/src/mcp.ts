@@ -1,5 +1,6 @@
 import type { Context, Env, Hono } from 'hono';
 import { authorize } from './auth.js';
+import { withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
 import { IDEMPOTENCY_KEY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
 import {
@@ -1141,8 +1142,10 @@ function buildRouterToolSet<E extends Env>(
   env: E['Bindings'],
   ctx: RequestContext,
   gate?: McpCallGate,
-  includeAutonomyMeta = false
+  includeAutonomyMeta = false,
+  bridgePrincipal = false
 ): McpToolSet {
+  const dispatch = <T>(fn: () => T): T => (bridgePrincipal && ctx.principal ? withBridgedPrincipal(ctx.principal, fn) : fn());
   // A tool whose route the caller may call: its auth requirement, by the
   // router's permission matcher, admits the caller the gate established.
   const offered = (spec: OperationSpec): boolean => {
@@ -1183,7 +1186,7 @@ function buildRouterToolSet<E extends Env>(
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
       if (request instanceof HttpProblem) return problemBody(request, ctx.requestId);
-      const refused = await checkRoute(app, request, env);
+      const refused = await dispatch(() => checkRoute(app, request, env));
       return refused ? problemOf(refused, ctx.requestId) : undefined;
     },
     call: async (name, args) => {
@@ -1193,7 +1196,7 @@ function buildRouterToolSet<E extends Env>(
       if (request instanceof HttpProblem) return { problem: problemBody(request, ctx.requestId) };
       const gated = gate ? await gate(ctx, entry.tool, args) : undefined;
       if (gated) return { problem: gated };
-      return outcomeOf(await app.fetch(request, env), ctx.requestId, new URL(request.url).pathname);
+      return outcomeOf(await dispatch(() => app.fetch(request, env)), ctx.requestId, new URL(request.url).pathname);
     },
   };
 }
@@ -1279,6 +1282,7 @@ export function createRouterMcpBridge<E extends Env = any>(
       options.env as E['Bindings'],
       ctx,
       context.gate ?? options.gate,
+      true,
       true
     );
     return withServedTools(set, served, ctx);

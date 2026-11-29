@@ -427,7 +427,7 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 				refusal(w, 405, "method_not_allowed", rest+" is a GET")
 				return
 			}
-		case "turn", "mcp", "credential", "finish", "gate", "suspend":
+		case "turn", "mcp", "credential", "credential-fill", "finish", "gate", "suspend":
 			if r.Method != http.MethodPost {
 				refusal(w, 405, "method_not_allowed", rest+" is a POST")
 				return
@@ -489,6 +489,10 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			writeJSON(w, status, answer)
 		case "credential":
 			status, answer := a.credential(ctx, *principal, data)
+			writeJSON(w, status, answer)
+		case "credential-fill":
+			status, answer := a.credentialFill(ctx, *principal, data)
+			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, status, answer)
 		case "finish":
 			status, answer := a.finishReport(ctx, *principal, data)
@@ -776,6 +780,108 @@ func (a *Agents) credential(ctx context.Context, principal RunPrincipal, data []
 		return a.failure(err)
 	}
 	return 200, map[string]any{"recorded": true}
+}
+
+type fillCaptureRunner struct {
+	value string
+}
+
+func (f *fillCaptureRunner) Fill(_ context.Context, _ string, value string) error {
+	f.value = value
+	return nil
+}
+
+func (f *fillCaptureRunner) SetHeader(_ context.Context, _, _ string) error { return nil }
+
+// credentialFill resolves a site- and selector-pinned one-shot ephemeral secret
+// for browser.fill_secret running inside an external non-bash browser container.
+// Bash-capable profiles are unconditionally rejected with 403 bash_secret_wall.
+func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, data []byte) (int, any) {
+	run, err := a.runOf(ctx, principal)
+	if err != nil {
+		return a.failure(err)
+	}
+	runID := run.Str("id")
+	if status := run.Str("status"); status != "running" && status != "waiting" {
+		return refusalBody(409, "run_ended", "the run has ended")
+	}
+	definition, err := a.definitionByID(ctx, run.Str("agent"))
+	if err != nil || definition == nil {
+		return refusalBody(404, "not_found", "the run's agent is gone")
+	}
+	limits, _ := definition["limits"].(map[string]any)
+	profile := strings.TrimSpace(orchestration.TextOf(limits["capabilityProfile"]))
+	if profile == "" {
+		profile = providers.ProfileAppOnly
+	}
+	var body struct {
+		Ref      string `json:"ref"`
+		Site     string `json:"site"`
+		Selector string `json:"selector"`
+	}
+	_ = json.Unmarshal(data, &body)
+	body.Ref = strings.TrimSpace(body.Ref)
+	body.Site = strings.TrimSpace(body.Site)
+	body.Selector = strings.TrimSpace(body.Selector)
+	if providers.ProfileAllowsBash(profile) || (allowed(definition, "bash") && !definition.IsNull("tools") && slicesContains(definition.Strings("tools"), "bash")) {
+		_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": body.Site, "selector": body.Selector}, "bash_secret_wall", nil)
+		return refusalBody(403, "bash_secret_wall", "credential-fill is forbidden for bash-capable agents; use a non-bash browser profile or an out-of-process browser sidecar")
+	}
+	if body.Ref == "" || body.Site == "" || body.Selector == "" {
+		return refusalBody(400, "invalid_request", "credential-fill requires ref, site, and selector")
+	}
+	parsedSite, err := url.Parse(body.Site)
+	if err != nil || (parsedSite.Scheme != "http" && parsedSite.Scheme != "https") || parsedSite.Host == "" {
+		return refusalBody(400, "invalid_url", "site must be a valid absolute HTTP(S) URL or origin")
+	}
+	origin := parsedSite.Scheme + "://" + parsedSite.Host
+	if !strings.HasPrefix(body.Ref, EphemeralCredentialPrefix) {
+		return refusalBody(501, "broker_not_configured", "credential-fill supports ephemeral:// one-shot secrets unless a credential broker is configured")
+	}
+	gated, err := a.Gate(ctx, principal, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, GateOptions{Class: InternalWrite})
+	if err != nil {
+		return a.failure(err)
+	}
+	if !gated.Run {
+		_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, gated.Code, nil)
+		return refusalBody(gated.Status, gated.Code, gated.Detail)
+	}
+	if a.actionSecrets == nil {
+		return refusalBody(410, "ephemeral_credential_gone", "ephemeral secret store is not configured")
+	}
+	target := providers.FillTarget(origin, body.Selector)
+	injection, err := a.actionSecrets.Consume(ctx, body.Ref, runID, target, a.now())
+	if err != nil {
+		_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "ephemeral_credential_gone", nil)
+		return refusalBody(410, "ephemeral_credential_gone", err.Error())
+	}
+	capture := &fillCaptureRunner{}
+	if err := providers.ApplyInjection(ctx, injection, capture); err != nil {
+		return refusalBody(502, "credential_failed", err.Error())
+	}
+	targetMap := map[string]any{"kind": "fill", "site": origin, "selector": body.Selector}
+	use := map[string]any{"ref": body.Ref, "provider": "ephemeral", "target": a.redactJSON(targetMap), "usedAt": a.now().UTC().Format(time.RFC3339Nano)}
+	_ = a.inTransaction(ctx, func(h orchestration.Host) error {
+		current, err := a.run(ctx, h, runID)
+		if err != nil || current == nil {
+			return err
+		}
+		uses, _ := current["credentialUses"].([]any)
+		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"credentialUses": append(uses, use)})
+	})
+	targetJSON, _ := json.Marshal(targetMap)
+	_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(targetJSON) + " (fill)"})
+	_ = a.record(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "done", map[string]int64{"writes": 1, "untrusted": 1})
+	return 200, map[string]any{"ref": body.Ref, "provider": "ephemeral", "value": capture.value}
+}
+
+func slicesContains(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 // finishReport keeps the outcome the instance reports, for the watch that
