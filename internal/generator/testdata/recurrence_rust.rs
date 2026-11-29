@@ -629,7 +629,7 @@ async fn recurrence_on_postgres() {
             day += 1;
         }
         let start = format!("{}T09:00", date(day * DAY));
-        let (sunday, monday) = (format!("{}T09:00", date((day + 1) * DAY)), format!("{}T09:00", date((day + 2) * DAY)));
+        let (sunday, monday) = (format!("{}T09:00:00", date((day + 1) * DAY)), format!("{}T09:00:00", date((day + 2) * DAY)));
         for (calendar, want) in [("gulf", sunday), ("", monday)] {
             let id = app.new_filing(json!({ "holidayCalendar": calendar })).await;
             let (status, _) = app.call(&manager, &id, "set-recurrence", json!({ "anchor": "calendar", "rule": "FREQ=YEARLY", "start": start })).await;

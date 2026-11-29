@@ -700,7 +700,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 				t.Fatal(err)
 			}
 			first := occurrences(t, id)[0]
-			if first.Key != start || first.Due != want.Format("2006-01-02")+"T09:00" || first.Shifted != "weekend" {
+			if first.Key != start || first.Due != want.Format("2006-01-02")+"T09:00:00" || first.Shifted != "weekend" {
 				t.Errorf("calendar %q: the first occurrence %+v, want due %s", calendar, first, want.Format("2006-01-02"))
 			}
 			dues = append(dues, first)

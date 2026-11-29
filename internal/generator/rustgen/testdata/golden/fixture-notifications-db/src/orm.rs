@@ -1991,8 +1991,8 @@ pub struct SubscriptionRow {
     pub title_field: Option<String>,
     /// The RRULE it goes out on (D152).
     pub rule: TemporalRecurrenceRule,
-    /// The wall date-time the rule starts from: 2026-01-05T08:00.
-    pub start: String,
+    /// The wall date-time the rule starts from: 2026-01-05T08:00:00.
+    pub start: TemporalLocalDateTime,
     /// The IANA time zone the rule is read in.
     #[serde(rename = "timeZone")]
     pub time_zone: TemporalTimeZone,
@@ -2031,8 +2031,8 @@ pub struct SubscriptionCreate {
     pub title_field: Option<String>,
     /// The RRULE it goes out on (D152).
     pub rule: TemporalRecurrenceRule,
-    /// The wall date-time the rule starts from: 2026-01-05T08:00.
-    pub start: String,
+    /// The wall date-time the rule starts from: 2026-01-05T08:00:00.
+    pub start: TemporalLocalDateTime,
     /// The IANA time zone the rule is read in.
     #[serde(rename = "timeZone")]
     pub time_zone: TemporalTimeZone,
@@ -2070,9 +2070,9 @@ pub struct SubscriptionUpdate {
     /// The RRULE it goes out on (D152).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<TemporalRecurrenceRule>,
-    /// The wall date-time the rule starts from: 2026-01-05T08:00.
+    /// The wall date-time the rule starts from: 2026-01-05T08:00:00.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub start: Option<String>,
+    pub start: Option<TemporalLocalDateTime>,
     /// The IANA time zone the rule is read in.
     #[serde(rename = "timeZone", skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<TemporalTimeZone>,
@@ -2109,7 +2109,7 @@ pub struct SubscriptionFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<orm::Text<TemporalRecurrenceRule>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub start: Option<orm::Text<String>>,
+    pub start: Option<orm::Ordered<TemporalLocalDateTime>>,
     #[serde(rename = "timeZone", skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<orm::Text<TemporalTimeZone>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6256,9 +6256,13 @@ pub const POSTGRES: &str = r#"{
           "filter": [
             "eq",
             "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
             "in",
             "notIn",
-            "ilike",
             "isNull"
           ],
           "sortable": true
@@ -11327,9 +11331,13 @@ pub const SQLITE: &str = r#"{
           "filter": [
             "eq",
             "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
             "in",
             "notIn",
-            "ilike",
             "isNull"
           ],
           "sortable": true

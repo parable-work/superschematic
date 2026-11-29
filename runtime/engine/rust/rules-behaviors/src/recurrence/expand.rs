@@ -785,7 +785,7 @@ mod tests {
         // closes on Friday and Saturday, in place of weekendDays.
         let calendar = json!({"anchor": "relative", "date": "2026-10-31", "timeZone": "UTC", "adjust": "before", "weekendDays": ["sunday"], "holidays": ["friday", "Saturday", "2026-10-29"]});
         let out = run(calendar.clone());
-        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-28T00:00"));
+        assert_eq!(out["occurrences"][0]["due"], json!("2026-10-28T00:00:00"));
         assert_eq!(out["occurrences"][0]["shifted"], json!("weekend"));
         let mut sunday = calendar;
         sunday["date"] = json!("2026-11-01");

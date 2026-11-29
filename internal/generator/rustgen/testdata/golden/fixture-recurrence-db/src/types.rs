@@ -109,9 +109,9 @@ pub struct FilingRecurrenceOccurrences {
     pub filing: Option<Filing>,
     /// Its nominal wall date-time, before the adjustment (2026-10-31T09:00): its key on the row.
     pub key: String,
-    /// The wall date-time it falls due at, after the adjustment, in the recurrence's zone.
+    /// The wall date-time it falls due at, after the adjustment, in the recurrence's zone: its canonical text, the seconds always (2026-10-31T09:00:00).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<String>,
+    pub due: Option<TemporalLocalDateTime>,
     /// When it falls due, in epoch milliseconds.
     #[serde(default, rename = "dueAt", skip_serializing_if = "Option::is_none")]
     pub due_at: Option<TemporalDateTime>,

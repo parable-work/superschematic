@@ -602,8 +602,8 @@ pub struct Subscription {
     pub title_field: Option<String>,
     /// The RRULE it goes out on (D152).
     pub rule: TemporalRecurrenceRule,
-    /// The wall date-time the rule starts from: 2026-01-05T08:00.
-    pub start: String,
+    /// The wall date-time the rule starts from: 2026-01-05T08:00:00.
+    pub start: TemporalLocalDateTime,
     /// The IANA time zone the rule is read in.
     #[serde(rename = "timeZone")]
     pub time_zone: TemporalTimeZone,

@@ -325,6 +325,41 @@ pub mod scalars {
         }
     }
 
+    /// Validates a `Temporal.LocalDateTime` value.
+    pub fn validate_temporal_local_date_time(value: Option<&Value>) -> rt::ScalarResult {
+        let value = match value {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => value,
+        };
+        let Some(text) = value.as_str() else {
+            return Err(vec![ValidationError::new("type", "expected string value")]);
+        };
+        let mut errors = Vec::new();
+        let length = rt::code_points(text);
+        if length > 40 {
+            errors.push(ValidationError::new("maxLength", "must be at most 40 characters"));
+        }
+        // The scalar core checks the rules above again, so it runs only when
+        // they pass: one failing value, one error.
+        if errors.is_empty() {
+            return core_check("Temporal.LocalDateTime", value);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Validates a `Temporal.LocalDateTime` value that must be present.
+    pub fn validate_temporal_local_date_time_required(value: Option<&Value>) -> rt::ScalarResult {
+        match value {
+            None | Some(Value::Null) => Err(vec![ValidationError::required()]),
+            Some(Value::String(text)) if text.is_empty() => Err(vec![ValidationError::required()]),
+            _ => validate_temporal_local_date_time(value),
+        }
+    }
+
     /// Validates a `Temporal.RecurrenceRule` value.
     pub fn validate_temporal_recurrence_rule(value: Option<&Value>) -> rt::ScalarResult {
         let value = match value {

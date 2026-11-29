@@ -666,7 +666,7 @@ func TestRecurrence(t *testing.T) {
 			at = at.Add(day)
 		}
 		start := at.UTC().Format("2006-01-02") + "T09:00"
-		sunday, monday := at.Add(day).UTC().Format("2006-01-02")+"T09:00", at.Add(2*day).UTC().Format("2006-01-02")+"T09:00"
+		sunday, monday := at.Add(day).UTC().Format("2006-01-02")+"T09:00:00", at.Add(2*day).UTC().Format("2006-01-02")+"T09:00:00"
 		for calendar, want := range map[string]string{"gulf": sunday, "": monday} {
 			id, column := newFiling(t, "", calendar)
 			if status, body := call(t, manager, id, "set-recurrence", map[string]any{"anchor": "calendar", "rule": "FREQ=YEARLY", "start": start}); status != http.StatusOK {
