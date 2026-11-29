@@ -1298,10 +1298,13 @@ impl Native {
         let notifier = Arc::clone(engine.db().notifier());
         let weak = Arc::downgrade(&engine);
         drop(engine);
+        // Where the notifier is as watch is called, read on this thread: a
+        // wake that lands before the thread below starts (a signal sent
+        // right after the stream opened) is past it, and is heard.
+        let mut seen = notifier.wakes();
         std::thread::Builder::new()
             .name("engine-watch".to_owned())
             .spawn(move || {
-                let mut seen = notifier.wakes();
                 while !stop.load(Ordering::SeqCst) {
                     let wakes = notifier.wait_wakes(seen, std::time::Duration::from_millis(250));
                     let closed = weak.upgrade().is_none_or(|engine| engine.is_closed());
