@@ -28,7 +28,7 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # scripts/rules-archive.sh (make rules-archive) stages.
 export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/embedded extensions/resolvers extensions/pulumi extensions/topcoat cmd/superschematic
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -49,7 +49,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 .PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
-        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check generic-schemas generic-schemas-check ts python rust rules-rust \
+        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rules-rust \
         link-check rules-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
