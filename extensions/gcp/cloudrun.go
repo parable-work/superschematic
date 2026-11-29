@@ -516,7 +516,7 @@ func sidecarEnvValue(v any) (any, error) {
 	case string, ir.Output, ir.Concat, ir.Parameter, ir.Config:
 		return v, nil
 	default:
-		return envString(v)
+		return envValue(v)
 	}
 }
 

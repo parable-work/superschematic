@@ -357,7 +357,7 @@ func containerEnvValue(v any) (any, error) {
 	case string, ir.Output, ir.Concat, ir.Parameter, ir.Config:
 		return v, nil
 	default:
-		return literalString(v)
+		return literalValue(v)
 	}
 }
 
