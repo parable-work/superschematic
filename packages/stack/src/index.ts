@@ -109,11 +109,13 @@ export type NetworkPort = {
 /** Operating system hint for external peer onboarding instructions. */
 export type NetworkPeerOS = "macos" | "linux" | "windows";
 
-/** An unmanaged external host participating in a private network. */
+/** An unmanaged external host or managed BYO host participating in a private network. */
 export type NetworkPeer = {
   readonly description?: string;
   readonly os?: NetworkPeerOS;
-  readonly ports: { readonly [alias: string]: NetworkPort };
+  /** Enables remote management (such as Tailscale SSH) for deploying managed services onto this host. */
+  readonly ssh?: boolean;
+  readonly ports?: { readonly [alias: string]: NetworkPort };
   /** Managed servers or apps in `members` that this peer initiates inbound requests to. */
   readonly calls?: readonly (
     | ServiceHandle<"API">

@@ -753,3 +753,14 @@ export abstract class NetworkBadValues {}
   ],
 })
 export abstract class NetworkPeerOnNumberField {}
+
+@network({
+  members: [ShopApi],
+  peers: {
+    macMini: {
+      os: "macos",
+      ssh: true,
+    },
+  },
+})
+export abstract class ManagedHostMesh {}

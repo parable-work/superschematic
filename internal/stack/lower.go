@@ -61,6 +61,10 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 			phase = ir.PhaseRollout
 		}
 		r.produce(name, phase, lowered.Resources)
+		if lowered.Host != nil {
+			h := *lowered.Host
+			d.res.Host = &h
+		}
 		if len(lowered.Records) == 0 {
 			continue
 		}

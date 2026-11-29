@@ -156,6 +156,19 @@ func (r *resolver) addEdge(kind ir.EdgeKind, from *deployable, service string) {
 	}
 	r.edges[id] = e
 	connector, ok := r.reg.Connector(kind, from.res.Platform, to.res.Platform)
+	if kind == ir.EdgeHTTP && from.res.Name != to.res.Name && (!ok || connector.Generic) {
+		if sharedNet := r.sharedPrivateNetwork(from, to); sharedNet != "" {
+			if netConn, hasNet := r.reg.PrivateNetworkConnector(kind); hasNet {
+				if !r.registerPrivateHTTPEdge(sharedNet, from, to) {
+					return
+				}
+				e.connector = netConn
+				e.res.Connector = netConn.Name
+				e.res.Network = sharedNet
+				return
+			}
+		}
+	}
 	if !ok {
 		r.fail(CodeNoConnector, "edge %s: no connector from %s to %s over %s", id, from.res.Platform, to.res.Platform, kind)
 		return

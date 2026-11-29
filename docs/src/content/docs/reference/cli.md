@@ -1384,9 +1384,30 @@ superschematic stack network revoke <environment> <network> <peer>
 
 | Subcommand | Meaning |
 | --- | --- |
-| `join` | Mint a single-use, pre-authorized, tag-scoped onboarding key (default `--ttl 1h`) and print OS-specific copy-paste instructions to connect the external peer |
+| `join` | Mint a single-use, pre-authorized, tag-scoped onboarding key (default `--ttl 1h`) and print OS-specific copy-paste instructions to connect the external peer (including `--ssh` when the peer sets `ssh: true`) |
 | `status` | Display live connectivity, overlay IP addresses, tags, and last-seen timestamps for external peers and managed members |
 | `revoke` | Remove all registered devices carrying the peer's tag from the network |
+
+### `stack host status`, `logs`, `restart` and `uninstall`
+
+Inspect and control managed services deployed onto BYO hosts (such as a Mac Mini
+or Linux machine placed on `tailscale.host` or `tailscale.host-worker`,
+[Private networks and external peers](/superschematic/guides/private-networks/#deploy-managed-services-onto-byo-hosts-tailscalehost)).
+Each subcommand delegates to the platform's `HostDeployer` seam.
+
+```sh
+superschematic stack host status <environment> [deployable] [--json]
+superschematic stack host logs <environment> <deployable> [--lines 100]
+superschematic stack host restart <environment> <deployable>
+superschematic stack host uninstall <environment> <deployable>
+```
+
+| Subcommand | Meaning |
+| --- | --- |
+| `status` | Report supervisor active state, `/healthz` health, unit name, and active release digest for one or all managed host deployables |
+| `logs` | Fetch the most recent log lines (`--lines`, default `100`) from `launchd` log files or `systemd` `journalctl` |
+| `restart` | Restart the remote `launchd` or `systemd` service |
+| `uninstall` | Stop, unload, and remove the remote unit, wrapper, env file, and release symlink |
 
 ### `stack secrets set <environment> [Type.FIELD]`
 

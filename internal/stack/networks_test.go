@@ -51,7 +51,7 @@ func (e *networkTestExtension) Register(reg *registry.Registry) error {
 		{
 			Name:         "cloud.incontainer",
 			Extension:    e.Name(),
-			Provider:     "cloud",
+			Provider:     "edge",
 			Kind:         ir.DeployableServer,
 			Languages:    []string{registry.APILanguageGo, registry.APILanguageTypeScript},
 			Settings:     serverSettings,
@@ -59,6 +59,41 @@ func (e *networkTestExtension) Register(reg *registry.Registry) error {
 			NameOf:       func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
 			AddressOf:    func(ctx registry.PlatformContext) any { return "https://" + ctx.Deployable.Name + ".edge" },
 			Lower:        lowerSvc,
+		},
+		{
+			Name:         "host.server",
+			Extension:    e.Name(),
+			Provider:     "mesh",
+			Kind:         ir.DeployableServer,
+			Languages:    []string{registry.APILanguageGo, registry.APILanguageTypeScript},
+			Artifact:     ir.ArtifactHost,
+			Settings:     json.RawMessage(`{"type":"object","required":["host"],"properties":{"host":{"type":"string"},"port":{"type":"integer"}},"additionalProperties":false}`),
+			NetworkModes: []registry.NetworkMode{registry.NetworkModeHost},
+			NameOf:       func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
+			AddressOf:    func(ctx registry.PlatformContext) any { return "http://mac-mini:8090" },
+			PrivateEndpoint: func(ctx registry.PlatformContext) (string, int) {
+				port := 8090
+				if p, ok := ctx.Deployable.Settings["port"].(float64); ok && p > 0 {
+					port = int(p)
+				}
+				return "mac-mini", port
+			},
+			Lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+				return registry.Lowered{
+					Host: &ir.ResolvedHost{
+						Network:        "DeviceMesh",
+						Host:           "macMini",
+						Hostname:       "mac-mini",
+						OS:             "macos",
+						Arch:           "arm64",
+						Port:           8090,
+						ServiceManager: "launchd",
+						User:           "superschematic",
+						InstallDir:     "/usr/local/var/superschematic",
+						UnitName:       "com.superschematic.app.prod." + ctx.Deployable.Name,
+					},
+				}, nil
+			},
 		},
 		{
 			Name:      "cloud.isolate",
@@ -95,10 +130,24 @@ func (e *networkTestExtension) Register(reg *registry.Registry) error {
 	}); err != nil {
 		return err
 	}
+	if err := reg.RegisterConnector(registry.ConnectorSpec{
+		Name:      "cloud.http",
+		Extension: e.Name(),
+		Edge:      ir.EdgeHTTP,
+		From:      "cloud.sidecar",
+		To:        "cloud.sidecar",
+		Connect: func(ctx registry.ConnectorContext) (registry.Connected, error) {
+			return registry.Connected{
+				Value: ir.ServiceEndpoint{URL: ctx.To.Address},
+			}, nil
+		},
+	}); err != nil {
+		return err
+	}
 	return reg.RegisterNetworkPlatform(registry.NetworkPlatformSpec{
 		Name:      "mesh",
 		Extension: e.Name(),
-		Modes:     []registry.NetworkMode{registry.NetworkModeSidecar, registry.NetworkModeInContainer},
+		Modes:     []registry.NetworkMode{registry.NetworkModeSidecar, registry.NetworkModeInContainer, registry.NetworkModeHost},
 		Values:    json.RawMessage(`{"type":"object","properties":{"netId":{"type":"string"}},"additionalProperties":false}`),
 		ResourceTypes: map[string]json.RawMessage{
 			"pulumi:providers:mesh": json.RawMessage(`{"type":"object","properties":{"netId":{"type":"string"},"token":{"type":"string"}},"additionalProperties":false}`),
@@ -455,5 +504,149 @@ func TestResolveNetworksExtendsDisableAndInboundGuardrail(t *testing.T) {
 	}
 	if len(env.Networks) != 0 || len(env.Deployable("main-api").Networks) != 0 {
 		t.Fatalf("expected zero networks in PreviewOverridden, got %+v", env.Networks)
+	}
+}
+
+func TestPrivateNetworkCrossProviderHTTP(t *testing.T) {
+	reg := networkTestRegistry(t, nil)
+	cloudA := ir.ServiceRef{Name: "cloud-a", Kind: ir.SchemaKindAPI}
+	cloudB := ir.ServiceRef{Name: "cloud-b", Kind: ir.SchemaKindAPI}
+	edgeRef := ir.ServiceRef{Name: "edge-api", Kind: ir.SchemaKindAPI}
+	hostRef := ir.ServiceRef{Name: "mac-api", Kind: ir.SchemaKindAPI}
+
+	// Acyclic cross-provider call DAG:
+	//   cloud-a -> cloud-b (same provider: native connector)
+	//   cloud-a -> mac-api (cloud -> managed BYO host: network.http)
+	//   mac-api -> edge-api (managed BYO host -> edge container: network.http)
+	//   cloud-a -> edge-api (cloud -> edge container: network.http)
+	services := []stack.Service{
+		{
+			Name:       "cloud-a",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Calls:      []ir.ServiceRef{cloudB, edgeRef, hostRef},
+			Operations: []stack.Operation{{Name: "CloudA.ping", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+		{
+			Name:       "cloud-b",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Operations: []stack.Operation{{Name: "CloudB.ping"}},
+		},
+		{
+			Name:       "edge-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Operations: []stack.Operation{{Name: "Edge.ping", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+		{
+			Name:       "mac-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Calls:      []ir.ServiceRef{edgeRef},
+			Operations: []stack.Operation{{Name: "Mac.send", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+	}
+
+	makeEnv := func(edgeMinInstances float64) *ir.Stack {
+		edgeSettings := map[string]any{}
+		if edgeMinInstances > 0 {
+			edgeSettings["minInstances"] = edgeMinInstances
+		}
+		return &ir.Stack{
+			Name:   "App",
+			Deploy: []ir.ServiceRef{cloudA, cloudB, edgeRef, hostRef},
+			// Note: NONE of cloud-b, edge-api, or mac-api are exposed!
+			Networks: []*ir.Network{{
+				Name: "DeviceMesh",
+				Members: []ir.DeployableRef{
+					{Service: &cloudA},
+					{Service: &cloudB},
+					{Service: &edgeRef},
+					{Service: &hostRef},
+				},
+				Peers: map[string]*ir.NetworkPeer{
+					"macMini": {OS: "macos", SSH: true},
+				},
+			}},
+			Environments: []*ir.Environment{{
+				Name:   "Prod",
+				Target: "cloud",
+				Networks: []*ir.NetworkPlacement{{
+					Of:       "DeviceMesh",
+					Provider: "mesh",
+					Values:   map[string]any{"netId": "net-1"},
+				}},
+				Settings: []*ir.DeployableSettings{
+					{
+						Of:       ir.DeployableRef{Service: &edgeRef},
+						Platform: "cloud.incontainer",
+						Values:   edgeSettings,
+					},
+					{
+						Of:       ir.DeployableRef{Service: &hostRef},
+						Platform: "host.server",
+						Values:   map[string]any{"host": "macMini", "port": float64(8090)},
+					},
+				},
+			}},
+		}
+	}
+
+	// 1. Cross-provider private EdgeHTTP to serverless edge-api fails if edge-api has no minInstances >= 1.
+	_, err := stack.Resolve(reg, stack.Input{Stack: makeEnv(0), Services: services, Environment: "Prod"})
+	var errs *stack.Errors
+	if !errors.As(err, &errs) || !errs.Has(stack.CodeUnrealizable) || !strings.Contains(err.Error(), "minInstances >= 1") {
+		t.Fatalf("expected minInstances >= 1 guardrail on private EdgeHTTP to serverless callee, got: %v", err)
+	}
+
+	// 2. With minInstances: 1 on edge-api (and none needed on host.server mac-api), all private edges resolve cleanly!
+	env, err := stack.Resolve(reg, stack.Input{Stack: makeEnv(1), Services: services, Environment: "Prod"})
+	if err != nil {
+		t.Fatalf("resolve Prod with private cross-provider edges: %v", err)
+	}
+
+	edgesByID := map[string]*ir.Edge{}
+	for _, e := range env.Edges {
+		edgesByID[e.ID] = e
+	}
+
+	// Same-provider native connector MUST still win over network.http!
+	sameProv := edgesByID[ir.EdgeID(ir.EdgeHTTP, "cloud-a", "cloud-b")]
+	if sameProv == nil || sameProv.Connector != "cloud.http" || sameProv.Network != "" {
+		t.Fatalf("same-provider edge should keep native connector, got: %+v", sameProv)
+	}
+
+	// Cross-provider edges over shared DeviceMesh MUST use network.http without public exposure!
+	for _, id := range []string{
+		ir.EdgeID(ir.EdgeHTTP, "cloud-a", "edge-api"),
+		ir.EdgeID(ir.EdgeHTTP, "cloud-a", "mac-api"),
+		ir.EdgeID(ir.EdgeHTTP, "mac-api", "edge-api"),
+	} {
+		e := edgesByID[id]
+		if e == nil || e.Connector != "network.http" || e.Network != "DeviceMesh" {
+			t.Fatalf("edge %s = %+v, want connector network.http on DeviceMesh", id, e)
+		}
+	}
+
+	// Host-mode caller mac-api gets direct overlay URL (not 127.0.0.1 forward).
+	macDep := env.Deployable("mac-api")
+	if macDep == nil || macDep.Host == nil {
+		t.Fatalf("expected mac-api Host metadata")
+	}
+	var sawDirectEdgeFwd bool
+	for _, fwd := range macDep.Networks[0].Forwards {
+		if fwd.Member == "edge-api" && strings.HasPrefix(fwd.Address, "http://app-prod-edge-api:80") {
+			sawDirectEdgeFwd = true
+		}
+	}
+	if !sawDirectEdgeFwd {
+		t.Fatalf("expected mac-api host forward to edge-api MagicDNS host, got: %+v", macDep.Networks[0].Forwards)
+	}
+
+	// Edge-api records inbound member callers cloud-a and mac-api.
+	edgeDep := env.Deployable("edge-api")
+	if edgeDep.Networks[0].Inbound == nil || len(edgeDep.Networks[0].Inbound.FromMembers) != 2 {
+		t.Fatalf("expected edge-api Inbound.FromMembers=[cloud-a mac-api], got: %+v", edgeDep.Networks[0].Inbound)
 	}
 }

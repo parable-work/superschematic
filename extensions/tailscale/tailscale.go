@@ -16,12 +16,14 @@
 package tailscale
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/parable-work/superschematic/extensions/tailscale/schemas"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -63,7 +65,8 @@ const (
 	TypeFederatedIdentity = "tailscale:index/federatedIdentity:FederatedIdentity"
 )
 
-// Extension registers the `tailscale` private network platform.
+// Extension registers the `tailscale` private network platform and the
+// `tailscale.host` / `tailscale.host-worker` managed BYO host platforms.
 type Extension struct {
 	// Client overrides the Tailscale REST API client (for tests).
 	Client Client
@@ -73,12 +76,21 @@ type Extension struct {
 
 	// Getenv overrides os.Getenv (for tests).
 	Getenv func(string) string
+
+	// HostTransport overrides the Tailscale SSH transport used by
+	// `tailscale.host` and `tailscale.host-worker` (for tests).
+	HostTransport HostTransport
+
+	// BuildHostArtifact optionally builds or locates the host binary for a
+	// managed BYO host rollout (for tests or custom toolchains).
+	BuildHostArtifact func(ctx context.Context, req registry.HostDeployRequest) (string, error)
 }
 
 // Name returns the extension's name.
 func (Extension) Name() string { return Name }
 
-// Register adds the `tailscale` network platform and its pinned resource schemas.
+// Register adds the `tailscale` network platform, its pinned resource schemas,
+// and the `tailscale.host` / `tailscale.host-worker` managed BYO host platforms.
 func (e Extension) Register(r *registry.Registry) error {
 	types, err := schemas.ResourceTypes(ProviderVersion)
 	if err != nil {
@@ -86,16 +98,54 @@ func (e Extension) Register(r *registry.Registry) error {
 	}
 	types[TypeProvider] = json.RawMessage(providerSchema)
 
-	return r.RegisterNetworkPlatform(registry.NetworkPlatformSpec{
+	if err := r.RegisterNetworkPlatform(registry.NetworkPlatformSpec{
 		Name:          Platform,
 		Extension:     Name,
-		Modes:         []registry.NetworkMode{registry.NetworkModeSidecar, registry.NetworkModeInContainer},
+		Modes:         []registry.NetworkMode{registry.NetworkModeSidecar, registry.NetworkModeInContainer, registry.NetworkModeHost},
 		Values:        json.RawMessage(networkValuesSchema),
 		ResourceTypes: types,
 		Credentials:   credentials,
 		Lower:         e.lower,
 		Bootstrap:     e.bootstrapper(),
 		Peers:         e.peerManager(),
+	}); err != nil {
+		return err
+	}
+
+	deployer := e.hostDeployer()
+	langs := []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust}
+
+	if err := r.RegisterPlatform(registry.PlatformSpec{
+		Name:            HostServer,
+		Kind:            ir.DeployableServer,
+		Provider:        Platform,
+		Extension:       Name,
+		Languages:       langs,
+		Artifact:        ir.ArtifactHost,
+		NetworkModes:    []registry.NetworkMode{registry.NetworkModeHost},
+		Settings:        json.RawMessage(hostServerSettings),
+		NameOf:          hostNameOf,
+		AddressOf:       hostAddressOf,
+		PrivateEndpoint: hostPrivateEndpoint,
+		Lower:           e.lowerHostServer,
+		HostDeployer:    deployer,
+	}); err != nil {
+		return err
+	}
+
+	return r.RegisterPlatform(registry.PlatformSpec{
+		Name:         HostWorker,
+		Kind:         ir.DeployableWorker,
+		Provider:     Platform,
+		Extension:    Name,
+		Languages:    langs,
+		Artifact:     ir.ArtifactHost,
+		NetworkModes: []registry.NetworkMode{registry.NetworkModeHost},
+		Settings:     json.RawMessage(hostWorkerSettings),
+		NameOf:       hostNameOf,
+		AddressOf:    hostWorkerAddressOf,
+		Lower:        e.lowerHostWorker,
+		HostDeployer: deployer,
 	})
 }
 

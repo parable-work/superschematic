@@ -6302,6 +6302,10 @@
           },
           "default": {},
           "type": "object"
+        },
+        "ssh": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "type": "object"

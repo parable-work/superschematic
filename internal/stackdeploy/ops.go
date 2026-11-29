@@ -221,6 +221,19 @@ func Destroy(ctx context.Context, o Options) (err error) {
 			return fmt.Errorf("ready %s for its destroy: %w", s.run.Name(), err)
 		}
 	}
+	for _, dep := range s.env.Deployables {
+		if !dep.HasHost() || dep.Host == nil {
+			continue
+		}
+		deployer, err := s.hostDeployerFor(dep)
+		if err != nil {
+			return err
+		}
+		s.logf("uninstall host service %s on %s", dep.Name, dep.Host.Host)
+		if err := deployer.UninstallHost(ctx, s.run, *dep); err != nil {
+			return fmt.Errorf("uninstall host service %s on %s: %w", dep.Name, dep.Host.Host, err)
+		}
+	}
 	s.logf("destroy %s", s.run.Name())
 	if err := s.prov.Destroy(ctx, req); err != nil {
 		return err

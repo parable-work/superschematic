@@ -3,7 +3,6 @@ package tailscale
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -15,12 +14,20 @@ import (
 type aclDocument struct {
 	TagOwners map[string][]string `json:"tagOwners"`
 	Grants    []aclGrant          `json:"grants"`
+	SSH       []aclSSH            `json:"ssh,omitempty"`
 }
 
 type aclGrant struct {
 	Src []string `json:"src"`
 	Dst []string `json:"dst"`
 	IP  []string `json:"ip"`
+}
+
+type aclSSH struct {
+	Action string   `json:"action"`
+	Src    []string `json:"src"`
+	Dst    []string `json:"dst"`
+	Users  []string `json:"users"`
 }
 
 // memberTag returns the Tailscale tag for a managed member deployable.
@@ -44,68 +51,160 @@ func memberHostname(stackName, envName, deployable string) string {
 }
 
 // BuildACL synthesizes a deterministic, least-privilege Tailscale ACL policy
-// JSON from the network's declared members, external peers, ports, and inbound
-// calls. Everything not explicitly permitted is default-denied.
+// JSON from the network's declared members, external peers, ports, inbound
+// calls, private member-to-member edges, and SSH-enabled BYO hosts.
+// Everything not explicitly permitted is default-denied.
 func BuildACL(ctx registry.NetworkContext) (string, error) {
+	// Resolve each member's effective Tailscale tag. A managed BYO host
+	// deployable (NetworkModeHost) runs on its onboarded peer host and inherits
+	// `tag:peer-<host>` rather than minting a separate member tag.
+	memberAtt := map[string]*ir.ResolvedNetworkAttachment{}
+	memberByName := map[string]ir.ResolvedDeployable{}
+	tagOfMember := map[string]string{}
+	hostMembers := map[string]bool{}
+	sshUsersByPeer := map[string][]string{}
+
+	for _, member := range ctx.Members {
+		memberByName[member.Name] = member
+		for _, a := range member.Networks {
+			if a.Network == ctx.Network.Name {
+				memberAtt[member.Name] = a
+				if a.Mode == ir.NetworkModeHost && a.Host != "" {
+					tagOfMember[member.Name] = peerTag(a.Host)
+					hostMembers[member.Name] = true
+					user := hostSettingString(member.Settings, "user")
+					if user == "" {
+						user = defaultHostUser
+					}
+					if !slices.Contains(sshUsersByPeer[a.Host], user) {
+						sshUsersByPeer[a.Host] = append(sshUsersByPeer[a.Host], user)
+					}
+				} else {
+					tagOfMember[member.Name] = memberTag(member.Name)
+				}
+				break
+			}
+		}
+	}
+
 	tagOwners := map[string][]string{}
 	for _, member := range ctx.Network.Members {
+		if hostMembers[member] {
+			continue
+		}
 		tagOwners[memberTag(member)] = []string{"autogroup:admin"}
 	}
 	for _, peer := range ctx.Network.Peers {
 		tagOwners[peerTag(peer.Name)] = []string{"autogroup:admin"}
 	}
 
-	grants := []aclGrant{}
-	// Egress grants: each member may reach declared ports of every peer on this network.
-	for _, member := range ctx.Members {
-		var att *ir.ResolvedNetworkAttachment
-		for _, a := range member.Networks {
-			if a.Network == ctx.Network.Name {
-				att = a
-				break
+	type pair struct {
+		src string
+		dst string
+	}
+	portsByPair := map[pair][]int{}
+	addGrant := func(src, dst string, ports ...int) {
+		if src == "" || dst == "" || src == dst {
+			return
+		}
+		k := pair{src: src, dst: dst}
+		for _, p := range ports {
+			if p > 0 && !slices.Contains(portsByPair[k], p) {
+				portsByPair[k] = append(portsByPair[k], p)
 			}
 		}
+	}
+
+	// Egress grants: each member may reach declared peer ports and private
+	// member-to-member HTTP callees on this network.
+	for _, member := range ctx.Members {
+		att := memberAtt[member.Name]
 		if att == nil {
 			continue
 		}
-		portsByPeer := map[string][]int{}
+		srcTag := tagOfMember[member.Name]
 		for _, fwd := range att.Forwards {
-			if !slices.Contains(portsByPeer[fwd.Peer], fwd.RemotePort) {
-				portsByPeer[fwd.Peer] = append(portsByPeer[fwd.Peer], fwd.RemotePort)
+			switch {
+			case fwd.Peer != "":
+				addGrant(srcTag, peerTag(fwd.Peer), fwd.RemotePort)
+			case fwd.Member != "":
+				dstTag := tagOfMember[fwd.Member]
+				if dstTag == "" {
+					dstTag = memberTag(fwd.Member)
+				}
+				addGrant(srcTag, dstTag, fwd.RemotePort)
 			}
-		}
-		for _, peerName := range slices.Sorted(maps.Keys(portsByPeer)) {
-			ports := portsByPeer[peerName]
-			sort.Ints(ports)
-			ips := make([]string, len(ports))
-			for i, p := range ports {
-				ips[i] = fmt.Sprintf("tcp:%d", p)
-			}
-			grants = append(grants, aclGrant{
-				Src: []string{memberTag(member.Name)},
-				Dst: []string{peerTag(peerName)},
-				IP:  ips,
-			})
 		}
 
-		// Inbound grants: peers declaring `calls` to this member may reach its inbound listener.
+		// Inbound grants: unmanaged external peers declaring `calls` to this
+		// member may reach its inbound listener.
 		if att.Inbound != nil && len(att.Inbound.FromPeers) > 0 {
-			srcs := make([]string, len(att.Inbound.FromPeers))
-			for i, p := range att.Inbound.FromPeers {
-				srcs[i] = peerTag(p)
+			inboundPorts := []int{80, 443}
+			if att.Mode == ir.NetworkModeHost {
+				inboundPorts = []int{hostPortFromSettings(member.Settings)}
+				if hostSettingBool(member.Settings, "tailscaleServe") {
+					inboundPorts = append(inboundPorts, 443)
+				}
 			}
-			sort.Strings(srcs)
-			grants = append(grants, aclGrant{
-				Src: srcs,
-				Dst: []string{memberTag(member.Name)},
-				IP:  []string{"tcp:80", "tcp:443"},
-			})
+			for _, p := range att.Inbound.FromPeers {
+				addGrant(peerTag(p), srcTag, inboundPorts...)
+			}
 		}
+	}
+
+	// Group grants deterministically. Merge identical (dst, ports) sets that share
+	// multiple peer sources only when emitted from inbound peer lists, or emit
+	// one clean sorted grant per (src, dst) pair.
+	pairs := make([]pair, 0, len(portsByPair))
+	for k := range portsByPair {
+		pairs = append(pairs, k)
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].src != pairs[j].src {
+			return pairs[i].src < pairs[j].src
+		}
+		return pairs[i].dst < pairs[j].dst
+	})
+
+	grants := make([]aclGrant, 0, len(pairs))
+	for _, k := range pairs {
+		ports := portsByPair[k]
+		sort.Ints(ports)
+		ips := make([]string, len(ports))
+		for i, p := range ports {
+			ips[i] = fmt.Sprintf("tcp:%d", p)
+		}
+		grants = append(grants, aclGrant{
+			Src: []string{k.src},
+			Dst: []string{k.dst},
+			IP:  ips,
+		})
+	}
+
+	// Tailscale SSH rules for peers explicitly opting into `ssh: true`.
+	var sshRules []aclSSH
+	for _, peer := range ctx.Network.Peers {
+		if !peer.SSH {
+			continue
+		}
+		users := append([]string{"autogroup:nonroot"}, sshUsersByPeer[peer.Name]...)
+		if len(sshUsersByPeer[peer.Name]) == 0 {
+			users = append(users, defaultHostUser)
+		}
+		sort.Strings(users)
+		users = slices.Compact(users)
+		sshRules = append(sshRules, aclSSH{
+			Action: "accept",
+			Src:    []string{"autogroup:admin"},
+			Dst:    []string{peerTag(peer.Name)},
+			Users:  users,
+		})
 	}
 
 	doc := aclDocument{
 		TagOwners: tagOwners,
 		Grants:    grants,
+		SSH:       sshRules,
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

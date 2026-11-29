@@ -174,9 +174,11 @@ type resolver struct {
 
 	// networks are the enabled private networks of this environment, keyed by
 	// @network class name; disabledNetworks records networks explicitly set to
-	// enabled: false.
+	// enabled: false; nextForwardPort tracks deterministic 18000+ localhost
+	// port allocation per deployable across peer forwards and private EdgeHTTP.
 	networks         map[string]*resolvedNetwork
 	disabledNetworks map[string]bool
+	nextForwardPort  map[string]int
 }
 
 // deployable is one deployable while it is resolved.
@@ -1440,6 +1442,7 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 			if att.Inbound != nil {
 				ci := *att.Inbound
 				ci.FromPeers = slices.Clone(att.Inbound.FromPeers)
+				ci.FromMembers = slices.Clone(att.Inbound.FromMembers)
 				ca.Inbound = &ci
 			}
 			if att.Runtime != nil {
@@ -1457,6 +1460,10 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 			}
 			c.Networks[i] = &ca
 		}
+	}
+	if d.Host != nil {
+		ch := *d.Host
+		c.Host = &ch
 	}
 	return c
 }

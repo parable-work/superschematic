@@ -591,6 +591,7 @@ export interface NetworkPeer {
   description?: string;
   os?: 'macos' | 'linux' | 'windows';
   ports?: { [key: string]: NetworkPort };
+  ssh?: boolean;
 }
 
 export interface NetworkPlacement {
