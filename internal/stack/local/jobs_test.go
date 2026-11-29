@@ -82,6 +82,37 @@ func waitFor(t *testing.T, out *lockedOutput, want string) {
 	}
 }
 
+// tickUntilRunStarts ticks the clock until the output holds runs starts of
+// a run's first try. A run prints that it succeeded a moment before its
+// schedule sees it end, so a tick in that moment is skipped as overlapping
+// the run; each tick prints either a skip or a first try's start, and a
+// skip just ticks again.
+func tickUntilRunStarts(t *testing.T, clock *fakeClock, out *lockedOutput, runs int) {
+	t.Helper()
+	count := func(prefix, suffix string) int {
+		n := 0
+		for _, line := range strings.Split(out.String(), "\n") {
+			if strings.Contains(line, prefix) && strings.HasSuffix(line, suffix) {
+				n++
+			}
+		}
+		return n
+	}
+	starts := func() int { return count(": start the run due at ", ", try 1 of 2") }
+	skips := func() int { return count(": skipped the run due at ", "") }
+	deadline := time.Now().Add(5 * time.Second)
+	for starts() < runs {
+		started, skipped := starts(), skips()
+		clock.ticks <- clock.now
+		for starts() == started && skips() == skipped {
+			if time.Now().After(deadline) {
+				t.Fatalf("the output never held %d starts of a run:\n%s", runs, out)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
 // pinnedJobs applies Pinned with a fake clock and output, and returns the
 // fixture with Wait running and the function that stops it and returns
 // Wait's error.
@@ -142,7 +173,7 @@ func TestJobRunsOnItsSchedule(t *testing.T) {
 		}
 	}
 
-	clock.ticks <- clock.now
+	tickUntilRunStarts(t, clock, out, 2)
 	waitFor(t, out, "try 2 of 2 failed after 0s: exit status 1")
 
 	var started []string
