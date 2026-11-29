@@ -27,7 +27,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -69,7 +69,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -111,7 +111,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -153,11 +153,11 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         },
         "role": {
-          "description": "A string value",
+          "description": "The reference's role: none unless given. A remove with none removes the references of every role.",
           "type": [
             "string",
             "null"
@@ -166,15 +166,15 @@ pub const TOOLS: &str = r#"[
         "to": {
           "additionalProperties": false,
           "type": "object",
-          "description": "RowRef object",
+          "description": "The row the reference points at.",
           "properties": {
             "key": {
               "type": "string",
-              "description": "A string value"
+              "description": "The row's key in its wire form."
             },
             "table": {
               "type": "string",
-              "description": "A string value"
+              "description": "The row's table, by its type's name (Issue)."
             }
           },
           "required": [
@@ -232,7 +232,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Ticket row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -274,7 +274,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Ticket row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -316,7 +316,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Ticket row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -358,11 +358,11 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "id parameter",
+          "description": "The key of the Ticket row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         },
         "role": {
-          "description": "A string value",
+          "description": "The reference's role: none unless given. A remove with none removes the references of every role.",
           "type": [
             "string",
             "null"
@@ -371,15 +371,15 @@ pub const TOOLS: &str = r#"[
         "to": {
           "additionalProperties": false,
           "type": "object",
-          "description": "RowRef object",
+          "description": "The row the reference points at.",
           "properties": {
             "key": {
               "type": "string",
-              "description": "A string value"
+              "description": "The row's key in its wire form."
             },
             "table": {
               "type": "string",
-              "description": "A string value"
+              "description": "The row's table, by its type's name (Issue)."
             }
           },
           "required": [
