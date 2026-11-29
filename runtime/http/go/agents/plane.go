@@ -118,17 +118,17 @@ func HasExplicitPlatformPermission(perms []string, required string) bool {
 //   - Requires human admin (KindUser) for platform.deploy and platform.rollback.
 //   - Requires an explicit platform.* permission (never satisfied by bare "*").
 func RequirePlane2Caller(as orchestration.Principal, claimedPlane string, required string) error {
-	if strings.TrimSpace(as.Principal.Subject) == "" {
+	if strings.TrimSpace(as.Subject) == "" {
 		return refuse(401, "unauthenticated", "Plane 2 operation requires an authenticated principal")
 	}
-	if as.Principal.Kind == access.KindParty {
+	if as.Kind == access.KindParty {
 		return refuse(403, "plane_escalation_forbidden", "external party principals cannot access Plane 2")
 	}
 	if strings.EqualFold(strings.TrimSpace(claimedPlane), PlaneProduct) {
 		return refuse(403, "plane_escalation_forbidden", "Plane 1 product principals cannot escalate to Plane 2")
 	}
 	humanOnly := required == PermissionPlatformDeploy || required == PermissionPlatformRollback
-	if as.Principal.Kind == access.KindAgent {
+	if as.Kind == access.KindAgent {
 		if humanOnly {
 			return refuse(403, "human_admin_required", "%s requires an explicit human admin principal; agents cannot deploy or roll back", required)
 		}
