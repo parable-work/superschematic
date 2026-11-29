@@ -67,11 +67,12 @@ const (
 // pinned at, which a distribution that links the pulumi provisioner passes
 // it beside each target's provider version, as cmd/superschematic does.
 const (
-	GenericHTTPConnector      = generic.HTTPConnector
-	GenericSiteConnector      = generic.SiteConnector
-	GenericKeyPackage         = generic.Package
-	GenericKeyProviderVersion = generic.ProviderVersion
-	GenericKeyType            = generic.TypeKeyPair
+	GenericHTTPConnector        = generic.HTTPConnector
+	GenericSiteConnector        = generic.SiteConnector
+	GenericNetworkHTTPConnector = generic.NetworkHTTPConnector
+	GenericKeyPackage           = generic.Package
+	GenericKeyProviderVersion   = generic.ProviderVersion
+	GenericKeyType              = generic.TypeKeyPair
 )
 
 // The generic connector's edge key, which a target's own connector may

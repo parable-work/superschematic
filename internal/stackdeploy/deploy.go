@@ -330,11 +330,22 @@ func (d *deploy) step(ctx context.Context, step *ir.DeployStep) error {
 				}
 			}
 		}
-		if err := d.prov.Apply(ctx, d.req, *step); err != nil {
-			return err
+		if len(step.Resources) > 0 {
+			if err := d.prov.Apply(ctx, d.req, *step); err != nil {
+				return err
+			}
 		}
 		for _, name := range step.Deployables {
-			switch dep := d.env.Deployable(name); {
+			dep := d.env.Deployable(name)
+			if dep != nil && dep.HasHost() {
+				rel, err := d.deployHost(ctx, dep)
+				if err != nil {
+					return err
+				}
+				d.manifest.setHost(name, rel)
+				continue
+			}
+			switch {
 			case dep != nil && dep.Kind == ir.DeployableSite:
 				d.manifest.setSite(name, d.sites.digests[name])
 			case dep != nil && dep.HasBundle():

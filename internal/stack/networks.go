@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -54,17 +55,10 @@ func (r *resolver) resolveNetworks() {
 	}
 
 	// Track per-deployable port allocation across all enabled networks in
-	// deterministic network name order.
-	nextForwardPort := map[string]int{}
+	// deterministic network name order. Stored on r so private EdgeHTTP routes
+	// continue the sequence cleanly without collisions.
+	r.nextForwardPort = map[string]int{}
 	nextHealthPort := map[string]int{}
-	allocForward := func(deployable string) int {
-		p := nextForwardPort[deployable]
-		if p == 0 {
-			p = 18000
-		}
-		nextForwardPort[deployable] = p + 1
-		return p
-	}
 	allocHealth := func(deployable string) int {
 		p := nextHealthPort[deployable]
 		if p == 0 {
@@ -146,6 +140,7 @@ func (r *resolver) resolveNetworks() {
 				Name:        peerName,
 				Description: peer.Description,
 				OS:          peer.OS,
+				SSH:         peer.SSH,
 			}
 			for _, alias := range slices.Sorted(maps.Keys(peer.Ports)) {
 				port := peer.Ports[alias]
@@ -224,22 +219,39 @@ func (r *resolver) resolveNetworks() {
 				Provider: spec.Name,
 				Mode:     mode,
 			}
-			if mode != ir.NetworkModeLocal {
+			if mode == ir.NetworkModeHost {
+				hostName, _ := d.settings.values["host"].(string)
+				if hostName != "" {
+					att.Host = hostName
+				}
+			}
+			if mode != ir.NetworkModeLocal && mode != ir.NetworkModeHost {
 				att.HealthPort = allocHealth(d.res.Name)
 			}
 			for _, peer := range resolvedPeers {
 				for _, port := range peer.Ports {
 					var localPort int
 					var addr string
-					if mode == ir.NetworkModeLocal {
+					switch mode {
+					case ir.NetworkModeLocal:
 						host := localPeers[peer.Name]
 						if host == "" {
 							host = "127.0.0.1"
 						}
 						localPort = port.Port
 						addr = formatPeerAddress(port.Protocol, host, port.Port)
-					} else {
-						localPort = allocForward(d.res.Name)
+					case ir.NetworkModeHost:
+						// A managed BYO host is directly on the overlay network and dials
+						// other peers by MagicDNS hostname without a loopback forwarder.
+						// When referencing a port on its own host, dial loopback directly.
+						localPort = port.Port
+						peerHost := networkSlug(peer.Name)
+						if att.Host != "" && peer.Name == att.Host {
+							peerHost = "127.0.0.1"
+						}
+						addr = formatPeerAddress(port.Protocol, peerHost, port.Port)
+					default:
+						localPort = r.allocForwardPort(d.res.Name)
 						addr = formatPeerAddress(port.Protocol, "127.0.0.1", localPort)
 					}
 					att.Forwards = append(att.Forwards, ir.ResolvedPortForward{
@@ -254,7 +266,7 @@ func (r *resolver) resolveNetworks() {
 			}
 			if fromPeers := inboundByMember[d.res.Name]; len(fromPeers) > 0 {
 				slices.Sort(fromPeers)
-				if mode != ir.NetworkModeLocal && !hasMinInstancesAtLeastOne(d.settings.values) {
+				if mode != ir.NetworkModeLocal && mode != ir.NetworkModeHost && !hasMinInstancesAtLeastOne(d.settings.values) {
 					r.fail(CodeUnrealizable, "peer(s) %s initiate inbound connections to %s %s over network %s (mode %s), which requires minInstances >= 1 so inbound traffic is not dropped while scaled to zero; set minInstances: 1 in %s's settings",
 						strings.Join(fromPeers, ", "), d.res.Kind, d.res.Name, netName, mode, d.res.Name)
 					continue
@@ -277,6 +289,127 @@ func (r *resolver) resolveNetworks() {
 			})
 		}
 	}
+}
+
+// allocForwardPort allocates the next deterministic localhost forward port
+// (18000+) for deployable.
+func (r *resolver) allocForwardPort(deployable string) int {
+	if r.nextForwardPort == nil {
+		r.nextForwardPort = map[string]int{}
+	}
+	p := r.nextForwardPort[deployable]
+	if p == 0 {
+		p = 18000
+	}
+	r.nextForwardPort[deployable] = p + 1
+	return p
+}
+
+// sharedPrivateNetwork returns the first enabled non-local private overlay
+// network name (in deterministic sorted order) that both from and to are
+// attached to, or "" when they share none.
+func (r *resolver) sharedPrivateNetwork(from, to *deployable) string {
+	toNets := map[string]ir.NetworkMode{}
+	for _, att := range to.res.Networks {
+		if att.Mode != ir.NetworkModeLocal {
+			toNets[att.Network] = att.Mode
+		}
+	}
+	for _, att := range from.res.Networks {
+		if att.Mode == ir.NetworkModeLocal {
+			continue
+		}
+		if _, ok := toNets[att.Network]; ok {
+			return att.Network
+		}
+	}
+	return ""
+}
+
+// registerPrivateHTTPEdge wires a private member-to-member EdgeHTTP route over
+// shared network netName, allocating a deterministic localhost forward on
+// sidecar/in-container callers (or direct overlay address on host callers) and
+// recording inbound caller membership on the callee.
+func (r *resolver) registerPrivateHTTPEdge(netName string, from, to *deployable) bool {
+	var fromAtt, toAtt *ir.ResolvedNetworkAttachment
+	for _, att := range from.res.Networks {
+		if att.Network == netName {
+			fromAtt = att
+			break
+		}
+	}
+	for _, att := range to.res.Networks {
+		if att.Network == netName {
+			toAtt = att
+			break
+		}
+	}
+	if fromAtt == nil || toAtt == nil {
+		return false
+	}
+
+	targetHost := networkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name)
+	targetPort := 80
+	if to.platform.PrivateEndpoint != nil {
+		h, p := to.platform.PrivateEndpoint(registry.PlatformContext{
+			Environment: r.stackEnvironment(),
+			Deployable:  cloneDeployable(to.res),
+		})
+		if h != "" {
+			targetHost = h
+		}
+		if p > 0 {
+			targetPort = p
+		}
+	}
+	if toAtt.Mode != ir.NetworkModeHost && toAtt.Mode != ir.NetworkModeLocal {
+		// Serverless sidecar / in-container callees must keep at least one
+		// replica warm so private inbound calls over the overlay are not dropped.
+		if !hasMinInstancesAtLeastOne(to.settings.values) {
+			r.fail(CodeUnrealizable, "%s %s calls %s %s privately over network %s (mode %s), which requires minInstances >= 1 on %s so inbound private traffic is not dropped while scaled to zero; set minInstances: 1 in %s's settings",
+				from.res.Kind, from.res.Name, to.res.Kind, to.res.Name, netName, toAtt.Mode, to.res.Name, to.res.Name)
+			return false
+		}
+	}
+
+	// Record inbound member access on the callee so ACLs and tsnet inbound
+	// listeners permit calls from `from`.
+	if toAtt.Inbound == nil {
+		toAtt.Inbound = &ir.ResolvedInbound{
+			Service: networkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name),
+		}
+	}
+	if !slices.Contains(toAtt.Inbound.FromMembers, from.res.Name) {
+		toAtt.Inbound.FromMembers = append(toAtt.Inbound.FromMembers, from.res.Name)
+		slices.Sort(toAtt.Inbound.FromMembers)
+	}
+
+	// Idempotent forward allocation when one caller calls multiple APIs served
+	// by the same callee deployable.
+	for _, fwd := range fromAtt.Forwards {
+		if fwd.Member == to.res.Name {
+			return true
+		}
+	}
+
+	var localPort int
+	var addr string
+	if fromAtt.Mode == ir.NetworkModeHost {
+		localPort = targetPort
+		addr = formatPeerAddress(ir.NetworkProtocolHTTP, targetHost, targetPort)
+	} else {
+		localPort = r.allocForwardPort(from.res.Name)
+		addr = formatPeerAddress(ir.NetworkProtocolHTTP, "127.0.0.1", localPort)
+	}
+	fromAtt.Forwards = append(fromAtt.Forwards, ir.ResolvedPortForward{
+		Member:     to.res.Name,
+		TargetHost: targetHost,
+		Protocol:   ir.NetworkProtocolHTTP,
+		LocalPort:  localPort,
+		RemotePort: targetPort,
+		Address:    addr,
+	})
+	return true
 }
 
 // negotiateNetworkMode returns the first network mode in providerModes that
@@ -487,7 +620,12 @@ func (r *resolver) lowerNetworks(out *ir.ResolvedEnvironment) {
 			rn.res.Credentials = r.networkCredentials(netName, rn.spec.Name, rn.spec.Credentials(ctx), usedSecrets, usedEnvs, usedConfigs)
 		}
 		lowered, err := rn.spec.Lower(ctx)
-		if err != nil {
+		var unrealizable *registry.UnrealizableError
+		switch {
+		case errors.As(err, &unrealizable):
+			r.fail(CodeUnrealizable, "network %s (%s): %v", netName, rn.spec.Name, err)
+			continue
+		case err != nil:
 			r.fail(CodeLowering, "network platform %s lowering %s: %v", rn.spec.Name, netName, err)
 			continue
 		}

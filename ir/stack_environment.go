@@ -112,11 +112,16 @@ const (
 
 	// NetworkModeLocal connects directly over loopback or LAN during `stack dev`.
 	NetworkModeLocal NetworkMode = "local"
+
+	// NetworkModeHost runs the deployable directly on a managed BYO host that is
+	// natively joined to the private overlay network (e.g., a Mac Mini or Linux
+	// machine managed over Tailscale SSH via launchd/systemd).
+	NetworkModeHost NetworkMode = "host"
 )
 
 // Valid reports whether m is a network attachment mode v1 knows.
 func (m NetworkMode) Valid() bool {
-	return m == NetworkModeSidecar || m == NetworkModeInContainer || m == NetworkModeLocal
+	return m == NetworkModeSidecar || m == NetworkModeInContainer || m == NetworkModeLocal || m == NetworkModeHost
 }
 
 // ResolvedNetwork is a private overlay network resolved for an environment.
@@ -146,6 +151,7 @@ type ResolvedPeer struct {
 	Name        string              `json:"name"`
 	Description string              `json:"description,omitempty"`
 	OS          string              `json:"os,omitempty"`
+	SSH         bool                `json:"ssh,omitempty"`
 	Ports       []*ResolvedPeerPort `json:"ports,omitempty"`
 	Calls       []string            `json:"calls,omitempty"`
 }
@@ -169,38 +175,64 @@ type ResolvedNetworkAttachment struct {
 	// the network provider.
 	Mode NetworkMode `json:"mode"`
 
+	// Host names the declared peer host this deployable runs on when Mode is
+	// NetworkModeHost (e.g., "macMini"). Empty for cloud/local attachments.
+	Host string `json:"host,omitempty"`
+
 	// HealthPort is the localhost port the sidecar/agent serves `/readyz` on
-	// (0 for local mode).
+	// (0 for local or host mode).
 	HealthPort int `json:"healthPort,omitempty"`
 
-	// Forwards are the deterministic localhost TCP forwards from this
-	// deployable to external peer ports on this network.
+	// Forwards are the deterministic TCP forwards from this deployable to
+	// external peer ports or other managed members on this network.
 	Forwards []ResolvedPortForward `json:"forwards,omitempty"`
 
-	// Inbound describes private inbound traffic accepted from external peers
-	// that list this deployable in `calls`.
+	// Inbound describes private inbound traffic accepted from external peers or
+	// other managed members on this network.
 	Inbound *ResolvedInbound `json:"inbound,omitempty"`
 
 	// Runtime is the provider-lowered runtime specification handed to the
 	// compute platform (sidecar image, non-secret env vars, secret refs).
-	// Nil for providers that need no runtime companion (such as `local`).
+	// Nil for providers or modes that need no runtime companion (`local`, `host`).
 	Runtime *NetworkRuntimeSpec `json:"runtime,omitempty"`
 }
 
-// ResolvedPortForward is one deterministic localhost forward to an external peer port.
+// ResolvedPortForward is one deterministic forward to an external peer port or
+// another managed member over a private network.
 type ResolvedPortForward struct {
-	Peer       string `json:"peer"`
-	PortAlias  string `json:"portAlias"`
+	Peer       string `json:"peer,omitempty"`
+	PortAlias  string `json:"portAlias,omitempty"`
+	Member     string `json:"member,omitempty"`
+	TargetHost string `json:"targetHost,omitempty"`
 	Protocol   string `json:"protocol"`
 	LocalPort  int    `json:"localPort"`
 	RemotePort int    `json:"remotePort"`
 	Address    string `json:"address"`
 }
 
-// ResolvedInbound describes inbound access from external peers to a managed member.
+// ResolvedInbound describes inbound access from external peers or other managed
+// members to a managed deployable over a private network.
 type ResolvedInbound struct {
-	Service   string   `json:"service"`
-	FromPeers []string `json:"fromPeers"`
+	Service     string   `json:"service"`
+	FromPeers   []string `json:"fromPeers,omitempty"`
+	FromMembers []string `json:"fromMembers,omitempty"`
+}
+
+// ResolvedHost describes a deployable deployed directly onto a managed BYO
+// host over a private overlay network (such as a Mac Mini or Linux box managed
+// via launchd/systemd over Tailscale SSH). Secrets are never recorded here.
+type ResolvedHost struct {
+	Network        string `json:"network"`
+	Host           string `json:"host"`
+	Hostname       string `json:"hostname"`
+	OS             string `json:"os"`
+	Arch           string `json:"arch"`
+	Port           int    `json:"port,omitempty"`
+	ServiceManager string `json:"serviceManager"`
+	User           string `json:"user"`
+	InstallDir     string `json:"installDir"`
+	UnitName       string `json:"unitName"`
+	TailscaleServe bool   `json:"tailscaleServe,omitempty"`
 }
 
 // NetworkRuntimeSpec is the provider-lowered companion runtime configuration
@@ -356,6 +388,10 @@ type ResolvedDeployable struct {
 	// Networks are the private overlay networks this deployable attaches to,
 	// sorted by network name.
 	Networks []*ResolvedNetworkAttachment `json:"networks,omitempty"`
+
+	// Host describes the managed BYO host placement when this deployable runs
+	// on a host platform (ArtifactHost, e.g., `tailscale.host`).
+	Host *ResolvedHost `json:"host,omitempty"`
 }
 
 // ResolvedImage is what a stack adds to one deployable's image (D144).
@@ -370,11 +406,10 @@ type ResolvedImage struct {
 }
 
 // HasImage reports whether a deploy builds, pins and records an image for
-// d: a server, a job or a worker whose artifact is neither a bundle nor
-// its environment's binary. One resolved before D64 records no artifact,
-// and has an image.
+// d: a server, a job or a worker whose artifact is an image (neither a bundle,
+// embedded binary, nor managed host artifact).
 func (d *ResolvedDeployable) HasImage() bool {
-	return d.Kind.RunsCode() && d.Artifact != ArtifactBundle && d.Artifact != ArtifactBinary
+	return d.Kind.RunsCode() && d.Artifact != ArtifactBundle && d.Artifact != ArtifactBinary && d.Artifact != ArtifactHost
 }
 
 // InBinary reports whether d runs inside its environment's one binary: a
@@ -387,6 +422,12 @@ func (d *ResolvedDeployable) InBinary() bool {
 // d: a server, a job or a worker whose platform builds one (D64).
 func (d *ResolvedDeployable) HasBundle() bool {
 	return d.Kind.RunsCode() && d.Artifact == ArtifactBundle
+}
+
+// HasHost reports whether a deploy rolls d out directly onto a managed BYO
+// host via its platform's HostDeployer (e.g., `tailscale.host`).
+func (d *ResolvedDeployable) HasHost() bool {
+	return d.Kind.RunsCode() && d.Artifact == ArtifactHost
 }
 
 // Artifact is what a deploy builds from a server's, a job's or a worker's
@@ -412,11 +453,16 @@ const (
 	// with cargo. A deploy builds, pins and records nothing for it, and
 	// rolls nothing out.
 	ArtifactBinary Artifact = "binary"
+
+	// ArtifactHost is a standalone binary or bundle deployed directly onto a
+	// managed BYO host (such as a Mac Mini or Linux machine over Tailscale SSH)
+	// via its platform's HostDeployer.
+	ArtifactHost Artifact = "host"
 )
 
 // Valid reports whether a is an artifact v1 knows.
 func (a Artifact) Valid() bool {
-	return a == ArtifactImage || a == ArtifactBundle || a == ArtifactBinary
+	return a == ArtifactImage || a == ArtifactBundle || a == ArtifactBinary || a == ArtifactHost
 }
 
 // IsBinary reports whether env builds as one binary (D116): a server or a
@@ -684,6 +730,10 @@ type Edge struct {
 
 	// Connector is the registered connector that realizes the edge.
 	Connector string `json:"connector"`
+
+	// Network names the shared private overlay network this edge routes over
+	// when realized by a private-network connector (`network.http`).
+	Network string `json:"network,omitempty"`
 
 	// Field is the config field of From the edge's derived binding fills.
 	// A site edge's is the API service's name, the key of the API in the

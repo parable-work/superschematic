@@ -784,6 +784,59 @@ type DestroyPreparer interface {
 	PrepareDestroy(ctx context.Context, run Run, log io.Writer) error
 }
 
+// HostDeployRequest is what a managed BYO host platform's HostDeployer
+// receives during `stack deploy` to roll out a deployable onto a host joined
+// to a private overlay network (such as a Mac Mini or Linux box over
+// Tailscale SSH).
+type HostDeployRequest struct {
+	Run        Run
+	Deployable ir.ResolvedDeployable
+	Host       ir.ResolvedHost
+
+	// Env holds the deployable's fully resolved runtime environment variables
+	// (literals, parameters, peer addresses, resolved Secret<T> values, and
+	// resolved derived/Pulumi output values such as Ed25519 keys). Must only
+	// be written to a mode-0600 file on the target host and never logged.
+	Env map[string]string
+
+	// ArtifactPath is an optional prebuilt binary/bundle path to upload. When
+	// empty, the deployer builds or locates the artifact from OutputRoot.
+	ArtifactPath string
+	OutputRoot   string
+	Log          io.Writer
+}
+
+// HostDeployResult is returned by HostDeployer.DeployHost on a successful
+// rollout.
+type HostDeployResult struct {
+	// Release is an immutable release identifier (e.g., sha256:<hex>) recorded
+	// in the deploy manifest for auditability and rollbacks.
+	Release string
+}
+
+// HostServiceStatus reports live supervisor and health status of a managed
+// deployable running on a BYO host.
+type HostServiceStatus struct {
+	Deployable string `json:"deployable"`
+	Host       string `json:"host"`
+	Hostname   string `json:"hostname"`
+	UnitName   string `json:"unitName"`
+	Release    string `json:"release,omitempty"`
+	Active     bool   `json:"active"`
+	Healthy    bool   `json:"healthy"`
+	Detail     string `json:"detail,omitempty"`
+}
+
+// HostDeployer deploys, inspects, restarts, and uninstalls services running on
+// managed BYO hosts (ArtifactHost, such as `tailscale.host`).
+type HostDeployer interface {
+	DeployHost(ctx context.Context, req HostDeployRequest) (*HostDeployResult, error)
+	HostStatus(ctx context.Context, run Run, d ir.ResolvedDeployable) (*HostServiceStatus, error)
+	HostLogs(ctx context.Context, run Run, d ir.ResolvedDeployable, lines int) (string, error)
+	RestartHost(ctx context.Context, run Run, d ir.ResolvedDeployable) error
+	UninstallHost(ctx context.Context, run Run, d ir.ResolvedDeployable) error
+}
+
 // Credential is a secret a platform needs to write its resources, such
 // as the API token of the Cloudflare DNS platform (section 6.9): not an
 // application secret a server reads, but one the provisioner hands its

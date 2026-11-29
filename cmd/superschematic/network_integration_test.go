@@ -208,7 +208,7 @@ func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
 		}
 	}
 
-	// 5. CLI `stack network --help` is wired in the shipping binary.
+	// 5. CLI `stack network --help` and `stack host --help` are wired in the shipping binary.
 	out, stderr, err := execute("stack", "network", "--help")
 	if err != nil {
 		t.Fatalf("stack network --help failed: %v\n%s", err, stderr)
@@ -216,6 +216,186 @@ func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
 	for _, sub := range []string{"join", "status", "revoke"} {
 		if !strings.Contains(out, sub) {
 			t.Fatalf("stack network --help missing subcommand %q:\n%s", sub, out)
+		}
+	}
+	hostOut, hostErr, err := execute("stack", "host", "--help")
+	if err != nil {
+		t.Fatalf("stack host --help failed: %v\n%s", err, hostErr)
+	}
+	for _, sub := range []string{"status", "logs", "restart", "uninstall"} {
+		if !strings.Contains(hostOut, sub) {
+			t.Fatalf("stack host --help missing subcommand %q:\n%s", sub, hostOut)
+		}
+	}
+}
+
+func TestManagedBYOHostAndPrivateHTTPEndToEnd(t *testing.T) {
+	reg, err := registry.Assemble(registry.DefaultNaming(), extensions()...)
+	if err != nil {
+		t.Fatalf("assemble official extensions: %v", err)
+	}
+	provSpec, ok := reg.Provisioner(pulumi.Name)
+	if !ok {
+		t.Fatal("pulumi provisioner not registered")
+	}
+	prov := provSpec.Provisioner
+
+	mainRef := ir.ServiceRef{Name: "main-api", Kind: ir.SchemaKindAPI}
+	imsgRef := ir.ServiceRef{Name: "imessage-api", Kind: ir.SchemaKindAPI}
+	eventsRef := ir.ServiceRef{Name: "events-api", Kind: ir.SchemaKindAPI}
+	services := []stack.Service{
+		{
+			Name:       "main-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Calls:      []ir.ServiceRef{imsgRef},
+			Operations: []stack.Operation{{Name: "Main.dispatch", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+		{
+			Name:       "imessage-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Calls:      []ir.ServiceRef{eventsRef},
+			Operations: []stack.Operation{{Name: "Imessage.send", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+		{
+			Name:       "events-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Operations: []stack.Operation{{Name: "Events.ingest", ServiceCallers: &ir.ServiceCallers{}}},
+		},
+	}
+
+	makeHybridStack := func(env *ir.Environment) *ir.Stack {
+		return &ir.Stack{
+			Name:   "Bridge",
+			Deploy: []ir.ServiceRef{mainRef, imsgRef, eventsRef},
+			// Expose only main-api; imessage-api and events-api stay strictly private!
+			Expose: []ir.DeployableRef{stacktest.Of(mainRef)},
+			Networks: []*ir.Network{{
+				Name: "DeviceMesh",
+				Members: []ir.DeployableRef{
+					stacktest.Of(mainRef),
+					stacktest.Of(imsgRef),
+					stacktest.Of(eventsRef),
+				},
+				Peers: map[string]*ir.NetworkPeer{
+					"macMini": {
+						Description: "Office Mac Mini running managed iMessage service",
+						OS:          "macos",
+						SSH:         true,
+					},
+				},
+			}},
+			Environments: []*ir.Environment{env},
+		}
+	}
+
+	// 1. Cloudflare Containers (main-api, events-api) <-> Mac Mini tailscale.host (imessage-api).
+	cfHybrid := makeHybridStack(&ir.Environment{
+		Name:   "EdgeProd",
+		Target: cloudflare.Target,
+		Values: map[string]any{"accountId": "0123456789abcdef0123456789abcdef", "workersSubdomain": "acme"},
+		Networks: []*ir.NetworkPlacement{{
+			Of:       "DeviceMesh",
+			Provider: tailscale.Platform,
+			Values:   map[string]any{"tailnetId": "T999CNTRL"},
+		}},
+		Settings: []*ir.DeployableSettings{
+			{
+				Of:       stacktest.Of(mainRef),
+				Platform: cloudflare.Container,
+				Values:   map[string]any{"instanceType": "standard-1"},
+			},
+			{
+				Of:       stacktest.Of(eventsRef),
+				Platform: cloudflare.Container,
+				Values:   map[string]any{"instanceType": "standard-1", "minInstances": float64(1)},
+			},
+			{
+				Of:       stacktest.Of(imsgRef),
+				Platform: tailscale.HostServer,
+				Values:   map[string]any{"host": "macMini", "os": "macos", "port": float64(8090)},
+			},
+		},
+	})
+	cfEnv, err := stack.Resolve(reg, stack.Input{Stack: cfHybrid, Environment: "EdgeProd", Services: services})
+	if err != nil {
+		t.Fatalf("Cloudflare Container + tailscale.host resolve failed: %v", err)
+	}
+	cfDir := t.TempDir()
+	if err := prov.Render(cfEnv, cfDir); err != nil {
+		t.Fatalf("pulumi Render (Cloudflare + Mac Mini): %v", err)
+	}
+	cfYAMLBytes, err := os.ReadFile(filepath.Join(cfDir, "Pulumi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfYAML := string(cfYAMLBytes)
+	for _, want := range []string{
+		"pulumi:providers:tailscale",
+		"tailscale:index/acl:Acl",
+		"tls:index/privateKey:PrivateKey",
+		"cloudflare:index/workerVersion:WorkerVersion",
+		"tag:peer-mac-mini",
+		"tag:ss-main-api",
+		"tag:ss-events-api",
+		"tcp:8090",
+		"autogroup:nonroot",
+		"mac-mini:8090",
+	} {
+		if !strings.Contains(cfYAML, want) {
+			t.Fatalf("Cloudflare+MacMini Pulumi.yaml missing %q", want)
+		}
+	}
+	if strings.Contains(cfYAML, "net.device-mesh.oauth.imessage-api") {
+		t.Fatal("host-mode imessage-api should not emit an OAuthClient resource")
+	}
+
+	// 2. GCP Cloud Run (main-api, events-api) <-> Mac Mini tailscale.host (imessage-api).
+	gcpHybrid := makeHybridStack(&ir.Environment{
+		Name:   "GCPProd",
+		Target: gcp.Target,
+		Values: map[string]any{"project": "acme-prod", "region": "us-east1"},
+		Networks: []*ir.NetworkPlacement{{
+			Of:       "DeviceMesh",
+			Provider: tailscale.Platform,
+			Values:   map[string]any{"tailnetId": "T999CNTRL"},
+		}},
+		Settings: []*ir.DeployableSettings{
+			{
+				Of:     stacktest.Of(eventsRef),
+				Values: map[string]any{"minInstances": float64(1)},
+			},
+			{
+				Of:       stacktest.Of(imsgRef),
+				Platform: tailscale.HostServer,
+				Values:   map[string]any{"host": "macMini", "os": "macos", "port": float64(8090)},
+			},
+		},
+	})
+	gcpEnv, err := stack.Resolve(reg, stack.Input{Stack: gcpHybrid, Environment: "GCPProd", Services: services})
+	if err != nil {
+		t.Fatalf("GCP Cloud Run + tailscale.host resolve failed: %v", err)
+	}
+	gcpDir := t.TempDir()
+	if err := prov.Render(gcpEnv, gcpDir); err != nil {
+		t.Fatalf("pulumi Render (GCP + Mac Mini): %v", err)
+	}
+	gcpYAMLBytes, err := os.ReadFile(filepath.Join(gcpDir, "Pulumi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcpYAML := string(gcpYAMLBytes)
+	for _, want := range []string{
+		"gcp:cloudrunv2/service:Service",
+		"tls:index/privateKey:PrivateKey",
+		"tailscale:index/acl:Acl",
+		"tag:peer-mac-mini",
+		"mac-mini:8090",
+	} {
+		if !strings.Contains(gcpYAML, want) {
+			t.Fatalf("GCP+MacMini Pulumi.yaml missing %q", want)
 		}
 	}
 }

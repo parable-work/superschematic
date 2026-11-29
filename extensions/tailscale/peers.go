@@ -84,9 +84,13 @@ func (m peerManager) JoinPeer(ctx context.Context, req registry.PeerJoinRequest)
 		installCmd = "Install Tailscale from https://tailscale.com/download"
 	}
 
-	joinCmd := fmt.Sprintf("tailscale up --auth-key=%s --hostname=%s", minted.Key, host)
+	sshFlag := ""
+	if req.Peer.SSH {
+		sshFlag = " --ssh"
+	}
+	joinCmd := fmt.Sprintf("tailscale up --auth-key=%s --hostname=%s%s", minted.Key, host, sshFlag)
 	if strings.EqualFold(req.Peer.OS, "macos") {
-		joinCmd = fmt.Sprintf("tailscale up --auth-key=%s --hostname=%s  # (or via /Applications/Tailscale.app/Contents/MacOS/Tailscale)", minted.Key, host)
+		joinCmd = fmt.Sprintf("tailscale up --auth-key=%s --hostname=%s%s  # (or via /Applications/Tailscale.app/Contents/MacOS/Tailscale)", minted.Key, host, sshFlag)
 	}
 
 	var expected []string
@@ -97,6 +101,9 @@ func (m peerManager) JoinPeer(ctx context.Context, req registry.PeerJoinRequest)
 		fmt.Sprintf("Single-use pre-authorized key tagged %s (expires %s).", tag, minted.ExpiresAt.UTC().Format(time.RFC3339)),
 		"Keep this key private; it is printed once and never saved to disk.",
 		fmt.Sprintf("Verify connectivity with: superschematic stack network status %s %s", req.Environment.Environment, req.Network.Name),
+	}
+	if req.Peer.SSH {
+		notes = append(notes, "Tailscale SSH (--ssh) is enabled so `superschematic stack deploy` and `stack host` can manage services on this host.")
 	}
 
 	return &registry.PeerJoinResult{
@@ -163,12 +170,17 @@ func (m peerManager) ListStatus(ctx context.Context, env *ir.ResolvedEnvironment
 
 	for _, member := range net.Members {
 		tag := memberTag(member)
+		hostname := memberHostname(env.Stack, env.Environment, member)
+		if dep := env.Deployable(member); dep != nil && dep.Host != nil && dep.Host.Host != "" {
+			tag = peerTag(dep.Host.Host)
+			hostname = dep.Host.Hostname
+		}
 		matched := byTag[tag]
 		if len(matched) == 0 {
 			out = append(out, registry.PeerStatus{
 				Name:     member,
 				Kind:     "member",
-				Hostname: memberHostname(env.Stack, env.Environment, member),
+				Hostname: hostname,
 				Tag:      tag,
 				Online:   false,
 			})

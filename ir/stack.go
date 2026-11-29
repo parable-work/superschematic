@@ -265,6 +265,10 @@ type NetworkPeer struct {
 	// OS is an optional hint ("macos", "linux", "windows") for onboarding instructions.
 	OS string `json:"os,omitempty" yaml:"os,omitempty" jsonschema:"enum=macos,enum=linux,enum=windows"`
 
+	// SSH enables Tailscale SSH (or provider-equivalent remote management) for
+	// deploying and managing services on this host (e.g., `platform: "tailscale.host"`).
+	SSH bool `json:"ssh,omitempty" yaml:"ssh,omitempty"`
+
 	// Ports maps port alias names to ports exposed by this peer.
 	Ports map[string]*NetworkPort `json:"ports,omitempty" yaml:"ports,omitempty"`
 

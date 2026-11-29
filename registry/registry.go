@@ -176,6 +176,10 @@ type (
 	PeerJoinResult          = registry.PeerJoinResult
 	PeerStatus              = registry.PeerStatus
 	PeerManager             = registry.PeerManager
+	HostDeployRequest       = registry.HostDeployRequest
+	HostDeployResult        = registry.HostDeployResult
+	HostServiceStatus       = registry.HostServiceStatus
+	HostDeployer            = registry.HostDeployer
 	ProvisionerSpec         = registry.ProvisionerSpec
 	Provisioner             = registry.Provisioner
 	ProvisionRequest        = registry.ProvisionRequest
@@ -365,12 +369,13 @@ const (
 	SQLDialectPostgres = registry.SQLDialectPostgres
 	SQLDialectSQLite   = registry.SQLDialectSQLite
 
-	// NetworkModeSidecar, NetworkModeInContainer and NetworkModeLocal are the
-	// private overlay network attachment modes a compute platform or network
-	// platform may declare.
+	// NetworkModeSidecar, NetworkModeInContainer, NetworkModeLocal and
+	// NetworkModeHost are the private overlay network attachment modes a
+	// compute platform or network platform may declare.
 	NetworkModeSidecar     = registry.NetworkModeSidecar
 	NetworkModeInContainer = registry.NetworkModeInContainer
 	NetworkModeLocal       = registry.NetworkModeLocal
+	NetworkModeHost        = registry.NetworkModeHost
 
 	// CIPlanner and CIDeployer are the roles a CI job signs in as;
 	// PackageManagerBun and PackageManagerNPM the package managers a

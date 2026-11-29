@@ -57,6 +57,43 @@ type netInboundConfig struct {
 }
 
 func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, error) {
+	// Validate managed BYO host members against the network's declared peers.
+	peersByName := map[string]*ir.ResolvedPeer{}
+	for _, peer := range ctx.Network.Peers {
+		peersByName[peer.Name] = peer
+	}
+	for _, member := range ctx.Members {
+		var att *ir.ResolvedNetworkAttachment
+		for _, a := range member.Networks {
+			if a.Network == ctx.Network.Name {
+				att = a
+				break
+			}
+		}
+		if att == nil || att.Mode != ir.NetworkModeHost {
+			continue
+		}
+		hostName := att.Host
+		if hostName == "" {
+			hostName = hostSettingString(member.Settings, "host")
+		}
+		if hostName == "" {
+			return registry.NetworkLowered{}, registry.Unrealizable("%s %s runs on %s (mode host) without setting host", member.Kind, member.Name, member.Platform)
+		}
+		peer, ok := peersByName[hostName]
+		if !ok {
+			return registry.NetworkLowered{}, registry.Unrealizable("%s %s targets host %q, which is not a declared peer of network %s", member.Kind, member.Name, hostName, ctx.Network.Name)
+		}
+		if !peer.SSH {
+			return registry.NetworkLowered{}, registry.Unrealizable("%s %s deploys onto peer %q of network %s, which does not enable ssh; set ssh: true on peer %s in @network %s",
+				member.Kind, member.Name, hostName, ctx.Network.Name, hostName, ctx.Network.Name)
+		}
+		if wantOS := hostSettingString(member.Settings, "os"); wantOS != "" && peer.OS != "" && !strings.EqualFold(wantOS, peer.OS) {
+			return registry.NetworkLowered{}, registry.Unrealizable("%s %s sets os %q for peer %q of network %s, whose declared peer os is %q",
+				member.Kind, member.Name, wantOS, hostName, ctx.Network.Name, peer.OS)
+		}
+	}
+
 	netSlug := slug(ctx.Network.Name)
 	idCred, secretCred := credentialIDs(ctx.Environment.Stack, ctx.Environment.Name, ctx.Network.Name)
 
@@ -131,7 +168,9 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 				break
 			}
 		}
-		if att == nil {
+		if att == nil || att.Mode == ir.NetworkModeHost {
+			// Managed BYO hosts run directly on an already-onboarded peer host
+			// and need neither a per-member OAuth client nor a tsnet companion.
 			continue
 		}
 
@@ -153,9 +192,22 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 
 		forwards := make([]netForwardConfig, 0, len(att.Forwards))
 		for _, fwd := range att.Forwards {
+			var target string
+			switch {
+			case fwd.Peer != "":
+				target = fmt.Sprintf("%s:%d", peerHostname(fwd.Peer), fwd.RemotePort)
+			case fwd.Member != "":
+				host := fwd.TargetHost
+				if host == "" {
+					host = memberHostname(ctx.Environment.Stack, ctx.Environment.Name, fwd.Member)
+				}
+				target = fmt.Sprintf("%s:%d", host, fwd.RemotePort)
+			default:
+				continue
+			}
 			forwards = append(forwards, netForwardConfig{
 				Listen: fmt.Sprintf("127.0.0.1:%d", fwd.LocalPort),
-				Target: fmt.Sprintf("%s:%d", peerHostname(fwd.Peer), fwd.RemotePort),
+				Target: target,
 			})
 		}
 
@@ -166,7 +218,7 @@ func (e Extension) lower(ctx registry.NetworkContext) (registry.NetworkLowered, 
 			AuthMode:   "oauth",
 			Forwards:   forwards,
 		}
-		if att.Inbound != nil {
+		if att.Inbound != nil && (len(att.Inbound.FromPeers) > 0 || len(att.Inbound.FromMembers) > 0) {
 			rtCfg.Inbound = &netInboundConfig{
 				Service: att.Inbound.Service,
 				Port:    80,

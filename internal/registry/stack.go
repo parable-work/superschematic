@@ -83,6 +83,11 @@ type Lowered struct {
 	// (section 6.9): the server's host and the records its certificate
 	// needs for validation.
 	Records []*ir.DNSRecord
+
+	// Host describes the managed BYO host placement for a deployable running
+	// on a host platform (ArtifactHost, such as `tailscale.host`). Nil for
+	// cloud/local platforms.
+	Host *ir.ResolvedHost
 }
 
 // UnrealizableError is a platform's refusal of a deployable it cannot
@@ -237,6 +242,17 @@ type PlatformSpec struct {
 	// context gives the same result.
 	Lower func(PlatformContext) (Lowered, error)
 
+	// PrivateEndpoint optionally returns the overlay hostname and port at which
+	// another member of a shared private overlay network dials this deployable
+	// (e.g., ("mac-mini", 8090) for a `tailscale.host` server). Nil defaults to
+	// the synthesized member hostname on port 80 (for sidecar / in-container
+	// companions).
+	PrivateEndpoint func(PlatformContext) (host string, port int)
+
+	// HostDeployer optionally deploys and manages deployables running on this
+	// platform directly on BYO hosts (ArtifactHost, e.g., `tailscale.host`).
+	HostDeployer HostDeployer
+
 	compiledSettings *validator.Schema
 }
 
@@ -315,6 +331,12 @@ type ConnectorSpec struct {
 	// core registers it (internal/stack/generic); a database or a bucket on
 	// another provider needs a connector that knows both.
 	Generic bool
+
+	// PrivateNetwork makes the connector the one that serves its edge kind
+	// (EdgeHTTP) privately over a shared overlay network when two deployables
+	// share an enabled private network and have no native same-provider
+	// connector. Names no From or To, and is one per edge kind.
+	PrivateNetwork bool
 
 	// ResourceTypes holds the JSON Schema of the properties of each
 	// resource type Connect emits that no target registers, as a
@@ -532,6 +554,7 @@ const (
 	NetworkModeSidecar     = ir.NetworkModeSidecar
 	NetworkModeInContainer = ir.NetworkModeInContainer
 	NetworkModeLocal       = ir.NetworkModeLocal
+	NetworkModeHost        = ir.NetworkModeHost
 )
 
 // NetworkContext is what a network platform's Credentials and Lower receive.
@@ -865,7 +888,7 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 			return fmt.Errorf("registry: %s platform %q declares an artifact; only a server, job, worker, deriver or app platform builds one", spec.Kind, spec.Name)
 		}
 		if !spec.Artifact.Valid() {
-			return fmt.Errorf("registry: platform %q declares artifact %q (want %s, %s or %s)", spec.Name, spec.Artifact, ir.ArtifactImage, ir.ArtifactBundle, ir.ArtifactBinary)
+			return fmt.Errorf("registry: platform %q declares artifact %q (want %s, %s, %s or %s)", spec.Name, spec.Artifact, ir.ArtifactImage, ir.ArtifactBundle, ir.ArtifactBinary, ir.ArtifactHost)
 		}
 	}
 	if spec.IdentityConfig != "" {
@@ -967,11 +990,17 @@ func (r *Registry) RegisterConnector(spec ConnectorSpec) error {
 		return fmt.Errorf("registry: connector %q has edge kind %q (want %s, %s, %s, %s or %s)", spec.Name, spec.Edge, ir.EdgeSQL, ir.EdgeHTTP, ir.EdgeSite, ir.EdgeBucket, ir.EdgeMemoryStore)
 	}
 	switch {
+	case spec.Generic && spec.PrivateNetwork:
+		return fmt.Errorf("registry: connector %q cannot be both Generic and PrivateNetwork", spec.Name)
 	case spec.Generic && (spec.From != "" || spec.To != ""):
 		return fmt.Errorf("registry: generic connector %q names a platform; it serves any two platforms of different providers that no connector names", spec.Name)
+	case spec.PrivateNetwork && (spec.From != "" || spec.To != ""):
+		return fmt.Errorf("registry: private-network connector %q names a platform; it serves any two members sharing a private overlay network", spec.Name)
 	case spec.Generic && spec.Edge != ir.EdgeHTTP && spec.Edge != ir.EdgeSite:
 		return fmt.Errorf("registry: generic connector %q serves a %s edge; a generic connector serves an http or a site edge, and a %s edge across providers needs a connector that knows both", spec.Name, spec.Edge, spec.Edge)
-	case !spec.Generic && (spec.From == "" || spec.To == ""):
+	case spec.PrivateNetwork && spec.Edge != ir.EdgeHTTP:
+		return fmt.Errorf("registry: private-network connector %q serves a %s edge; only http edges route over a private overlay network", spec.Name, spec.Edge)
+	case !spec.Generic && !spec.PrivateNetwork && (spec.From == "" || spec.To == ""):
 		return fmt.Errorf("registry: connector %q needs a From and a To platform", spec.Name)
 	}
 	if spec.Connect == nil {
@@ -981,7 +1010,10 @@ func (r *Registry) RegisterConnector(spec ConnectorSpec) error {
 		if spec.Generic && other.Generic && other.Edge == spec.Edge {
 			return fmt.Errorf("registry: generic connectors %q and %q both serve %s edges", other.Name, spec.Name, spec.Edge)
 		}
-		if !spec.Generic && !other.Generic && other.Edge == spec.Edge && other.From == spec.From && other.To == spec.To {
+		if spec.PrivateNetwork && other.PrivateNetwork && other.Edge == spec.Edge {
+			return fmt.Errorf("registry: private-network connectors %q and %q both serve %s edges", other.Name, spec.Name, spec.Edge)
+		}
+		if !spec.Generic && !spec.PrivateNetwork && !other.Generic && !other.PrivateNetwork && other.Edge == spec.Edge && other.From == spec.From && other.To == spec.To {
 			return fmt.Errorf("registry: connectors %q and %q both connect %s to %s over %s", other.Name, spec.Name, spec.From, spec.To, spec.Edge)
 		}
 	}
@@ -1240,7 +1272,7 @@ func (r *Registry) RegisterProvisioner(spec ProvisionerSpec) error {
 func (r *Registry) checkStackReferences() error {
 	for _, name := range keysOf(r.stack.connectors) {
 		spec := r.stack.connectors[name]
-		if spec.Generic {
+		if spec.Generic || spec.PrivateNetwork {
 			continue
 		}
 		toKind := ir.DeployableServer
@@ -1348,7 +1380,7 @@ func (r *Registry) Connector(kind ir.EdgeKind, from, to string) (ConnectorSpec, 
 	for _, name := range keysOf(r.stack.connectors) {
 		spec := r.stack.connectors[name]
 		switch {
-		case spec.Edge != kind:
+		case spec.Edge != kind || spec.PrivateNetwork:
 		case spec.Generic:
 			generic = &spec
 		case spec.From == from && spec.To == to:
@@ -1364,6 +1396,18 @@ func (r *Registry) Connector(kind ir.EdgeKind, from, to string) (ConnectorSpec, 
 		return ConnectorSpec{}, false
 	}
 	return *generic, true
+}
+
+// PrivateNetworkConnector returns the registered private-network connector for
+// kind (EdgeHTTP), if any.
+func (r *Registry) PrivateNetworkConnector(kind ir.EdgeKind) (ConnectorSpec, bool) {
+	for _, name := range keysOf(r.stack.connectors) {
+		spec := r.stack.connectors[name]
+		if spec.PrivateNetwork && spec.Edge == kind {
+			return spec, true
+		}
+	}
+	return ConnectorSpec{}, false
 }
 
 // Connectors returns the registered connector names, sorted.

@@ -110,6 +110,7 @@ var (
 				"properties": {
 					"description": {"type": "string"},
 					"os": {"enum": ["macos", "linux", "windows"]},
+					"ssh": {"type": "boolean"},
 					"ports": {"type": "object", "additionalProperties": {
 						"type": "object",
 						"required": ["port", "protocol"],
@@ -268,6 +269,7 @@ func applyNetwork(td *ir.TypeDef, arg any) error {
 			peer := &ir.NetworkPeer{}
 			peer.Description, _ = pObj["description"].(string)
 			peer.OS, _ = pObj["os"].(string)
+			peer.SSH, _ = pObj["ssh"].(bool)
 			if portsMap, ok := pObj["ports"].(map[string]any); ok && len(portsMap) > 0 {
 				peer.Ports = map[string]*ir.NetworkPort{}
 				for _, alias := range slices.Sorted(maps.Keys(portsMap)) {

@@ -26,6 +26,8 @@ type (
 	RunJobOptions    = stackdeploy.RunJobOptions
 	RunQueueOptions  = stackdeploy.RunQueueOptions
 	UnlockOptions    = stackdeploy.UnlockOptions
+	HostOptions      = stackdeploy.HostOptions
+	HostLogsOptions  = stackdeploy.HostLogsOptions
 
 	// Sources says where a stack's build wrote each server's and job's
 	// Dockerfile; BuildResult is what a build made; Context is a build
@@ -146,6 +148,30 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 // leaves (D46, amended); see internal/stackdeploy.Unlock.
 func Unlock(ctx context.Context, o UnlockOptions) (*registry.DeployLock, error) {
 	return stackdeploy.Unlock(ctx, o)
+}
+
+// HostStatus queries the runtime status of managed BYO host deployables; see
+// internal/stackdeploy.HostStatus.
+func HostStatus(ctx context.Context, o HostOptions) ([]*registry.HostServiceStatus, error) {
+	return stackdeploy.HostStatus(ctx, o)
+}
+
+// HostLogs fetches trailing service logs from a managed BYO host deployable;
+// see internal/stackdeploy.HostLogs.
+func HostLogs(ctx context.Context, o HostLogsOptions) error {
+	return stackdeploy.HostLogs(ctx, o)
+}
+
+// RestartHost restarts a managed BYO host deployable's OS service; see
+// internal/stackdeploy.RestartHost.
+func RestartHost(ctx context.Context, o HostOptions) error {
+	return stackdeploy.RestartHost(ctx, o)
+}
+
+// UninstallHost stops and removes a managed BYO host deployable's OS service;
+// see internal/stackdeploy.UninstallHost.
+func UninstallHost(ctx context.Context, o HostOptions) error {
+	return stackdeploy.UninstallHost(ctx, o)
 }
 
 // ErrUnlockDeclined is what Unlock returns when its Confirm declines.
