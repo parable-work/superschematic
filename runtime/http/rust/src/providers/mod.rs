@@ -71,8 +71,8 @@ pub use registry::{
     ProvidersOptions,
 };
 pub use sandbox::{
-    Amount, SandboxCost, SandboxInstance, SandboxLimits, SandboxProvider, SandboxSpec,
-    SandboxState, SandboxStatus,
+    default_internet_for_profile, profile_allows_bash, sandbox_size_preset, Amount, SandboxCost,
+    SandboxInstance, SandboxLimits, SandboxProvider, SandboxSpec, SandboxState, SandboxStatus,
 };
 pub use secret::{SecretValue, SECRET_MASK};
 

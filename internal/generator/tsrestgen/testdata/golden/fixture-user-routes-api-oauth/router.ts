@@ -19,7 +19,7 @@ import {
   type RouterRuntimeOptions,
 } from '@superschematic/http-runtime/hono';
 import { DEFAULT_OPENAPI_VERSION, mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
-import { MCP_PATH, mountMcp, type McpOptions } from '@superschematic/http-runtime/mcp';
+import { MCP_PATH, createRouterMcpBridge, mountMcp, type McpOptions, type McpServedTool, type McpToolSet, type RouterMcpBridgeContext } from '@superschematic/http-runtime/mcp';
 import {
   IdentityService,
   identityCorsRoutes,
@@ -697,4 +697,31 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     { ...options.mcp, challenge: options.mcp?.challenge ?? oauthChallenge(runtime.identity) }
   );
   return router;
+}
+
+/**
+ * Builds an in-process MCP bridge over a router returned by buildRouter,
+ * exposing the API's generated @mcp tools (and any runtime tools) directly to
+ * Deps.agents.attachMcp(...).
+ */
+export function mcpBridge<E extends Env = Env>(
+  router: Hono<E>,
+  options: {
+    readonly permissionMatcher?: RouterRuntimeOptions['permissionMatcher'];
+    readonly served?: readonly McpServedTool[];
+    readonly openAPIVersion?: string;
+  } = {}
+): (context: RouterMcpBridgeContext) => McpToolSet {
+  return createRouterMcpBridge({
+    app: router,
+    operations: operationSpecs,
+    tools: mcpTools,
+    runtime: { ...(options.permissionMatcher ? { permissionMatcher: options.permissionMatcher } : {}) },
+    mount: {
+      api: 'fixture-user-routes-api',
+      version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION,
+      requiresAuth: true,
+    },
+    ...(options.served ? { served: options.served } : {}),
+  });
 }

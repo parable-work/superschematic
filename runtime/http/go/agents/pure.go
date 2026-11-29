@@ -320,3 +320,73 @@ func ParamsHash(operation string, params any) string {
 	sum := sha256.Sum256([]byte(CanonicalJSON(map[string]any{"operation": operation, "params": params})))
 	return hex.EncodeToString(sum[:])
 }
+
+// MatchesToolPattern reports whether a tool name matches a glob-style pattern
+// such as "*", "tasks.*", "calendar_*", or an exact tool name.
+func MatchesToolPattern(pattern, name string) bool {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return false
+	}
+	if p == "*" || p == name {
+		return true
+	}
+	if !strings.Contains(p, "*") {
+		return false
+	}
+	parts := strings.Split(p, "*")
+	rest := name
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if i == 0 {
+			if !strings.HasPrefix(rest, part) {
+				return false
+			}
+			rest = rest[len(part):]
+			continue
+		}
+		if i == len(parts)-1 {
+			return strings.HasSuffix(rest, part)
+		}
+		idx := strings.Index(rest, part)
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+len(part):]
+	}
+	return true
+}
+
+// IsToolAllowed evaluates an agent's tool allowlist against name, supporting
+// area wildcards ("tasks.*", "calendar.*") and negation ("!tasks.delete").
+// An empty allowlist admits every tool.
+func IsToolAllowed(allowlist []string, name string) bool {
+	if len(allowlist) == 0 {
+		return true
+	}
+	var positives []string
+	for _, raw := range allowlist {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "!") {
+			if MatchesToolPattern(p[1:], name) {
+				return false
+			}
+			continue
+		}
+		positives = append(positives, p)
+	}
+	if len(positives) == 0 {
+		return true
+	}
+	for _, p := range positives {
+		if MatchesToolPattern(p, name) {
+			return true
+		}
+	}
+	return false
+}

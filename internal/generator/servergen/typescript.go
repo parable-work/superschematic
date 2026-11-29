@@ -544,6 +544,11 @@ type TypeScriptAPI struct {
 	// MCP is true when the server serves the API's MCP endpoint (D81).
 	MCP bool
 
+	// Router is the variable holding the built Hono router when the server
+	// attaches its in-process MCP bridge to Deps.agents (Agents && MCP);
+	// empty otherwise so the router is mounted directly.
+	Router string
+
 	// ORM is whether Deps.orm holds the repositories of Database (D79),
 	// which the entrypoint builds over its pool with Database.ORM.
 	ORM bool

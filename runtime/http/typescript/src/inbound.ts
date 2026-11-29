@@ -70,8 +70,8 @@ message awaiting approval until release sends it.
 Postgres alone, as the notifier is.
 */
 
-/** What became of an inbound message; verifying is a held message settled onto a party whose address a code is sent to (settleOnto). */
-export type InboundDisposition = 'reply' | 'run' | 'timeline' | 'unknown' | 'lapsed' | 'optOut' | 'verified' | 'ignored' | 'verifying';
+/** What became of an inbound message; verifying is a held message settled onto a party whose address a code is sent to (settleOnto); steered routed a live directive to an active run. */
+export type InboundDisposition = 'reply' | 'run' | 'steered' | 'timeline' | 'unknown' | 'lapsed' | 'optOut' | 'verified' | 'ignored' | 'verifying';
 
 /** The message of the @runRequests queue an inbound message from a party with an active grant puts on it (D157). */
 export interface RunRequest {
@@ -82,6 +82,10 @@ export interface RunRequest {
   readonly message: string;
   /** The party's grant the run acts under: the one the message's thread ran under, while it is active, else the party's newest active grant. */
   readonly grant: string;
+  /** Group or multi-party chat thread id (e.g. BlueBubbles chatGuid) when the message arrived in a group thread. */
+  readonly threadId?: string;
+  /** True when the message arrived in a group chat thread. */
+  readonly isGroup?: boolean;
 }
 
 /** What receive takes: a message an adapter read, and the channel kind and slot it came on. */
@@ -102,6 +106,10 @@ export interface InboundOutcome {
   readonly party?: PartyRef;
   /** The grant its run request names. */
   readonly grant?: string;
+  /** The run id steered live when outcome is 'steered'. */
+  readonly steeredRun?: string;
+  /** The group thread id carried by the inbound message, if any. */
+  readonly threadId?: string;
   /** A user's reply, as the notifier answered it. */
   readonly reply?: ReplyOutcome;
   readonly detail?: string;
@@ -116,6 +124,10 @@ export interface SendInput {
   readonly channel: string;
   readonly body: string;
   readonly subject?: string;
+  /** Optional group chat thread identifier (e.g. BlueBubbles chatGuid) to deliver the message into a group thread. */
+  readonly threadId?: string;
+  /** True when sending into a group chat thread. */
+  readonly isGroup?: boolean;
   /** The rows it is about, which list it in their backlinks. */
   readonly about?: readonly RowRef[];
 }
@@ -159,6 +171,22 @@ export interface InboundOptions {
   readonly triagePermission?: string;
   /** The approval policy of a send; every send is allowed unless set. */
   readonly approve?: (request: SendInput) => SendDecision | Promise<SendDecision>;
+  /**
+   * Optional live mid-run steering hook ("commander updates"): routes free-form
+   * messages from verified users or active-grant parties (including group-chat
+   * threads carrying `threadId`) directly into an active agent run's steering
+   * queue. Auth and permissions always resolve strictly to the individual sender.
+   */
+  readonly steerRun?: (input: {
+    readonly sender: { readonly kind: 'user' | 'party'; readonly subject: string; readonly table?: string };
+    readonly channel: string;
+    readonly from: string;
+    readonly body: string;
+    readonly threadId?: string;
+    readonly isGroup?: boolean;
+    readonly message?: string;
+    readonly receivedAt?: Date;
+  }) => Promise<{ readonly steered: true; readonly runId: string } | null | undefined>;
   /** How many messages a party may be sent within seconds; 20 an hour unless set. */
   readonly rateLimit?: { readonly messages: number; readonly seconds: number };
   /** The kind of address a channel kind uses; email to email, sms to phone, any other to handle unless set (the notifier's). */
@@ -264,6 +292,27 @@ function authenticationText(authentication: InboundAuthentication | undefined): 
 }
 
 const CODE = /^[0-9A-Za-z]{4,12}$/u;
+const STRUCTURED_REPLY_COMMAND = /^(?:approve|deny|undo|ack)\s+#?\d+\b/iu;
+const THREAD_REF_PREFIX = 'thread:';
+
+function encodeThreadRefs(references: readonly string[] | undefined, threadId: string | undefined, isGroup: boolean | undefined): string[] | null {
+  const out = references ? [...references] : [];
+  if (threadId && !out.includes(`${THREAD_REF_PREFIX}${threadId}`)) out.push(`${THREAD_REF_PREFIX}${threadId}`);
+  if (isGroup && !out.includes('group:true')) out.push('group:true');
+  return out.length > 0 ? out : null;
+}
+
+function decodeThreadMeta(threadRefs: unknown): { readonly threadId?: string; readonly isGroup?: boolean } {
+  if (!Array.isArray(threadRefs)) return {};
+  let threadId: string | undefined;
+  let isGroup: boolean | undefined;
+  for (const item of threadRefs) {
+    if (typeof item !== 'string') continue;
+    if (item.startsWith(THREAD_REF_PREFIX)) threadId = item.slice(THREAD_REF_PREFIX.length);
+    else if (item === 'group:true') isGroup = true;
+  }
+  return { ...(threadId ? { threadId } : {}), ...(isGroup ? { isGroup } : {}) };
+}
 
 /** Creates the inbound path over options.orm (D157). */
 export function createInbound(options: InboundOptions): Inbound {
@@ -397,7 +446,7 @@ export function createInbound(options: InboundOptions): Inbound {
         body: input.body,
         messageId: input.messageId ?? null,
         inReplyTo: input.inReplyTo ?? null,
-        threadRefs: input.references ? [...input.references] : null,
+        threadRefs: encodeThreadRefs(input.references, input.threadId, input.isGroup),
         providerMessageId: input.providerMessageId ?? null,
         authentication: input.authentication ?? null,
         partyTable: party?.table ?? null,
@@ -438,9 +487,46 @@ export function createInbound(options: InboundOptions): Inbound {
     }
     const { message, conversation: c } = await recordInbound(input, address, { ...base, disposition: 'run', grant: grant.id }, party, conversation);
     await refer(orm, String(message.id), party, 'from');
-    const request: RunRequest = { trigger: 'inbound', party, message: sameId(message.id), grant: sameId(grant.id) };
+    if (options.steerRun) {
+      const steered = await options.steerRun({
+        sender: { kind: 'party', subject: party.key, table: party.table },
+        channel: input.channel,
+        from: address,
+        body: input.body,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.isGroup ? { isGroup: true } : {}),
+        message: String(message.id),
+        ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+      });
+      if (steered?.steered) {
+        return {
+          outcome: 'steered',
+          steeredRun: steered.runId,
+          message: String(message.id),
+          conversation: String(c.id),
+          party,
+          grant: sameId(grant.id),
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+        };
+      }
+    }
+    const request: RunRequest = {
+      trigger: 'inbound',
+      party,
+      message: sameId(message.id),
+      grant: sameId(grant.id),
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.isGroup ? { isGroup: true } : {}),
+    };
     await orm.transaction((tx: any) => enqueue(tx, options.runs, request));
-    return { outcome: 'run', message: String(message.id), conversation: String(c.id), party, grant: sameId(grant.id) };
+    return {
+      outcome: 'run',
+      message: String(message.id),
+      conversation: String(c.id),
+      party,
+      grant: sameId(grant.id),
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    };
   };
 
   const optOut = async (input: ReceivedMessage, address: string, kind: 'email' | 'phone' | 'handle'): Promise<InboundOutcome> => {
@@ -543,8 +629,33 @@ export function createInbound(options: InboundOptions): Inbound {
     const users = resolved.filter(i => i.principalKind === 'user');
     const partyIdentities = resolved.filter(i => i.principalKind === 'party');
     if (users.length > 0 && partyIdentities.length === 0) {
+      // Group-chat / partner live steering: free-form messages (not explicit notice reply commands)
+      // can steer an active run first while auth & identity stay bound to the individual sender.
+      const trimmedBody = input.body.trim();
+      const looksLikeNoticeCmd = CODE.test(trimmedBody) || STRUCTURED_REPLY_COMMAND.test(trimmedBody);
+      if (options.steerRun && !looksLikeNoticeCmd) {
+        const distinctUsers = new Set(users.map(u => sameId(u.principal)));
+        if (distinctUsers.size === 1) {
+          const steered = await options.steerRun({
+            sender: { kind: 'user', subject: String(users[0]!.principal) },
+            channel: input.channel,
+            from: address,
+            body: input.body,
+            ...(input.threadId ? { threadId: input.threadId } : {}),
+            ...(input.isGroup ? { isGroup: true } : {}),
+            ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}),
+          });
+          if (steered?.steered) {
+            return {
+              outcome: 'steered',
+              steeredRun: steered.runId,
+              ...(input.threadId ? { threadId: input.threadId } : {}),
+            };
+          }
+        }
+      }
       const reply = await options.notifier.reply({ channel: input.channel, ...(input.slot ? { slot: input.slot } : {}), from: address, body: input.body, ...(input.receivedAt ? { receivedAt: input.receivedAt } : {}), ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}) });
-      return { outcome: 'reply', reply };
+      return { outcome: 'reply', reply, ...(input.threadId ? { threadId: input.threadId } : {}) };
     }
     if (users.length > 0) return held(input, address, 'unknown', "the address is a user's and a party's: it resolves to no one");
     const current: ChannelIdentityRow[] = [];
@@ -615,12 +726,19 @@ export function createInbound(options: InboundOptions): Inbound {
       return { outcome: 'failed', message: String(row.id), detail: `no ${channel} channel is up` };
     }
     let threading: Values = {};
+    const groupMeta = decodeThreadMeta(row.threadRefs);
     if (addressKindOf(channel) === 'email') {
       const last = (await messages().findMany({ conversation: { eq: row.conversation }, direction: { eq: 'inbound' }, messageId: { isNull: false } }, { limit: 1, count: false, orderBy: [{ field: 'at', desc: true }] })).rows[0];
+      const emailRefs = ((last?.threadRefs as string[] | null) ?? []).filter(r => !r.startsWith(THREAD_REF_PREFIX) && r !== 'group:true');
       threading = {
         messageId: `<${crypto.randomUUID()}@${domainOf()}>`,
-        ...(last ? { inReplyTo: String(last.messageId), references: [...((last.threadRefs as string[] | null) ?? []), String(last.messageId)] } : {}),
+        ...(last ? { inReplyTo: String(last.messageId), references: [...emailRefs, String(last.messageId)] } : {}),
         ...(inboundAddress ? { replyTo: inboundAddress } : {}),
+      };
+    } else if (groupMeta.threadId || groupMeta.isGroup) {
+      threading = {
+        ...(groupMeta.threadId ? { threadId: groupMeta.threadId } : {}),
+        ...(groupMeta.isGroup ? { isGroup: groupMeta.isGroup } : {}),
       };
     }
     try {
@@ -674,6 +792,7 @@ export function createInbound(options: InboundOptions): Inbound {
       author: input.as.subject,
       authorKind: input.as.kind ?? 'user',
       forSubject: input.as.actingFor && input.as.actingFor.subject !== input.as.subject ? input.as.actingFor.subject : null,
+      ...(input.threadId || input.isGroup ? { threadRefs: encodeThreadRefs(undefined, input.threadId, input.isGroup) } : {}),
       at: now(),
     };
     const refuse = async (detail: string): Promise<SendOutcome> => {

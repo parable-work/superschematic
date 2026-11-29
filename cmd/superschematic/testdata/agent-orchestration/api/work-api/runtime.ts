@@ -61,6 +61,7 @@ export function withRuntime(base: DepsBase, options: RuntimeOptions, agentOption
     providers: base.providers,
     log: base.logger.child({ component: 'inbound' }),
     approve: request => dispatcher().sendApproval(request),
+    steerRun: input => dispatcher().steerFromInbound(input),
     ...options.inbound,
     orm: base.orm,
     notifier,
@@ -96,6 +97,7 @@ export function runtimeRoutes(deps: Deps, options: RuntimeOptions, routes: Runti
   void options;
   const handlers: readonly ((request: Request) => Promise<Response | null>)[] = [
     deps.agents.routes({ authenticate: routes.authenticate }),
+    deps.agents.actionRoutes({ authenticate: routes.authenticate, ...(options.actionRoutes?.prefix ? { prefix: options.actionRoutes.prefix } : {}) }),
     notifierRoutes({ ...options.notifierRoutes, notifier: deps.notifier, inbound: deps.inbound, slots: channelSlots, authenticate: routes.authenticate }),
     searchRoutes({ ...options.search, orm: deps.orm, authenticate: routes.authenticate }),
   ];

@@ -124,6 +124,8 @@ func PartFields(part string) ([]*ir.FieldDef, []ir.IndexDef) {
 		return approvalFields()
 	case ir.AgentControls:
 		return controlFields()
+	case ir.AgentActions:
+		return actionFields()
 	}
 	return nil, nil
 }
@@ -294,5 +296,36 @@ func controlFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("warnAt", int64Scalar, "The percent of the limit at which a warning event is raised."), &eighty),
 	}, []ir.IndexDef{
 		{Keys: []string{"agent"}, Unique: true, Name: "agent"},
+	}
+}
+
+// actionFields are an ephemeral dynamic secure UI action (/a/<id>): its
+// declarative JSON block spec, lifecycle state (open, submitted, cancelled,
+// expired), non-sealed values, opaque ephemeral credential references, and
+// expiry timestamp. Plaintext sealed inputs are never stored here.
+func actionFields() ([]*ir.FieldDef, []ir.IndexDef) {
+	open := "open"
+	return []*ir.FieldDef{
+		{Name: "id", Comment: "The short URL-safe action id served at /a/<id>.", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+		fielddef.Required("run", uuidScalar, "The agent run that requested the action."),
+		fielddef.Required("agent", uuidScalar, "The agent definition's key."),
+		fielddef.Required("agentName", "string", "The agent's name."),
+		fielddef.WithDefault(fielddef.Required("state", "string", "open, submitted, cancelled or expired."), &open),
+		fielddef.Required("spec", jsonScalar, "The strictly validated declarative JSON block spec (no raw HTML/JS)."),
+		fielddef.Optional("targetTable", "string", "The target row's table used for @audience and Grant visibility."),
+		fielddef.Optional("targetKey", "string", "The target row's key."),
+		fielddef.Optional("values", jsonScalar, "Non-sealed submitted values; sealed fields hold only opaque ephemeral:// references."),
+		fielddef.Optional("ephemeralRefs", jsonScalar, "Opaque metadata of one-shot sealed credentials created on submission."),
+		fielddef.Optional("approvalDecisions", jsonScalar, "Decisions applied to bundled approval blocks."),
+		fielddef.Required("expiresAt", dateTimeScalar, "When an open action auto-expires and its sealed secrets are wiped."),
+		fielddef.Optional("submittedAt", dateTimeScalar, ""),
+		fielddef.Optional("submittedBy", "string", ""),
+		fielddef.Optional("cancelledAt", dateTimeScalar, ""),
+		fielddef.Optional("cancelledBy", "string", ""),
+		fielddef.Optional("expiredAt", dateTimeScalar, ""),
+		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
+	}, []ir.IndexDef{
+		{Keys: []string{"run"}, Name: "run"},
+		{Keys: []string{"state", "expiresAt"}, Name: "state_expires"},
 	}
 }

@@ -221,6 +221,10 @@ export interface RuntimeOptions {
   /** The file processor's (D154, D159), for processPendingFiles: the bucket the attachments' objects are in, the preview's size, the largest file read. */
   readonly files?: Omit<FileProcessingOptions, 'orm' | 'providers'>;
 {{- end }}
+{{- if .HasAgents }}
+  /** The ephemeral action UI routes (actionRoutes): /a/:id unless set. */
+  readonly actionRoutes?: { readonly prefix?: string };
+{{- end }}
 }
 
 /**

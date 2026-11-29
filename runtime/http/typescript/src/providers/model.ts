@@ -21,6 +21,8 @@ export interface ModelMessage {
   readonly content: string;
   /** For a tool message: the call it answers. */
   readonly toolCallId?: string;
+  /** For a tool message: the name of the tool called. */
+  readonly toolName?: string;
   /** For an assistant message: the tool calls its completion made, in order. */
   readonly toolCalls?: readonly ModelToolCall[];
   /** For an assistant message: the providerState its completion returned, unchanged. */
@@ -57,6 +59,12 @@ export interface ModelToolCall {
 export interface ModelUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  /** Tokens served from the provider's prompt cache, when reported. */
+  readonly cacheReadTokens?: number;
+  /** Tokens written to the provider's prompt cache, when reported. */
+  readonly cacheWriteTokens?: number;
+  /** Resolved model identifier reported for this turn (for fallback/routed models). */
+  readonly model?: string;
   /** The amount the provider charges, when it says, as a decimal string. */
   readonly amount?: { readonly value: string; readonly currency: string };
 }
@@ -67,6 +75,10 @@ export interface ModelCompletion {
   readonly toolCalls: readonly ModelToolCall[];
   readonly stop: 'end' | 'toolUse' | 'maxTokens';
   readonly usage: ModelUsage;
+  /** Resolved model identifier that answered this turn (for fallback/routed models). */
+  readonly model?: string;
+  /** Reasoning / thinking text from this turn, redacted before transcript exposure. */
+  readonly thinking?: string;
   /**
    * The provider's own record of the turn, as JSON, which no one but the
    * provider reads: the content blocks a model API returned, its signed
@@ -78,6 +90,21 @@ export interface ModelCompletion {
    */
   readonly providerState?: unknown;
 }
+
+/** One incremental event yielded by ModelProvider.stream(). */
+export type ModelStreamEvent =
+  | { readonly type: 'start'; readonly model?: string }
+  | { readonly type: 'thinking_start' }
+  | { readonly type: 'thinking_delta'; readonly delta: string }
+  | { readonly type: 'thinking_end'; readonly thinking?: string }
+  | { readonly type: 'text_start' }
+  | { readonly type: 'text_delta'; readonly delta: string }
+  | { readonly type: 'text_end'; readonly text?: string }
+  | { readonly type: 'toolcall_start'; readonly id: string; readonly name: string }
+  | { readonly type: 'toolcall_delta'; readonly id: string; readonly delta: string }
+  | { readonly type: 'toolcall_end'; readonly call: ModelToolCall }
+  | { readonly type: 'done'; readonly completion: ModelCompletion }
+  | { readonly type: 'error'; readonly message: string };
 
 /** Texts to embed (D155): each becomes one vector, under model or the provider's default. */
 export interface ModelEmbedRequest {
@@ -94,6 +121,8 @@ export interface ModelEmbedding {
 /** A model provider. */
 export interface ModelProvider {
   complete(turn: ModelTurn): Promise<ModelCompletion>;
+  /** Optional incremental stream of a turn's completion events; falls back to complete() when omitted. */
+  stream?(turn: ModelTurn): AsyncIterable<ModelStreamEvent>;
   /** Embeds texts, for search's re-ranking (D155); a provider that embeds nothing leaves it out, and search runs on full text alone. */
   embed?(request: ModelEmbedRequest): Promise<ModelEmbedding>;
 }

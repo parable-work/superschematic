@@ -30,6 +30,14 @@
       "types": "./dist/providers/index.d.ts",
       "import": "./dist/providers/index.js"
     },
+    "./pi-runner": {
+      "types": "./dist/providers/pi-runner.d.ts",
+      "import": "./dist/providers/pi-runner.js"
+    },
+    "./sandbox-tools": {
+      "types": "./dist/providers/sandbox-tools.d.ts",
+      "import": "./dist/providers/sandbox-tools.js"
+    },
     "./identity": {
       "types": "./dist/identity/index.d.ts",
       "import": "./dist/identity/index.js"
@@ -95,6 +103,9 @@
     "workerd-test": "node scripts/workerd-test.mjs"
   },
   "peerDependencies": {
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@google-cloud/cloud-sql-connector": ">=1.12.0",
     "@google-cloud/storage": ">=8.0.0",
     "@hono/node-server": "2.1.1",
@@ -110,6 +121,15 @@
     "pg": ">=8.11.0"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/pi-agent-core": {
+      "optional": true
+    },
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
     "@google-cloud/cloud-sql-connector": {
       "optional": true
     },
@@ -148,6 +168,9 @@
     }
   },
   "devDependencies": {
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@google-cloud/cloud-sql-connector": "1.12.0",
     "@google-cloud/storage": "8.3.0",
     "@hono/node-server": "2.1.1",

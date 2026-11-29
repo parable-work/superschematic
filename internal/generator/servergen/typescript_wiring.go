@@ -32,6 +32,9 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		if !background {
 			api.RuntimeRoutes = taken.take(stem + "Routes")
 			api.RuntimeMCP = o.HasRuntimeMCP() && api.MCP
+			if api.Agents && api.MCP {
+				api.Router = taken.take(stem + "Router")
+			}
 		}
 	}
 	if !background {

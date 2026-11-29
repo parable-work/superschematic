@@ -94,6 +94,7 @@ export function withRuntime(base: DepsBase, options: RuntimeOptions{{ if .HasAge
     log: base.logger.child({ component: 'inbound' }),
 {{- if .HasAgents }}
     approve: request => dispatcher().sendApproval(request),
+    steerRun: input => dispatcher().steerFromInbound(input),
 {{- end }}
     ...options.inbound,
     orm: base.orm,
@@ -151,6 +152,7 @@ export function runtimeRoutes(deps: Deps, options: RuntimeOptions, routes: Runti
   const handlers: readonly ((request: Request) => Promise<Response | null>)[] = [
 {{- if .HasAgents }}
     deps.agents.routes({ authenticate: routes.authenticate }),
+    deps.agents.actionRoutes({ authenticate: routes.authenticate, ...(options.actionRoutes?.prefix ? { prefix: options.actionRoutes.prefix } : {}) }),
 {{- end }}
 {{- if .HasNotifier }}
     notifierRoutes({ ...options.notifierRoutes, notifier: deps.notifier,{{ if .HasInbound }} inbound: deps.inbound,{{ end }} slots: {{ if .HasProviders }}channelSlots{{ else }}[]{{ end }}, authenticate: routes.authenticate }),

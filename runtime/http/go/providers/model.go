@@ -30,6 +30,8 @@ type ModelMessage struct {
 	Content string `json:"content"`
 	// ToolCallID is, for a tool message, the call it answers.
 	ToolCallID string `json:"toolCallId,omitempty"`
+	// ToolName is, for a tool message, the name of the tool it answers.
+	ToolName string `json:"toolName,omitempty"`
 	// ToolCalls are, for an assistant message, the tool calls its
 	// completion made, in order.
 	ToolCalls []ModelToolCall `json:"toolCalls,omitempty"`
@@ -68,8 +70,11 @@ type ModelToolCall struct {
 
 // ModelUsage is what a turn used, for the Budget behavior (D104).
 type ModelUsage struct {
-	InputTokens  int `json:"inputTokens"`
-	OutputTokens int `json:"outputTokens"`
+	InputTokens      int    `json:"inputTokens"`
+	OutputTokens     int    `json:"outputTokens"`
+	CacheReadTokens  int    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int    `json:"cacheWriteTokens,omitempty"`
+	Model            string `json:"model,omitempty"`
 	// Amount is what the provider charges, when it says.
 	Amount *Amount `json:"amount,omitempty"`
 }
@@ -87,6 +92,10 @@ type ModelCompletion struct {
 	ToolCalls []ModelToolCall `json:"toolCalls"`
 	Stop      string          `json:"stop"`
 	Usage     ModelUsage      `json:"usage"`
+	// Model is the concrete model ID that answered the turn (for fallback tracking).
+	Model string `json:"model,omitempty"`
+	// Thinking is the redacted reasoning/thinking summary returned by the model, if any.
+	Thinking string `json:"thinking,omitempty"`
 	// ProviderState is the provider's own record of the turn, as JSON,
 	// which no one but the provider reads; the dispatcher passes it back,
 	// unchanged, on that assistant message in every later turn. A provider

@@ -24,6 +24,38 @@ pub struct SandboxLimits {
     pub memory_mb: Option<u64>,
 }
 
+/// Returns default resource limits for a named container sizing tier (`lite`, `standard-1`, `standard-2`).
+pub fn sandbox_size_preset(size: &str) -> Option<SandboxLimits> {
+    match size {
+        "lite" => Some(SandboxLimits {
+            wall_seconds: Some(300),
+            cpu_seconds: Some(60),
+            memory_mb: Some(512),
+        }),
+        "standard-1" => Some(SandboxLimits {
+            wall_seconds: Some(1800),
+            cpu_seconds: Some(600),
+            memory_mb: Some(4096),
+        }),
+        "standard-2" => Some(SandboxLimits {
+            wall_seconds: Some(3600),
+            cpu_seconds: Some(1200),
+            memory_mb: Some(8192),
+        }),
+        _ => None,
+    }
+}
+
+/// Reports whether a capability profile enables internet egress by default.
+pub fn default_internet_for_profile(profile: &str) -> bool {
+    matches!(profile, "browser" | "credentialed" | "full")
+}
+
+/// Reports whether a capability profile allows local shell execution (`bash`).
+pub fn profile_allows_bash(profile: &str) -> bool {
+    matches!(profile, "coding" | "code-dev" | "full")
+}
+
 /// What one run's instance gets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +76,15 @@ pub struct SandboxSpec {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, SecretValue>,
     pub limits: SandboxLimits,
+    /// Capability profile (`readonly`, `app-only`, `browser`, `code-dev`, `full`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_profile: Option<String>,
+    /// Whether outbound internet egress is enabled for this sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_internet: Option<bool>,
+    /// Container sizing tier (`lite`, `standard-1`, `standard-2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 /// A started instance.

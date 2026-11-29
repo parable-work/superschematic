@@ -1,0 +1,1526 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  AgentSession,
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  type ExtensionAPI,
+  type ExtensionFactory,
+  type FileEntry,
+  type SessionEntry,
+  type SessionMessageEntry,
+  type ToolDefinition,
+} from '@earendil-works/pi-coding-agent';
+import { type AgentToolResult, type ThinkingLevel } from '@earendil-works/pi-agent-core';
+import {
+  createAssistantMessageEventStream,
+  getCurrentTools,
+  validateToolArguments,
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  type JsonObject,
+  type Model,
+  type TextContent,
+  type ThinkingContent,
+  type ToolCall,
+  type ToolResultMessage,
+  type TranscriptContext,
+  type Usage,
+} from '@earendil-works/pi-ai';
+import { isToolAllowed, type RunCheckpoint, type SteeringDirective, type SuspendedToolCall } from '../agents.js';
+import { useCredential } from './credentials.js';
+import type { ModelMessage, ModelToolCall } from './model.js';
+import type { AgentInstanceOptions, AgentInstanceResult, BrokeredFetchResponse, SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
+
+/*
+Pi-backed sandbox agent runner (D158 / D159 / D183).
+
+Runs inside the sandbox container alongside Node/Bun APIs while keeping every
+superschematic security boundary outside the container:
+- Zero LLM API keys inside the container: model requests route over SSE
+  POST <endpoint>/turn authenticated only by AGENT_RUN_TOKEN (grant_...).
+- Server-pinned instructions, untrusted-data framing, budget metering, kill
+  switches, and transcript recording remain authoritative in agents.ts.
+- App MCP tools are discovered dynamically via POST <endpoint>/mcp (tools/list
+  + tools/call), preserving Grant reach scoping and AutonomyPolicy.
+- Local/builtin sandbox tools (bash, read, write, edit, grep, find, ls,
+  browser, fetch, and custom options.tools) are fail-closed gated before and
+  recorded after execution via POST <endpoint>/gate.
+- On 428 approval_required when suspendOnApproval is enabled, persists a Pi
+  SessionManager checkpoint + deferred tool calls via POST <endpoint>/suspend
+  and exits cleanly with outcome: 'waiting'; when the approval is decided, a
+  fresh container restores the SessionManager tree, executes deferred calls,
+  and continues seamlessly.
+*/
+
+const ALL_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'powershell'] as const;
+const CODING_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'] as const;
+const READONLY_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
+const BROWSER_BUILTIN_TOOLS = ['read', 'ls'] as const;
+const LOCAL_UNTRUSTED_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'http_fetch', 'http_request']);
+
+/** Options for runPiAgentInstance. */
+export interface PiAgentInstanceOptions extends AgentInstanceOptions {
+  /** Working directory for Pi local coding tools; defaults to process.cwd(). */
+  readonly cwd?: string;
+  /** Isolated agent state directory for Pi resource discovery; defaults to an isolated temp path. */
+  readonly agentDir?: string;
+  /** Additional Pi extension factories to bind in this session. */
+  readonly extensions?: readonly ExtensionFactory[];
+  /** Optional descriptions and JSON schemas for local custom tools supplied via options.tools. */
+  readonly toolSchemas?: Readonly<Record<string, { readonly description?: string; readonly inputSchema: Record<string, unknown> }>>;
+  /** Whether Pi built-in coding tools may activate when allowed by definition/env; defaults to opt-in via profile/tools/flag. */
+  readonly enableBuiltinTools?: boolean;
+  /** Thinking level hint for Pi session setup; defaults to 'medium'. */
+  readonly thinkingLevel?: ThinkingLevel;
+  /** Fallback initial task when GET /task is unavailable (e.g., minimal mocks). */
+  readonly task?: string;
+  /**
+   * Durably suspend and exit cleanly (outcome: 'waiting') on 428 approval_required via POST /suspend,
+   * allowing the dispatcher to resume in a fresh container once decided.
+   * Defaults to AGENT_SUSPEND_ON_APPROVAL or server GET /task setting.
+   */
+  readonly suspendOnApproval?: boolean;
+  /**
+   * Optional inline polling grace window (ms) before durably suspending on 428 when suspendOnApproval is true;
+   * defaults to 0 (suspend immediately on 428).
+   */
+  readonly suspendAfterMs?: number;
+  /**
+   * Poll interval (ms) for GET /steer live mid-run steering directives; defaults to 500ms.
+   * Set to 0 to disable background polling (directives still drain after tool calls and turns).
+   */
+  readonly steerPollMs?: number;
+}
+
+interface TaskBootInfo {
+  readonly task: string;
+  readonly hasTaskInTranscript: boolean;
+  readonly untrustedTask: boolean;
+  readonly turnsUsed: number;
+  readonly recordedToolCallIds: readonly string[];
+  readonly maxTurns: number;
+  readonly allowedTools: readonly string[] | null;
+  readonly capabilityProfile: string | null;
+  readonly enableInternet: boolean;
+  readonly credentialBroker: boolean;
+  readonly model: string;
+  readonly suspendOnApproval: boolean;
+  readonly checkpoint: RunCheckpoint | null;
+  readonly pendingSteering: readonly SteeringDirective[];
+  readonly latestSteeringSeq: number;
+  readonly credentials: readonly { readonly ref: string; readonly site?: string; readonly header?: string; readonly selector?: string }[];
+}
+
+interface DiscoveredMcpTool {
+  readonly name: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly untrusted: boolean;
+}
+
+interface CompactionReport {
+  readonly summary: string;
+  readonly firstKeptEntryId?: string;
+  readonly tokensBefore?: number;
+}
+
+interface SuspendTrigger {
+  readonly approvalId: string;
+  readonly actionId?: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: JsonObject;
+  readonly source: 'mcp' | 'local';
+  readonly completedResult?: ToolResultMessage;
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+function asJsonObject(value: unknown): JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value) ? ({ ...(value as JsonObject) } as JsonObject) : {};
+}
+
+function emptyUsage(): Usage {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+function mapUsage(raw: {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly amount?: { readonly value?: string };
+} | undefined): Usage {
+  const input = Number(raw?.inputTokens ?? 0);
+  const output = Number(raw?.outputTokens ?? 0);
+  const cacheRead = Number(raw?.cacheReadTokens ?? 0);
+  const cacheWrite = Number(raw?.cacheWriteTokens ?? 0);
+  const billed = Number(raw?.amount?.value ?? 0);
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens: input + output + cacheRead + cacheWrite,
+    cost: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: Number.isFinite(billed) ? billed : 0,
+      ...(raw?.amount?.value !== undefined ? { totalFromProvider: true } : {}),
+    },
+  };
+}
+
+function mapStopReason(stop: string | undefined, toolCalls: readonly unknown[]): 'stop' | 'length' | 'toolUse' {
+  if (toolCalls.length > 0 || stop === 'toolUse') return 'toolUse';
+  if (stop === 'maxTokens') return 'length';
+  return 'stop';
+}
+
+function joinContentText(content: string | readonly (TextContent | { readonly type: string; readonly text?: string })[]): string {
+  if (typeof content === 'string') return content;
+  return content
+    .filter((block): block is TextContent => block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text)
+    .join('\n');
+}
+
+function parseRpcBody(text: string): unknown {
+  const data = text
+    .split(/\r?\n/u)
+    .filter(line => line.startsWith('data:'))
+    .map(line => line.slice(5).trim())
+    .join('');
+  return JSON.parse(data || text);
+}
+
+async function readProblemDetail(response: Response, fallbackPrefix: string): Promise<string> {
+  const text = await response.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(text) as { detail?: string; message?: string; title?: string };
+    const detail = parsed.detail || parsed.message || parsed.title;
+    if (detail) return `${fallbackPrefix}: ${detail}`;
+  } catch {
+    // Response is not JSON.
+  }
+  return text ? `${fallbackPrefix}: ${text.slice(0, 500)}` : fallbackPrefix;
+}
+
+function safeJsonParse<T>(raw: string | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchTaskBoot(
+  call: typeof fetch,
+  endpoint: string,
+  token: string,
+  env: Readonly<Record<string, string | undefined>>,
+  options: PiAgentInstanceOptions
+): Promise<TaskBootInfo> {
+  const envCredentials = safeJsonParse<TaskBootInfo['credentials']>(env.AGENT_CREDENTIALS) ?? [];
+  const envAllowedTools = safeJsonParse<string[]>(env.AGENT_TOOLS) ?? null;
+  const envMaxTurnsRaw = env.AGENT_MAX_TURNS !== undefined ? Number(env.AGENT_MAX_TURNS) : NaN;
+  const fallbackMaxTurns = options.maxTurns ?? (Number.isFinite(envMaxTurnsRaw) && envMaxTurnsRaw > 0 ? Math.floor(envMaxTurnsRaw) : 50);
+  const fallbackTask = options.task ?? env.AGENT_TASK ?? 'Complete your assigned task.';
+  const envSuspend =
+    env.AGENT_SUSPEND_ON_APPROVAL === '1' || env.AGENT_SUSPEND_ON_APPROVAL === 'true'
+      ? true
+      : env.AGENT_SUSPEND_ON_APPROVAL === '0' || env.AGENT_SUSPEND_ON_APPROVAL === 'false'
+        ? false
+        : undefined;
+
+  const envEnableInternet =
+    env.AGENT_ENABLE_INTERNET === '1' || env.AGENT_ENABLE_INTERNET === 'true'
+      ? true
+      : env.AGENT_ENABLE_INTERNET === '0' || env.AGENT_ENABLE_INTERNET === 'false'
+        ? false
+        : undefined;
+  const envBroker = env.AGENT_CREDENTIAL_BROKER === '1' || env.AGENT_CREDENTIAL_BROKER === 'true';
+
+  const res = await call(`${endpoint}/task`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+  });
+  if (res.status === 404 || res.status === 405) {
+    return {
+      task: fallbackTask,
+      hasTaskInTranscript: false,
+      untrustedTask: false,
+      turnsUsed: 0,
+      recordedToolCallIds: [],
+      maxTurns: fallbackMaxTurns,
+      allowedTools: envAllowedTools,
+      capabilityProfile: env.AGENT_CAPABILITY_PROFILE ?? null,
+      enableInternet: envEnableInternet ?? true,
+      credentialBroker: envBroker,
+      model: env.AGENT_MODEL ?? 'superschematic-model',
+      suspendOnApproval: options.suspendOnApproval ?? envSuspend ?? false,
+      checkpoint: null,
+      pendingSteering: [],
+      latestSteeringSeq: 0,
+      credentials: envCredentials,
+    };
+  }
+  if (!res.ok) {
+    throw new Error(await readProblemDetail(res, `GET /task failed with ${res.status}`));
+  }
+  const data = (await res.json()) as {
+    task?: string;
+    hasTaskInTranscript?: boolean;
+    untrustedTask?: boolean;
+    turnsUsed?: number;
+    recordedToolCallIds?: string[];
+    maxTurns?: number;
+    allowedTools?: string[] | null;
+    capabilityProfile?: string | null;
+    enableInternet?: boolean;
+    credentialBroker?: boolean;
+    model?: string;
+    suspendOnApproval?: boolean;
+    checkpoint?: RunCheckpoint | null;
+    pendingSteering?: SteeringDirective[];
+    latestSteeringSeq?: number;
+    credentials?: TaskBootInfo['credentials'];
+  };
+  return {
+    task: typeof data.task === 'string' && data.task.length > 0 ? data.task : fallbackTask,
+    hasTaskInTranscript: Boolean(data.hasTaskInTranscript),
+    untrustedTask: Boolean(data.untrustedTask),
+    turnsUsed: typeof data.turnsUsed === 'number' && data.turnsUsed >= 0 ? Math.floor(data.turnsUsed) : 0,
+    recordedToolCallIds: Array.isArray(data.recordedToolCallIds) ? data.recordedToolCallIds.map(String) : [],
+    maxTurns: options.maxTurns ?? (typeof data.maxTurns === 'number' && data.maxTurns > 0 ? Math.floor(data.maxTurns) : fallbackMaxTurns),
+    allowedTools: Array.isArray(data.allowedTools) ? data.allowedTools.map(String) : envAllowedTools,
+    capabilityProfile: data.capabilityProfile ?? env.AGENT_CAPABILITY_PROFILE ?? null,
+    enableInternet: typeof data.enableInternet === 'boolean' ? data.enableInternet : (envEnableInternet ?? true),
+    credentialBroker: typeof data.credentialBroker === 'boolean' ? data.credentialBroker : envBroker,
+    model: data.model ?? env.AGENT_MODEL ?? 'superschematic-model',
+    suspendOnApproval: options.suspendOnApproval ?? envSuspend ?? Boolean(data.suspendOnApproval),
+    checkpoint: data.checkpoint && typeof data.checkpoint === 'object' ? data.checkpoint : null,
+    pendingSteering: Array.isArray(data.pendingSteering) ? data.pendingSteering : [],
+    latestSteeringSeq: typeof data.latestSteeringSeq === 'number' ? data.latestSteeringSeq : 0,
+    credentials: Array.isArray(data.credentials) ? data.credentials : envCredentials,
+  };
+}
+
+async function discoverMcpTools(call: typeof fetch, endpoint: string, token: string): Promise<DiscoveredMcpTool[]> {
+  const res = await call(`${endpoint}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'list-tools', method: 'tools/list', params: {} }),
+  });
+  if (res.status === 404 || res.status === 405) return [];
+  if (!res.ok) {
+    throw new Error(await readProblemDetail(res, `MCP tools/list failed with ${res.status}`));
+  }
+  const rpc = parseRpcBody(await res.text()) as {
+    result?: {
+      tools?: {
+        name: string;
+        title?: string;
+        description?: string;
+        inputSchema?: Record<string, unknown>;
+        _meta?: { untrusted?: boolean };
+      }[];
+    };
+    error?: { message?: string };
+  };
+  if (rpc.error) throw new Error(rpc.error.message ?? 'MCP tools/list returned error');
+  return (rpc.result?.tools ?? []).map(t => ({
+    name: t.name,
+    ...(t.title ? { title: t.title } : {}),
+    ...(t.description ? { description: t.description } : {}),
+    inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
+    untrusted: Boolean(t._meta?.untrusted),
+  }));
+}
+
+function selectBuiltinTools(
+  boot: TaskBootInfo,
+  env: Readonly<Record<string, string | undefined>>,
+  options: PiAgentInstanceOptions,
+  customToolNames: ReadonlySet<string>
+): string[] {
+  if (options.enableBuiltinTools === false || env.AGENT_ENABLE_BUILTIN_TOOLS === '0') return [];
+  const profile = (boot.capabilityProfile ?? '').toLowerCase();
+  if (profile === 'mcp-only' || profile === 'credentialed') return [];
+  if (profile === 'readonly') {
+    const base = boot.allowedTools !== null ? READONLY_BUILTIN_TOOLS.filter(name => isToolAllowed(boot.allowedTools, name)) : READONLY_BUILTIN_TOOLS;
+    return base.filter(name => !customToolNames.has(name));
+  }
+  if (profile === 'browser') {
+    const base = boot.allowedTools !== null ? BROWSER_BUILTIN_TOOLS.filter(name => isToolAllowed(boot.allowedTools, name)) : BROWSER_BUILTIN_TOOLS;
+    return base.filter(name => !customToolNames.has(name));
+  }
+  if (profile === 'coding' || options.enableBuiltinTools === true || env.AGENT_ENABLE_BUILTIN_TOOLS === '1') {
+    const base = boot.allowedTools !== null ? CODING_BUILTIN_TOOLS.filter(name => isToolAllowed(boot.allowedTools, name)) : CODING_BUILTIN_TOOLS;
+    return base.filter(name => !customToolNames.has(name));
+  }
+  if (boot.allowedTools !== null) {
+    // Only opt in explicit literal builtin names when no coding profile/flag is set (don't let `*` enable bash).
+    return CODING_BUILTIN_TOOLS.filter(name => boot.allowedTools!.includes(name) && isToolAllowed(boot.allowedTools, name) && !customToolNames.has(name));
+  }
+  return [];
+}
+
+function summarizeForCompaction(messages: readonly unknown[]): string {
+  const lines: string[] = [];
+  for (const raw of messages) {
+    if (!raw || typeof raw !== 'object') continue;
+    const msg = raw as { role?: string; content?: unknown; toolName?: string };
+    const text =
+      typeof msg.content === 'string'
+        ? msg.content
+        : Array.isArray(msg.content)
+          ? msg.content
+              .map(part => (part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''))
+              .filter(Boolean)
+              .join(' ')
+          : '';
+    if (!text) continue;
+    const label = msg.toolName ? `tool(${msg.toolName})` : String(msg.role ?? 'entry');
+    lines.push(`${label}: ${text.replace(/\s+/gu, ' ').slice(0, 240)}`);
+    if (lines.length >= 25) break;
+  }
+  return lines.length > 0 ? `Earlier context summary:\n${lines.join('\n')}` : 'Earlier context was compacted.';
+}
+
+/**
+ * Extracts a clean SessionManager checkpoint snapshot and list of uncompleted tool calls
+ * from the active branch, omitting aborted/suspended placeholder tool results.
+ */
+function buildCheckpointPayload(
+  sessionManager: SessionManager,
+  completedIds: ReadonlySet<string>,
+  mcpNames: ReadonlySet<string>,
+  triggerToolCallId: string,
+  extraCompletedResult?: ToolResultMessage
+): { readonly sessionEntries: FileEntry[]; readonly pendingToolCalls: SuspendedToolCall[] } {
+  const header = sessionManager.getHeader();
+  const branch = sessionManager.getBranch();
+  let lastAssistantIdx = -1;
+  // Find the real assistant turn that issued the suspended tool call, ignoring any synthetic aborted failure message appended on abort.
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i]!;
+    if (
+      entry.type === 'message' &&
+      entry.message.role === 'assistant' &&
+      entry.message.content.some(b => b.type === 'toolCall' && b.id === triggerToolCallId)
+    ) {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  if (lastAssistantIdx < 0) {
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i]!;
+      if (
+        entry.type === 'message' &&
+        entry.message.role === 'assistant' &&
+        entry.message.stopReason !== 'aborted' &&
+        entry.message.stopReason !== 'error'
+      ) {
+        lastAssistantIdx = i;
+        break;
+      }
+    }
+  }
+  if (lastAssistantIdx < 0) {
+    return { sessionEntries: header ? [header, ...branch] : [...branch], pendingToolCalls: [] };
+  }
+  const assistantEntry = branch[lastAssistantIdx] as SessionMessageEntry;
+  const head = branch.slice(0, lastAssistantIdx + 1);
+  const keptPost: SessionEntry[] = [];
+  const keptResultIds = new Set<string>();
+  let prevId = assistantEntry.id;
+  for (let i = lastAssistantIdx + 1; i < branch.length; i++) {
+    const entry = branch[i]!;
+    if (entry.type === 'message' && entry.message.role === 'toolResult' && completedIds.has(entry.message.toolCallId)) {
+      keptPost.push({ ...entry, parentId: prevId });
+      keptResultIds.add(entry.message.toolCallId);
+      prevId = entry.id;
+    }
+  }
+  if (extraCompletedResult && completedIds.has(extraCompletedResult.toolCallId) && !keptResultIds.has(extraCompletedResult.toolCallId)) {
+    const id = `action-res-${extraCompletedResult.toolCallId}`;
+    keptPost.push({
+      type: 'message',
+      id,
+      parentId: prevId,
+      timestamp: new Date(extraCompletedResult.timestamp).toISOString(),
+      message: extraCompletedResult,
+    });
+    keptResultIds.add(extraCompletedResult.toolCallId);
+    prevId = id;
+  }
+  const assistantMsg = assistantEntry.message as AssistantMessage;
+  const pendingToolCalls: SuspendedToolCall[] = [];
+  for (const block of assistantMsg.content) {
+    if (block.type === 'toolCall' && !completedIds.has(block.id)) {
+      pendingToolCalls.push({
+        id: block.id,
+        name: block.name,
+        arguments: asJsonObject(block.arguments),
+        source: mcpNames.has(block.name) ? 'mcp' : 'local',
+      });
+    }
+  }
+  const sessionEntries: FileEntry[] = header ? [header, ...head, ...keptPost] : [...head, ...keptPost];
+  return { sessionEntries, pendingToolCalls };
+}
+
+/** Runs an agent inside its sandbox using the Pi SDK with superschematic security & turn control outside the container. */
+export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promise<AgentInstanceResult> {
+  const env = options.env;
+  const endpoint = (env.AGENT_ENDPOINT ?? '').replace(/\/+$/u, '');
+  const token = env.AGENT_RUN_TOKEN ?? '';
+  if (!endpoint || !token) throw new Error('runPiAgentInstance: AGENT_ENDPOINT and AGENT_RUN_TOKEN are the instance\'s');
+  const call = options.fetch ?? globalThis.fetch;
+
+  const post = async (path: string, body: unknown, extraHeaders?: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<Response> =>
+    call(`${endpoint}/${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(extraHeaders ?? {}),
+      },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
+    });
+
+  const boot = await fetchTaskBoot(call, endpoint, token, env, options);
+  const discoveredMcp = await discoverMcpTools(call, endpoint, token);
+  const discoveredMcpByName = new Map(discoveredMcp.map(t => [t.name, t]));
+  const customTools: Record<string, SandboxToolHandler> = options.tools ?? {};
+  const customToolNames = new Set(Object.keys(customTools));
+  const mcpToolNames = new Set(discoveredMcp.map(t => t.name).filter(name => !customToolNames.has(name)));
+  const selectedBuiltins = new Set(selectBuiltinTools(boot, env, options, customToolNames));
+
+  const runtimeCredentials = [...boot.credentials];
+  const mergeRuntimeCredentials = (
+    incoming: readonly { readonly ref: string; readonly site?: string; readonly header?: string; readonly selector?: string }[] | undefined
+  ): void => {
+    if (!Array.isArray(incoming)) return;
+    for (const item of incoming) {
+      if (!item?.ref) continue;
+      if (!runtimeCredentials.some(c => c.ref === item.ref)) runtimeCredentials.push(item);
+    }
+  };
+
+  const ctx: SandboxToolContext = {
+    get credentials() {
+      return runtimeCredentials;
+    },
+    enableInternet: boot.enableInternet,
+    async useCredential(ref, target, runner) {
+      if (!options.credentials) throw new Error('the instance has no credential provider');
+      if (!runtimeCredentials.some(c => c.ref === ref)) throw new Error(`the run holds no credential ${ref}`);
+      return useCredential({
+        provider: options.credentials.provider,
+        providerName: options.credentials.name,
+        ref,
+        target,
+        runner,
+        record: async use => {
+          await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
+        },
+      });
+    },
+    async brokeredFetch(request) {
+      const response = await post('credential-fetch', request);
+      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fetch failed (${response.status})`));
+      return (await response.json()) as BrokeredFetchResponse;
+    },
+  };
+
+  let rpcId = 0;
+  const callMcp = async (
+    name: string,
+    args: unknown,
+    signal?: AbortSignal
+  ): Promise<{ text: string; untrusted: boolean; problem?: { status?: number; code?: string; approval?: string; detail?: string } }> => {
+    const response = await post('mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args ?? {} } }, undefined, signal);
+    if (response.status === 401) return { text: 'the run has ended', untrusted: false, problem: { status: 401, code: 'unauthorized' } };
+    const body = parseRpcBody(await response.text()) as {
+      result?: { content?: { text?: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
+      error?: { message?: string };
+    };
+    if (body.error) return { text: body.error.message ?? 'tool error', untrusted: false, problem: { status: 400 } };
+    const text = body.result?.content?.map(c => c.text ?? '').join('') ?? '';
+    const structured = body.result?.structuredContent;
+    if (!body.result?.isError) {
+      const parsed = safeJsonParse<{ untrusted?: boolean }>(text);
+      return { text, untrusted: Boolean(structured?.untrusted || parsed?.untrusted) };
+    }
+    let problem: { status?: number; code?: string; approval?: string; detail?: string } =
+      (structured as { status?: number; code?: string; approval?: string; detail?: string } | undefined) ?? {};
+    const parsedErr = safeJsonParse<{ status?: number; code?: string; approval?: string; detail?: string }>(text);
+    if (parsedErr) problem = { ...parsedErr, ...problem };
+    return { text, untrusted: false, problem };
+  };
+
+  type GatePreResult =
+    | { readonly allowed: true; readonly untrusted: boolean }
+    | { readonly allowed: false; readonly suspended: true; readonly approvalId: string; readonly reason: string }
+    | { readonly allowed: false; readonly suspended?: false; readonly reason: string; readonly status: number };
+
+  const gatePre = async (name: string, args: unknown, toolCallId: string, signal?: AbortSignal): Promise<GatePreResult> => {
+    const suspendAt = Date.now() + (options.suspendAfterMs ?? 0);
+    const waitUntil = Date.now() + (options.approvalWaitMs ?? 60_000);
+    for (;;) {
+      if (signal?.aborted) return { allowed: false, reason: 'tool call aborted', status: 499 };
+      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId }, undefined, signal);
+      const text = await response.text().catch(() => '');
+      const parsed = safeJsonParse<{ allowed?: boolean; status?: number; code?: string; detail?: string; approval?: string; untrusted?: boolean }>(text) ?? {};
+      if (response.status === 428) {
+        if (boot.suspendOnApproval && Date.now() >= suspendAt) {
+          return {
+            allowed: false,
+            suspended: true,
+            approvalId: String(parsed.approval ?? ''),
+            reason: parsed.detail ?? 'suspended awaiting approval',
+          };
+        }
+        if (Date.now() > waitUntil) {
+          return { allowed: false, reason: parsed.detail ?? `approval timed out (${parsed.code ?? 'approval_required'})`, status: 428 };
+        }
+        const pollInterval = options.pollMs ?? 1000;
+        const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
+        await sleep(waitMs);
+        continue;
+      }
+      // Fail closed: local tools require explicit HTTP 200 and allowed === true from /gate.
+      if (!response.ok || parsed.allowed !== true) {
+        return {
+          allowed: false,
+          reason: parsed.detail ?? parsed.code ?? `blocked by gate (${response.status})`,
+          status: response.status,
+        };
+      }
+      return { allowed: true, untrusted: Boolean(parsed.untrusted || LOCAL_UNTRUSTED_TOOLS.has(name)) };
+    }
+  };
+
+  let attemptedTurns = boot.turnsUsed;
+  let completedTurns = boot.turnsUsed;
+  let sentUserMessages = boot.hasTaskInTranscript ? 1 : 0;
+  const sentToolCallIds = new Set<string>(boot.recordedToolCallIds);
+  const completedToolCallIds = new Set<string>(boot.recordedToolCallIds);
+  const approvedLocalCallIds = new Set<string>();
+  const gatedUntrusted = new Map<string, boolean>();
+  let pendingCompaction: CompactionReport | null = null;
+  let suspendTrigger: SuspendTrigger | null = null;
+  let sessionRef: AgentSession | undefined;
+  let piApiRef: ExtensionAPI | undefined;
+  let terminalState: { readonly kind: 'stopped' | 'failed' | 'max_turns'; readonly summary: string; readonly turns: number } | undefined;
+  let lastSummary = '';
+  let lastSteeringSeq = 0;
+  const injectedSteeringSeqs = new Set<number>();
+
+  const formatSteeringDirective = (d: SteeringDirective): string => {
+    const via = d.channel ? ` via ${d.channel}` : '';
+    const thread = d.threadId ? ` (${d.threadId})` : '';
+    return `[Live update #${d.seq} from ${d.fromKind}:${d.from}${via}${thread}]\n${d.message}`;
+  };
+
+  const injectSteeringDirectives = (directives: readonly SteeringDirective[] | undefined, mode: 'live' | 'resume'): void => {
+    if (!directives || directives.length === 0) return;
+    const existingTexts =
+      mode === 'resume'
+        ? new Set(
+            sessionManager
+              .getBranch()
+              .filter((e): e is SessionMessageEntry => e.type === 'message' && e.message.role === 'user')
+              .map(e => joinContentText((e.message as { content: string | TextContent[] }).content))
+          )
+        : null;
+    for (const d of directives) {
+      if (typeof d.seq !== 'number' || injectedSteeringSeqs.has(d.seq)) continue;
+      injectedSteeringSeqs.add(d.seq);
+      if (d.seq > lastSteeringSeq) lastSteeringSeq = d.seq;
+      const text = formatSteeringDirective(d);
+      if (mode === 'resume') {
+        if (existingTexts?.has(text)) continue;
+        sessionManager.appendMessage({
+          role: 'user',
+          content: [{ type: 'text', text }],
+          timestamp: Date.now(),
+        });
+      } else if (sessionRef) {
+        sessionRef.agent.steer({
+          role: 'user',
+          content: [{ type: 'text', text }],
+          timestamp: Date.now(),
+        });
+      }
+    }
+  };
+
+  let steeringPollInFlight = false;
+  const pollSteering = async (): Promise<void> => {
+    if (steeringPollInFlight || suspendTrigger || terminalState) return;
+    steeringPollInFlight = true;
+    try {
+      const res = await call(`${endpoint}/steer?after=${lastSteeringSeq}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        directives?: SteeringDirective[];
+        latestSeq?: number;
+        ephemeralCredentials?: TaskBootInfo['credentials'];
+      } | null;
+      if (!data) return;
+      mergeRuntimeCredentials(data.ephemeralCredentials);
+      if (Array.isArray(data.directives) && data.directives.length > 0) {
+        injectSteeringDirectives(data.directives, 'live');
+      } else if (typeof data.latestSeq === 'number' && data.latestSeq > lastSteeringSeq) {
+        lastSteeringSeq = data.latestSeq;
+      }
+    } catch {
+      // Transient steering poll failures never crash the run loop.
+    } finally {
+      steeringPollInFlight = false;
+    }
+  };
+
+  const registerDynamicMcpTool = (tool: DiscoveredMcpTool): void => {
+    if (customToolNames.has(tool.name) || mcpToolNames.has(tool.name)) return;
+    if (!isToolAllowed(boot.allowedTools, tool.name)) return;
+    mcpToolNames.add(tool.name);
+    discoveredMcpByName.set(tool.name, tool);
+    const mcpTool: ToolDefinition = {
+      name: tool.name,
+      label: tool.title ?? tool.name,
+      description: tool.description ?? tool.name,
+      parameters: tool.inputSchema as ToolDefinition['parameters'],
+      async execute(toolCallId, params, signal): Promise<AgentToolResult<unknown>> {
+        return executeMcpCall(tool.name, toolCallId, params, tool.untrusted, signal);
+      },
+    };
+    piApiRef?.registerTool(mcpTool);
+    if (sessionRef) {
+      const active = sessionRef.getActiveToolNames();
+      if (!active.includes(tool.name)) {
+        sessionRef.setActiveToolsByName([...active, tool.name]);
+      }
+    }
+  };
+
+  const executeMcpCall = async (
+    name: string,
+    toolCallId: string,
+    params: unknown,
+    toolUntrusted: boolean,
+    signal?: AbortSignal
+  ): Promise<AgentToolResult<unknown>> => {
+    if (suspendTrigger) {
+      return { content: [{ type: 'text', text: 'run suspended awaiting earlier approval' }], details: { suspended: true }, isError: true };
+    }
+    const suspendAt = Date.now() + (options.suspendAfterMs ?? 0);
+    const waitUntil = Date.now() + (options.approvalWaitMs ?? 60_000);
+    for (;;) {
+      const answer = await callMcp(name, params, signal);
+      if (answer.problem?.status === 428) {
+        if (boot.suspendOnApproval && Date.now() >= suspendAt) {
+          suspendTrigger = {
+            approvalId: String(answer.problem.approval ?? ''),
+            toolCallId,
+            toolName: name,
+            input: asJsonObject(params),
+            source: 'mcp',
+          };
+          sessionRef?.abort();
+          return { content: [{ type: 'text', text: answer.text }], details: { suspended: true }, isError: true };
+        }
+        if (Date.now() > waitUntil || signal?.aborted) {
+          completedToolCallIds.add(toolCallId);
+          return { content: [{ type: 'text', text: answer.text }], details: { untrusted: toolUntrusted }, isError: true };
+        }
+        const pollInterval = options.pollMs ?? 1000;
+        const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
+        await sleep(waitMs);
+        continue;
+      }
+      const untrusted = toolUntrusted || answer.untrusted;
+      completedToolCallIds.add(toolCallId);
+      if (!answer.problem) {
+        const parsed = safeJsonParse<Record<string, unknown>>(answer.text);
+        if ((name === 'search_tools' || name === 'discover_tools') && Array.isArray(parsed?.activated)) {
+          for (const item of parsed.activated as Record<string, unknown>[]) {
+            if (typeof item?.name !== 'string') continue;
+            registerDynamicMcpTool({
+              name: item.name,
+              ...(typeof item.title === 'string' ? { title: item.title } : {}),
+              ...(typeof item.description === 'string' ? { description: item.description } : {}),
+              inputSchema: (item.inputSchema && typeof item.inputSchema === 'object'
+                ? item.inputSchema
+                : { type: 'object', properties: {} }) as Record<string, unknown>,
+              untrusted: Boolean(item.untrusted),
+            });
+          }
+        }
+        if (name === 'request_action' && parsed?.waitForAction === true && typeof parsed?.actionId === 'string') {
+          const completedResult: ToolResultMessage = {
+            role: 'toolResult',
+            toolCallId,
+            toolName: name,
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted },
+            isError: false,
+            timestamp: Date.now(),
+          };
+          suspendTrigger = {
+            approvalId: '',
+            actionId: parsed.actionId,
+            toolCallId,
+            toolName: name,
+            input: asJsonObject(params),
+            source: 'mcp',
+            completedResult,
+          };
+          sessionRef?.abort();
+          return {
+            content: [{ type: 'text', text: answer.text }],
+            details: { untrusted, suspended: true, actionId: parsed.actionId },
+          };
+        }
+      }
+      await pollSteering();
+      return {
+        content: [{ type: 'text', text: answer.text }],
+        details: { untrusted },
+        ...(answer.problem ? { isError: true } : {}),
+      };
+    }
+  };
+
+  const buildModel = (modelId: string): Model<'pi-messages'> => ({
+    id: modelId,
+    name: modelId,
+    api: 'pi-messages',
+    provider: 'superschematic',
+    baseUrl: endpoint,
+    reasoning: true,
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200_000,
+    maxTokens: 16_384,
+  });
+
+  const collectOutgoing = (context: TranscriptContext): { messages: ModelMessage[]; compaction?: CompactionReport } => {
+    const outgoing: ModelMessage[] = [];
+    const compaction = pendingCompaction ?? undefined;
+    pendingCompaction = null;
+    if (compaction) {
+      // After Pi compacts, its first user message holds the synthetic summary we transmit via `compaction`.
+      sentUserMessages = 0;
+    }
+    let userSeen = 0;
+    let skippedCompactionMessage = false;
+    for (const msg of context.messages) {
+      if (msg.role === 'system' || msg.role === 'assistant') continue;
+      if (msg.role === 'toolResult') {
+        if (sentToolCallIds.has(msg.toolCallId)) continue;
+        sentToolCallIds.add(msg.toolCallId);
+        const untrustedFlag = Boolean(
+          (msg.details && typeof msg.details === 'object' && (msg.details as Record<string, unknown>).untrusted) ||
+            gatedUntrusted.get(msg.toolCallId) ||
+            LOCAL_UNTRUSTED_TOOLS.has(msg.toolName)
+        );
+        outgoing.push({
+          role: 'tool',
+          toolCallId: msg.toolCallId,
+          toolName: msg.toolName,
+          content: joinContentText(msg.content),
+          ...(untrustedFlag ? { untrusted: true } : {}),
+        });
+        continue;
+      }
+      if (msg.role === 'user') {
+        if (compaction && !skippedCompactionMessage) {
+          skippedCompactionMessage = true;
+          continue;
+        }
+        userSeen++;
+        if (userSeen <= sentUserMessages) continue;
+        sentUserMessages = userSeen;
+        outgoing.push({ role: 'user', content: joinContentText(msg.content as string | TextContent[]) });
+      }
+    }
+    return { messages: outgoing, ...(compaction ? { compaction } : {}) };
+  };
+
+  const streamTurn = (model: Model<any>, context: TranscriptContext, reqOpts?: { readonly signal?: AbortSignal }): AssistantMessageEventStream => {
+    const stream = createAssistantMessageEventStream();
+    (async () => {
+      if (attemptedTurns >= boot.maxTurns) {
+        const exhaustedSummary = lastSummary
+          ? `${lastSummary}\nstopped after reaching maxTurns (${boot.maxTurns})`
+          : `stopped after reaching maxTurns (${boot.maxTurns})`;
+        terminalState = { kind: 'max_turns', summary: exhaustedSummary, turns: completedTurns };
+        const errMsg: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'text', text: '' }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: emptyUsage(),
+          stopReason: 'error',
+          errorMessage: exhaustedSummary,
+          timestamp: Date.now(),
+        };
+        stream.push({ type: 'error', reason: 'error', error: errMsg });
+        stream.end(errMsg);
+        return;
+      }
+
+      attemptedTurns++;
+      const payload = collectOutgoing(context);
+      const declaredTools = getCurrentTools(context.messages);
+      const candidateTools = declaredTools.length > 0 ? declaredTools : (sessionRef?.agent.state.tools ?? []);
+      const localTools = candidateTools
+        .filter(t => !mcpToolNames.has(t.name) && (selectedBuiltins.has(t.name) || customToolNames.has(t.name)))
+        .map(t => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.parameters as unknown as Record<string, unknown>,
+        }));
+      const response = await post(
+        'turn',
+        { ...payload, ...(localTools.length > 0 ? { localTools } : {}), lastSteeringSeq, stream: true },
+        { accept: 'text/event-stream' },
+        reqOpts?.signal
+      );
+
+      if (response.status === 409 || response.status === 401) {
+        const detail = await readProblemDetail(response, `the turn answered ${response.status}`);
+        terminalState = { kind: 'stopped', summary: lastSummary || detail, turns: completedTurns };
+        const stoppedMsg: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'text', text: '' }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: emptyUsage(),
+          stopReason: 'error',
+          errorMessage: detail,
+          timestamp: Date.now(),
+        };
+        stream.push({ type: 'error', reason: 'error', error: stoppedMsg });
+        stream.end(stoppedMsg);
+        return;
+      }
+
+      if (!response.ok) {
+        const detail = await readProblemDetail(response, `the turn answered ${response.status}`);
+        terminalState = { kind: 'failed', summary: detail, turns: attemptedTurns };
+        const failMsg: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'text', text: '' }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: emptyUsage(),
+          stopReason: 'error',
+          errorMessage: detail,
+          timestamp: Date.now(),
+        };
+        stream.push({ type: 'error', reason: 'error', error: failMsg });
+        stream.end(failMsg);
+        return;
+      }
+
+      const partial: AssistantMessage = {
+        role: 'assistant',
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: emptyUsage(),
+        stopReason: 'pending',
+        timestamp: Date.now(),
+      };
+      const snapshot = (): AssistantMessage => ({ ...partial, content: partial.content.map(c => ({ ...c })) });
+      let thinkingIndex = -1;
+      let textIndex = -1;
+      const toolIndexById = new Map<string, number>();
+
+      const pushDone = (doneData: {
+        content?: string;
+        thinking?: string;
+        toolCalls?: ModelToolCall[];
+        stop?: string;
+        model?: string;
+        usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; amount?: { value?: string } };
+        pendingSteering?: SteeringDirective[];
+        latestSteeringSeq?: number;
+      }): void => {
+        if (Array.isArray(doneData.pendingSteering) && doneData.pendingSteering.length > 0) {
+          injectSteeringDirectives(doneData.pendingSteering, 'live');
+        } else if (typeof doneData.latestSteeringSeq === 'number' && doneData.latestSteeringSeq > lastSteeringSeq) {
+          lastSteeringSeq = doneData.latestSteeringSeq;
+        }
+        const content: (TextContent | ThinkingContent | ToolCall)[] = [];
+        const thinkingText = typeof doneData.thinking === 'string' && doneData.thinking.length > 0 ? doneData.thinking : undefined;
+        if (thinkingText) content.push({ type: 'thinking', thinking: thinkingText });
+        const textValue = typeof doneData.content === 'string' ? doneData.content : '';
+        const calls = doneData.toolCalls ?? [];
+        if (textValue.length > 0 || calls.length === 0) content.push({ type: 'text', text: textValue });
+        for (const c of calls) content.push({ type: 'toolCall', id: c.id, name: c.name, arguments: asJsonObject(c.input) });
+        const reason = mapStopReason(doneData.stop, calls);
+        const finalMsg: AssistantMessage = {
+          role: 'assistant',
+          content,
+          api: model.api,
+          provider: model.provider,
+          model: doneData.model ?? model.id,
+          ...(doneData.model ? { responseModel: doneData.model } : {}),
+          usage: mapUsage(doneData.usage),
+          stopReason: reason,
+          timestamp: Date.now(),
+        };
+        completedTurns++;
+        lastSummary = textValue;
+        stream.push({ type: 'done', reason, message: finalMsg });
+        stream.end(finalMsg);
+      };
+
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      if (!contentType.includes('text/event-stream')) {
+        const data = (await response.json()) as Parameters<typeof pushDone>[0];
+        stream.push({ type: 'start', partial: snapshot() });
+        pushDone(data);
+        return;
+      }
+
+      const handleSseEvent = (eventName: string, rawData: string): boolean => {
+        const data = safeJsonParse<Record<string, any>>(rawData);
+        if (!data) return false;
+        switch (eventName) {
+          case 'start':
+            if (typeof data.model === 'string') partial.responseModel = data.model;
+            stream.push({ type: 'start', partial: snapshot() });
+            return false;
+          case 'thinking_start':
+            thinkingIndex = partial.content.length;
+            partial.content.push({ type: 'thinking', thinking: '' });
+            stream.push({ type: 'thinking_start', contentIndex: thinkingIndex, partial: snapshot() });
+            return false;
+          case 'thinking_delta': {
+            if (thinkingIndex < 0) {
+              thinkingIndex = partial.content.length;
+              partial.content.push({ type: 'thinking', thinking: '' });
+              stream.push({ type: 'thinking_start', contentIndex: thinkingIndex, partial: snapshot() });
+            }
+            const delta = String(data.delta ?? '');
+            (partial.content[thinkingIndex] as ThinkingContent).thinking += delta;
+            stream.push({ type: 'thinking_delta', contentIndex: thinkingIndex, delta, partial: snapshot() });
+            return false;
+          }
+          case 'thinking_end':
+            if (thinkingIndex >= 0) {
+              const block = partial.content[thinkingIndex] as ThinkingContent;
+              if (typeof data.thinking === 'string') block.thinking = data.thinking;
+              stream.push({ type: 'thinking_end', contentIndex: thinkingIndex, content: block.thinking, partial: snapshot() });
+            }
+            return false;
+          case 'text_start':
+            textIndex = partial.content.length;
+            partial.content.push({ type: 'text', text: '' });
+            stream.push({ type: 'text_start', contentIndex: textIndex, partial: snapshot() });
+            return false;
+          case 'text_delta': {
+            if (textIndex < 0) {
+              textIndex = partial.content.length;
+              partial.content.push({ type: 'text', text: '' });
+              stream.push({ type: 'text_start', contentIndex: textIndex, partial: snapshot() });
+            }
+            const delta = String(data.delta ?? '');
+            (partial.content[textIndex] as TextContent).text += delta;
+            stream.push({ type: 'text_delta', contentIndex: textIndex, delta, partial: snapshot() });
+            return false;
+          }
+          case 'text_end':
+            if (textIndex >= 0) {
+              const block = partial.content[textIndex] as TextContent;
+              if (typeof data.text === 'string') block.text = data.text;
+              stream.push({ type: 'text_end', contentIndex: textIndex, content: block.text, partial: snapshot() });
+            }
+            return false;
+          case 'toolcall_start': {
+            const id = String(data.id ?? '');
+            const idx = partial.content.length;
+            toolIndexById.set(id, idx);
+            partial.content.push({ type: 'toolCall', id, name: String(data.name ?? ''), arguments: {} });
+            stream.push({ type: 'toolcall_start', contentIndex: idx, partial: snapshot() });
+            return false;
+          }
+          case 'toolcall_delta': {
+            const id = String(data.id ?? '');
+            const idx = toolIndexById.get(id);
+            if (idx !== undefined) {
+              stream.push({ type: 'toolcall_delta', contentIndex: idx, delta: String(data.delta ?? ''), partial: snapshot() });
+            }
+            return false;
+          }
+          case 'toolcall_end': {
+            const callObj = data.call as ModelToolCall | undefined;
+            if (callObj) {
+              const idx = toolIndexById.get(callObj.id) ?? partial.content.length;
+              const toolCall: ToolCall = { type: 'toolCall', id: callObj.id, name: callObj.name, arguments: asJsonObject(callObj.input) };
+              partial.content[idx] = toolCall;
+              toolIndexById.set(callObj.id, idx);
+              stream.push({ type: 'toolcall_end', contentIndex: idx, toolCall, partial: snapshot() });
+            }
+            return false;
+          }
+          case 'done':
+            pushDone(data as Parameters<typeof pushDone>[0]);
+            return true;
+          case 'error': {
+            const detail = String(data.detail ?? data.message ?? 'model_failed');
+            const summaryMsg = `model_failed: ${detail}`;
+            terminalState = { kind: 'failed', summary: summaryMsg, turns: attemptedTurns };
+            partial.stopReason = 'error';
+            partial.errorMessage = summaryMsg;
+            const errMsg = snapshot();
+            stream.push({ type: 'error', reason: 'error', error: errMsg });
+            stream.end(errMsg);
+            return true;
+          }
+          default:
+            return false;
+        }
+      };
+
+      const reader = response.body?.getReader();
+      if (!reader) {
+        const fullText = await response.text();
+        let currentEvent = '';
+        let finished = false;
+        for (const line of fullText.split(/\r?\n/u)) {
+          if (line.startsWith('event:')) currentEvent = line.slice(6).trim();
+          else if (line.startsWith('data:')) {
+            if (handleSseEvent(currentEvent, line.slice(5).trim())) finished = true;
+          } else if (line.trim() === '') currentEvent = '';
+        }
+        if (!finished) {
+          terminalState = { kind: 'failed', summary: 'SSE turn stream ended before done', turns: attemptedTurns };
+          partial.stopReason = 'error';
+          partial.errorMessage = 'SSE turn stream ended before done';
+          stream.push({ type: 'error', reason: 'error', error: snapshot() });
+          stream.end(snapshot());
+        }
+        return;
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let currentEvent = '';
+      let finished = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (;;) {
+          const nl = buffer.indexOf('\n');
+          if (nl < 0) break;
+          const rawLine = buffer.slice(0, nl).replace(/\r$/u, '');
+          buffer = buffer.slice(nl + 1);
+          if (rawLine.startsWith('event:')) currentEvent = rawLine.slice(6).trim();
+          else if (rawLine.startsWith('data:')) {
+            if (handleSseEvent(currentEvent, rawLine.slice(5).trim())) finished = true;
+          } else if (rawLine.trim() === '') currentEvent = '';
+        }
+      }
+      if (!finished) {
+        terminalState = { kind: 'failed', summary: 'SSE turn stream ended before done', turns: attemptedTurns };
+        partial.stopReason = 'error';
+        partial.errorMessage = 'SSE turn stream ended before done';
+        stream.push({ type: 'error', reason: 'error', error: snapshot() });
+        stream.end(snapshot());
+      }
+    })().catch(err => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!terminalState) terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
+      const errMsg: AssistantMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: '' }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: emptyUsage(),
+        stopReason: 'error',
+        errorMessage: msg,
+        timestamp: Date.now(),
+      };
+      stream.push({ type: 'error', reason: 'error', error: errMsg });
+      stream.end(errMsg);
+    });
+    return stream;
+  };
+
+  const sandboxExtension: ExtensionFactory = (pi: ExtensionAPI) => {
+    piApiRef = pi;
+    const model = buildModel(boot.model);
+    pi.registerProvider('superschematic', {
+      baseUrl: endpoint,
+      apiKey: 'delegated-to-dispatcher',
+      api: 'pi-messages',
+      streamSimple: streamTurn,
+      models: [
+        {
+          id: model.id,
+          name: model.name,
+          api: 'pi-messages',
+          reasoning: true,
+          input: ['text'],
+          cost: model.cost,
+          contextWindow: model.contextWindow,
+          maxTokens: model.maxTokens,
+        },
+      ],
+    });
+
+    for (const tool of discoveredMcp) {
+      if (customToolNames.has(tool.name)) continue;
+      if (!isToolAllowed(boot.allowedTools, tool.name)) continue;
+      const mcpTool: ToolDefinition = {
+        name: tool.name,
+        label: tool.title ?? tool.name,
+        description: tool.description ?? tool.name,
+        parameters: tool.inputSchema as ToolDefinition['parameters'],
+        async execute(toolCallId, params, signal): Promise<AgentToolResult<unknown>> {
+          return executeMcpCall(tool.name, toolCallId, params, tool.untrusted, signal);
+        },
+      };
+      pi.registerTool(mcpTool);
+    }
+
+    for (const [name, handler] of Object.entries(customTools)) {
+      if (!isToolAllowed(boot.allowedTools, name)) continue;
+      const schemaMeta = options.toolSchemas?.[name];
+      const localTool: ToolDefinition = {
+        name,
+        label: name,
+        description: schemaMeta?.description ?? name,
+        parameters: (schemaMeta?.inputSchema ?? { type: 'object', additionalProperties: true, properties: {} }) as unknown as ToolDefinition['parameters'],
+        async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+          try {
+            const result = await handler(asJsonObject(params), ctx);
+            return {
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+              details: { untrusted: LOCAL_UNTRUSTED_TOOLS.has(name) },
+            };
+          } catch (err) {
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }) }],
+              details: {},
+              isError: true,
+            };
+          }
+        },
+      };
+      pi.registerTool(localTool);
+    }
+
+    pi.on('tool_call', async event => {
+      if (mcpToolNames.has(event.toolName)) return undefined;
+      if (suspendTrigger) {
+        return { block: true, reason: 'run suspended awaiting earlier approval', terminate: true };
+      }
+      const gated = await gatePre(event.toolName, event.input, event.toolCallId);
+      if (!gated.allowed) {
+        if ('suspended' in gated && gated.suspended) {
+          suspendTrigger = {
+            approvalId: gated.approvalId,
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            input: asJsonObject(event.input),
+            source: 'local',
+          };
+          sessionRef?.abort();
+          return { block: true, reason: gated.reason, terminate: true };
+        }
+        return { block: true, reason: gated.reason };
+      }
+      approvedLocalCallIds.add(event.toolCallId);
+      gatedUntrusted.set(event.toolCallId, gated.untrusted);
+      return undefined;
+    });
+
+    pi.on('tool_result', async event => {
+      if (mcpToolNames.has(event.toolName)) return undefined;
+      if (suspendTrigger) return undefined;
+      completedToolCallIds.add(event.toolCallId);
+      const isUntrusted = Boolean(gatedUntrusted.get(event.toolCallId) || LOCAL_UNTRUSTED_TOOLS.has(event.toolName));
+      if (approvedLocalCallIds.has(event.toolCallId)) {
+        await post('gate', {
+          tool: event.toolName,
+          input: event.input,
+          phase: 'post',
+          toolCallId: event.toolCallId,
+          outcome: event.isError ? 'failed' : 'done',
+          ...(isUntrusted ? { untrusted: true } : {}),
+        }).catch(() => undefined);
+      }
+      await pollSteering();
+      if (isUntrusted) {
+        return {
+          details: { ...(typeof event.details === 'object' && event.details !== null ? event.details : {}), untrusted: true },
+        };
+      }
+      return undefined;
+    });
+
+    pi.on('session_before_compact', event => ({
+      compaction: {
+        summary: summarizeForCompaction(event.preparation.messagesToSummarize),
+        firstKeptEntryId: event.preparation.firstKeptEntryId,
+        tokensBefore: event.preparation.tokensBefore,
+      },
+    }));
+
+    pi.on('session_compact', event => {
+      pendingCompaction = {
+        summary: event.compactionEntry.summary,
+        firstKeptEntryId: event.compactionEntry.firstKeptEntryId,
+        tokensBefore: event.compactionEntry.tokensBefore,
+      };
+    });
+  };
+
+  const cwd = options.cwd ?? process.cwd();
+  const agentDir = options.agentDir ?? join(tmpdir(), 'superschematic-pi-agent');
+  const settingsManager = SettingsManager.inMemory({
+    retry: { enabled: false },
+    compaction: { enabled: true },
+  });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    extensionFactories: [sandboxExtension, ...(options.extensions ?? [])],
+  });
+  await resourceLoader.reload();
+
+  const hasCheckpoint = Boolean(boot.checkpoint && Array.isArray(boot.checkpoint.sessionEntries) && boot.checkpoint.sessionEntries.length > 0);
+  const sessionManager = hasCheckpoint
+    ? SessionManager.inMemory(cwd, undefined, boot.checkpoint!.sessionEntries as FileEntry[])
+    : SessionManager.inMemory(cwd);
+
+  const excludeTools = ALL_BUILTIN_TOOLS.filter(name => !selectedBuiltins.has(name));
+  const model = buildModel(boot.model);
+  const { session }: { session: AgentSession } = await createAgentSession({
+    cwd,
+    agentDir,
+    model,
+    thinkingLevel: options.thinkingLevel ?? 'medium',
+    ...(selectedBuiltins.size === 0 ? { noTools: 'builtin' as const } : {}),
+    excludeTools,
+    resourceLoader,
+    settingsManager,
+    sessionManager,
+  });
+  sessionRef = session;
+  session.agent.toolExecution = 'sequential';
+
+  await session.bindExtensions({});
+  session.setSteeringMode('all');
+  const desiredActive = [
+    ...selectedBuiltins,
+    ...mcpToolNames,
+    ...Object.keys(customTools).filter(name => isToolAllowed(boot.allowedTools, name)),
+  ];
+  session.setActiveToolsByName(desiredActive);
+
+  const steerPollMs = options.steerPollMs ?? 500;
+  const steerTimer = steerPollMs > 0 ? setInterval(() => void pollSteering(), steerPollMs) : undefined;
+
+  try {
+    if (hasCheckpoint) {
+      // Mark already-restored tool results and user messages so resumed /turn only sends new deltas.
+      for (const entry of sessionManager.getBranch()) {
+        if (entry.type === 'message' && entry.message.role === 'toolResult') {
+          completedToolCallIds.add(entry.message.toolCallId);
+        }
+      }
+      sentUserMessages = session.agent.state.messages.filter(m => m.role === 'user').length;
+
+      for (const pending of boot.checkpoint!.pendingToolCalls) {
+        if (completedToolCallIds.has(pending.id)) continue;
+        if (mcpToolNames.has(pending.name)) {
+          const mcpInfo = discoveredMcpByName.get(pending.name);
+          const result = await executeMcpCall(pending.name, pending.id, pending.arguments, Boolean(mcpInfo?.untrusted));
+          if (suspendTrigger) break;
+          const toolMsg: ToolResultMessage = {
+            role: 'toolResult',
+            toolCallId: pending.id,
+            toolName: pending.name,
+            content: result.content,
+            details: asJsonObject(result.details),
+            isError: Boolean(result.isError),
+            timestamp: Date.now(),
+          };
+          sessionManager.appendMessage(toolMsg);
+          continue;
+        }
+        const gated = await gatePre(pending.name, pending.arguments, pending.id);
+        if (!gated.allowed) {
+          if ('suspended' in gated && gated.suspended) {
+            suspendTrigger = {
+              approvalId: gated.approvalId,
+              toolCallId: pending.id,
+              toolName: pending.name,
+              input: asJsonObject(pending.arguments),
+              source: 'local',
+            };
+            break;
+          }
+          const deniedMsg: ToolResultMessage = {
+            role: 'toolResult',
+            toolCallId: pending.id,
+            toolName: pending.name,
+            content: [{ type: 'text', text: gated.reason }],
+            details: {},
+            isError: true,
+            timestamp: Date.now(),
+          };
+          sessionManager.appendMessage(deniedMsg);
+          completedToolCallIds.add(pending.id);
+          continue;
+        }
+        gatedUntrusted.set(pending.id, gated.untrusted);
+        const agentTool = session.agent.state.tools.find(t => t.name === pending.name);
+        let content: ToolResultMessage['content'];
+        let details: unknown = gated.untrusted ? { untrusted: true } : {};
+        let isError = false;
+        if (!agentTool) {
+          content = [{ type: 'text', text: `Tool "${pending.name}" is not available on resume` }];
+          isError = true;
+        } else {
+          try {
+            const validated = validateToolArguments(agentTool, {
+              type: 'toolCall',
+              id: pending.id,
+              name: pending.name,
+              arguments: asJsonObject(pending.arguments),
+            });
+            const executed = await agentTool.execute(pending.id, validated, undefined, undefined);
+            content = executed.content;
+            details = gated.untrusted
+              ? { ...(typeof executed.details === 'object' && executed.details !== null ? executed.details : {}), untrusted: true }
+              : executed.details;
+            isError = Boolean((executed as { isError?: boolean }).isError);
+          } catch (err) {
+            content = [{ type: 'text', text: err instanceof Error ? err.message : String(err) }];
+            isError = true;
+          }
+        }
+        await post('gate', {
+          tool: pending.name,
+          input: pending.arguments,
+          phase: 'post',
+          toolCallId: pending.id,
+          outcome: isError ? 'failed' : 'done',
+          ...(gated.untrusted ? { untrusted: true } : {}),
+        }).catch(() => undefined);
+        const resultMsg: ToolResultMessage = {
+          role: 'toolResult',
+          toolCallId: pending.id,
+          toolName: pending.name,
+          content,
+          details: asJsonObject(details),
+          isError,
+          timestamp: Date.now(),
+        };
+        sessionManager.appendMessage(resultMsg);
+        completedToolCallIds.add(pending.id);
+      }
+
+      if (!suspendTrigger) {
+        // Inject any buffered action submissions or partner steering updates that arrived while suspended.
+        injectSteeringDirectives(boot.pendingSteering, 'resume');
+        session.agent.state.messages = sessionManager.buildSessionContext().messages;
+        await session.agent.continue();
+      }
+    } else {
+      if (boot.pendingSteering.length > 0) {
+        injectSteeringDirectives(boot.pendingSteering, 'live');
+      }
+      await session.prompt(boot.task);
+    }
+  } catch (err) {
+    if (!suspendTrigger && !terminalState) {
+      const msg = err instanceof Error ? err.message : String(err);
+      terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
+    }
+  } finally {
+    if (steerTimer) clearInterval(steerTimer);
+    await session.dispose();
+  }
+
+  if (suspendTrigger) {
+    const snap = buildCheckpointPayload(sessionManager, completedToolCallIds, mcpToolNames, suspendTrigger.toolCallId, suspendTrigger.completedResult);
+    const suspendRes = await post('suspend', {
+      ...(suspendTrigger.approvalId ? { approvalId: suspendTrigger.approvalId } : {}),
+      ...(suspendTrigger.actionId ? { actionId: suspendTrigger.actionId } : {}),
+      sessionEntries: snap.sessionEntries,
+      pendingToolCalls: snap.pendingToolCalls,
+    });
+    if (!suspendRes.ok) {
+      const detail = await readProblemDetail(suspendRes, `POST /suspend failed with ${suspendRes.status}`);
+      await post('finish', { outcome: 'failed', summary: detail }).catch(() => undefined);
+      return { outcome: 'failed', turns: completedTurns, summary: detail };
+    }
+    return {
+      outcome: 'waiting',
+      turns: completedTurns,
+      summary: '',
+      ...(suspendTrigger.approvalId ? { approvalId: suspendTrigger.approvalId } : {}),
+      ...(suspendTrigger.actionId ? { actionId: suspendTrigger.actionId } : {}),
+    };
+  }
+
+  if (terminalState?.kind === 'stopped') {
+    return { outcome: 'stopped', turns: terminalState.turns, summary: terminalState.summary };
+  }
+  if (terminalState?.kind === 'failed' || terminalState?.kind === 'max_turns') {
+    await post('finish', { outcome: 'failed', summary: terminalState.summary }).catch(() => undefined);
+    return { outcome: 'failed', turns: terminalState.turns, summary: terminalState.summary };
+  }
+  const errorMessage = session.agent.state.errorMessage;
+  if (errorMessage) {
+    await post('finish', { outcome: 'failed', summary: errorMessage }).catch(() => undefined);
+    return { outcome: 'failed', turns: attemptedTurns || 1, summary: errorMessage };
+  }
+  const finalSummary = lastSummary || session.getLastAssistantText() || '';
+  await post('finish', { outcome: 'done', summary: finalSummary });
+  return { outcome: 'done', turns: completedTurns, summary: finalSummary };
+}
