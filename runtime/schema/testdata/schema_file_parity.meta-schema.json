@@ -5329,6 +5329,9 @@
           "default": "",
           "type": "string"
         },
+        "peer": {
+          "$ref": "#/$defs/PeerRef"
+        },
         "value": {
           "default": null,
           "oneOf": [
@@ -5355,6 +5358,13 @@
         "domain": {
           "default": "",
           "type": "string"
+        },
+        "networks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/NetworkPlacement"
+          },
+          "type": "array"
         },
         "order": {
           "default": 0,
@@ -6355,6 +6365,111 @@
       },
       "type": "object"
     },
+    "NetworkDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "items": {
+            "$ref": "#/$defs/DeployableRef"
+          },
+          "type": "array"
+        },
+        "peers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NetworkPeer"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "type": "object"
+    },
+    "NetworkPeer": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DeployableRef"
+          },
+          "type": "array"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "os": {
+          "default": "",
+          "enum": [
+            "macos",
+            "linux",
+            "windows"
+          ],
+          "type": "string"
+        },
+        "ports": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NetworkPort"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "ssh": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NetworkPlacement": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "of": {
+          "type": "string"
+        },
+        "provider": {
+          "default": "",
+          "type": "string"
+        },
+        "values": {
+          "default": {},
+          "type": "object"
+        }
+      },
+      "required": [
+        "of"
+      ],
+      "type": "object"
+    },
+    "NetworkPort": {
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "protocol": {
+          "enum": [
+            "http",
+            "https",
+            "tcp"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "port",
+        "protocol"
+      ],
+      "type": "object"
+    },
     "NotifierDef": {
       "additionalProperties": false,
       "properties": {
@@ -6826,6 +6941,26 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "PeerRef": {
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "type": "string"
+        },
+        "peer": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "network",
+        "peer",
+        "port"
+      ],
       "type": "object"
     },
     "ProjectionCollapse": {
@@ -8322,6 +8457,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "network": {
+          "$ref": "#/$defs/NetworkDecl"
         },
         "notifier": {
           "$ref": "#/$defs/NotifierDef"
