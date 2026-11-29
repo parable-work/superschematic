@@ -49,6 +49,12 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 			searchIndex = out.Tables[i].Name
 			out.Tables[i].Indexes = slices.DeleteFunc(out.Tables[i].Indexes, func(idx sqlgen.Index) bool { return idx.Type == "GIN" })
 		}
+		if td := schema.Types[out.Tables[i].OriginalName]; td != nil && td.BehaviorTable != nil {
+			// A behavior's sub-table's GIN index is Postgres's JSONB
+			// containment's (Comments' blocks, #713); on SQLite a read
+			// scans the table.
+			out.Tables[i].Indexes = slices.DeleteFunc(out.Tables[i].Indexes, func(idx sqlgen.Index) bool { return idx.Type == "GIN" })
+		}
 		if td := schema.Types[out.Tables[i].OriginalName]; td != nil && td.Audience != nil {
 			// An @audience table's effective audience has a GIN index on
 			// Postgres; on SQLite it is a JSON array a read takes apart
@@ -135,6 +141,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		for _, t := range c.SQLiteTriggers(qs) {
 			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
 		}
+	}
+	// A relative recurrence's target trigger (#626): one update trigger.
+	for _, c := range out.TargetChangeTriggers {
+		t := c.SQLiteTrigger(qs)
+		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
 	}
 	// A @stateMachine's guard (D118): one trigger, which holds the rule and
 	// refuses a move the machine does not list.

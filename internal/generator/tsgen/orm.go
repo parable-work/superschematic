@@ -106,6 +106,13 @@ type ORMInfo struct {
 	References  string
 	Attachments string
 
+	// EnvironmentSearch is the environment's search index the database
+	// holds (outputs.sql.search.environmentIndex, #740), as JSON, which
+	// orm.ts exports as environmentSearch for the runtime's
+	// searchEnvironment and indexEnvironmentSearch; "" for a database
+	// without it.
+	EnvironmentSearch string
+
 	// Postgres is whether the DB service lists the postgres dialect: orm.ts
 	// then holds the definitions on Postgres and createOrm over a pool;
 	// without it, its types alone (D182).
@@ -217,8 +224,12 @@ type ORMTable struct {
 	// them (D156); nil for a table or view no audience holds.
 	Audience *sqlutil.AudienceModel
 	// Access is what the table is to the runtime's per-record access
-	// (sqlutil.TableModel.Access, D156): grants, log or roles.
+	// (sqlutil.TableModel.Access, D156): grants, log, roles or teamMembers.
 	Access string
+	// Teams is the @teamMembers table's statement that reads the teams
+	// ids are members of, through every nesting (#735, sqlutil.TeamsSQL);
+	// empty for every other table.
+	Teams string
 
 	// Calendar are the table's @calendarSource declarations (D152), which
 	// the runtime's calendar read and feed merge; nil for a table with none.
@@ -311,6 +322,12 @@ type ORMTable struct {
 	// and updateOne, deleteOne and each operation take in their options;
 	// none for a table whose uses take none.
 	Preconditions []ORMPrecondition
+
+	// CreateBehaviors are the create parameters the table's uses take
+	// (#729), in the uses' order, which orm.ts types as
+	// <Type>CreateBehaviors, each by its use's member, and createOne takes in
+	// its options ({ behaviors }); none for a table whose uses take none.
+	CreateBehaviors []ORMCreateBehavior
 }
 
 // ORMRelation is a to-one relation as orm.ts writes it: Field, the
@@ -636,6 +653,11 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			if td.Conversations != nil {
 				table.Conversations = td.Conversations.Part
 			}
+			if td.TeamMembers != nil {
+				if table.Teams, err = sqlutil.TeamsSQL(*t); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if t.Search {
 			table.Search = t.SearchColumn
@@ -656,6 +678,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		if rules != nil {
 			table.Uses = rules.uses[t.Type]
 			table.Preconditions = rules.preconditions[t.Type]
+			table.CreateBehaviors = rules.createBehaviors[t.Type]
 			if layout := rules.layout.Types[t.Type]; layout != nil {
 				table.Deadlines = layout.Deadlines != nil
 				table.Changes = layout.Changes != nil
@@ -752,6 +775,9 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if out.References, out.Attachments, err = rowFeaturesOf(schema, tables, members); err != nil {
 		return nil, err
 	}
+	if out.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -770,7 +796,7 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 	}
 	taken := map[string]string{}
 	for _, t := range out.Tables {
-		for _, suffix := range []string{"Row", "Create", "Update", "Filter", "OrderField", "SortField", "UniqueKey", "PageKey", "Relations", "Repository", "VectorField", "Uses", "Preconditions"} {
+		for _, suffix := range []string{"Row", "Create", "Update", "Filter", "OrderField", "SortField", "UniqueKey", "PageKey", "Relations", "Repository", "VectorField", "Uses", "Preconditions", "CreateBehaviors"} {
 			taken[t.Type+suffix] = t.Type
 		}
 		taken[t.Member] = t.Type
@@ -1118,6 +1144,9 @@ func (o *ORMInfo) RuntimeTypes() []string {
 			}
 			if len(use.TableOperations) > 0 {
 				used["TableOperations"] = true
+			}
+			if len(use.View) > 0 {
+				used["UseView"] = true
 			}
 		}
 		if t.Deadlines {

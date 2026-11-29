@@ -292,6 +292,12 @@ type TypeDef struct {
 	AccessGrants *AccessGrantsDef `json:"accessGrants,omitempty" yaml:"accessGrants,omitempty"`
 	AccessLog    *AccessLogDef    `json:"accessLog,omitempty" yaml:"accessLog,omitempty"`
 
+	// Team marks the DB table whose rows are teams an audience may name
+	// (#735), and TeamMembers the class that is their membership, whose
+	// fields the loader fills. Nil for every other type.
+	Team        *TeamDef        `json:"team,omitempty" yaml:"team,omitempty"`
+	TeamMembers *TeamMembersDef `json:"teamMembers,omitempty" yaml:"teamMembers,omitempty"`
+
 	// RowReferences is the @references declaration of a DB table (D154):
 	// the rows each row points at, in a sub-table the loader adds. Nil for
 	// every other type. See [RowReferencesDef].
@@ -354,6 +360,13 @@ type TypeDef struct {
 	// expression and a search's query are in [SearchFoldedConfig], and on
 	// SQLite its FTS5 table removes diacritics.
 	SearchFolds bool `json:"searchFolds,omitempty" yaml:"searchFolds,omitempty" jsonschema:"-"`
+
+	// SearchEnvironment marks a search index whose rows are copied into
+	// the environment's index (outputs.sql.search.environment, #740): its
+	// tables' triggers enqueue every write of a row, its grants table's
+	// trigger enqueues every write of a grant, and its raw SQL makes
+	// [SearchEnvironmentSequence].
+	SearchEnvironment bool `json:"searchEnvironment,omitempty" yaml:"searchEnvironment,omitempty" jsonschema:"-"`
 
 	// Query is the @query declaration of a RoleQuery type: a named SQL
 	// statement of the DB service, with its params and row types (D86).

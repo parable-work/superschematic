@@ -57,23 +57,33 @@ use axum::Router;
 use crate::config::EnvConfig;
 {{ end -}}
 use crate::{{ databaseTypesModule }};
-{{ if or $w.Grants $w.AccessLog -}}
 {{ if $w.SQLite -}}
 {{ if and $w.Grants $w.AccessLog -}}
 use crate::runtime::access::sqlite::{access_log_of, GrantAuthenticator};
-use crate::runtime::access::Logged;
 {{ else if $w.Grants -}}
 use crate::runtime::access::sqlite::GrantAuthenticator;
-{{ else -}}
+{{ else if $w.AccessLog -}}
 use crate::runtime::access::sqlite::access_log_of;
+{{ end -}}
+{{ if $w.Teams -}}
+use crate::runtime::access::teams::sqlite::SqliteTeams;
+{{ end -}}
+{{ if $w.AccessLog -}}
 use crate::runtime::access::Logged;
 {{ end -}}
-{{ else if and $w.Grants $w.AccessLog -}}
+{{ if $w.Teams -}}
+use crate::runtime::access::TeamAuthenticator;
+{{ end -}}
+{{ else -}}
+{{ if and $w.Grants $w.AccessLog -}}
 use crate::runtime::access::{access_log_of, GrantAuthenticator, Logged};
 {{ else if $w.Grants -}}
 use crate::runtime::access::GrantAuthenticator;
-{{ else -}}
+{{ else if $w.AccessLog -}}
 use crate::runtime::access::{access_log_of, Logged};
+{{ end -}}
+{{ if $w.Teams -}}
+use crate::runtime::access::{PostgresTeams, TeamAuthenticator};
 {{ end -}}
 {{ end -}}
 {{ if and $w.Agents (or $w.Search $w.Calendar) -}}
@@ -393,6 +403,13 @@ impl Wired {
             Arc::new(grants.with_inner(Arc::clone(&implementation)));
 {{- else }}
         let wired = Arc::clone(&implementation);
+{{- end }}
+{{- if $w.Teams }}
+        // The caller's teams, read on every call, go on its principal (#735).
+        let wired: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
+            Arc::new({{ if $w.SQLite }}SqliteTeams{{ else }}PostgresTeams{{ end }}::new(self.tables.clone())?),
+            wired,
+        ));
 {{- end }}
 {{- if $w.AccessLog }}
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {

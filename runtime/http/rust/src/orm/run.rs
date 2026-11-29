@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use super::plan::{row_key_text, DeletePlan, Plan, Statement};
 use super::{
-    Column, CoreCreate, CoreDelete, CoreOperation, CoreTableOperation, CoreUpdate, Dialect, Error,
-    FindOptions, Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
-    UpsertStatus, Upserted, Values, WriteOptions,
+    Column, CoreCreate, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
+    CreateOptions, Dialect, Error, FindOptions, Found, MergeResult, PageOptions, RowPage, Table,
+    UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
 };
 
 /// The alias a Postgres upsert returns whether it inserted a row as,
@@ -83,6 +83,10 @@ pub(crate) trait Client {
         &self,
         operation: CoreTableOperation<'_>,
     ) -> impl Future<Output = Result<Value, Error>>;
+
+    /// Reads a row through the core as the caller (#713), and answers the
+    /// use's fields it computes through its reads.
+    fn core_read(&self, read: CoreRead<'_>) -> impl Future<Output = Result<Value, Error>>;
 }
 
 /// The repository of one table over a client.
@@ -268,13 +272,38 @@ impl<C: Client> Runner<'_, C> {
     }
 
     pub(crate) async fn create_one(&self, input: &Values) -> Result<Values, Error> {
-        let created = if self.table.behaviors.is_some() {
-            let key = self
-                .client
-                .core_create(self.plan.core_create(input)?)
-                .await?;
+        self.create_one_with(input, &CreateOptions::default()).await
+    }
+
+    // create_one_with is create_one with each use's create parameters, by
+    // its member, which the core's command takes by use id (#729).
+    pub(crate) async fn create_one_with(
+        &self,
+        input: &Values,
+        options: &CreateOptions,
+    ) -> Result<Values, Error> {
+        let created = if let Some(behaviors) = &self.table.behaviors {
+            let mut create = self.plan.core_create(input)?;
+            for (member, entry) in &options.behaviors {
+                let Some(id) = behaviors.creates.get(member) else {
+                    return Err(Error::Invalid(format!(
+                        "create {}: behaviors.{member}: no behavior of {} takes create parameters under {member} (its members: {})",
+                        self.table.name,
+                        self.table.name,
+                        behaviors.creates.keys().cloned().collect::<Vec<_>>().join(", ")
+                    )));
+                };
+                create.params.insert(id.clone(), entry.clone());
+            }
+            let key = self.client.core_create(create).await?;
             self.read_back(&Value::String(key)).await?
         } else {
+            if !options.behaviors.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "create {}: behaviors are a behavior table's create parameters (#729), and {} composes none",
+                    self.table.name, self.table.name
+                )));
+            }
             let statement = self.plan.create_one(input)?;
             self.query(&statement)
                 .await?
@@ -688,6 +717,23 @@ impl<C: Client> Runner<'_, C> {
                 Ok(())
             }
             Err(err) => Err(err),
+        }
+    }
+
+    /// Reads the row of `key` through the core as the caller (#713), and
+    /// answers the fields of the use under `member` each reader reads its
+    /// own of. A row the caller may not read (D156) is not found.
+    pub(crate) async fn view(&self, member: &str, key: &Value) -> Result<Values, Error> {
+        self.require_reach(key, false).await?;
+        let read = self.plan.core_read(member, key)?;
+        match self
+            .client
+            .core_read(read)
+            .await
+            .map_err(|err| self.core_miss(err, key))?
+        {
+            Value::Object(fields) => Ok(fields),
+            _ => Ok(Values::new()),
         }
     }
 

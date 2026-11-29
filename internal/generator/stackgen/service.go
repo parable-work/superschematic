@@ -59,6 +59,12 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		}
 		svc.Config = config
 		svc.ClientVersions = schema.ClientVersions
+		for _, set := range schema.OperationSets {
+			if set != nil && set.UserSessions != nil && set.UserSessions.OAuth != nil {
+				svc.OAuth = true
+				break
+			}
+		}
 		if svc.ProviderSlots, err = schema.ProviderSlotsOf(); err != nil {
 			return stack.Service{}, err
 		}
@@ -96,6 +102,9 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		svc.Dialects = outputs.SQLDialects()
 		svc.Vectors = hasVectorColumns(schema)
 		svc.FieldKeys = outputs.EncryptionKey()
+		svc.Searchable = len(schema.SearchableTables()) > 0
+		svc.SearchEnvironment = schema.SearchesEnvironment()
+		svc.EnvironmentIndex = schema.EnvironmentSearchIndex() != nil
 		for _, td := range schema.Queues() {
 			svc.Queues = append(svc.Queues, td.Name)
 			if td.BehaviorQueue != nil {

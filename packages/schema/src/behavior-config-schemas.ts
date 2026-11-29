@@ -240,6 +240,8 @@ export type CommentsConfigSchema = {
   readonly deliveryRetentionMs?: number;
   /** How long after a message's postedAt its author may edit it, in milliseconds; no limit when absent. A caller holding moderatePermission is not held to it. */
   readonly editWindowMs?: number;
+  /** On a table, whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row, which the API's behavior worker hands to the project's handler and the notifier raises into its inbox (#713); none when absent. An engine type refuses it. */
+  readonly events?: boolean;
   /** How many times a delivery is claimed before a failure, or a claim that lapses, drops it; 5 when absent. */
   readonly maxAttempts?: number;
   /** The longest body a post, an edit or a finish may give, and the longest draft appendDraft builds, in code points; 40000 when absent. */

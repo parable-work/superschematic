@@ -184,6 +184,8 @@ export interface CoreCaller {
   readonly agent?: string;
   /** How the host verified the caller for this call (D200), which an Approvals requirement's proof reads. */
   readonly assurance?: { readonly signedInAt?: number; readonly userVerified?: boolean };
+  /** The channel kind the call came over (D157, #606): sms, email or another a channel adapter names, for a reply or an inbound message run as its sender, which Comments records as a message's via; absent for a call over the API. */
+  readonly channel?: string;
 }
 
 /** What a command does, tagged by kind. Open: execute refuses a kind it does not know as internal. */
@@ -193,6 +195,8 @@ export type CoreAction =
   | { readonly kind: 'create'; readonly id?: string | null; readonly own?: Readonly<Record<string, unknown>>; readonly params?: Readonly<Record<string, unknown>> }
   | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>> }
   | { readonly kind: 'delete'; readonly key: string }
+  /** A read of a row through the core as the caller (D104's step 4, #713): each use's fields it computes through its reads, by use id, as the result; it runs no guard and writes nothing. */
+  | { readonly kind: 'read'; readonly key: string }
   | { readonly kind: 'operation'; readonly key: string; readonly useId: string; readonly operation: string; readonly params?: unknown }
   /** An operation of a use on the table as a whole (D104), one its declaration's scope schema gives: no row, so no key, and no preconditions. */
   | { readonly kind: 'tableOperation'; readonly useId: string; readonly operation: string; readonly params?: unknown }
@@ -570,6 +574,8 @@ export interface RulesUse {
   readonly tables?: readonly RulesSubTable[];
   /** The tables the behavior keeps for the table as a whole (D103's step 4); absent for none. */
   readonly shared?: readonly RulesSharedTable[];
+  /** The fields each reader reads its own of (Comments' unread), which the use's view reads through the core as the caller (#713); absent for none. */
+  readonly view?: readonly string[];
 }
 
 /**
@@ -1412,6 +1418,21 @@ function rowList(table: RulesTable): string {
   return [...selected.map((column, i) => `${quote(column.column)} AS c${i}`), `${version} AS v`].join(', ');
 }
 
+/**
+ * The sets that move a row's version on with a write, the core's own: none
+ * for a table the layout holds read-only (D152), which composes no behavior
+ * and has no version column, whose repository's write runs through the core
+ * all the same and writes its own fields alone.
+ */
+function versionMoves(table: RulesTable): string[] {
+  return table.version === '' ? [] : [`${quote(table.version)} = ${quote(table.version)} + 1`];
+}
+
+/** The condition a write holds a row's version to, bound by bind; none for a table the layout holds read-only (D152). */
+function versionHeld(table: RulesTable, bind: () => string): string {
+  return table.version === '' ? '' : ` AND ${quote(table.version)} = ${bind()}`;
+}
+
 /** The columns a row read holds among a row's own fields: the own columns, then the audit columns (D104). */
 function ownRead(table: RulesTable): readonly RulesColumn[] {
   return table.audit === undefined || table.audit.length === 0 ? table.own : [...table.own, ...table.audit];
@@ -2070,9 +2091,11 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[]): RulesStateme
     if (table === undefined) continue;
     if (request.kind === 'row' && 'row' in answer) {
       const row = answer.row;
-      const at = row === null ? '' : ` AND ${quote(table.version)} = ${placeholder(dialect, 2)}`;
+      // A table the layout holds read-only (D152) has no version column: its row is held by its key.
+      const versioned = row !== null && table.version !== '';
+      const at = versioned ? ` AND ${quote(table.version)} = ${placeholder(dialect, 2)}` : '';
       const found = `SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${placeholder(dialect, 1)}${at}${live(table)}`;
-      fences.push({ text: `${row === null ? 'NOT ' : ''}EXISTS (${found})`, values: row === null ? [keyValue(table, request.key)] : [keyValue(table, request.key), row.version], check: true });
+      fences.push({ text: `${row === null ? 'NOT ' : ''}EXISTS (${found})`, values: versioned ? [keyValue(table, request.key), row.version] : [keyValue(table, request.key)], check: true });
     } else if (request.kind === 'hasRows' && 'hasRows' in answer) {
       const any = `SELECT 1 FROM ${quote(table.table)}${table.live ? ` WHERE ${quote(table.live.column)} IS NULL` : ''}`;
       fences.push({ text: `${answer.hasRows ? '' : 'NOT '}EXISTS (${any})`, values: [], check: true });
@@ -2188,8 +2211,8 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         if (mine) for (const column of options.nowColumns ?? []) sets.push(`${quote(column)} = ${stampNow(dialect)}`);
         // The version moves on with every write, the core's own: on
         // Postgres @optimistic's trigger sets it to the same value.
-        sets.push(`${quote(table.version)} = ${quote(table.version)} + 1`);
-        const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))} AND ${quote(table.version)} = ${bind(write.expectedVersion)}${live(table)}`;
+        sets.push(...versionMoves(table));
+        const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
         statements.push({ text: `UPDATE ${quote(table.table)} SET ${sets.join(', ')} WHERE ${where}`, values, expect: 1 });
         break;
       }
@@ -2198,12 +2221,12 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         deleted.set(rowId(write.type, write.key), { table, key: write.key, soft: soft !== undefined });
         if (soft !== undefined) {
           const sets = Object.entries(soft).map(([column, value]) => `${quote(column)} = ${bind(value)}`);
-          sets.push(`${quote(table.version)} = ${quote(table.version)} + 1`);
-          const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))} AND ${quote(table.version)} = ${bind(write.expectedVersion)}${live(table)}`;
+          sets.push(...versionMoves(table));
+          const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
           statements.push({ text: `UPDATE ${quote(table.table)} SET ${sets.join(', ')} WHERE ${where}`, values, expect: 1 });
           break;
         }
-        const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))} AND ${quote(table.version)} = ${bind(write.expectedVersion)}${live(table)}`;
+        const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
         statements.push({ text: `DELETE FROM ${quote(table.table)} WHERE ${where}`, values, expect: 1 });
         break;
       }
@@ -2600,6 +2623,17 @@ export interface RulesCallOptions<Preconditions = Readonly<Record<string, unknow
  */
 export type UseOperations<Ops extends Record<string, { readonly params: unknown; readonly result: unknown }>, Key = string, Preconditions = Readonly<Record<string, unknown>>> = {
   readonly [Name in keyof Ops]: (key: Key, params: Ops[Name]['params'], options?: RulesCallOptions<Preconditions>) => Promise<Ops[Name]['result']>;
+};
+
+/**
+ * The view a use whose behavior declares fields each reader reads its own of
+ * (Comments' unread) adds under the use's member, beside its operations
+ * (#713): view(key, options) reads the row through the core's read as the
+ * caller and resolves to those fields, as the generated orm.ts names them,
+ * UseView<'unread', string>. It writes nothing.
+ */
+export type UseView<Fields extends string, Key = string> = {
+  readonly view: (key: Key, options?: RulesTableCallOptions) => Promise<{ readonly [Name in Fields]?: unknown }>;
 };
 
 /** What a behavior's operation of the table as a whole on a repository takes beside its parameters (D104): no preconditions, which only a row's command presents. */

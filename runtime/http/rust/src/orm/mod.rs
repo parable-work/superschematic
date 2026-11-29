@@ -380,9 +380,16 @@ pub struct Table {
     pub audience: Option<Audience>,
     /// What the table is to per-record access (D156): `grants`, the table
     /// of grants; `log`, the access log; `roles`, the UserRole table whose
-    /// rows a grant's role names. None for every other.
+    /// rows a grant's role names; `teamMembers`, the membership of the
+    /// `@team` table's teams (#735). None for every other.
     #[serde(default)]
     pub access: Option<String>,
+    /// On the `@teamMembers` table (#735), the statement that reads the
+    /// teams the ids of its one parameter are members of, through every
+    /// nesting, in the definition's dialect: on Postgres a `UUID[]`, on
+    /// SQLite a JSON array of their text. [`crate::access::teams_of`] runs it.
+    #[serde(default)]
+    pub teams: Option<String>,
     /// The table's `@calendarSource` declarations (D152), which
     /// [`calendar::read_calendar`] merges; none for most tables, and on
     /// Postgres alone (D188).
@@ -582,6 +589,9 @@ pub const ACCESS_LOG: &str = "log";
 /// What [`Table::access`] names: the UserRole table a grant's role is a
 /// row of (D156).
 pub const ACCESS_ROLES: &str = "roles";
+/// What [`Table::access`] names: the membership of the `@team` table's
+/// teams (#735), whose [`Table::teams`] reads a caller's teams.
+pub const ACCESS_TEAM_MEMBERS: &str = "teamMembers";
 
 /// A fence of a table, a @fenced field (D119): a counter every write of a
 /// column it covers sets to the stored value plus one, which a trigger
@@ -623,6 +633,10 @@ pub struct Behaviors {
     /// caller (D156): the core reads every row.
     #[serde(default)]
     pub answers: Vec<AnsweredRow>,
+    /// The uses whose behavior takes create parameters (#729), by the
+    /// member a create's behaviors name them by: their use ids.
+    #[serde(default)]
+    pub creates: BTreeMap<String, String>,
 }
 
 /// An operation of a table as a whole whose answer names one of the
@@ -1057,6 +1071,17 @@ pub struct WriteOptions {
     pub preconditions: Option<Values>,
 }
 
+/// What a create of one row takes beside its fields (#729): `behaviors`,
+/// each use's create parameters by the use's member (`recurrence`), which
+/// the behaviors' core checks and each use's initializer runs in the
+/// create's command, so the row is inserted with what they set in one
+/// transaction. A member the table has no use under that takes them is
+/// [`Error::Invalid`], and a table that composes no behaviors refuses any.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CreateOptions {
+    pub behaviors: Values,
+}
+
 /// The options of `upsert_one`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UpsertOptions {
@@ -1370,6 +1395,10 @@ pub struct Caller {
     pub agent: Option<String>,
     /// How its authenticator verified it for the call (D200).
     pub assurance: Option<crate::auth::Assurance>,
+    /// The channel kind the call came over (D157, #606): a reply's or an
+    /// inbound message's, which Comments records as a message's via;
+    /// `None` for a call over the API.
+    pub channel: Option<String>,
 }
 
 impl Caller {
@@ -1403,6 +1432,7 @@ impl Caller {
                 .and_then(named),
             agent: principal.agent().map(str::to_owned),
             assurance: principal.assurance.clone(),
+            channel: None,
         }
     }
 }
@@ -1431,6 +1461,9 @@ pub struct CoreCreate<'a> {
     pub columns: CoreColumns,
     /// Who the command runs as.
     pub caller: Caller,
+    /// Each use's create parameters, by use id (#729); none when the create
+    /// gives none.
+    pub params: Values,
 }
 
 /// An update of a row through the core (D103).
@@ -1561,6 +1594,31 @@ pub struct CoreTableOperation<'a> {
     pub caller: Caller,
 }
 
+/// A read of a row through the core as the caller (the core's read, #713):
+/// the fields of the use under `member` that each reader reads its own of
+/// (Comments' `unread`).
+#[derive(Clone, Debug)]
+pub struct CoreRead<'a> {
+    /// The table.
+    pub table: &'a Table,
+    /// The row's key, in its wire form.
+    pub key: String,
+    /// The member the use's operations sit under.
+    pub member: &'a str,
+    /// Who the read runs as.
+    pub caller: Caller,
+}
+
+/// The refusal of a read through the core by a dialect's `Rules` that run
+/// none: a binding written before they could (#713).
+#[allow(dead_code)]
+pub(crate) fn no_reads(read: &CoreRead<'_>) -> Error {
+    Error::Definition(format!(
+        "{}.{} has a view, and the repositories' rules read none through the core: regenerate the types crate, whose rules do (#713)",
+        read.table.name, read.member
+    ))
+}
+
 /// The refusal of an operation of a table as a whole by a dialect's
 /// `Rules` that run none: a binding written before they could (D104).
 #[allow(dead_code)]
@@ -1663,6 +1721,9 @@ pub struct AccessCaller {
     /// The grants the caller calls through: a caller with grants reaches,
     /// of a table, only the rows one of them reaches.
     pub grants: Option<Vec<GrantReach>>,
+    /// The teams the caller belongs to, by their ids (#735): an audience
+    /// that names one admits it.
+    pub teams: Option<Vec<String>>,
 }
 
 impl AccessCaller {
@@ -1682,12 +1743,13 @@ impl AccessCaller {
             kind: principal.kind,
             acting_for: principal.acting_for.clone(),
             grants: principal.grants.clone(),
+            teams: principal.teams.clone(),
         }
     }
 
-    /// The ids an audience admits the caller by (D156): its subject, and
-    /// for an agent run whom it acts for, each a UUID, hyphenated; a
-    /// subject that is no UUID admits by none.
+    /// The ids an audience admits the caller by (D156): its subject, for
+    /// an agent run whom it acts for, and the teams it belongs to (#735),
+    /// each a UUID, hyphenated; a subject that is no UUID admits by none.
     pub fn audience_ids(&self) -> Vec<String> {
         let acting_for = match self.kind {
             PrincipalKind::Agent => self.acting_for.as_ref().map(|a| a.subject.as_str()),
@@ -1696,6 +1758,7 @@ impl AccessCaller {
         [self.subject.as_deref(), acting_for]
             .into_iter()
             .flatten()
+            .chain(self.teams.iter().flatten().map(String::as_str))
             .filter_map(parse_uuid)
             .map(|uuid| uuid.hyphenated().to_string())
             .collect()
@@ -1974,6 +2037,19 @@ mod tests {
             .of_kind(PrincipalKind::Party)
             .acting_for(ActingFor::user(owner));
         assert_eq!(AccessCaller::of(Some(&party)).audience_ids(), [user]);
+    }
+
+    #[test]
+    fn an_audience_admits_a_caller_by_the_teams_it_belongs_to() {
+        let user = "11111111-1111-4111-8111-111111111111";
+        let team = "33333333-3333-4333-8333-333333333333";
+        let outer = "44444444-4444-4444-8444-444444444444";
+        let mut principal = Principal::new(user, Vec::<String>::new());
+        principal.teams = Some(vec![team.to_owned(), outer.to_owned()]);
+        assert_eq!(
+            AccessCaller::of(Some(&principal)).audience_ids(),
+            [user, team, outer]
+        );
     }
 
     #[test]

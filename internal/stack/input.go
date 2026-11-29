@@ -111,6 +111,12 @@ type Service struct {
 	// binds its identity config field (ir.IdentityConfigField).
 	Identity bool
 
+	// OAuth reports that an API service's @userSessions declares oauth
+	// (#695): stack lowering populates oauth.publicBaseUrl in its identity
+	// config field (ir.IdentityConfigField) from its site origin or public
+	// address unless the environment sets it explicitly.
+	OAuth bool
+
 	// ClientVersions reports that an API service's config says
 	// clientVersions (D143): each server that serves it has the optional
 	// config field ir.MinClientVersionsSetting, which an environment's env
@@ -187,6 +193,13 @@ type Service struct {
 	// API's database, which it fills through the tables' repositories
 	// (D146).
 	DerivedTables []string
+
+	// Searchable reports that a DB service has a @searchable table (D155);
+	// SearchEnvironment that it sets outputs.sql.search.environment, so its
+	// worker copies its index rows into the environment's index; and
+	// EnvironmentIndex that it sets outputs.sql.search.environmentIndex, so
+	// it holds that index, which a stack's search names (#740).
+	Searchable, SearchEnvironment, EnvironmentIndex bool
 
 	// Vectors reports that a DB service has a vector(n) column, an
 	// Embedding.Vector with dimensions, whose DDL enables pgvector's vector

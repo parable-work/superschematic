@@ -93,8 +93,25 @@ export interface AudienceDef {
   queue?: string;
 }
 
+export interface BehaviorOperationMCP {
+  hidden?: boolean;
+  invocationPolicy?: string;
+  reason?: string;
+  writeInvocationPolicy?: string;
+}
+
 export interface BehaviorOperationsConfig {
+  mcp?: BehaviorOperationsMCP;
   type: string;
+}
+
+export interface BehaviorOperationsMCP {
+  behaviors?: { [key: string]: BehaviorOperationMCP };
+  hidden?: boolean;
+  invocationPolicy?: string;
+  operations?: { [key: string]: BehaviorOperationMCP };
+  reason?: string;
+  writeInvocationPolicy?: string;
 }
 
 export interface BehaviorRef {
@@ -927,6 +944,7 @@ export interface StackDecl {
   expose?: DeployableRef[];
   images?: DeployableImage[];
   origins?: Origin[];
+  search?: ServiceRef;
 }
 
 export interface StateMachine {
@@ -1000,6 +1018,12 @@ export interface TasksDecl {
   image?: string;
   platform?: string;
   sections?: { [key: string]: { [key: string]: unknown } };
+}
+
+export interface TeamDef {
+}
+
+export interface TeamMembersDef {
 }
 
 export interface TraitConfigSchema {
@@ -1078,6 +1102,8 @@ export interface TypeDef {
   strictJSON?: boolean;
   task?: TaskDecl;
   tasks?: TasksDecl;
+  team?: TeamDef;
+  teamMembers?: TeamMembersDef;
   traitConfig?: TraitConfigSchema;
   user?: UserTrait;
   userRole?: UserRoleTrait;

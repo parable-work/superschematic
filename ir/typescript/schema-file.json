@@ -187,9 +187,34 @@
       },
       "type": "object"
     },
+    "BehaviorOperationMCP": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "invocationPolicy": {
+          "default": "",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "type": "string"
+        },
+        "writeInvocationPolicy": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "BehaviorOperationsConfig": {
       "additionalProperties": false,
       "properties": {
+        "mcp": {
+          "$ref": "#/$defs/BehaviorOperationsMCP"
+        },
         "type": {
           "type": "string"
         }
@@ -197,6 +222,42 @@
       "required": [
         "type"
       ],
+      "type": "object"
+    },
+    "BehaviorOperationsMCP": {
+      "additionalProperties": false,
+      "properties": {
+        "behaviors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BehaviorOperationMCP"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "hidden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "invocationPolicy": {
+          "default": "",
+          "type": "string"
+        },
+        "operations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BehaviorOperationMCP"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "reason": {
+          "default": "",
+          "type": "string"
+        },
+        "writeInvocationPolicy": {
+          "default": "",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "BehaviorRef": {
@@ -1287,6 +1348,10 @@
                     "description": "How long after a message's postedAt its author may edit it, in milliseconds; no limit when absent. A caller holding moderatePermission is not held to it.",
                     "minimum": 1000,
                     "type": "integer"
+                  },
+                  "events": {
+                    "description": "On a table, whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row, which the API's behavior worker hands to the project's handler and the notifier raises into its inbox (#713); none when absent. An engine type refuses it.",
+                    "type": "boolean"
                   },
                   "maxAttempts": {
                     "description": "How many times a delivery is claimed before a failure, or a claim that lapses, drops it; 5 when absent.",
@@ -2935,7 +3000,7 @@
                         "type": "string"
                       },
                       "dateField": {
-                        "description": "The holiday table's date field: a Temporal.Date, or a string of a wall date.",
+                        "description": "The holiday table's date field: a Temporal.Date, or a string of a wall date; nullable when weekdayField is given.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -2946,6 +3011,11 @@
                       },
                       "table": {
                         "description": "The holiday table's type.",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "weekdayField": {
+                        "description": "The holiday table's string field that names a weekday (friday) on a row whose date is null: that day closes every week in the row's calendar. A calendar with one such row or more takes its weekday rows as its weekend, in place of weekendDays (#729).",
                         "minLength": 1,
                         "type": "string"
                       }
@@ -7570,6 +7640,9 @@
             "$ref": "#/$defs/Origin"
           },
           "type": "array"
+        },
+        "search": {
+          "$ref": "#/$defs/ServiceRef"
         }
       },
       "type": "object"
@@ -7873,6 +7946,16 @@
       },
       "type": "object"
     },
+    "TeamDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "TeamMembersDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
     "TraitConfigSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8169,6 +8252,12 @@
         },
         "tasks": {
           "$ref": "#/$defs/TasksDecl"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamDef"
+        },
+        "teamMembers": {
+          "$ref": "#/$defs/TeamMembersDef"
         },
         "traitConfig": {
           "$ref": "#/$defs/TraitConfigSchema"

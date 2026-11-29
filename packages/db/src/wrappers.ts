@@ -674,7 +674,7 @@ export interface CommentsAttachmentsOn {
   readonly schemes?: readonly string[];
 }
 
-/** Comments' config on a table (D77, D103's step 4): the longest body, how long an author may edit, the block kinds a message may hold, what an attachment block may describe, and the permissions that moderate, pin and resolve. Every member is optional. Streamed replies, read state and deliveries, and code anchors wait for the core, so their members are not a table's. */
+/** Comments' config on a table (D77, D103's step 4): the longest body, how long an author may edit, the block kinds a message may hold, what an attachment block may describe, the permissions that moderate, pin and resolve, and whether it emits events for the notifier (#713). Every member is optional. Streamed replies, claiming deliveries and code anchors wait for the core, so their members are not a table's. */
 export interface CommentsOn {
   /** The longest body a post or an edit gives, in code points: 1 to 40000, 40000 when absent. */
   readonly maxBodyLength?: number;
@@ -690,6 +690,8 @@ export interface CommentsOn {
   readonly pinPermission?: string;
   /** The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does. */
   readonly resolvePermission?: string;
+  /** Whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row (#713), which the API's @behaviorWorker hands to its Workers and the notifier raises into its inbox; none when absent. */
+  readonly events?: boolean;
 }
 
 /**
@@ -706,8 +708,9 @@ export interface CommentsOn {
  * beside the row: it moves no version of the row and asks no other
  * behavior's guard, so a lease another principal holds stops no reply. Its
  * operations (comments.post, edit, deleteMessage, purge, react, unreact,
- * pin, unpin, resolve, reopen, listMessages, getMessage, listEdits,
- * listReactions, listPinned) change and read them. Like Timers, it
+ * pin, unpin, resolve, reopen, markRead, follow, listMessages, getMessage,
+ * listEdits, listReactions, listPinned) change and read them, and its view
+ * reads the caller's unread (#713). Like Timers, it
  * resolves to the empty object type; the first type argument is the table
  * itself.
  */
@@ -775,8 +778,8 @@ export interface RecurrenceOn<T> {
   readonly adjust?: "none" | "before" | "after";
   /** The days a due date moves off; saturday and sunday when absent. */
   readonly weekendDays?: readonly RecurrenceWeekday[];
-  /** The holiday table (rows the app fills, each a date of a calendar) and this table's field that names a row's calendar. */
-  readonly holidays?: { readonly table: string; readonly calendarField: string; readonly dateField: string; readonly field: Extract<keyof T, string> };
+  /** The holiday table (rows the app fills, each a date of a calendar, or with weekdayField a weekday a row with no date closes every week, in place of weekendDays, #729) and this table's field that names a row's calendar. */
+  readonly holidays?: { readonly table: string; readonly calendarField: string; readonly dateField: string; readonly field: Extract<keyof T, string>; readonly weekdayField?: string };
   /** The relative anchor's date: this table's to-one relation, the type it points at, and that type's date field. */
   readonly relative?: { readonly via: Extract<keyof T, string>; readonly type: string; readonly field: string };
   /** How long before its due an occurrence opens (ISO 8601, P14D); with none it opens when the one before it falls due. */

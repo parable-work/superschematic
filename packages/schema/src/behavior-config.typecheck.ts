@@ -127,7 +127,8 @@ holds<Equal<keyof BehaviorConfigs, keyof BehaviorConfigSchemas>>();
 // finished (D113).
 holds<Matches<WorkflowConfig, WorkflowConfigSchema, "finished" | "overridePermission" | "repeat" | "transitions[].by">>();
 holds<Equal<WorkflowOutcome, ElementOf<NonNullable<DependenciesConfigSchema["satisfiedBy"]>>>>();
-holds<Matches<CommentsConfig, CommentsConfigSchema>>();
+// events is a table's alone (#713).
+holds<Matches<CommentsConfig, CommentsConfigSchema, "events">>();
 holds<Equal<CommentsBlockKind, ElementOf<NonNullable<CommentsConfigSchema["blocks"]>>>>();
 holds<Matches<RevisionsConfig, RevisionsConfigSchema>>();
 holds<Matches<DependenciesConfig, DependenciesConfigSchema>>();
