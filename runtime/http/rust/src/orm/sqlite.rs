@@ -1523,19 +1523,62 @@ mod tests {
             out
         };
 
-        assert_eq!(names(serde_json::json!({"tags": List::contains(vec!["a", "b"])})), vec!["ab", "ba"]);
-        assert_eq!(names(serde_json::json!({"tags": List::eq(vec!["a", "b"])})), vec!["ab"]);
-        assert_eq!(names(serde_json::json!({"tags": List::overlaps(vec!["b", "z"])})), vec!["ab", "ba"]);
-        assert_eq!(names(serde_json::json!({"tags": List::<&str>::contains(vec![])})), vec!["ab", "ba", "empty"]);
+        assert_eq!(
+            names(serde_json::json!({"tags": List::contains(vec!["a", "b"])})),
+            vec!["ab", "ba"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"tags": List::eq(vec!["a", "b"])})),
+            vec!["ab"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"tags": List::overlaps(vec!["b", "z"])})),
+            vec!["ab", "ba"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"tags": List::<&str>::contains(vec![])})),
+            vec!["ab", "ba", "empty"]
+        );
         assert!(names(serde_json::json!({"tags": List::<&str>::overlaps(vec![])})).is_empty());
-        assert_eq!(names(serde_json::json!({"tags": List::<&str>::eq(vec![])})), vec!["empty"]);
-        assert_eq!(names(serde_json::json!({"tags": List::<&str> { is_null: Some(true), ..Default::default() }})), vec!["nulls"]);
-        assert_eq!(names(serde_json::json!({"tags": List::<&str> { is_null: Some(false), ..Default::default() }})), vec!["ab", "ba", "empty"]);
-        assert_eq!(names(serde_json::json!({"watchers": List::contains(vec![u1, u2])})), vec!["ab", "ba"]);
-        assert_eq!(names(serde_json::json!({"watchers": List::eq(vec![u1, u2])})), vec!["ab"]);
-        assert_eq!(names(serde_json::json!({"counts": List::eq(vec![20, 10])})), vec!["ba"]);
-        assert_eq!(names(serde_json::json!({"flags": List::eq(vec![true, false])})), vec!["ab"]);
-        assert_eq!(names(serde_json::json!({"durations": List::contains(vec!["1h0m0s"])})), vec!["ab"]);
-        assert_eq!(names(serde_json::json!({"durations": List::overlaps(vec!["30m0s"])})), vec!["ab", "ba"]);
+        assert_eq!(
+            names(serde_json::json!({"tags": List::<&str>::eq(vec![])})),
+            vec!["empty"]
+        );
+        assert_eq!(
+            names(
+                serde_json::json!({"tags": List::<&str> { is_null: Some(true), ..Default::default() }})
+            ),
+            vec!["nulls"]
+        );
+        assert_eq!(
+            names(
+                serde_json::json!({"tags": List::<&str> { is_null: Some(false), ..Default::default() }})
+            ),
+            vec!["ab", "ba", "empty"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"watchers": List::contains(vec![u1, u2])})),
+            vec!["ab", "ba"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"watchers": List::eq(vec![u1, u2])})),
+            vec!["ab"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"counts": List::eq(vec![20, 10])})),
+            vec!["ba"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"flags": List::eq(vec![true, false])})),
+            vec!["ab"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"durations": List::contains(vec!["1h0m0s"])})),
+            vec!["ab"]
+        );
+        assert_eq!(
+            names(serde_json::json!({"durations": List::overlaps(vec!["30m0s"])})),
+            vec!["ab", "ba"]
+        );
     }
 }

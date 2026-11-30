@@ -2927,10 +2927,14 @@ mod tests {
 
         // Non-array argument to contains is refused.
         let bad = serde_json::json!({ "tags": { "contains": "not-a-list" } });
-        assert!(plan.filter_conditions(table, bad.as_object(), &mut Vec::new(), false).is_err());
+        assert!(plan
+            .filter_conditions(table, bad.as_object(), &mut Vec::new(), false)
+            .is_err());
 
         // POINT[] rejects contains because its filter ops allow isNull alone.
         let bad_point = serde_json::json!({ "stops": { "contains": [] } });
-        assert!(plan.filter_conditions(table, bad_point.as_object(), &mut Vec::new(), false).is_err());
+        assert!(plan
+            .filter_conditions(table, bad_point.as_object(), &mut Vec::new(), false)
+            .is_err());
     }
 }
