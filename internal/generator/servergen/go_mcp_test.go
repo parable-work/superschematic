@@ -104,3 +104,42 @@ func TestGoServerWiresSharedMCPConfirmationStore(t *testing.T) {
 		}
 	}
 }
+
+// TestGoServerBuildsItsMCPEndpointOnSQLite verifies that a Go server over a
+// sqlite-first database with MCP enabled opens its SQLite file via
+// sqlitefile.Open and wires MCPTools (calendar + search) into Config.MCP
+// (#616).
+func TestGoServerBuildsItsMCPEndpointOnSQLite(t *testing.T) {
+	repoRoot := testpaths.TempDir(t)
+	in := goSQLiteWiringInput(repoRoot)
+	in.APIs[0].Output.MCP = &apigen.GoMCP{RequiresAuth: true, Confirming: []string{"close_duty"}, ConfirmationKey: "McpConfirmationKey"}
+
+	s, err := servergen.Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.Write(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(mainBytes)
+	if strings.Contains(main, "pgxpool") {
+		t.Errorf("sqlite-first main.go unexpectedly references pgxpool:\n%s", main)
+	}
+	words := strings.Join(strings.Fields(main), " ")
+	for _, want := range []string{
+		"sqlitefile.Open(",
+		"fixtureWorkflowDb, err := fixtureworkflowdborm.OpenSQLite(ctx, fixtureWorkflowDbSQL)",
+		"MCP: fixtureworkflowapi.MCPOptions{",
+		"ConfirmationKey: []byte(fixtureWorkflowApiConfig.McpConfirmationKey),",
+		"CallGate: fixtureWorkflowApiDeps.Agents.MCPCallGate(),",
+		"Tools: fixtureworkflowapi.MCPTools(fixtureWorkflowDb.CrossTables(), fixtureWorkflowApiWiring),",
+	} {
+		if !strings.Contains(words, want) {
+			t.Errorf("main.go missing %q:\n%s", want, main)
+		}
+	}
+}

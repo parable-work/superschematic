@@ -23,21 +23,25 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// The generated Go server's MCP endpoint over Postgres (#660, #621,
-// #616): fixture-agent-runs-go-api, whose wiring builds the agent
-// dispatcher and search across tables, with outputs.api.mcp on, its
-// getTask a visible tool that asks (D93), and the confirmation key in its
-// @envVars.
+// The generated Go server's MCP endpoint over Postgres and SQLite (#660,
+// #621, #616): fixture-agent-runs-go-api, whose wiring builds the agent
+// dispatcher, calendar, and search across tables, with outputs.api.mcp on,
+// its getTask a visible tool that asks (D93), and the confirmation key in
+// its @envVars.
 
 // mcpWiringKey is the endpoint's confirmation key in the test's
 // environment.
 const mcpWiringKey = "kkkkkkkkkkkkkkkkeeeeeeeeeeeeeeeey"
 
-// buildMCPWiringStack builds fixture-agent-runs-db, fixture-agent-runs-go-api
-// with its MCP endpoint on and its stack under repoRoot, as
-// buildWiringStack does, and returns the output root.
-func buildMCPWiringStack(t *testing.T, repoRoot string) string {
+// buildMCPWiringStack builds fixture-agent-runs-db (with a calendar source
+// on Task and the given SQL dialects), fixture-agent-runs-go-api with its
+// MCP endpoint on, and its stack under repoRoot, as buildWiringStackOn
+// does, and returns the output root.
+func buildMCPWiringStack(t *testing.T, repoRoot string, dialects ...any) string {
 	t.Helper()
+	if len(dialects) == 0 {
+		dialects = []any{"postgres"}
+	}
 	outputRoot := filepath.Join(repoRoot, "schemas", "dist")
 	schemas := map[string]*ir.Schema{}
 	configs := map[string]*schemaconfig.SchemaConfig{}
@@ -48,10 +52,20 @@ func buildMCPWiringStack(t *testing.T, repoRoot string) string {
 		}
 		schemas[name], configs[name] = schema, cfg
 	}
+	task := schemas[wiringDB].Types["Task"]
+	if task == nil {
+		t.Fatalf("%s has no Task table", wiringDB)
+	}
+	task.CalendarSources = []ir.CalendarSourceDef{{
+		Name:  "tasks",
+		Field: "createdAt",
+		Title: "title",
+		Kind:  "deadline",
+	}}
 	db := *configs[wiringDB]
 	db.Outputs = map[string]any{
 		"types": map[string]any{"go": map[string]any{"enabled": true}},
-		"sql":   map[string]any{"dialects": []any{"postgres"}},
+		"sql":   map[string]any{"dialects": dialects},
 	}
 	configs[wiringDB] = &db
 	api := *configs[wiringAPI]
@@ -107,12 +121,13 @@ func buildMCPWiringStack(t *testing.T, repoRoot string) string {
 // processes on the Postgres behaviorServerDatabaseEnv names, in a schema
 // of their own, with the app's rows the wiring probe seeds. main.go builds
 // the API's router with the endpoint's key, the dispatcher's call gate and
-// the search tool. Over the wire: tools/list as a grant's holder lists
-// get_task, with its confirmation argument, and search; get_task asks, a
-// call its route refuses answers the route's 400 at once, and the call
-// with its token runs once as the caller, through the route; a task its
-// grant does not reach is the route's 404 once confirmed; search keeps to
-// what the grant reaches; and an anonymous caller is answered 401. It
+// the calendar and search tools. Over the wire: tools/list as a grant's
+// holder lists calendar, get_task (with its confirmation argument), and
+// search; get_task asks, a call its route refuses answers the route's 400
+// at once, and the call with its token runs once as the caller, through
+// the route; a task its grant does not reach is the route's 404 once
+// confirmed; calendar and search keep to what the grant reaches and refuse
+// missing arguments with 400; and an anonymous caller is answered 401. It
 // skips without the database and in -short mode.
 func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 	if testing.Short() {
@@ -122,12 +137,59 @@ func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set " + behaviorServerDatabaseEnv + " to run the Go server's MCP endpoint against Postgres")
 	}
+	runMCPEndToEnd(t, wiringDialect{
+		dialects: []any{"postgres"},
+		probe:    wiringProbe,
+		open: func(t *testing.T, outputRoot string, probe func(database string, args ...string) string) string {
+			schema := fmt.Sprintf("mcp_go_%d", time.Now().UnixNano())
+			createSQL := filepath.Join(t.TempDir(), "create.sql")
+			pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, wiringDB), "create.sql"), createSQL)
+			probe(dsn, "setup", schema, createSQL)
+			t.Cleanup(func() { probe(dsn, "drop", schema) })
+			return withSearchPath(t, dsn, schema)
+		},
+	})
+}
+
+// TestGoServerServesItsMCPEndpointOnSQLiteEndToEnd is
+// TestGoServerServesItsMCPEndpointEndToEnd over a SQLite file (#616): the
+// generated server and its indexing worker run as processes over
+// fixture-agent-runs-db's file, which the build's SQLite DDL made, with no
+// hand wiring, and every MCP check passes as on Postgres (calendar,
+// get_task, search, grant enforcement, 400 on missing arguments, and 401
+// for anonymous callers). It needs no database server; it skips in -short
+// mode.
+func TestGoServerServesItsMCPEndpointOnSQLiteEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the Go server's MCP endpoint on SQLite end to end in -short mode")
+	}
+	runMCPEndToEnd(t, wiringDialect{
+		dialects: []any{"sqlite", "postgres"},
+		probe:    wiringProbeSQLite,
+		open: func(t *testing.T, outputRoot string, probe func(database string, args ...string) string) string {
+			database := "sqlite:" + filepath.Join(t.TempDir(), wiringDB+".sqlite")
+			probe(database, "setup", filepath.Join(SQLDir(outputRoot, wiringDB), SQLiteSubdir, "create.sql"))
+			return database
+		},
+	})
+}
+
+// runMCPEndToEnd builds and runs the generated Go server and its indexing
+// worker with outputs.api.mcp enabled over d's database, exercising
+// tools/list and tools/call for calendar, get_task, and search.
+func runMCPEndToEnd(t *testing.T, d wiringDialect) {
+	t.Helper()
 	repoRoot := testpaths.TempDir(t)
-	outputRoot := buildMCPWiringStack(t, repoRoot)
+	outputRoot := buildMCPWiringStack(t, repoRoot, d.dialects...)
 	serverDir := servergen.ServerDir(outputRoot, wiringStack, wiringServer)
 	main, err := os.ReadFile(filepath.Join(serverDir, servergen.MainFile))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(d.dialects) > 0 && d.dialects[0] == "sqlite" {
+		if !strings.Contains(string(main), "sqlitefile.Open(") || strings.Contains(string(main), "pgxpool") {
+			t.Errorf("sqlite-first main.go does not open the SQLite file alone:\n%s", main)
+		}
 	}
 	// gofmt aligns the members, so they are read with their spaces as one.
 	words := strings.Join(strings.Fields(string(main)), " ")
@@ -153,7 +215,7 @@ func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(serverDir, "probe"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(serverDir, "probe", "main.go"), []byte(wiringProbe), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(serverDir, "probe", "main.go"), []byte(d.probe), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
@@ -176,19 +238,16 @@ func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 		}
 		return string(out)
 	}
-	schema := fmt.Sprintf("mcp_go_%d", time.Now().UnixNano())
-	createSQL := filepath.Join(t.TempDir(), "create.sql")
-	pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, wiringDB), "create.sql"), createSQL)
-	probe(dsn, "setup", schema, createSQL)
-	t.Cleanup(func() { probe(dsn, "drop", schema) })
-	database := withSearchPath(t, dsn, schema)
+	database := d.open(t, outputRoot, probe)
 	var seeded map[string]string
 	if err := json.Unmarshal([]byte(probe(database, "seed")), &seeded); err != nil {
 		t.Fatal(err)
 	}
-	// A second task, which the customer's grant does not reach.
+	// A second task, which the customer's grant does not reach. Passing an
+	// explicit UUID id works on both Postgres and SQLite.
+	const ungrantedTaskID = "00000000-0000-4000-8000-000000000002"
 	var other []map[string]string
-	if err := json.Unmarshal([]byte(probe(database, "query", `INSERT INTO task (title, details, state) VALUES ('Boiler repair', 'the boiler leaks', 'open') RETURNING CAST(id AS TEXT) AS id`)), &other); err != nil || len(other) != 1 {
+	if err := json.Unmarshal([]byte(probe(database, "query", `INSERT INTO task (id, title, details, state) VALUES ('`+ungrantedTaskID+`', 'Boiler repair', 'the boiler leaks', 'open') RETURNING CAST(id AS TEXT) AS id`)), &other); err != nil || len(other) != 1 {
 		t.Fatalf("the second task: %v %v", other, err)
 	}
 
@@ -278,13 +337,20 @@ func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 	result, _ := listed["result"].(map[string]any)
 	tools, _ := result["tools"].([]any)
 	var names []string
+	var getTask map[string]any
 	for _, tool := range tools {
-		names = append(names, tool.(map[string]any)["name"].(string))
+		item := tool.(map[string]any)
+		name := item["name"].(string)
+		names = append(names, name)
+		if name == "get_task" {
+			getTask = item
+		}
 	}
-	if strings.Join(names, ",") != "get_task,search" {
-		t.Fatalf("tools/list = %v, want get_task and search", listed)
+	slices.Sort(names)
+	if strings.Join(names, ",") != "calendar,get_task,search" {
+		t.Fatalf("tools/list = %v, want calendar, get_task and search", listed)
 	}
-	if properties := tools[0].(map[string]any)["inputSchema"].(map[string]any)["properties"].(map[string]any); properties["confirmationToken"] == nil {
+	if properties := getTask["inputSchema"].(map[string]any)["properties"].(map[string]any); properties["confirmationToken"] == nil {
 		t.Errorf("get_task takes %v, want its confirmation argument", properties)
 	}
 
@@ -305,6 +371,27 @@ func TestGoServerServesItsMCPEndpointEndToEnd(t *testing.T) {
 	confirmation = tokenOf(t, callTool(t, "get_task", `{"id":"`+boiler+`"}`))
 	if p := structuredOf(callTool(t, "get_task", `{"id":"`+boiler+`","confirmationToken":"`+confirmation+`"}`)); p["status"] != float64(404) {
 		t.Errorf("a task outside the grant answered %v, want the route's 404", p)
+	}
+
+	// Calendar through the endpoint keeps to what the grant reaches and
+	// refuses missing required arguments with 400.
+	now := time.Now().UTC()
+	from := now.Add(-24 * time.Hour).Format(time.RFC3339)
+	to := now.Add(24 * time.Hour).Format(time.RFC3339)
+	cal := structuredOf(callTool(t, "calendar", `{"from":"`+from+`","to":"`+to+`"}`))
+	entries, _ := cal["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("calendar entries = %v, want 1 entry for the granted task", cal)
+	}
+	entry, _ := entries[0].(map[string]any)
+	if entry["title"] != "Pump overhaul" || entry["source"] != "tasks" || entry["key"] != task {
+		t.Errorf("calendar entry = %v, want Pump overhaul (tasks, key %s)", entry, task)
+	}
+	if strings.Contains(fmt.Sprint(entries), "Boiler") {
+		t.Errorf("the customer's calendar found a task its grant does not reach: %v", entries)
+	}
+	if p := structuredOf(callTool(t, "calendar", `{}`)); p["status"] != float64(400) {
+		t.Errorf("calendar with missing arguments answered %v, want 400", p)
 	}
 
 	// Search through the endpoint keeps to what the grant reaches, as the
