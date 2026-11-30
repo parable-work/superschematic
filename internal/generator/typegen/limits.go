@@ -35,10 +35,10 @@ func fieldLimitConsts(typeName, fieldGoName string, limits []codegen.FieldLimit)
 }
 
 // ArgumentLimitInfo holds the limit constants of one operation argument,
-// such as TenantListTenantsIdsListMax = 100 for the ids of the
-// TenantQueries operation listTenants.
+// such as CatalogListItemsIdsListMax = 100 for the ids of the
+// CatalogQueries operation listItems.
 type ArgumentLimitInfo struct {
-	// Operation is the operation's schema name, such as listTenants.
+	// Operation is the operation's schema name, such as listItems.
 	Operation string
 	// Argument is the argument's schema name, such as ids.
 	Argument string

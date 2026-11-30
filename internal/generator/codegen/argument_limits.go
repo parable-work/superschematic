@@ -26,14 +26,14 @@ func OperationNamespace(setName string) string {
 
 // OperationLimitStem names an operation in its argument limit constants:
 // the PascalCase namespace and operation name, as the router names the
-// operation's handler, such as TenantListTenants. apigen refuses two
+// operation's handler, such as CatalogListItems. apigen refuses two
 // operations with one handler name, so the stem is unique in a schema.
 func OperationLimitStem(setName, operationName string) string {
 	return ToPascalCase(OperationNamespace(setName)) + ToPascalCase(operationName)
 }
 
 // ArgumentLimits holds the limits that one operation argument declares
-// with Validate<>, such as the ids of listTenants(ids: QueryParam<
+// with Validate<>, such as the ids of listItems(ids: QueryParam<
 // Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>>).
 type ArgumentLimits struct {
 	SetName       string

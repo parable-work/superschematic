@@ -907,9 +907,9 @@ It also writes `argument_limits.go` in the types package of a schema
 whose operations declare limits on their arguments: one untyped constant
 for each limit an argument declares with `Validate<T, {...}>`. The name
 is the operation's handler name in the router without `Handler`, then the
-argument and the kind: the `ids` argument of `TenantQueries.listTenants`,
+argument and the kind: the `ids` argument of `CatalogQueries.listItems`,
 `Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
-`TenantListTenantsIdsListMin = 1` and `TenantListTenantsIdsListMax = 100`.
+`CatalogListItemsIdsListMin = 1` and `CatalogListItemsIdsListMax = 100`.
 The value is the argument's own bound, the one the router checks. It is
 not merged with the scalar's.
 
