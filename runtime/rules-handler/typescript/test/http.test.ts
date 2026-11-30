@@ -229,20 +229,41 @@ test('the tools are made from the live types, called by their handles, and serve
       unknownTool: message => new RangeError(message),
     },
   });
-  const me: Caller = { subject: 'alice', permissions: ['Task', 'schemas'] };
+  const me: Caller = { subject: 'alice', permissions: ['Task', 'Note', 'schemas'] };
   await published(host);
-  const names = host.tools(me).map(entry => entry.tool.name);
-  for (const name of ['list_schemas', 'describe_schema', 'define_schema', 'publish_schema', 'task_create', 'task_get', 'task_list', 'task_update', 'task_delete', 'task_transition']) {
-    expect(names).toContain(name);
+  const note = {
+    name: 'Note',
+    fields: [{ name: 'title', typeRef: { name: 'string' }, required: true }],
+    behaviors: [{ name: 'Comments' }],
+  };
+  expect((await call(host, me, 'POST', '/schemas', [JSON_TYPE, note])).status).toBe(200);
+  expect((await call(host, me, 'POST', '/schemas/Note/publish')).status).toBe(200);
+  const tools = host.tools(me);
+  const annotationsOf = (list: readonly { readonly name: string; readonly annotations?: Readonly<Record<string, unknown>> }[], name: string) => {
+    const found = list.find(tool => tool.name === name);
+    expect(found, `tool ${name} missing`).toBeDefined();
+    return found!.annotations;
+  };
+  const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: false };
+  const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false };
+  const mcpTools = tools.map(entry => entry.tool);
+  for (const name of ['list_schemas', 'describe_schema', 'task_get', 'task_list', 'note_list_messages']) {
+    expect(annotationsOf(mcpTools, name)).toEqual(readOnly);
+  }
+  for (const name of ['define_schema', 'publish_schema', 'task_create', 'task_update', 'task_delete', 'task_transition', 'note_post', 'note_mark_read']) {
+    expect(annotationsOf(mcpTools, name)).toEqual(write);
   }
   const created = host.callTool(me, 'task_create', { data: { id: 't1', title: 'Desk' } });
   expect(created).toMatchObject({ ok: true, response: { status: 'todo' } });
   expect(host.callTool(me, 'task_transition', { id: 't1', params: { to: 'doing' } })).toMatchObject({ ok: true, response: { to: 'doing' } });
   expect(host.callTool(me, 'task_fly', {})).toBeUndefined();
-  const reader: Caller = { subject: 'reader', permissions: ['Task.read'] };
+  const reader: Caller = { subject: 'reader', permissions: ['Task.read', 'Note.read'] };
   const offered = host.tools(reader).map(entry => entry.tool.name);
   expect(offered).toContain('task_get');
+  expect(offered).toContain('note_list_messages');
+  expect(offered).toContain('note_mark_read');
   expect(offered).not.toContain('task_create');
+  expect(offered).not.toContain('note_post');
 
   // The MCP endpoint hands the transport the caller's tools.
   const mcp = await host.http(new Request(`${BASE}/mcp`, { method: 'POST', headers: { ...as(reader), 'content-type': JSON_TYPE, 'x-request-id': 'm1' }, body: '{}' }));
@@ -250,7 +271,9 @@ test('the tools are made from the live types, called by their handles, and serve
   expect(served.caller?.subject).toBe('reader');
   expect(served.requestId).toBe('m1');
   const listed = await served.tools!.list();
-  expect(listed.map(tool => tool.name)).toContain('task_get');
+  expect(annotationsOf(listed, 'task_get')).toEqual(readOnly);
+  expect(annotationsOf(listed, 'note_list_messages')).toEqual(readOnly);
+  expect(annotationsOf(listed, 'note_mark_read')).toEqual(write);
   expect(await served.tools!.call('task_get', { id: 't1' })).toMatchObject({ result: { id: 't1', status: 'doing' } });
   expect(await served.tools!.call('task_get', { id: 't9' })).toMatchObject({ problem: { status: 404, code: 'not_found', requestId: 'm1' } });
   await expect(served.tools!.call('task_create', { data: { title: 'x' } })).rejects.toBeInstanceOf(RangeError);

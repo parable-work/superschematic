@@ -118,6 +118,18 @@ fn input(properties: Value, required: &[&str]) -> Value {
     schema
 }
 
+/// MCP tool behavior hints derived by D123 (`ir.ResolveMCPToolAnnotations`):
+/// a read-only tool is never destructive, and a writing tool is destructive
+/// unless it declares itself additive. Safety is never inferred from a tool's
+/// name or kind.
+pub fn annotations(read_only: bool, additive: bool, idempotent: bool) -> Value {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": !read_only && !additive,
+        "idempotentHint": idempotent,
+    })
+}
+
 fn tool(
     name: String,
     title: String,
@@ -132,7 +144,7 @@ fn tool(
             "title": title,
             "description": description,
             "inputSchema": input_schema,
-            "annotations": {"readOnlyHint": read_only, "destructiveHint": call["kind"] == "delete"},
+            "annotations": annotations(read_only, false, false),
         },
         "call": call,
     })
@@ -556,7 +568,12 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use superschematic_rules::Caller;
+
     use super::*;
+    use crate::{serve, Declarations, MemoryStore};
 
     #[test]
     fn a_handle_is_snake_case() {
@@ -565,5 +582,172 @@ mod tests {
         assert_eq!(snake_case("addBlocker"), "add_blocker");
         assert_eq!(snake_case("test.Gate"), "test_gate");
         assert_eq!(snake_case("v2Items"), "v2_items");
+    }
+
+    #[test]
+    fn annotations_follow_d123() {
+        assert_eq!(
+            annotations(true, false, false),
+            json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": false,
+            })
+        );
+        assert_eq!(
+            annotations(true, true, false),
+            json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": false,
+            })
+        );
+        assert_eq!(
+            annotations(false, false, false),
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+            })
+        );
+        assert_eq!(
+            annotations(false, true, false),
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+            })
+        );
+        assert_eq!(
+            annotations(false, false, true),
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+            })
+        );
+        assert_eq!(
+            annotations(false, true, true),
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+            })
+        );
+    }
+
+    #[test]
+    fn handler_tools_emit_d123_annotations() {
+        let core = superschematic_rules_behaviors::core();
+        let declarations = Declarations::ported();
+        let handler = Handler::new(&core, &declarations);
+        let mut store = MemoryStore::new();
+        let context = Context {
+            caller: Caller::new("alice", Vec::<String>::new()),
+            now: 1_000,
+            request: "r1".into(),
+            id: 1,
+        };
+        let task = json!({
+            "name": "Task",
+            "fields": [
+                {"name": "title", "typeRef": {"name": "string"}, "required": true},
+                {"name": "rank", "typeRef": {"name": "number"}}
+            ],
+            "behaviors": [
+                {
+                    "name": "Workflow",
+                    "field": "status",
+                    "config": {
+                        "states": ["todo", "done"],
+                        "transitions": [{"from": "todo", "to": "done"}]
+                    }
+                },
+                {"name": "Comments"},
+                {"name": "Pool", "config": {"order": "rank"}},
+                {"name": "Lease"}
+            ]
+        });
+        serve(
+            &handler,
+            &mut store,
+            &Request::Define { document: task },
+            &context,
+        )
+        .expect("defined");
+        serve(
+            &handler,
+            &mut store,
+            &Request::Publish {
+                type_name: "Task".into(),
+                discard: false,
+            },
+            &context,
+        )
+        .expect("published");
+
+        let listed = serve(&handler, &mut store, &Request::Tools, &context).expect("tools");
+        let by_name: BTreeMap<String, Value> = listed
+            .as_array()
+            .expect("tool array")
+            .iter()
+            .map(|entry| {
+                let name = entry["tool"]["name"]
+                    .as_str()
+                    .expect("tool name")
+                    .to_owned();
+                (name, entry["tool"]["annotations"].clone())
+            })
+            .collect();
+
+        let read_only = json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": false,
+        });
+        let write = json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+        });
+
+        for name in [
+            "list_schemas",
+            "describe_schema",
+            "task_get",
+            "task_list",
+            "task_list_messages",
+            "task_pick",
+        ] {
+            assert_eq!(by_name.get(name), Some(&read_only), "{name}");
+        }
+        for name in [
+            "define_schema",
+            "publish_schema",
+            "task_create",
+            "task_update",
+            "task_delete",
+            "task_transition",
+            "task_post",
+            "task_mark_read",
+            "task_expire_holder",
+        ] {
+            assert_eq!(by_name.get(name), Some(&write), "{name}");
+        }
+
+        // Every tool emits all three D123 annotation keys in canonical order.
+        for (name, ann) in &by_name {
+            let keys: Vec<&str> = ann
+                .as_object()
+                .expect("annotations object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                keys,
+                ["readOnlyHint", "destructiveHint", "idempotentHint"],
+                "{name}"
+            );
+        }
     }
 }

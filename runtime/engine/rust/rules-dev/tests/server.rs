@@ -359,6 +359,13 @@ async fn a_stream_opened_with_signals_sends_a_drafts_chunks_and_a_callers_typing
 async fn the_mcp_endpoint_lists_and_calls_the_callers_tools() {
     let (app, _) = app();
     published(&app).await;
+    for (path, body) in [
+        ("/namespaces/default/schemas", Some(note())),
+        ("/namespaces/default/schemas/Note/publish", None),
+    ] {
+        let (status, answer, _) = send(&app, "POST", path, &[], body).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+    }
     let rpc = |id: i64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     let accept = [("accept", "application/json, text/event-stream")];
     let (status, initialized, _) = send(
@@ -392,16 +399,38 @@ async fn the_mcp_endpoint_lists_and_calls_the_callers_tools() {
     )
     .await;
     let listed = message(listed.as_str().unwrap_or_default());
-    let names: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
-    assert!(
-        names.contains(&"task_create") && names.contains(&"task_transition"),
-        "{names:?}"
-    );
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let annotations_of = |name: &str| -> Value {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("tool {name} missing"))["annotations"]
+            .clone()
+    };
+    let read_only =
+        json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": false});
+    let write = json!({"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false});
+    for name in [
+        "list_schemas",
+        "describe_schema",
+        "task_get",
+        "task_list",
+        "note_list_messages",
+    ] {
+        assert_eq!(annotations_of(name), read_only, "{name}");
+    }
+    for name in [
+        "define_schema",
+        "publish_schema",
+        "task_create",
+        "task_update",
+        "task_delete",
+        "task_transition",
+        "note_post",
+        "note_mark_read",
+    ] {
+        assert_eq!(annotations_of(name), write, "{name}");
+    }
     let (_, called, _) = send(
         &app,
         "POST",

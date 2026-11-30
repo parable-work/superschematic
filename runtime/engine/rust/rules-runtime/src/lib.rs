@@ -900,11 +900,44 @@ pub fn tools() -> Vec<Value> {
             "name": "plan",
             "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, and the ids of the hazards a publish refuses unless it allows them.",
             "inputSchema": input,
+            "annotations": superschematic_rules_handler::tools::annotations(true, false, false),
         }),
         json!({
             "name": "publish",
             "description": "Publishes the database's schema documents: plans the migration from the model the database recorded, refuses a destructive or data-dependent hazard it does not allow, applies the plan and serves the new tables from the next request.",
             "inputSchema": input,
+            "annotations": superschematic_rules_handler::tools::annotations(false, false, false),
         }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_tools_carry_d123_annotations() {
+        let listed = tools();
+        let names: Vec<&str> = listed
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, ["plan", "publish"]);
+        assert_eq!(
+            listed[0]["annotations"],
+            json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": false,
+            })
+        );
+        assert_eq!(
+            listed[1]["annotations"],
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+            })
+        );
+    }
 }

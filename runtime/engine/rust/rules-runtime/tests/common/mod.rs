@@ -519,6 +519,14 @@ pub fn plan_without_applying(open: Open<'_>, binaries: &Binaries) {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert_eq!(names, ["plan", "publish"]);
+    assert_eq!(
+        tools[0]["annotations"],
+        json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": false})
+    );
+    assert_eq!(
+        tools[1]["annotations"],
+        json!({"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false})
+    );
     let answered = ok(&mut runtime, json!({"kind": "plan", "documents": [v2()]}));
     assert_eq!(answered["applies"], true);
 }

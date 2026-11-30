@@ -337,26 +337,52 @@ fn the_event_queue_reads_as_a_page_from_a_cursor_kept_by_type() {
 #[test]
 fn the_tools_are_made_from_the_live_types_and_called_by_their_handles() {
     let mut dev = dev().with_policy(Policy::Permission);
-    let me = Caller::new("alice", ["Task", "schemas"]);
+    let me = Caller::new("alice", ["Task", "Note", "schemas"]);
     published(&mut dev);
+    let note = json!({
+        "name": "Note",
+        "fields": [{"name": "title", "typeRef": {"name": "string"}, "required": true}],
+        "behaviors": [{"name": "Comments"}]
+    });
+    assert_eq!(
+        call(&mut dev, Some(&me), "POST", "/schemas", Some((JSON, note))).status,
+        200
+    );
+    assert_eq!(
+        call(&mut dev, Some(&me), "POST", "/schemas/Note/publish", None).status,
+        200
+    );
     let tools = dev.tools(&me).expect("the tools");
-    let names: Vec<&str> = tools
-        .iter()
-        .filter_map(|tool| tool["tool"]["name"].as_str())
-        .collect();
+    let annotations_of = |entries: &[Value], name: &str| -> Value {
+        entries
+            .iter()
+            .find(|entry| entry["tool"]["name"] == name)
+            .unwrap_or_else(|| panic!("tool {name} missing"))["tool"]["annotations"]
+            .clone()
+    };
+    let read_only =
+        json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": false});
+    let write = json!({"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false});
     for name in [
         "list_schemas",
         "describe_schema",
+        "task_get",
+        "task_list",
+        "note_list_messages",
+    ] {
+        assert_eq!(annotations_of(&tools, name), read_only, "{name}");
+    }
+    for name in [
         "define_schema",
         "publish_schema",
         "task_create",
-        "task_get",
-        "task_list",
         "task_update",
         "task_delete",
         "task_transition",
+        "note_post",
+        "note_mark_read",
     ] {
-        assert!(names.contains(&name), "{name} in {names:?}");
+        assert_eq!(annotations_of(&tools, name), write, "{name}");
     }
     let created = dev
         .call_tool(
@@ -382,17 +408,26 @@ fn the_tools_are_made_from_the_live_types_and_called_by_their_handles() {
         .call_tool(&me, "task_fly", &Map::new())
         .expect("called")
         .is_none());
-    // A caller the policy refuses writes is offered no tool that writes.
-    let reader = Caller::new("reader", ["Task.read"]);
+    // A caller the policy refuses writes is offered no tool that writes,
+    // except one whose behavior asks read (D77: markRead), whose D123
+    // annotations still mark it as a write.
+    let reader = Caller::new("reader", ["Task.read", "Note.read"]);
     let offered = dev.tools(&reader).expect("the tools");
     let names: Vec<&str> = offered
         .iter()
         .filter_map(|tool| tool["tool"]["name"].as_str())
         .collect();
     assert!(
-        names.contains(&"task_get") && !names.contains(&"task_create"),
+        names.contains(&"task_get")
+            && names.contains(&"note_list_messages")
+            && names.contains(&"note_mark_read")
+            && !names.contains(&"task_create")
+            && !names.contains(&"note_post"),
         "{names:?}"
     );
+    assert_eq!(annotations_of(&offered, "task_get"), read_only);
+    assert_eq!(annotations_of(&offered, "note_list_messages"), read_only);
+    assert_eq!(annotations_of(&offered, "note_mark_read"), write);
 }
 
 /// The in-app inbox is the notifier's (D153, #713): Comments' inbox, the
