@@ -26,6 +26,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "origins": [
         "smoke-web"
@@ -106,6 +107,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -189,6 +191,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -274,6 +277,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -359,6 +363,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -439,6 +444,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -523,6 +529,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -603,6 +610,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -683,6 +691,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -763,6 +772,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "smoke-api",
@@ -843,6 +853,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "job": {
         "api": "smoke-api",

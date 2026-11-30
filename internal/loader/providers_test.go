@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,68 @@ func TestLoadProvidersResolvesAnNpmName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadProvidersReadsNpmDependencySpec (#608): when an npm-named provider
+// resolves from node_modules, the loader records the dependency spec and the
+// directory of the enclosing package.json that declared it (service or hoisted
+// ancestor), and keeps both out of serialized schema IR JSON.
+func TestLoadProvidersReadsNpmDependencySpec(t *testing.T) {
+	root := t.TempDir()
+	schemasDir := filepath.Join(root, "schemas")
+	serviceDir := filepath.Join(schemasDir, "services", "notes-api")
+	if err := os.MkdirAll(serviceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schemasDir, "package.json"), []byte(`{
+  "name": "schemas-root",
+  "dependencies": {
+    "@example/sms-relay": "^1.2.3",
+    "file-model": "file:../providers/file-model"
+  }
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(serviceDir, "package.json"), []byte(`{
+  "name": "notes-api-schema",
+  "dependencies": {
+    "@example/ws-sandbox": "workspace:*"
+  }
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modules := filepath.Join(schemasDir, "node_modules")
+	writeProvider(t, modules, "@example/sms-relay", `{"name": "@example/sms-relay", "superschematic": {"provider": {"name": "sms-relay", "implements": "channel"}}}`)
+	writeProvider(t, modules, "file-model", `{"name": "file-model", "superschematic": {"provider": {"name": "file-model", "implements": "model"}}}`)
+	writeProvider(t, modules, "@example/ws-sandbox", `{"name": "@example/ws-sandbox", "superschematic": {"provider": {"name": "ws-sandbox", "implements": "sandbox"}}}`)
+
+	sms := &ir.FieldDef{Name: "SMS", TypeRef: ir.TypeRef{Name: "string"}}
+	schema := providerSchema(sms)
+	if err := loadProviders(serviceDir, schema, &schemaconfig.SchemaConfig{
+		Providers: []string{"@example/sms-relay", "file-model", "@example/ws-sandbox"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*ir.RuntimeProvider{}
+	for _, p := range schema.Providers {
+		got[p.Name] = p
+	}
+	if p := got["sms-relay"]; p == nil || p.NpmSpec != "^1.2.3" || p.NpmSpecDir != schemasDir {
+		t.Errorf("sms-relay = %+v, want spec ^1.2.3 from %s", p, schemasDir)
+	}
+	if p := got["file-model"]; p == nil || p.NpmSpec != "file:../providers/file-model" || p.NpmSpecDir != schemasDir {
+		t.Errorf("file-model = %+v, want file: spec from %s", p, schemasDir)
+	}
+	if p := got["ws-sandbox"]; p == nil || p.NpmSpec != "workspace:*" || p.NpmSpecDir != serviceDir {
+		t.Errorf("ws-sandbox = %+v, want workspace:* from %s", p, serviceDir)
+	}
+	raw, err := json.Marshal(got["sms-relay"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "NpmSpec") || strings.Contains(string(raw), "^1.2.3") {
+		t.Errorf("serialized RuntimeProvider leaked loader-only spec fields: %s", raw)
 	}
 }
 

@@ -3,6 +3,7 @@ package stackgen
 import (
 	"fmt"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -101,6 +102,7 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 	case ir.SchemaKindDB:
 		svc.Dialects = outputs.SQLDialects()
 		svc.Vectors = hasVectorColumns(schema)
+		svc.Rules = apigen.DeclaresTableBehaviors(schema)
 		svc.FieldKeys = outputs.EncryptionKey()
 		svc.Searchable = len(schema.SearchableTables()) > 0
 		svc.SearchEnvironment = schema.SearchesEnvironment()

@@ -1034,13 +1034,25 @@ func (r run) scaffoldTypeScriptImplementation(output *tsrestgen.APIOutput, repoR
 // output root other than the default one, the implementations' mirrors
 // under impl/ (D65, amended). Every build of one output root writes the
 // same file.
-func (r run) writeTypeScriptWorkspace() error {
+func (r run) writeTypeScriptWorkspace(providers ...string) error {
+	extra := append([]string(nil), providers...)
+	if r.Schema != nil {
+		for _, p := range r.Schema.Providers {
+			if p == nil || p.Npm == "" || !strings.HasPrefix(strings.TrimSpace(p.NpmSpec), "workspace:") || p.Dir == "" {
+				continue
+			}
+			if real, err := filepath.EvalSymlinks(p.Dir); err == nil && !isInsideNodeModules(real) {
+				extra = append(extra, real)
+			}
+		}
+	}
 	return tsgen.WorkspaceRoot{
 		OutputRoot:     r.Options.OutputRoot,
 		RepositoryRoot: r.Options.RepositoryRoot,
 		Mirrored:       tsgen.Mirrored(r.Options.OutputRoot, r.Options.SchemasRoot),
 		Naming:         r.Options.Naming,
 		Paths:          r.Options.Paths,
+		Providers:      extra,
 	}.Write()
 }
 

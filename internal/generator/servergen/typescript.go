@@ -201,6 +201,17 @@ type TypeScriptInput struct {
 	// and SDK, which its image holds whole.
 	PackageDirs map[string]string
 
+	// ProviderDirs are the directories of directory-listed runtime provider
+	// packages imported by the APIs the server serves (#608, #702).
+	ProviderDirs []string
+
+	// BoundProviders holds, by API service name, the runtime provider names
+	// bound across all environments that build a bundle for this deployable
+	// (#608, #702). When non-nil and Workers is true, listed providers of a
+	// served API not present in BoundProviders[service] are pruned from
+	// bundle.ts.
+	BoundProviders map[string][]string
+
 	// Paths are the naming file's [paths]: the image builds superscalar's
 	// Node addon and the HTTP runtime's package from the checkouts they
 	// name, which the workspace's root overrides the packages with.
@@ -328,6 +339,28 @@ type TypeScriptServer struct {
 	// the output root, which the server builds against outside the default
 	// output root (D65), one per API; none in the default one.
 	Mirrors []*TypeScriptMirror
+
+	// UnboundProviders are listed runtime provider packages of served APIs
+	// that no Workers environment binds on any slot (#608, #702). bundle.ts
+	// stubs out their imports from providers.ts so Node-only provider
+	// dependencies are never bundled into Workers.
+	UnboundProviders []UnboundProvider
+}
+
+// UnboundProvider is a runtime provider package listed in a served API's
+// config that no bundle environment binds on any slot (#608, #702).
+type UnboundProvider struct {
+	// Name is the provider's name in its manifest.
+	Name string
+	// Import is the specifier written in providers.ts.
+	Import string
+	// RelDir is the provider package directory relative to the server
+	// package directory (slash-separated) for directory-listed providers;
+	// empty for npm-named providers.
+	RelDir string
+	// RelImporter is the API package's providers.ts path relative to the
+	// server package directory (slash-separated), or empty when unknown.
+	RelImporter string
 }
 
 // TypeScriptWorker is the worker a TypeScript worker's entrypoint runs
@@ -774,6 +807,11 @@ type TypeScriptDocker struct {
 	// it, each with the node_modules the install linked into it.
 	Runtime []string
 
+	// Providers are directory-listed runtime provider packages whose
+	// node_modules gets a fallback symlink to the server's HTTP runtime copy
+	// in Dockerfile when their package.json omits it (#608, #702).
+	Providers []tsProviderDocker
+
 	// Image is what the stack adds to the image, nil when it adds
 	// nothing (D144).
 	Image *Image
@@ -783,6 +821,14 @@ type TypeScriptDocker struct {
 	// image builds again.
 	Include []string
 	Exclude []string
+}
+
+// tsProviderDocker describes one directory-listed runtime provider package
+// for Dockerfile's fallback link to the HTTP runtime (#608, #702).
+type tsProviderDocker struct {
+	Dir             string
+	RuntimeScopeDir string
+	RuntimeLink     string
 }
 
 // tsRulesDocker is the behaviors' core's npm package (D103), TypeScript,
@@ -1250,6 +1296,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 	slices.Sort(s.CloudSQL)
 	s.planLoopback(taken)
 	s.planPackage()
+	if s.Workers && in.BoundProviders != nil {
+		if err := s.planUnboundProviders(in); err != nil {
+			return nil, err
+		}
+	}
 	if in.DefaultOutputRoot != "" && !tsgen.SamePath(in.OutputRoot, in.DefaultOutputRoot) {
 		// The image holds each mirror whole in place of its package.
 		dirs := maps.Clone(in.PackageDirs)
@@ -1279,6 +1330,59 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 	}
 	return s, nil
+}
+
+// planUnboundProviders collects the listed runtime providers of s's served
+// APIs that no Workers environment binds on any slot (#608, #702).
+func (s *TypeScriptServer) planUnboundProviders(in TypeScriptInput) error {
+	serverDir, err := filepath.Abs(in.Dir)
+	if err != nil {
+		return err
+	}
+	for _, a := range in.APIs {
+		o := a.Output
+		if o == nil || o.Deps.Providers == nil {
+			continue
+		}
+		bound := in.BoundProviders[o.SchemaName]
+		var relImporter string
+		apiDir := in.PackageDirs[o.PackageName]
+		if apiDir != "" {
+			if rel, err := naming.PhysicalRelPath(serverDir, filepath.Join(apiDir, tsrestgen.ProvidersFile)); err == nil {
+				relImporter = rel
+			}
+		}
+		for _, pkg := range o.Deps.Providers.Packages {
+			if slices.Contains(bound, pkg.Name) {
+				continue
+			}
+			var relDir string
+			if strings.HasPrefix(pkg.Import, ".") {
+				dir := pkg.Dir
+				if dir == "" && apiDir != "" {
+					dir = filepath.Join(apiDir, filepath.FromSlash(pkg.Import))
+				}
+				if dir != "" {
+					if rel, err := naming.PhysicalRelPath(serverDir, dir); err == nil {
+						relDir = rel
+					}
+				}
+			}
+			s.UnboundProviders = append(s.UnboundProviders, UnboundProvider{
+				Name:        pkg.Name,
+				Import:      pkg.Import,
+				RelDir:      relDir,
+				RelImporter: relImporter,
+			})
+		}
+	}
+	slices.SortFunc(s.UnboundProviders, func(a, b UnboundProvider) int {
+		if c := strings.Compare(a.RelImporter, b.RelImporter); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return nil
 }
 
 // planLoopback gives a server that calls an API it serves itself, whose
@@ -1841,6 +1945,42 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			runtime = append(runtime, r)
 		}
 	}
+	// Any other directory-listed provider that joined the output workspace
+	// needs its package.json in the build context so bun install can read
+	// every workspace member (#608, #702).
+	if workspaceProviders, err := tsgen.WorkspaceProviderDirs(in.OutputRoot); err == nil {
+		for _, pdir := range workspaceProviders {
+			r, ok := rel(pdir)
+			if !ok || slices.Contains(d.Include, r) {
+				continue
+			}
+			d.Include = append(d.Include, r+"/"+TypeScriptPackageFile)
+		}
+	}
+	// Directory-listed providers served by this server get a fallback link
+	// to the server's HTTP runtime copy in Dockerfile when their own
+	// package.json omits @superschematic/http-runtime (#608, #702).
+	seenProvider := map[string]bool{}
+	for _, pdir := range in.ProviderDirs {
+		r, ok := rel(pdir)
+		if !ok || seenProvider[r] {
+			continue
+		}
+		seenProvider[r] = true
+		runtimeTarget := path.Join(d.Context, "node_modules", s.Naming.HTTPRuntimeNpmPackage)
+		runtimeDest := path.Join(r, "node_modules", s.Naming.HTTPRuntimeNpmPackage)
+		runtimeScopeDir := path.Dir(runtimeDest)
+		runtimeLink, err := filepath.Rel(filepath.FromSlash(runtimeScopeDir), filepath.FromSlash(runtimeTarget))
+		if err != nil {
+			return nil, "", err
+		}
+		d.Providers = append(d.Providers, tsProviderDocker{
+			Dir:             r,
+			RuntimeScopeDir: runtimeScopeDir,
+			RuntimeLink:     filepath.ToSlash(runtimeLink),
+		})
+	}
+	slices.SortFunc(d.Providers, func(a, b tsProviderDocker) int { return strings.Compare(a.Dir, b.Dir) })
 	d.Include = append(d.Include, d.ScalarTypeScript, d.HTTPRuntime,
 		d.ScalarWorkspace+"/Cargo.toml", d.ScalarWorkspace+"/Cargo.lock", d.ScalarWorkspace+"/crates")
 	if versionGraph := in.Paths.VersionGraphTypeScript; versionGraph != "" {

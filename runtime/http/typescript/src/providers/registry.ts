@@ -103,6 +103,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
   const byName = new Map<string, ProviderDefinition<any>>();
   const problems: string[] = [];
   for (const definition of options.definitions) {
+    if (!definition) continue;
     if (byName.has(definition.name)) problems.push(`two linked providers are named ${definition.name}`);
     byName.set(definition.name, definition);
   }
@@ -207,7 +208,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
  * as no secret.
  */
 export function extensionKeysOf(options: Pick<ProvidersOptions, 'slots' | 'config' | 'definitions'>): readonly ExtensionKey[] {
-  const byName = new Map(options.definitions.map(definition => [definition.name, definition] as const));
+  const byName = new Map(options.definitions.filter(Boolean).map(definition => [definition.name, definition] as const));
   const keys: ExtensionKey[] = [];
   for (const slot of Object.keys(options.slots).sort()) {
     const name = options.config[slot];

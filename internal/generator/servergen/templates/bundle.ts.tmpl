@@ -40,11 +40,13 @@
 // superscalar's, and a use of Bun's global.
 {{- end }}
 
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, {{ if .UnboundProviders }}realpathSync, {{ end }}rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 {{- if .NodeCompat }}
 import { builtinModules } from 'node:module';
+{{- end }}
+{{- if or .NodeCompat .UnboundProviders }}
 import type { BunPlugin } from 'bun';
 {{- end }}
 
@@ -60,6 +62,15 @@ const SOURCE_MAP = 'main.js.map';
  * ./superscalar_wasm_bg.wasm, beside main.js in the Worker.
  */
 const WASM = 'superscalar_wasm_bg.wasm';
+{{- if .Rules }}
+
+/**
+ * The behaviors' core's WebAssembly module (D103, #600), which
+ * @superschematic/rules's workerd entry imports as
+ * ./superschematic_rules_wasm.wasm, beside main.js in the Worker.
+ */
+const RULES_WASM = 'superschematic_rules_wasm.wasm';
+{{- end }}
 
 /**
  * What Bun's global becomes in the bundle, so that a use of it, which a
@@ -100,6 +111,59 @@ const nodeModules: BunPlugin = {
 /** The one node: module a Worker imports, which its nodejs_als compatibility flag gives. */
 const ASYNC_HOOKS = 'node:async_hooks';
 {{- end }}
+{{- if .UnboundProviders }}
+
+/** The namespace of a listed runtime provider stubbed out because no Workers environment binds it (#608, #702). */
+const UNBOUND_PROVIDER = 'superschematic-unbound-provider';
+
+/** Resolves a path through symlinks when present, falling back to a lexical absolute path. */
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+/** Listed runtime providers not bound by any Workers environment of this deployable. */
+const UNBOUND_PROVIDERS = [
+{{- range .UnboundProviders }}
+  { name: {{ tsQuote .Name }}, specifier: {{ tsQuote .Import }}, dir: {{ if .RelDir }}canonicalPath(join(import.meta.dir, {{ tsQuote .RelDir }})){{ else }}''{{ end }}, importer: {{ if .RelImporter }}canonicalPath(join(import.meta.dir, {{ tsQuote .RelImporter }})){{ else }}''{{ end }} },
+{{- end }}
+];
+
+/**
+ * Replaces listed runtime providers that no Workers environment binds with
+ * an empty default export, so Node-only provider dependencies (such as
+ * node:child_process) are never bundled while providersFrom still refuses
+ * any slot that names them at runtime (#608, #702).
+ */
+const unboundProviders: BunPlugin = {
+  name: 'unbound-providers',
+  setup(build) {
+    build.onResolve({ filter: /.*/ }, args => {
+      if (!args.importer) return undefined;
+      const importer = canonicalPath(args.importer);
+      for (const entry of UNBOUND_PROVIDERS) {
+        if (entry.importer !== '' ? importer !== entry.importer : basename(importer) !== 'providers.ts') continue;
+        if (entry.dir !== '') {
+          if (!args.path.startsWith('.')) continue;
+          if (canonicalPath(resolve(args.resolveDir || dirname(args.importer), args.path)) === entry.dir) {
+            return { path: entry.name, namespace: UNBOUND_PROVIDER };
+          }
+        } else if (args.path === entry.specifier) {
+          return { path: entry.name, namespace: UNBOUND_PROVIDER };
+        }
+      }
+      return undefined;
+    });
+    build.onLoad({ filter: /.*/, namespace: UNBOUND_PROVIDER }, () => ({
+      contents: 'export default undefined;\n',
+      loader: 'js',
+    }));
+  },
+};
+{{- end }}
 
 const args = process.argv.slice(2);
 const check = args.length === 1 && args[0] === '--check';
@@ -121,12 +185,15 @@ const result = await Bun.build({
   sourcemap: 'linked',
 {{- if .NodeCompat }}
   external: ['cloudflare:*', '*.wasm', 'node:*'],
-  plugins: [nodeModules],
+  plugins: [nodeModules{{ if .UnboundProviders }}, unboundProviders{{ end }}],
 {{- else }}
   // node:* rather than ASYNC_HOOKS alone: Bun's browser target swaps a
   // node: module that only its own name keeps external for an empty one;
   // every other node: import is refused below.
   external: ['cloudflare:*', '*.wasm', 'node:*'],
+{{- if .UnboundProviders }}
+  plugins: [unboundProviders],
+{{- end }}
 {{- end }}
   define: { Bun: BUN_GLOBAL, 'globalThis.Bun': BUN_GLOBAL },
   metafile: true,
@@ -140,6 +207,10 @@ if (!result.success) {
 const problems: string[] = [];
 /** superscalar's WebAssembly module, where the bundle's import found it. */
 let wasm: string | undefined;
+{{- if .Rules }}
+/** The behaviors' core's WebAssembly module, where the bundle's import found it. */
+let rulesWasm: string | undefined;
+{{- end }}
 // The metafile names each input relative to the working directory.
 for (const [input, { imports = [] }] of Object.entries(result.metafile?.inputs ?? {})) {
 {{- if .NodeCompat }}
@@ -149,6 +220,10 @@ for (const [input, { imports = [] }] of Object.entries(result.metafile?.inputs ?
   // A polyfill Bun put in for a node: module imports more of them; the
   // module that imported the first is the one at fault.
   if (input.startsWith('node:')) continue;
+{{- end }}
+{{- if .UnboundProviders }}
+  // An unbound provider's stub imports nothing.
+  if (input.startsWith(UNBOUND_PROVIDER + ':')) continue;
 {{- end }}
   const importer = resolve(process.cwd(), input);
   const name = relative(import.meta.dir, importer);
@@ -166,11 +241,21 @@ for (const [input, { imports = [] }] of Object.entries(result.metafile?.inputs ?
 {{- end }}
       problems.push(`${name} imports ${path}, which only Bun has`);
     } else if (path.endsWith('.wasm')) {
+{{- if .Rules }}
+      if (basename(path) === WASM && path.startsWith('.')) {
+        wasm = resolve(dirname(importer), path);
+      } else if (basename(path) === RULES_WASM && path.startsWith('.')) {
+        rulesWasm = resolve(dirname(importer), path);
+      } else {
+        problems.push(`${name} imports the WebAssembly module ${path}; a Worker carries superscalar's and the behaviors' core's alone`);
+      }
+{{- else }}
       if (basename(path) !== WASM || !path.startsWith('.')) {
         problems.push(`${name} imports the WebAssembly module ${path}; a Worker carries superscalar's alone`);
         continue;
       }
       wasm = resolve(dirname(importer), path);
+{{- end }}
     }
   }
 }
@@ -190,12 +275,26 @@ if (wasm === undefined) {
 } else {
   copyFileSync(wasm, join(out, WASM));
 }
+{{- if .Rules }}
+if (rulesWasm === undefined) {
+  problems.push(`nothing the bundle imports is ${RULES_WASM}: @superschematic/rules's workerd entry did not resolve, so the runtime would try to read the wasm file from disk, which a Worker cannot`);
+} else {
+  copyFileSync(rulesWasm, join(out, RULES_WASM));
+}
+const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM, RULES_WASM].includes(file));
+if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP}, ${WASM} and ${RULES_WASM}`);
+if (problems.length > 0) fail([...new Set(problems)].sort().join('\n'));
+
+const kilobytes = (file: string): string => `${(statSync(join(out, file)).size / 1024).toFixed(1)} KiB`;
+console.log(`bundle ${check ? '(checked)' : out}: ${[MAIN, SOURCE_MAP, WASM, RULES_WASM].map(file => `${file} ${kilobytes(file)}`).join(', ')}`);
+{{- else }}
 const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM].includes(file));
 if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP} and ${WASM}`);
 if (problems.length > 0) fail([...new Set(problems)].sort().join('\n'));
 
 const kilobytes = (file: string): string => `${(statSync(join(out, file)).size / 1024).toFixed(1)} KiB`;
 console.log(`bundle ${check ? '(checked)' : out}: ${[MAIN, SOURCE_MAP, WASM].map(file => `${file} ${kilobytes(file)}`).join(', ')}`);
+{{- end }}
 if (check) rmSync(out, { recursive: true, force: true });
 
 /** Exits 1, saying why, and removes a temporary directory. */

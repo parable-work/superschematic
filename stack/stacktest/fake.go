@@ -151,6 +151,7 @@ const (
 	JobLiteConnector    = "fake.job-lite"
 	WorkerLiteConnector = "fake.worker-lite"
 	CronD1Connector     = "fake.cron-lite"
+	DrainD1Connector    = "fake.drain-lite"
 
 	// BundleHTTPConnector connects a server on BundlePlatform to an API it
 	// serves itself, as a call within one Worker stays in process (D64,
@@ -466,6 +467,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 		{Name: JobLiteConnector, Extension: Name, Edge: ir.EdgeSQL, From: JobPlatform, To: LitePlatform, Connect: connectLite},
 		{Name: WorkerLiteConnector, Extension: Name, Edge: ir.EdgeSQL, From: WorkerPlatform, To: LitePlatform, Connect: connectLite},
 		{Name: CronD1Connector, Extension: Name, Edge: ir.EdgeSQL, From: CronPlatform, To: LitePlatform, Connect: connectD1},
+		{Name: DrainD1Connector, Extension: Name, Edge: ir.EdgeSQL, From: DrainPlatform, To: LitePlatform, Connect: connectD1},
 		{Name: BundleHyperdriveConnector, Extension: Name, Edge: ir.EdgeSQL, From: BundlePlatform, To: SQLPlatform, Connect: connectHyperdrive},
 		{Name: CronHyperdriveConnector, Extension: Name, Edge: ir.EdgeSQL, From: CronPlatform, To: SQLPlatform, Connect: connectHyperdrive},
 		{Name: DrainHyperdriveConnector, Extension: Name, Edge: ir.EdgeSQL, From: DrainPlatform, To: SQLPlatform, Connect: connectHyperdrive},
