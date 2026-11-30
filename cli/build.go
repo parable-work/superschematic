@@ -423,7 +423,7 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 	// of the APIs it calls (docs/stack-model.md, section 3.3).
 	for _, step := range buildplan.Steps(closure) {
 		task := buildAllTask{service: step.Service, apiLanguage: opts.apiLanguage[step.Service.Name]}
-		if err := executeBuildAllStep(cmd, task, step.Stage, ctx); err != nil {
+		if _, err := executeBuildAllStep(cmd, task, step.Stage, ctx); err != nil {
 			return err
 		}
 	}

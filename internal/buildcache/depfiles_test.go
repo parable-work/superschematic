@@ -45,7 +45,7 @@ func TestAFreshDistHashesWithTheDepfileItsEntryKept(t *testing.T) {
 
 	hasher, hashes := tree.cachedHashes(cacheRoot)
 	built := hashes["shop-api"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, []string{rel}, hasher.Tree("shop-api")))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, []string{rel}, hasher.Tree("shop-api"), ""))
 	require.NoError(t, WriteStamp(tree.repo, "shop-api", built))
 
 	require.NoError(t, os.RemoveAll(dist))
@@ -78,7 +78,7 @@ func TestTheCacheFillsInOnlyForADistWithNoBuildOfTheService(t *testing.T) {
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "shop-api", nil, []string{tree.sentinel("orders")}))
 	hasher, hashes := tree.cachedHashes(cacheRoot)
 	built := hashes["shop-api"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, nil, hasher.Tree("shop-api")))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, nil, hasher.Tree("shop-api"), ""))
 	require.NoError(t, os.Remove(schemaReferencesPath(tree.schemasRoot, "shop-api")))
 	unreferenced := tree.hashes(t)["shop-api"]
 	require.NotEqual(t, built, unreferenced)
@@ -108,7 +108,7 @@ func TestRestoreLeavesTheDepfilesAsTheEntrysBuildDid(t *testing.T) {
 
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "orders", nil, []string{tree.sentinel("shop-api")}))
 	before := tree.hashes(t)["orders"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", before, tree.repo, nil, ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", before, tree.repo, nil, "", ""))
 	require.NoError(t, os.Remove(depfile))
 	_, hashes := tree.cachedHashes(cacheRoot)
 	assert.NotEqual(t, before, hashes["orders"], "an entry with no tree gave its depfiles")
@@ -120,7 +120,7 @@ func TestRestoreLeavesTheDepfilesAsTheEntrysBuildDid(t *testing.T) {
 
 	unreferenced := stringsOf("b", 64)
 	require.NoError(t, os.Remove(depfile))
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", unreferenced, tree.repo, nil, stringsOf("c", 64)))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", unreferenced, tree.repo, nil, stringsOf("c", 64), ""))
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "orders", nil, []string{tree.sentinel("shop-api")}))
 	_, err = RestoreEntry(FindEntry(cacheRoot, "schemas", "orders", unreferenced), tree.repo)
 	require.NoError(t, err)

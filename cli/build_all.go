@@ -196,7 +196,8 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 	resolved := make(map[string]bool)
 	if cacheRoot != "" {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Cache: %s\n", cacheRoot)
-		for _, task := range tasks {
+		for i := range tasks {
+			task := tasks[i]
 			// The cache stores the generated outputs, not the scaffold,
 			// so a service whose implementation --scaffold must write
 			// builds, and so does a stack one of whose servers serves an
@@ -211,10 +212,22 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 			if siteNeedsConfig(task.service, repoRoot, activeNaming) || siteNeedsMirror(task.service, outputRoot, schemasRoot) {
 				continue
 			}
-			ok, action := resolveBuildAllTask(task, cacheRoot, repoRoot, cmd.ErrOrStderr())
+			ok, action, postTree := resolveBuildAllTask(task, hasher, cacheRoot, repoRoot, cmd.ErrOrStderr())
 			if ok {
 				resolved[task.service.Name] = true
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  OK: %s (%s)\n", task.service.Name, action)
+			}
+			if postTree != "" {
+				// Restoring a cache entry wrote a file inside service.Dir
+				// (such as projections.lock). Refresh the hasher and
+				// downstream task hashes so dependents match the post-write
+				// cache entries stored when this service built.
+				hasher.UpdateTree(task.service, postTree)
+				hashes = hasher.HashAll(services)
+				for j := i + 1; j < len(tasks); j++ {
+					tasks[j].inputHash = hashes[tasks[j].service.Name]
+					tasks[j].tree = hasher.Tree(tasks[j].service.Name)
+				}
 			}
 		}
 	}
@@ -316,8 +329,12 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 	steps := buildplan.Steps(remainingServices)
 	if !flags.parallel {
 		for _, step := range steps {
-			if err := executeBuildAllStep(cmd, taskByName[step.Service.Name], step.Stage, ctx); err != nil {
+			postTree, err := executeBuildAllStep(cmd, taskByName[step.Service.Name], step.Stage, ctx)
+			if err != nil {
 				return err
+			}
+			if postTree != "" && ctx.hasher != nil {
+				ctx.hasher.UpdateTree(step.Service, postTree)
 			}
 		}
 	} else {
@@ -493,34 +510,42 @@ func makeBuildAllTasks(services []buildplan.Service, repoRoot string, cacheRoot 
 	return tasks, hasher, hashes, nil
 }
 
-func resolveBuildAllTask(task buildAllTask, cacheRoot string, repoRoot string, errOut io.Writer) (bool, string) {
+func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cacheRoot string, repoRoot string, errOut io.Writer) (bool, string, string) {
 	name := task.service.Name
 	entry := buildcache.FindEntry(cacheRoot, "schemas", name, task.inputHash)
 	if buildcache.ReadStamp(repoRoot, name) == task.inputHash && stampedOutputsExist(entry, repoRoot, task.service.OutputDirs) {
 		action := "up to date"
 		if entry == "" {
-			if err := buildcache.StoreEntry(cacheRoot, "schemas", name, task.inputHash, repoRoot, task.outputRels, task.tree); err != nil {
+			if err := buildcache.StoreEntry(cacheRoot, "schemas", name, task.inputHash, repoRoot, task.outputRels, task.tree, task.service.Dir); err != nil {
 				_, _ = fmt.Fprintf(errOut, "    cache store failed for %s: %v\n", name, err)
 			} else {
 				action += ", cache backfilled"
 			}
 		}
-		return true, action
+		return true, action, ""
 	}
 
 	if entry == "" {
-		return false, ""
+		return false, "", ""
 	}
 	if _, err := buildcache.RestoreEntry(entry, repoRoot); err != nil {
 		_, _ = fmt.Fprintf(errOut, "    cache restore failed for %s: %v; rebuilding\n", name, err)
 		_ = buildcache.DropEntry(cacheRoot, "schemas", name, task.inputHash)
-		return false, ""
+		return false, "", ""
 	}
-	if err := buildcache.WriteStamp(repoRoot, name, task.inputHash); err != nil {
+	stampHash := task.inputHash
+	postTree := ""
+	if currentTree := buildcache.TreeDigest(task.service.Dir); currentTree != task.tree {
+		postTree = currentTree
+		if hasher != nil {
+			stampHash = hasher.RecomputeWithTree(task.service, currentTree)
+		}
+	}
+	if err := buildcache.WriteStamp(repoRoot, name, stampHash); err != nil {
 		_, _ = fmt.Fprintf(errOut, "    stamp write failed for %s: %v; rebuilding\n", name, err)
-		return false, ""
+		return false, "", postTree
 	}
-	return true, "restored from cache"
+	return true, "restored from cache", postTree
 }
 
 func stampedOutputsExist(entry string, repoRoot string, expectedDirs []string) bool {
@@ -705,14 +730,18 @@ func stepLabel(step buildplan.Step) string {
 func executeBuildAllPhase(cmd *cobra.Command, phase []buildplan.Step, taskByName map[string]buildAllTask, ctx buildAllTaskContext) error {
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(phase))
-	for _, step := range phase {
+	postTrees := make([]string, len(phase))
+	for i, step := range phase {
 		task := taskByName[step.Service.Name]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := executeBuildAllStep(cmd, task, step.Stage, ctx); err != nil {
+			postTree, err := executeBuildAllStep(cmd, task, step.Stage, ctx)
+			if err != nil {
 				errCh <- err
+				return
 			}
+			postTrees[i] = postTree
 		}()
 	}
 	wg.Wait()
@@ -722,14 +751,23 @@ func executeBuildAllPhase(cmd *cobra.Command, phase []buildplan.Step, taskByName
 			return err
 		}
 	}
+	if ctx.hasher != nil {
+		for i, postTree := range postTrees {
+			if postTree != "" {
+				ctx.hasher.UpdateTree(phase[i].Service, postTree)
+			}
+		}
+	}
 	return nil
 }
 
 // executeBuildAllStep runs one stage of a service's build. A base stage
 // keeps what it loaded for the service's server stage; a whole or server
 // stage finishes the service: it stores the cache entry and writes the
-// stamp over every output.
-func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.Stage, ctx buildAllTaskContext) error {
+// stamp over every output. When the build wrote files inside service.Dir
+// (such as projections.lock), it returns the updated tree digest so the
+// caller can refresh the hasher before dependent services run.
+func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.Stage, ctx buildAllTaskContext) (string, error) {
 	service := task.service
 	var prof *profile.Profiler
 	if ctx.profileEnabled {
@@ -743,7 +781,7 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 	case buildplan.StageServer:
 		generatorStage = registry.StageServer
 		if loaded = ctx.loaded.take(service.Name); loaded == nil {
-			return fmt.Errorf("%s: the server stage ran before the base stage", service.Name)
+			return "", fmt.Errorf("%s: the server stage ran before the base stage", service.Name)
 		}
 	}
 	result, err := buildService(buildServiceOptions{
@@ -781,12 +819,12 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 		ImplementationRoot: ctx.scaffoldRoot,
 	})
 	if err != nil {
-		return fmt.Errorf("%s: %w", service.Name, err)
+		return "", fmt.Errorf("%s: %w", service.Name, err)
 	}
 	ctx.schemaCache.set(service.Name, result.Schema)
 	if stage == buildplan.StageBase {
 		ctx.loaded.put(service.Name, result)
-		return nil
+		return "", nil
 	}
 	// The build wrote the authoring-import depfile; the stored key and the
 	// stamp must include it (see buildcache/authoring.go). Storing under the
@@ -798,9 +836,26 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 	if ctx.hasher != nil {
 		inputHash = ctx.hasher.Recompute(service)
 	}
+	postTree := ""
+	postHash := inputHash
+	if ctx.hasher != nil {
+		if currentTree := buildcache.TreeDigest(service.Dir); currentTree != task.tree {
+			postTree = currentTree
+			postHash = ctx.hasher.RecomputeWithTree(service, currentTree)
+		}
+	}
 	if ctx.cacheRoot != "" {
-		if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, inputHash, ctx.repoRoot, task.outputRels, task.tree); err != nil {
+		if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, inputHash, ctx.repoRoot, task.outputRels, task.tree, service.Dir); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    cache store failed for %s: %v\n", service.Name, err)
+		}
+		// When the build wrote projections.lock (or another file inside
+		// service.Dir), also store under the post-write key so a later
+		// checkout that already has projections.lock (or a second run in
+		// this checkout after dist is removed) hits the cache too.
+		if postTree != "" && postHash != inputHash {
+			if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, postHash, ctx.repoRoot, task.outputRels, postTree, service.Dir); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    cache store failed for %s: %v\n", service.Name, err)
+			}
 		}
 		if err := buildcache.PruneEntries(ctx.cacheRoot, "schemas", service.Name, 5); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    cache prune failed for %s: %v\n", service.Name, err)
@@ -808,17 +863,17 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 	}
 	// build --with-deps runs this task without input hashes and writes no
 	// stamp.
-	if inputHash != "" {
-		if err := buildcache.WriteStamp(ctx.repoRoot, service.Name, inputHash); err != nil {
-			return fmt.Errorf("%s: write stamp: %w", service.Name, err)
+	if postHash != "" {
+		if err := buildcache.WriteStamp(ctx.repoRoot, service.Name, postHash); err != nil {
+			return postTree, fmt.Errorf("%s: write stamp: %w", service.Name, err)
 		}
 	}
 	if ctx.cacheRoot != "" {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  OK: %s (built, cached)\n", service.Name)
-		return nil
+		return postTree, nil
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  OK: %s (built)\n", service.Name)
-	return nil
+	return postTree, nil
 }
 
 func loadBuildAllDependency(name string, ctx buildAllTaskContext, prof *profile.Profiler) (*ir.Schema, error) {

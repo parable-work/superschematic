@@ -336,14 +336,39 @@ func (ih *InputHasher) Recompute(service buildplan.Service) string {
 	return ih.withCalls(service, ih.surface(service, false))
 }
 
+// RecomputeWithTree hashes service again using tree in place of its initial
+// directory digest without mutating the hasher. Used after a build or cache
+// restore wrote a file inside service.Dir (such as projections.lock) so the
+// post-write stamp and cache key match what the next build-all will hash.
+// Like Recompute, it reads depfiles from dist alone.
+func (ih *InputHasher) RecomputeWithTree(service buildplan.Service, tree string) string {
+	return ih.withCalls(service, ih.surfaceWithTree(service, tree, false))
+}
+
+// UpdateTree records tree as service's current directory digest and
+// refreshes its surface from dist's depfiles. Call sequentially (between
+// parallel phases or during cache resolution) so dependent services hash
+// against the updated tree.
+func (ih *InputHasher) UpdateTree(service buildplan.Service, tree string) {
+	ih.serviceDigests[service.Name] = tree
+	if ih.surfaces == nil {
+		ih.surfaces = make(map[string]string)
+	}
+	ih.surfaces[service.Name] = ih.surfaceWithTree(service, tree, false)
+}
+
 // surface hashes a service's own inputs, the surfaces of its build
 // dependencies (its authDb and declared dependencies) and the services its
 // schema's decorator arguments reference. fromCache lets it read the
 // depfiles of a service dist holds no build of from the cache.
 func (ih *InputHasher) surface(service buildplan.Service, fromCache bool) string {
+	return ih.surfaceWithTree(service, ih.serviceDigests[service.Name], fromCache)
+}
+
+func (ih *InputHasher) surfaceWithTree(service buildplan.Service, tree string, fromCache bool) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(ih.base))
-	_, _ = h.Write([]byte("|service:" + ih.serviceDigests[service.Name]))
+	_, _ = h.Write([]byte("|service:" + tree))
 	if providers := providersDigest(service); providers != "" {
 		// The manifests of the runtime provider packages its config lists,
 		// which sit outside its tree (D159, #608, providers.go).
@@ -513,6 +538,10 @@ type manifest struct {
 	// tree keeps none.
 	Tree     string   `json:"tree,omitempty"`
 	Depfiles []string `json:"depfiles,omitempty"`
+	// ProjectionsLock is the service's projections.lock when its build
+	// produced one (projections_lock.go). Nil for services without one and
+	// for older cache entries.
+	ProjectionsLock *manifestFile `json:"projections_lock,omitempty"`
 }
 
 type manifestOutput struct {
@@ -525,8 +554,9 @@ type manifestOutput struct {
 // tree is the digest of the service's own directory (InputHasher.Tree):
 // the entry records it, with the depfiles the build left under the schemas
 // root's dist, so a build whose dist holds none finds them (depfiles.go).
-// "" keeps no depfiles.
-func StoreEntry(cacheRoot, kind, name, inputHash, repoRoot string, outputRels []string, tree string) error {
+// "" keeps no depfiles. When serviceDir is non-empty and contains a
+// projections.lock file, the entry also stages it (projections_lock.go).
+func StoreEntry(cacheRoot, kind, name, inputHash, repoRoot string, outputRels []string, tree, serviceDir string) error {
 	final := entryDir(cacheRoot, kind, name, inputHash)
 	if FindEntry(cacheRoot, kind, name, inputHash) != "" {
 		return nil
@@ -560,16 +590,23 @@ func StoreEntry(cacheRoot, kind, name, inputHash, repoRoot string, outputRels []
 			return err
 		}
 	}
+	projectionsLock, err := stageProjectionsLock(staging, repoRoot, serviceDir)
+	if err != nil {
+		_ = os.RemoveAll(staging)
+		return err
+	}
 	data, err := json.MarshalIndent(manifest{
-		Kind:      kind,
-		Name:      name,
-		InputHash: inputHash,
-		Outputs:   outputs,
-		Created:   time.Now().Unix(),
-		Tree:      tree,
-		Depfiles:  kept,
+		Kind:            kind,
+		Name:            name,
+		InputHash:       inputHash,
+		Outputs:         outputs,
+		Created:         time.Now().Unix(),
+		Tree:            tree,
+		Depfiles:        kept,
+		ProjectionsLock: projectionsLock,
 	}, "", "  ")
 	if err != nil {
+		_ = os.RemoveAll(staging)
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(staging, "manifest.json"), data, 0o644); err != nil {
@@ -594,8 +631,8 @@ func shortHash(inputHash string) string {
 	return inputHash[:16]
 }
 
-// RestoreEntry restores a cache entry into repoRoot, with the depfiles it
-// kept.
+// RestoreEntry restores a cache entry into repoRoot, with the depfiles and
+// projections.lock it kept.
 func RestoreEntry(entry, repoRoot string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(entry, "manifest.json"))
 	if err != nil {
@@ -603,6 +640,10 @@ func RestoreEntry(entry, repoRoot string) ([]string, error) {
 	}
 	var m manifest
 	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	stagedLock, err := loadStagedProjectionsLock(entry, repoRoot, m)
+	if err != nil {
 		return nil, err
 	}
 	var restored []string
@@ -621,6 +662,9 @@ func RestoreEntry(entry, repoRoot string) ([]string, error) {
 		restored = append(restored, out.Rel)
 	}
 	if err := restoreDepfiles(entry, repoRoot, m); err != nil {
+		return nil, err
+	}
+	if err := writeStagedProjectionsLock(repoRoot, stagedLock); err != nil {
 		return nil, err
 	}
 	return restored, nil
