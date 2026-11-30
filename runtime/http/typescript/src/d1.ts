@@ -162,6 +162,7 @@ export {
   isToolAllowed,
   matchesToolPattern,
   narrowReaches,
+  narrowTrust,
   paramsHash,
   trustOf,
   type AgentRunRequest,

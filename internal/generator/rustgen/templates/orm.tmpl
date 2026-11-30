@@ -71,9 +71,10 @@ use {{.HTTPRuntimeIdent}}::orm;
 // What a repository's caller names beside the table's own types: its
 // options, what it answers and what it fails with.
 pub use orm::{
-    Caller, Constraint, ConstraintKind, Equals, Error, FieldCell, FieldKeyring, FieldKeys,
-    FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
-    UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
+    Caller, Constraint, ConstraintKind, DeadlineClaim, DeadlineRun, Equals, Error, FieldCell,
+    FieldKeyring, FieldKeys, FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy,
+    Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
+    WriteOptions,
 };
 
 {{if gt (len .Scalars) 0 -}}
@@ -333,6 +334,30 @@ pub mod rules {
             refusal.details.map(|details| *details),
         )
     }
+{{- if .ORMDeadlines}}
+
+    /// The core's refusal as a repository's `Refusal`.
+    pub(super) fn refusal(refusal: adapter::Refusal) -> orm::Refusal {
+        orm::Refusal {
+            code: refusal.code.as_str().to_owned(),
+            status: refusal.status,
+            message: refusal.message,
+            details: refusal
+                .details
+                .map_or(orm::Value::Null, |details| orm::Value::Object(*details)),
+        }
+    }
+
+    /// What running a deadline came to, as a repository's `DeadlineRun` (#622).
+    pub(super) fn deadline_run(run: adapter::DeadlineRun) -> orm::DeadlineRun {
+        match run {
+            adapter::DeadlineRun::Ran(_) => orm::DeadlineRun::Ran,
+            adapter::DeadlineRun::ClaimLost => orm::DeadlineRun::ClaimLost,
+            adapter::DeadlineRun::Gone(r) => orm::DeadlineRun::Gone(refusal(*r)),
+            adapter::DeadlineRun::Vetoed(r) => orm::DeadlineRun::Vetoed(refusal(*r)),
+        }
+    }
+{{- end}}
 }
 
 {{end -}}
@@ -630,6 +655,43 @@ pub mod postgres {
                     .await
                     .map(|fields| rules::view_of(fields, use_id))
                     .map_err(|err| failed(table, err))
+            })
+        }
+{{- end}}
+{{- if .ORMDeadlines}}
+
+        fn deadline<'a>(
+            &'a self,
+            client: &'a C,
+            deadline: orm::CoreDeadline<'a>,
+        ) -> orm::postgres::CoreFuture<'a, orm::DeadlineRun> {
+            Box::pin(async move {
+                let table = deadline.table;
+                let transaction = orm::postgres::core_transaction(client, table)?;
+                let host = rules::host()?;
+                let caller = rules::caller(deadline.caller);
+                let claim = deadline.claim.map(|claim| adapter::Claim {
+                    id: claim.id,
+                    token: claim.token,
+                });
+                let due = adapter::Deadline {
+                    key: deadline.key,
+                    use_id: deadline.use_id,
+                    name: deadline.name,
+                    at: deadline.at,
+                    payload: deadline.payload,
+                };
+                adapter::postgres::run_deadline(
+                    &host,
+                    transaction,
+                    &table.name,
+                    &due,
+                    caller,
+                    claim.as_ref(),
+                )
+                .await
+                .map(rules::deadline_run)
+                .map_err(|err| failed(table, err))
             })
         }
 {{- end}}
@@ -1063,6 +1125,38 @@ pub mod sqlite {
             adapter::sqlite::run_read(&rules::host()?, connection, &table.name, &read.key, caller)
                 .map(|fields| rules::view_of(fields, use_id))
                 .map_err(|err| failed(table, err))
+        }
+{{- end}}
+{{- if .ORMDeadlines}}
+
+        fn deadline(
+            &self,
+            connection: &rusqlite::Connection,
+            deadline: orm::CoreDeadline<'_>,
+        ) -> Result<orm::DeadlineRun, orm::Error> {
+            let table = deadline.table;
+            let caller = rules::caller(deadline.caller);
+            let claim = deadline.claim.map(|claim| adapter::Claim {
+                id: claim.id,
+                token: claim.token,
+            });
+            let due = adapter::Deadline {
+                key: deadline.key,
+                use_id: deadline.use_id,
+                name: deadline.name,
+                at: deadline.at,
+                payload: deadline.payload,
+            };
+            adapter::sqlite::run_deadline(
+                &rules::host()?,
+                connection,
+                &table.name,
+                &due,
+                caller,
+                claim.as_ref(),
+            )
+            .map(rules::deadline_run)
+            .map_err(|err| failed(table, err))
         }
 {{- end}}
     }

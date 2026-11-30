@@ -249,6 +249,20 @@ pub fn trust_of(recorded: Option<&str>) -> RunTrust {
     }
 }
 
+/// Narrows an inbound run's recorded identity trust by the channel's trust
+/// level from `@notifier("channelTrust")`: `standard` and `high` preserve
+/// `verified`; `low`, missing, or any other level degrades effective trust
+/// to `entered`.
+pub fn narrow_trust(trust: RunTrust, channel_level: Option<&str>) -> RunTrust {
+    if trust != RunTrust::Verified {
+        return RunTrust::Entered;
+    }
+    match channel_level {
+        Some("standard" | "high") => RunTrust::Verified,
+        _ => RunTrust::Entered,
+    }
+}
+
 /// The autonomy a run has over an operation of `class` (D158, D183): the
 /// policy's mode, but a money movement asks whatever it says, and so does
 /// every operation but a read of a run whose sender was entered by hand.
@@ -600,6 +614,16 @@ mod tests {
                 trust_of(case["recorded"].as_str()).as_str(),
                 case["want"].as_str().unwrap(),
                 "trust {case}"
+            );
+        }
+        let narrow_cases = vectors["narrowTrust"].as_array().unwrap();
+        assert!(!narrow_cases.is_empty());
+        for case in narrow_cases {
+            let trust = trust_of(case["trust"].as_str());
+            assert_eq!(
+                narrow_trust(trust, case["channelLevel"].as_str()).as_str(),
+                case["want"].as_str().unwrap(),
+                "narrow_trust {case}"
             );
         }
         for case in vectors["effectiveAutonomy"].as_array().unwrap() {

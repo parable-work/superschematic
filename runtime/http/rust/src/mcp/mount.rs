@@ -567,12 +567,13 @@ impl ToolSet for RouterTools<'_> {
             }
         }
         let entry = self.entry(name)?;
-        let request = match self.request_of(entry, arguments) {
+        let mut request = match self.request_of(entry, arguments) {
             Ok(request) => request,
             Err(problem) => return Ok(CallOutcome::Problem(problem)),
         };
         // An agent run's call is held to its autonomy before its route runs
-        // (D158, D183).
+        // (D158, D183). Mark the inner route request when call_gate ran so
+        // the underlying route handler does not gate it a second time (#622).
         if let Some(gate) = &self.endpoint.call_gate {
             if let Some(problem) = gate
                 .check(self.principal.as_ref(), &entry.tool, arguments)
@@ -580,6 +581,7 @@ impl ToolSet for RouterTools<'_> {
             {
                 return Ok(CallOutcome::Problem(problem));
             }
+            request.extensions_mut().insert(crate::McpGated);
         }
         let path = request.uri().path().to_owned();
         let response = handle(&self.endpoint.routes, request).await;

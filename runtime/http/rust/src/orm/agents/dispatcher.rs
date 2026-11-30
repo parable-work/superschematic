@@ -41,8 +41,8 @@ use super::plane::{
 };
 use super::{
     best_policy, budget_crossing, default_autonomy, effective_autonomy, narrow_permissions,
-    narrow_reaches, params_hash, permissions, redact_text, trust_of, Autonomy, OperationClass,
-    PolicyRow, RunTrust, DEFAULT_TRANSCRIPT_RETENTION_DAYS,
+    narrow_reaches, narrow_trust, params_hash, permissions, redact_text, trust_of, Autonomy,
+    OperationClass, PolicyRow, RunTrust, DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 };
 use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
 use crate::auth::{covers, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind};
@@ -593,6 +593,7 @@ pub(super) struct Inner {
     /// The controls' relation to the table of every agent's budget: its
     /// member and target.
     pub total: Option<(String, String)>,
+    pub channel_trust: Option<String>,
     pub messages: Option<String>,
     pub suspend_on_approval: bool,
     pub lazy_tool_threshold: usize,
@@ -763,6 +764,11 @@ impl Agents {
             .iter()
             .find(|relation| relation.target != parts.controls)
             .map(|relation| (format!("{}Id", relation.field), relation.target.clone()));
+        let channel_trust = definition
+            .tables
+            .iter()
+            .find(|table| table.notifier.as_deref() == Some("channelTrust"))
+            .map(|table| table.name.clone());
         let messages = definition
             .tables
             .iter()
@@ -819,6 +825,7 @@ impl Agents {
                 now: None,
                 parts,
                 total,
+                channel_trust,
                 messages,
                 suspend_on_approval: false,
                 lazy_tool_threshold: 30,
@@ -1892,24 +1899,63 @@ impl Agents {
         Ok(())
     }
 
-    /// An inbound message by its key: the inbound path's message row, its
-    /// text and its recorded trust.
+    /// An inbound message by its key or `{ table, key }`: its text, its
+    /// row reference, its recorded trust, and the channel (`via`) it came on.
     async fn read_inbound(
         &self,
-        message: &str,
-    ) -> Result<Option<(String, Option<RowRef>, Option<String>)>> {
-        let Some(inbound) = self.inner.inbound.get() else {
-            return Ok(None);
-        };
-        let Some(row) = inbound.message(message).await? else {
-            return Ok(None);
-        };
-        let row_ref = self
-            .inner
-            .messages
-            .as_ref()
-            .map(|table| RowRef::new(table.clone(), string(&row, "id")));
-        Ok(Some((string(&row, "body"), row_ref, opt(&row, "trust"))))
+        message: Option<&Value>,
+    ) -> Result<Option<(String, Option<RowRef>, Option<String>, Option<String>)>> {
+        match message {
+            Some(Value::String(id)) => {
+                let Some(inbound) = self.inner.inbound.get() else {
+                    return Ok(None);
+                };
+                let Some(row) = inbound.message(id).await? else {
+                    return Ok(None);
+                };
+                let row_ref = self
+                    .inner
+                    .messages
+                    .as_ref()
+                    .map(|table| RowRef::new(table.clone(), string(&row, "id")));
+                Ok(Some((
+                    string(&row, "body"),
+                    row_ref,
+                    opt(&row, "trust"),
+                    opt(&row, "via"),
+                )))
+            }
+            Some(Value::Object(obj)) => {
+                let Some(table) = obj
+                    .get("table")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Ok(None);
+                };
+                let key_str = match obj.get("key") {
+                    Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => return Ok(None),
+                };
+                let Ok(table_def) = self.inner.definition.table(table) else {
+                    return Ok(None);
+                };
+                let mut filter = Map::new();
+                filter.insert(table_def.key.clone(), eq(key_str.clone()));
+                let Some(row) = self.find_one(table, Value::Object(filter)).await? else {
+                    return Ok(None);
+                };
+                let row_key = opt(&row, &table_def.key).unwrap_or(key_str);
+                Ok(Some((
+                    string(&row, "body"),
+                    Some(RowRef::new(table.to_owned(), row_key)),
+                    opt(&row, "trust"),
+                    opt(&row, "via"),
+                )))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// The run's scope: the row it is about, the rows the request adds, and
@@ -1957,10 +2003,8 @@ impl Agents {
             // The party's own row, which a message to it reads, and the
             // message's.
             add(party.clone());
-            if let Some(Value::String(message)) = &request.message {
-                if let Some((_, Some(row), _)) = self.read_inbound(message).await? {
-                    add(row);
-                }
+            if let Some((_, Some(row), _, _)) = self.read_inbound(request.message.as_ref()).await? {
+                add(row);
             }
             return Ok(Ok(out));
         }
@@ -2006,6 +2050,11 @@ impl Agents {
                     .trim()
                     .to_owned()
                 });
+        }
+        if base.starts_with("call ")
+            && base[5..].chars().next().is_some_and(|c| !c.is_whitespace())
+        {
+            return base;
         }
         // Surface structured run.event payload (e.g., recurrence.opened occurrence key/due).
         if let Some(ev) = run.get("event").and_then(Value::as_object) {
@@ -2099,19 +2148,19 @@ impl Agents {
                 .cloned()
                 .unwrap_or_default();
             input.insert("grant".to_owned(), json!(request.grant));
-            let read = match &request.message {
-                Some(Value::String(message)) => self.read_inbound(message).await?,
-                _ => None,
-            };
-            if let Some((text, _, _)) = &read {
+            let read = self.read_inbound(request.message.as_ref()).await?;
+            if let Some((text, _, _, via)) = &read {
                 input.insert("inboundText".to_owned(), json!(text));
+                if let Some(via) = via {
+                    input.insert("channel".to_owned(), json!(via));
+                }
             }
             fields.insert("input".to_owned(), Value::Object(input));
             // The message's trust, as its row records it (D157): a sender
             // entered by hand, and a message the dispatcher cannot read or
             // that the request carries as text, is entered, whose run asks
             // before anything but a read (D183).
-            let recorded = read.as_ref().and_then(|(_, _, trust)| trust.clone());
+            let recorded = read.as_ref().and_then(|(_, _, trust, _)| trust.clone());
             fields.insert(
                 "trust".to_owned(),
                 json!(trust_of(recorded.as_deref()).as_str()),
@@ -3028,10 +3077,44 @@ impl Agents {
         principal
             .claims
             .insert("plane".to_owned(), json!(self.inner.plane.as_str()));
-        if let Some(trust) = opt(&run, "trust") {
-            principal.claims.insert("trust".to_owned(), json!(trust));
+        if let Some(trust) = self.run_trust_of(&run).await? {
+            principal
+                .claims
+                .insert("trust".to_owned(), json!(trust.as_str()));
         }
         Ok(Some(principal))
+    }
+
+    async fn channel_trust_level(&self, channel: &str) -> Result<Option<String>> {
+        let Some(table) = &self.inner.channel_trust else {
+            return Ok(Some("low".to_owned()));
+        };
+        let row = self
+            .find_one(table, json!({ "channelKind": { "eq": channel } }))
+            .await?;
+        Ok(Some(
+            row.as_ref()
+                .and_then(|r| opt(r, "level"))
+                .unwrap_or_else(|| "low".to_owned()),
+        ))
+    }
+
+    async fn run_trust_of(&self, run: &Values) -> Result<Option<RunTrust>> {
+        let Some(raw) = opt(run, "trust") else {
+            return Ok(None);
+        };
+        let recorded = trust_of(Some(&raw));
+        let channel = run
+            .get("input")
+            .and_then(Value::as_object)
+            .and_then(|input| input.get("channel"))
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty());
+        let Some(channel) = channel else {
+            return Ok(Some(recorded));
+        };
+        let level = self.channel_trust_level(channel).await?;
+        Ok(Some(narrow_trust(recorded, level.as_deref())))
     }
 
     /// The authenticator of a run's token (D158): a request whose bearer is
@@ -3173,7 +3256,7 @@ impl Agents {
         let policy = self
             .policy_mode(&string(&run, "agent"), operation, class)
             .await?;
-        let trust: Option<RunTrust> = opt(&run, "trust").map(|t| trust_of(Some(&t)));
+        let trust: Option<RunTrust> = self.run_trust_of(&run).await?;
         let chosen = policy
             .as_ref()
             .and_then(|p| Autonomy::parse(&p.mode))

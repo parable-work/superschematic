@@ -439,7 +439,7 @@ export interface AgentsOptions {
    * and its row, which joins the run's scope. inbound.message and the
    * conversations' messages table unless set.
    */
-  readonly inboundMessage?: (tx: any, input: { readonly party: RowRef; readonly message: string; readonly grant: string }) => Promise<{ readonly text: string; readonly row?: RowRef } | null>;
+  readonly inboundMessage?: (tx: any, input: { readonly party: RowRef; readonly message: string; readonly grant: string }) => Promise<{ readonly text: string; readonly row?: RowRef; readonly trust?: string; readonly via?: string } | null>;
   /** Returns a row assigned to an agent to its queue when the agent is paused and its run cancelled. */
   readonly onReturn?: (tx: any, input: { readonly run: Readonly<Record<string, unknown>>; readonly row: RowRef }) => Promise<void>;
   /** Plain settings and secrets of the sandbox beside the run's own: a credential provider's slot settings, say. */
@@ -606,6 +606,16 @@ export type RunTrust = 'verified' | 'entered';
 /** The run's trust of a message's recorded trust: verified only when the row says so. */
 export function trustOf(recorded: unknown): RunTrust {
   return recorded === 'verified' ? 'verified' : 'entered';
+}
+
+/**
+ * Narrows an inbound run's recorded identity trust by the channel's trust
+ * level from @notifier("channelTrust"): standard and high preserve verified
+ * trust; low, missing, or any other level degrades effective trust to entered.
+ */
+export function narrowTrust(trust: RunTrust, channelLevel: unknown): RunTrust {
+  if (trust !== 'verified') return 'entered';
+  return channelLevel === 'standard' || channelLevel === 'high' ? 'verified' : 'entered';
 }
 
 /**
@@ -973,6 +983,7 @@ export function createAgents(options: AgentsOptions): Agents {
   }
   const tableMember = (type: string): string | undefined => all.find(([, r]) => r.def.name === type)?.[0];
   const rolesMember = all.find(([, r]) => r.def.access === 'roles')?.[0];
+  const channelTrustMember = all.find(([, r]) => r.def.notifier === 'channelTrust')?.[0];
   const sys = (db: any): any => db.asSystem();
   /** The ORM as the dispatcher: the system actor, whose behaviors' commands run as the dispatcher's caller. */
   const self = (db: any): any => sys(db).withBehaviorCaller(dispatcher);
@@ -985,13 +996,59 @@ export function createAgents(options: AgentsOptions): Agents {
   const totalRelation = controlsDef.relations?.find(r => r.target !== parts.controls);
   const definitionOf = (type: string) => all.find(([, r]) => r.def.name === type)?.[1].def;
   const messagesTable = (all.find(([, r]) => (r.def as { conversations?: string }).conversations === 'messages')?.[1].def as { name?: string } | undefined)?.name;
-  /** An inbound message by its key: the app's reader, or the inbound path's message row. */
-  const readInbound = async (input: { readonly party: RowRef; readonly message: string; readonly grant: string }): Promise<{ text: string; row?: RowRef; trust?: string } | null> => {
-    if (options.inboundMessage) return orm.transaction((tx: any) => options.inboundMessage!(tx, input));
-    if (!options.inbound) return null;
-    const row = await options.inbound.message(input.message);
+  const messageRefOf = (message: unknown): RowRef | null => {
+    if (!message || typeof message !== 'object') return null;
+    const m = message as Record<string, unknown>;
+    if (typeof m.table === 'string' && m.table && (typeof m.key === 'string' || typeof m.key === 'number') && String(m.key)) {
+      return { table: m.table, key: String(m.key) };
+    }
+    return null;
+  };
+  /** An inbound message by its key or { table, key }: the app's reader, the inbound path's message row, or the named table's row. */
+  const readInbound = async (input: { readonly party: RowRef; readonly message: unknown; readonly grant: string }): Promise<{ text: string; row?: RowRef; trust?: string; via?: string } | null> => {
+    if (typeof input.message === 'string') {
+      if (options.inboundMessage) {
+        return orm.transaction((tx: any) => options.inboundMessage!(tx, { party: input.party, message: input.message as string, grant: input.grant }));
+      }
+      if (!options.inbound) return null;
+      const row = await options.inbound.message(input.message);
+      if (!row) return null;
+      return {
+        text: String(row.body ?? ''),
+        ...(messagesTable ? { row: { table: messagesTable, key: String(row.id) } } : {}),
+        ...(row.trust ? { trust: String(row.trust) } : {}),
+        ...(row.via ? { via: String(row.via) } : {}),
+      };
+    }
+    const ref = messageRefOf(input.message);
+    if (!ref) return null;
+    const member = tableMember(ref.table);
+    if (!member) return null;
+    const keyField = (definitionOf(ref.table) as { key?: string } | undefined)?.key ?? 'id';
+    const row = await repo(sys(orm), member).findOne({ [keyField]: { eq: ref.key } });
     if (!row) return null;
-    return { text: String(row.body ?? ''), ...(messagesTable ? { row: { table: messagesTable, key: String(row.id) } } : {}), ...(row.trust ? { trust: String(row.trust) } : {}) };
+    return {
+      text: String(row.body ?? ''),
+      row: { table: ref.table, key: String(row[keyField] ?? ref.key) },
+      ...(row.trust ? { trust: String(row.trust) } : {}),
+      ...(row.via ? { via: String(row.via) } : {}),
+    };
+  };
+  /** Reads the channel kind's trust level from @notifier("channelTrust"), defaulting to low when absent. */
+  const channelTrustLevel = async (channel: string): Promise<string> => {
+    if (!channelTrustMember) return 'low';
+    const row = await repo(sys(orm), channelTrustMember).findOne({ channelKind: { eq: channel } });
+    if (!row || typeof row.level !== 'string') return 'low';
+    return row.level;
+  };
+  /** Computes an inbound run's effective trust, narrowed by its channel's trust level. */
+  const runTrustOf = async (run: Values): Promise<RunTrust | null> => {
+    if (!run.trust) return null;
+    const recorded = trustOf(run.trust);
+    const input = (run.input as Values | null) ?? {};
+    const channel = typeof input.channel === 'string' ? input.channel : '';
+    if (!channel) return recorded;
+    return narrowTrust(recorded, await channelTrustLevel(channel));
   };
 
   // ---- redaction and the transcript ----
@@ -1416,7 +1473,7 @@ export function createAgents(options: AgentsOptions): Agents {
       add({ table: String(grant.targetType), key: String(grant.targetId) });
       // The party's own row, which a message to it reads, and the message's.
       add({ table: request.party.table, key: request.party.key });
-      if (typeof request.message === 'string') {
+      if (typeof request.message === 'string' || messageRefOf(request.message)) {
         const read = await readInbound({ party: request.party, message: request.message, grant: String(request.grant) });
         if (read?.row) add(read.row);
       }
@@ -1463,8 +1520,17 @@ export function createAgents(options: AgentsOptions): Agents {
       if (request.trigger === 'inbound') {
         // The grant the run is under, which narrows its permissions and its paths (D183).
         fields.input = { ...(fields.input as Values), grant: String(request.grant) };
-        const read = typeof request.message === 'string' ? await readInbound({ party: request.party!, message: request.message, grant: String(request.grant) }) : null;
-        if (read) fields.input = { ...(fields.input as Values), inboundText: read.text };
+        const read =
+          typeof request.message === 'string' || messageRefOf(request.message)
+            ? await readInbound({ party: request.party!, message: request.message, grant: String(request.grant) })
+            : null;
+        if (read) {
+          fields.input = {
+            ...(fields.input as Values),
+            inboundText: read.text,
+            ...(read.via ? { channel: read.via } : {}),
+          };
+        }
         // The message's trust, as its row records it (D157): a sender
         // entered by hand, and a message the dispatcher cannot read or that
         // the request carries as text, is entered, whose run asks before
@@ -1787,6 +1853,7 @@ export function createAgents(options: AgentsOptions): Agents {
       : [...base.permissions];
     // Hard Plane 1 -> Plane 2 wall: a product-plane run never carries platform.* permissions.
     const permissions = plane === 'product' ? stripPlatformPermissions(rawPermissions) : rawPermissions;
+    const effectiveTrust = await runTrustOf(run);
     return {
       subject: base.subject,
       kind: 'agent',
@@ -1794,7 +1861,7 @@ export function createAgents(options: AgentsOptions): Agents {
       grants: reaches,
       ...(actingFor ? { actingFor } : {}),
       ...(base.credential ? { credential: base.credential } : {}),
-      claims: { run: String(run.id), agent: String(run.agent), definitionVersion: Number(run.definitionVersion), plane, ...(run.trust ? { trust: String(run.trust) } : {}) },
+      claims: { run: String(run.id), agent: String(run.agent), definitionVersion: Number(run.definitionVersion), plane, ...(effectiveTrust ? { trust: effectiveTrust } : {}) },
     };
   };
 
@@ -1861,7 +1928,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const run = await runOf(principal);
     const cls = gateOptions.class ?? 'internalWrite';
     const policy = await policyMode(String(run.agent), operation, cls);
-    const trust = run.trust ? trustOf(run.trust) : null;
+    const trust = await runTrustOf(run);
     const mode = effectiveAutonomy(policy.mode ?? gateOptions.mode ?? defaultAutonomy(cls), cls, trust);
     if (mode !== 'ask') return { run: true, mode };
     const approvals = repo(self(orm), parts.approvals);

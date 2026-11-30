@@ -106,6 +106,27 @@ pub fn error_response(err: ApiError) -> Response {
     response
 }
 
+/// Turns a pre-built RFC 9457 problem JSON object (such as one from
+/// `GateOutcome::problem`) into an `application/problem+json` response,
+/// stamping `requestId` when known.
+pub fn problem_response(mut problem: Value, request_id: Option<&str>) -> Response {
+    let status = problem
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if let (Some(id), Some(obj)) = (request_id, problem.as_object_mut()) {
+        obj.entry("requestId".to_owned())
+            .or_insert_with(|| Value::from(id));
+    }
+    let mut response = (status, problem.to_string()).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_CONTENT_TYPE));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Wraps a success payload in the success envelope `{data, meta:
 /// {requestId}}`. The Go and Rust SDKs reject responses that don't carry
 /// this shape, so every generated success path runs through this helper.

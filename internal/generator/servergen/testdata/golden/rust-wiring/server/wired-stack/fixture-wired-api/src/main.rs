@@ -170,6 +170,7 @@ async fn run() -> Result<(), Failure> {
         mcp: EndpointOptions::default()
             .with_call_gate(fixture_wired_api_wired.mcp_gate())
             .with_tools(fixture_wired_api_wired.mcp_tools()),
+        route_gate: Some(fixture_wired_api_wired.agents.route_gate()),
         ..fixture_wired_api_api::RouterOptions::default()
     };
     let fixture_wired_api_router = fixture_wired_api_api::build_router_with(

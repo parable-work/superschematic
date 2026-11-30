@@ -53,10 +53,9 @@ pub trait Wire: Send + Sync {
     }
 
     /// The authenticator the API's routes establish their callers with,
-    /// given the wired one, the implementation's in the grants' or the
-    /// access log's or both, and the implementation's own: the wired one
-    /// unless overridden. An app that admits an agent run's token on its
-    /// routes answers `agents.authenticator(Some(implementation))`.
+    /// given the wired one, the implementation's in the grants' (or agents'
+    /// and grants'), the teams', or the access log's authenticator, and the
+    /// implementation's own: the wired one unless overridden.
     fn authenticator(
         &self,
         wired: Arc<dyn Authenticator>,

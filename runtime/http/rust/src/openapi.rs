@@ -6,9 +6,11 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Map, Value};
+use std::fmt;
+use std::sync::Arc;
 
 use crate::mcp::EndpointOptions;
-use crate::RateLimits;
+use crate::{RateLimits, RouteGate};
 
 /// The `info.version` a served document states when the service sets none,
 /// the generated Go server's default.
@@ -25,7 +27,7 @@ pub const DEFAULT_OPENAPI_BASE_URL: &str = "http://localhost:8080";
 /// registry: `RateLimits` compares by identity, so a clone of an options
 /// value is equal to it, while two `RouterOptions::default()` are not. The
 /// MCP endpoint's confirmation store compares by identity too.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct RouterOptions {
     /// Serve the OpenAPI document at `GET /api/openapi.json` and its RapiDoc
     /// page at `GET /api/docs`. On by default, as in the generated Go server.
@@ -50,6 +52,9 @@ pub struct RouterOptions {
     /// the store of its confirmations (D93). A router of an API with it
     /// off reads none of it.
     pub mcp: EndpointOptions,
+    /// What holds direct HTTP route calls made by an agent run token to the
+    /// run's autonomy policy by each route's `@autonomy` (D158, #622).
+    pub route_gate: Option<Arc<dyn RouteGate>>,
     /// The oldest version of each client the API serves (D143): a request
     /// whose `X-Client-Version` names a listed client at a lower version
     /// is answered 426 `client_too_old`, before any other step of its
@@ -58,6 +63,41 @@ pub struct RouterOptions {
     /// config says `clientVersions`.
     pub min_client_versions: crate::client_version::Minimums,
 }
+
+impl fmt::Debug for RouterOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouterOptions")
+            .field("serve_openapi", &self.serve_openapi)
+            .field("openapi_version", &self.openapi_version)
+            .field("openapi_base_url", &self.openapi_base_url)
+            .field("rate_limits", &self.rate_limits)
+            .field("transport", &self.transport)
+            .field("mcp", &self.mcp)
+            .field("route_gate", &self.route_gate.as_ref().map(|_| ".."))
+            .field("min_client_versions", &self.min_client_versions)
+            .finish()
+    }
+}
+
+impl PartialEq for RouterOptions {
+    fn eq(&self, other: &Self) -> bool {
+        let same_gate = match (&self.route_gate, &other.route_gate) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
+        same_gate
+            && self.serve_openapi == other.serve_openapi
+            && self.openapi_version == other.openapi_version
+            && self.openapi_base_url == other.openapi_base_url
+            && self.rate_limits == other.rate_limits
+            && self.transport == other.transport
+            && self.mcp == other.mcp
+            && self.min_client_versions == other.min_client_versions
+    }
+}
+
+impl Eq for RouterOptions {}
 
 impl Default for RouterOptions {
     fn default() -> Self {
@@ -68,6 +108,7 @@ impl Default for RouterOptions {
             rate_limits: RateLimits::new(),
             transport: true,
             mcp: EndpointOptions::default(),
+            route_gate: None,
             min_client_versions: crate::client_version::Minimums::default(),
         }
     }

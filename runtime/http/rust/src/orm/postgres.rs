@@ -30,9 +30,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{Client, Runner};
 use super::{
     row, values, wire, AccessCaller, Bound, Caller, Column, Constraint, ConstraintKind, CoreCreate,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, CreateOptions, Definition,
-    Dialect, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session, Table,
-    UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
+    CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions,
+    Found, PageOptions, RowPage, Session, Table, UpsertManyOptions, UpsertOptions, Upserted,
+    Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::error::{chain, ApiError};
@@ -86,6 +87,17 @@ pub trait Rules<C>: Send + Sync {
     fn read<'a>(&'a self, client: &'a C, read: CoreRead<'a>) -> CoreFuture<'a, Value> {
         let _ = client;
         let refused = super::no_reads(&read);
+        Box::pin(async move { Err(refused) })
+    }
+    /// Runs a due deadline of a row through the core (D103, #622). Rules
+    /// written before they could run one refuse it.
+    fn deadline<'a>(
+        &'a self,
+        client: &'a C,
+        deadline: CoreDeadline<'a>,
+    ) -> CoreFuture<'a, DeadlineRun> {
+        let _ = client;
+        let refused = super::no_deadlines(&deadline);
         Box::pin(async move { Err(refused) })
     }
 }
@@ -688,6 +700,17 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().view(member, key).await
     }
 
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), in the caller's transaction, spending `claim` in the same
+    /// unit when given.
+    pub async fn run_deadline(
+        &self,
+        deadline: &Value,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        self.runner().run_deadline(deadline, claim).await
+    }
+
     /// Holds `answer`, what the behaviors' core answered `operation` of the
     /// behavior under `member` on the table as a whole, to the caller the
     /// repositories keep to (D156), as [`Repository::table_operation`]
@@ -1027,6 +1050,17 @@ where
         self.repository.view(member, &wire(key)?).await
     }
 
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), in the caller's transaction, spending `claim` in the same
+    /// unit when given.
+    pub async fn run_deadline<D: Serialize + ?Sized>(
+        &self,
+        deadline: &D,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        self.repository.run_deadline(&wire(deadline)?, claim).await
+    }
+
     /// Reseals under the current field key every envelope another key
     /// sealed, `batch` rows at a time, deleted rows among them, and answers
     /// how many rows it resealed (D85).
@@ -1212,6 +1246,12 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
 
     async fn core_read(&self, read: CoreRead<'_>) -> Result<Value, Error> {
         self.rules(&read.table.name)?.read(self.client, read).await
+    }
+
+    async fn core_deadline(&self, deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {
+        self.rules(&deadline.table.name)?
+            .deadline(self.client, deadline)
+            .await
     }
 }
 

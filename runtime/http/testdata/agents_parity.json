@@ -44,6 +44,78 @@
       "want": "entered"
     }
   ],
+  "narrowTrust": [
+    {
+      "trust": "verified",
+      "channelLevel": null,
+      "want": "entered"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "",
+      "want": "entered"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "low",
+      "want": "entered"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "standard",
+      "want": "verified"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "high",
+      "want": "verified"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "STANDARD",
+      "want": "entered"
+    },
+    {
+      "trust": "verified",
+      "channelLevel": "unknown",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": null,
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "low",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "standard",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "high",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "STANDARD",
+      "want": "entered"
+    },
+    {
+      "trust": "entered",
+      "channelLevel": "unknown",
+      "want": "entered"
+    }
+  ],
   "effectiveAutonomy": [
     {
       "mode": "auto",

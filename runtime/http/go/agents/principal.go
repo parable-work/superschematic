@@ -181,10 +181,50 @@ func (a *Agents) PrincipalOf(ctx context.Context, token string) (*RunPrincipal, 
 		DefinitionVersion: run.Int("definitionVersion"),
 		Plane:             a.Plane(),
 	}
-	if trust := run.Str("trust"); trust != "" {
+	trust, err := a.runTrustOf(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	if trust != "" {
 		out.Trust = trust
 	}
 	return out, nil
+}
+
+// channelTrustLevel reads the channel kind's trust level from
+// @notifier("channelTrust"), defaulting to low when absent.
+func (a *Agents) channelTrustLevel(ctx context.Context, channel string) (string, error) {
+	if a.channelTrust == nil {
+		return "low", nil
+	}
+	row, err := orchestration.FindOne(ctx, a.host, a.channelTrust.Where().Eq("channelKind", channel), "")
+	if err != nil {
+		return "", err
+	}
+	if row == nil {
+		return "low", nil
+	}
+	return row.Str("level"), nil
+}
+
+// runTrustOf computes an inbound run's effective trust, narrowed by its
+// channel's trust level in @notifier("channelTrust").
+func (a *Agents) runTrustOf(ctx context.Context, run orchestration.Row) (string, error) {
+	raw := run.Str("trust")
+	if raw == "" {
+		return "", nil
+	}
+	recorded := TrustOf(raw)
+	input := run.Object("input")
+	channel, _ := input["channel"].(string)
+	if channel == "" {
+		return recorded, nil
+	}
+	level, err := a.channelTrustLevel(ctx, channel)
+	if err != nil {
+		return "", err
+	}
+	return NarrowTrust(recorded, level), nil
 }
 
 func sortGrants(grants []access.Grant, position func(access.Grant) int) {
@@ -309,9 +349,9 @@ func (a *Agents) Gate(ctx context.Context, principal RunPrincipal, operation str
 	if err != nil {
 		return GateOutcome{}, err
 	}
-	trust := ""
-	if run.Str("trust") != "" {
-		trust = TrustOf(run.Str("trust"))
+	trust, err := a.runTrustOf(ctx, run)
+	if err != nil {
+		return GateOutcome{}, err
 	}
 	mode := DefaultAutonomy(class)
 	switch {

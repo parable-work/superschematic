@@ -35,10 +35,13 @@ import (
 	"fmt"
 {{- end }}
 	"net/http"
+{{- if and $w.Agents $w.Grants }}
+	"strings"
+{{- end }}
 {{- if or .HasSearchWorkers .HasAudienceWorkers }}
 	"time"
 {{- end }}
-{{ if $w.Serves }}
+{{ if or $w.Serves (and $w.Agents $w.Grants) }}
 	"github.com/go-chi/chi/v5"
 {{- end }}
 	orm "{{ .Deps.ORMModule }}"
@@ -308,7 +311,11 @@ func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner fun
 {{- end }}
 {{- if and $w.Agents $w.Grants }}
 	if deps.Agents != nil {
-		return deps.Agents.Authenticator(db, inner, wiring.Authenticator)
+		opts := wiring.Authenticator
+		if opts.OperationOf == nil {
+			opts.OperationOf = agentRouteOperation
+		}
+		return deps.Agents.Authenticator(db, inner, opts)
 	}
 {{- end }}
 {{- if $w.Grants }}
@@ -320,6 +327,81 @@ func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner fun
 	return inner
 {{- end }}
 }
+{{- if and $w.Agents $w.Grants }}
+
+type agentRouteEntry struct {
+	method    string
+	pattern   string
+	operation string
+	gate      agents.GateOptions
+}
+
+// agentRouteEntries maps each operation route of {{ .SchemaName }} to its
+// operation name and @autonomy gate options (#612).
+var agentRouteEntries = []agentRouteEntry{
+{{- range .AgentRouteAutonomies }}
+	{method: {{ printf "%q" .Method }}, pattern: {{ printf "%q" .Path }}, operation: {{ printf "%q" .Operation }}, gate: agents.GateOptions{Class: {{ .ClassExpr }}{{ if .ModeExpr }}, Mode: {{ .ModeExpr }}{{ end }}}},
+{{- end }}
+}
+
+// agentRouteOperation resolves r's operation name and @autonomy gate options
+// from chi's matched route pattern, falling back to method + pattern matching
+// when invoked outside chi routing.
+func agentRouteOperation(r *http.Request) (string, agents.GateOptions) {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); pattern != "" {
+			for _, route := range agentRouteEntries {
+				if route.method == r.Method && route.pattern == pattern {
+					return route.operation, route.gate
+				}
+			}
+		}
+	}
+	path := r.URL.Path
+	var best *agentRouteEntry
+	bestLiterals := -1
+	for i := range agentRouteEntries {
+		route := &agentRouteEntries[i]
+		if route.method != r.Method {
+			continue
+		}
+		if literals, ok := matchAgentRoutePattern(route.pattern, path); ok && literals > bestLiterals {
+			best = route
+			bestLiterals = literals
+		}
+	}
+	if best != nil {
+		return best.operation, best.gate
+	}
+	class := agents.InternalWrite
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		class = agents.Read
+	}
+	return r.Method + " " + r.URL.Path, agents.GateOptions{Class: class}
+}
+
+func matchAgentRoutePattern(pattern, path string) (int, bool) {
+	pSegs := strings.Split(strings.Trim(pattern, "/"), "/")
+	uSegs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(pSegs) != len(uSegs) {
+		return 0, false
+	}
+	literals := 0
+	for i, p := range pSegs {
+		if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
+			if uSegs[i] == "" {
+				return 0, false
+			}
+			continue
+		}
+		if p != uSegs[i] {
+			return 0, false
+		}
+		literals++
+	}
+	return literals, true
+}
+{{- end }}
 {{- if $w.Serves }}
 
 // Routes are the routes the runtime serves beside {{ .SchemaName }}'s router, on a

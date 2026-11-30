@@ -363,6 +363,99 @@ pub(crate) fn parse_bearer(value: &str) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
+/// Static `@autonomy` metadata attached to a generated route (D158, #622):
+/// the operation name (`<namespace>.<name>`), HTTP method, optional class
+/// (`read`, `internalWrite`, `messageParty`, `moneyMovement`), and optional
+/// mode (`auto`, `tell`, `ask`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteAutonomy {
+    pub operation: &'static str,
+    pub method: &'static str,
+    pub class: Option<&'static str>,
+    pub mode: Option<&'static str>,
+}
+
+/// Request extension marker inserted by the MCP endpoint when its `CallGate`
+/// has already gated a tool call, so the underlying route handler does not
+/// gate the same agent run call a second time (#622).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpGated;
+
+/// What holds a direct HTTP route call to an agent run's autonomy policy
+/// before the route's implementation runs (D158, D183, #622): a problem
+/// document refuses the call (428 `approval_required` or 403 `approval_denied`);
+/// `None` lets it run.
+#[async_trait]
+pub trait RouteGate: Send + Sync {
+    async fn check(
+        &self,
+        principal: Option<&Principal>,
+        route: RouteAutonomy,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Value>, crate::BoxError>;
+}
+
+/// Assembles the parameter map bound to an approval from a route's decoded
+/// path parameters, query parameters, and JSON body.
+pub fn route_gate_args(
+    path_params: &std::collections::HashMap<String, String>,
+    query: &crate::QueryValues,
+    body: Option<&Value>,
+) -> Map<String, Value> {
+    let mut args = Map::new();
+    for (name, value) in query.last_values() {
+        args.insert(name, Value::String(value));
+    }
+    if let Some(body) = body {
+        match body {
+            Value::Object(obj) => {
+                for (k, v) in obj {
+                    args.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Null => {}
+            other => {
+                args.insert("body".to_owned(), other.clone());
+            }
+        }
+    }
+    for (name, value) in path_params {
+        args.insert(name.clone(), Value::String(value.clone()));
+    }
+    args
+}
+
+/// Runs `gate` on a direct route invocation unless `mcp_gated` is true,
+/// returning a problem response when the gate refuses or fails.
+#[allow(clippy::too_many_arguments)]
+pub async fn check_route_gate(
+    gate: Option<&Arc<dyn RouteGate>>,
+    mcp_gated: bool,
+    principal: Option<&Principal>,
+    route: RouteAutonomy,
+    path_params: &std::collections::HashMap<String, String>,
+    query: &crate::QueryValues,
+    body: Option<&Value>,
+    request_id: Option<&str>,
+) -> Option<axum::response::Response> {
+    if mcp_gated {
+        return None;
+    }
+    let gate = gate?;
+    let principal = principal?;
+    if principal.kind != PrincipalKind::Agent || !principal.claims.contains_key("run") {
+        return None;
+    }
+    let args = route_gate_args(path_params, query, body);
+    match gate.check(Some(principal), route, &args).await {
+        Ok(None) => None,
+        Ok(Some(problem)) => Some(crate::problem_response(problem, request_id)),
+        Err(err) => Some(crate::error_response(ApiError::internal(format!(
+            "route gate failed: {err}"
+        )))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

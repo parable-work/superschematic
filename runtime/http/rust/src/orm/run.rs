@@ -14,9 +14,10 @@ use serde_json::Value;
 
 use super::plan::{row_key_text, DeletePlan, Plan, Statement};
 use super::{
-    Column, CoreCreate, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
-    CreateOptions, Dialect, Error, FindOptions, Found, MergeResult, PageOptions, RowPage, Table,
-    UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
+    Column, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
+    CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, FindOptions, Found,
+    MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus,
+    Upserted, Values, WriteOptions,
 };
 
 /// The alias a Postgres upsert returns whether it inserted a row as,
@@ -87,6 +88,12 @@ pub(crate) trait Client {
     /// Reads a row through the core as the caller (#713), and answers the
     /// use's fields it computes through its reads.
     fn core_read(&self, read: CoreRead<'_>) -> impl Future<Output = Result<Value, Error>>;
+
+    /// Runs a due deadline of a row through the core (#622).
+    fn core_deadline(
+        &self,
+        deadline: CoreDeadline<'_>,
+    ) -> impl Future<Output = Result<DeadlineRun, Error>>;
 }
 
 /// The repository of one table over a client.
@@ -735,6 +742,17 @@ impl<C: Client> Runner<'_, C> {
             Value::Object(fields) => Ok(fields),
             _ => Ok(Values::new()),
         }
+    }
+
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), spending `claim` in the same transaction unit when given.
+    pub(crate) async fn run_deadline(
+        &self,
+        deadline: &Value,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        let due = self.plan.core_deadline(deadline, claim)?;
+        self.client.core_deadline(due).await
     }
 
     /// Folds the row `from` into the row `into` (D147), as the Go ORM's and

@@ -35,7 +35,6 @@ use axum::Router;
 
 use crate::config::EnvConfig;
 use crate::database_types;
-use crate::runtime::access::GrantAuthenticator;
 use crate::runtime::mcp::{CallGate, EndpointTool};
 use crate::runtime::orm::agents::{AgentRunRequest, Agents};
 use crate::runtime::orm::inbound::{Inbound, RunRequest};
@@ -104,10 +103,9 @@ pub trait Wire: Send + Sync {
     }
 
     /// The authenticator the API's routes establish their callers with,
-    /// given the wired one, the implementation's in the grants' or the
-    /// access log's or both, and the implementation's own: the wired one
-    /// unless overridden. An app that admits an agent run's token on its
-    /// routes answers `agents.authenticator(Some(implementation))`.
+    /// given the wired one, the implementation's in the grants' (or agents'
+    /// and grants'), the teams', or the access log's authenticator, and the
+    /// implementation's own: the wired one unless overridden.
     fn authenticator(
         &self,
         wired: Arc<dyn Authenticator>,
@@ -188,9 +186,10 @@ impl Wired {
     /// has either.
     pub fn handlers(&self, handlers: Handlers) -> Result<Handlers, BoxError> {
         let implementation = handlers.authenticator;
-        let grants = GrantAuthenticator::new(self.tables.clone())?;
-        let wired: Arc<dyn Authenticator> =
-            Arc::new(grants.with_inner(Arc::clone(&implementation)));
+        let wired: Arc<dyn Authenticator> = Arc::new(
+            self.agents
+                .authenticator(Some(Arc::clone(&implementation)))?,
+        );
         Ok(Handlers {
             authenticator: self.wire.authenticator(wired, implementation),
             ..handlers

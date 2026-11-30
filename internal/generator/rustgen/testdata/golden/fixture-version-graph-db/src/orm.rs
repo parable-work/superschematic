@@ -29,9 +29,10 @@ use superschematic_http_runtime::orm;
 // What a repository's caller names beside the table's own types: its
 // options, what it answers and what it fails with.
 pub use orm::{
-    Caller, Constraint, ConstraintKind, Equals, Error, FieldCell, FieldKeyring, FieldKeys,
-    FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
-    UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
+    Caller, Constraint, ConstraintKind, DeadlineClaim, DeadlineRun, Equals, Error, FieldCell,
+    FieldKeyring, FieldKeys, FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy,
+    Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
+    WriteOptions,
 };
 
 #[allow(unused_imports)]

@@ -33,10 +33,10 @@ use runtime::orm::agents::{
 };
 use runtime::orm::inbound::{Inbound, ReceivedMessage};
 use runtime::orm::notify::{Notifier, ReplyInput};
-use runtime::orm::store::{Store, StoreGrants, TxRepositories};
+use runtime::orm::store::{PartQueue, Store, StoreGrants, TxRepositories};
 use runtime::orm::rowfeatures::RowRef;
 use runtime::orm::search_tables::{SearchIndexing, SearchOptions};
-use runtime::orm::{FindOptions, OrderBy, Values, WriteOptions};
+use runtime::orm::{DeadlineClaim, FindOptions, OrderBy, Values, WriteOptions};
 use runtime::providers::{
     providers_from, run_agent_instance, AgentInstanceOptions, ChannelAdapter, ChannelHealth,
     ConfigValue, CredentialProvider, DeliveryState, InjectionRunner, InjectionTarget,
@@ -921,15 +921,86 @@ async fn a_scheduled_run_reads_only_its_target() {
     case("a run a schedule's deadline starts reads only its target and the rows its role reaches from it");
     let w = world().await;
     let Ids { a, b, note_a, note_b, .. } = &w.ids;
-    // A schedule on task A falls due: its run event reaches the notifier,
-    // whose route names the reviewer. The Rust types crate fires no
-    // deadline itself (the Rust server's behavior worker does, D188), so
-    // the test hands the notifier the event the deadline raises.
-    {
+    // A schedule on task A falls due: its deadline fires through the types
+    // crate's run_deadline (#622), emitting its run event, which reaches the
+    // notifier, whose route names the reviewer.
+    in_tx(&w.store, async |repos| {
+        repos
+            .table("Task")
+            .unwrap()
+            .operation(
+                "schedules",
+                "setSchedule",
+                &json!(a),
+                &json!({ "name": "review", "after": 60000 }),
+                &WriteOptions::default(),
+            )
+            .await
+            .unwrap();
+    })
+    .await;
+    w.backend
+        .execute(
+            "UPDATE task_deadline_queue SET due_at = now()",
+            "UPDATE task_deadline_queue SET due_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 second')",
+            &[],
+        )
+        .await;
+    let deadline_queue = PartQueue::<types::TaskDeadline>::of(
+        &w.store,
+        QueueDefinition::parse(types::queues::TASK_DEADLINE_QUEUE).unwrap(),
+    )
+    .unwrap();
+    let deadlines = deadline_queue.claim(10, Duration::from_secs(60)).await.unwrap();
+    assert!(!deadlines.is_empty(), "expected a task schedule deadline");
+    for claimed in deadlines {
+        let claim = DeadlineClaim { id: claimed.id.clone(), token: claimed.token.clone() };
+        let run = match &w.backend {
+            Backend::Postgres { pool, .. } => {
+                let mut client = pool.get().await.unwrap();
+                let tx = client.transaction().await.unwrap();
+                let repos = types::orm::postgres::Repositories::new(&tx).unwrap().as_system();
+                let run = repos.task().unwrap().run_deadline(&claimed.message, Some(claim)).await.unwrap();
+                drop(repos);
+                tx.commit().await.unwrap();
+                run
+            }
+            Backend::Sqlite { database, .. } => database
+                .write(|conn| {
+                    let repos = types::orm::sqlite::Repositories::new(conn)?.as_system();
+                    repos.task()?.run_deadline(&claimed.message, Some(claim))
+                })
+                .unwrap(),
+        };
+        assert!(run.ran(), "the schedule deadline did not run: {}", run.why());
+    }
+    let event_queue = PartQueue::<types::TaskEvent>::of(
+        &w.store,
+        QueueDefinition::parse(types::queues::TASK_EVENT_QUEUE).unwrap(),
+    )
+    .unwrap();
+    let events = event_queue.claim(10, Duration::from_secs(60)).await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|c| c.message.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["run"]);
+    for claimed in events {
+        let message = serde_json::to_value(&claimed.message).unwrap();
+        let row_key = message["rowKey"].as_str().unwrap().to_owned();
+        let payload = message.get("payload").filter(|v| !v.is_null()).cloned();
         let mut client = w.store.client().await.unwrap();
         let tx = client.transaction().await.unwrap();
-        w.notifier.from_behavior_event(tx.db(), "Task", "schedules", "run", a, Some(&json!({ "name": "review" }))).await.unwrap();
+        w.notifier
+            .from_behavior_event(
+                tx.db(),
+                "Task",
+                "schedules",
+                &claimed.message.kind,
+                &row_key,
+                payload.as_ref(),
+            )
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
+        event_queue.complete(&claimed.id, &claimed.token).await.unwrap();
     }
     w.drain().await;
     let started = w.run_of("reviewer").await;

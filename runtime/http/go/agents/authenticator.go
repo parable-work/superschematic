@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
@@ -117,7 +119,8 @@ func (a *Agents) operationOf(r *http.Request, opts AuthenticatorOptions) (string
 }
 
 // argsOf are a call's parameters, which an approval is bound to: its JSON
-// body's members and its query's, the body read and put back.
+// body's members, its query's, and any matched chi path parameters, the body
+// read and put back.
 func argsOf(r *http.Request) (map[string]any, error) {
 	args := map[string]any{}
 	for name, values := range r.URL.Query() {
@@ -127,23 +130,28 @@ func argsOf(r *http.Request) (map[string]any, error) {
 			args[name] = values
 		}
 	}
-	if r.Body == nil {
-		return args, nil
+	if r.Body != nil {
+		data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if err != nil {
+			return nil, err
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		if len(bytes.TrimSpace(data)) > 0 {
+			var body map[string]any
+			if err := json.Unmarshal(data, &body); err != nil {
+				return nil, err
+			}
+			for k, v := range body {
+				args[k] = v
+			}
+		}
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	if len(bytes.TrimSpace(data)) == 0 {
-		return args, nil
-	}
-	var body map[string]any
-	if err := json.Unmarshal(data, &body); err != nil {
-		return nil, err
-	}
-	for k, v := range body {
-		args[k] = v
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		for i, key := range rctx.URLParams.Keys {
+			if i < len(rctx.URLParams.Values) && key != "" && key != "*" {
+				args[key] = rctx.URLParams.Values[i]
+			}
+		}
 	}
 	return args, nil
 }

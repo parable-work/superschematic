@@ -25,6 +25,11 @@ type parityVectors struct {
 		Recorded any    `json:"recorded"`
 		Want     string `json:"want"`
 	} `json:"trustOf"`
+	NarrowTrust []struct {
+		Trust        string  `json:"trust"`
+		ChannelLevel *string `json:"channelLevel"`
+		Want         string  `json:"want"`
+	} `json:"narrowTrust"`
 	EffectiveAutonomy []struct {
 		Mode  string  `json:"mode"`
 		Class string  `json:"class"`
@@ -108,6 +113,14 @@ func TestAgentsParityVectors(t *testing.T) {
 	for _, c := range v.TrustOf {
 		if got := TrustOf(c.Recorded); got != c.Want {
 			t.Errorf("TrustOf(%v) = %s, want %s", c.Recorded, got, c.Want)
+		}
+	}
+	if len(v.NarrowTrust) == 0 {
+		t.Fatal("the parity file holds no narrowTrust vectors")
+	}
+	for _, c := range v.NarrowTrust {
+		if got := NarrowTrust(c.Trust, text(c.ChannelLevel)); got != c.Want {
+			t.Errorf("NarrowTrust(%s, %v) = %s, want %s", c.Trust, c.ChannelLevel, got, c.Want)
 		}
 	}
 	for _, c := range v.EffectiveAutonomy {

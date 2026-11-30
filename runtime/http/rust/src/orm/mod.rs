@@ -1609,6 +1609,79 @@ pub struct CoreRead<'a> {
     pub caller: Caller,
 }
 
+/// A worker's claim of a deadline message: its queue message id and claim
+/// token, spent in the same transaction unit that applies the deadline's
+/// change set (D103, #622).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadlineClaim {
+    /// The claimed message's id.
+    pub id: String,
+    /// The claim's token.
+    pub token: String,
+}
+
+/// A due deadline of a row, run through the behaviors' core (D103, #622).
+#[derive(Clone, Debug)]
+pub struct CoreDeadline<'a> {
+    /// The table.
+    pub table: &'a Table,
+    /// The row's key, in its wire form.
+    pub key: String,
+    /// The id of the use that armed the deadline.
+    pub use_id: String,
+    /// The deadline's name.
+    pub name: String,
+    /// When the deadline was armed to fall due, in epoch milliseconds.
+    pub at: i64,
+    /// The deadline's payload, or `Value::Null` when none.
+    pub payload: Value,
+    /// Who the deadline runs as.
+    pub caller: Caller,
+    /// The worker's claim of the deadline queue message, if claimed.
+    pub claim: Option<DeadlineClaim>,
+}
+
+/// What running a due deadline came to (D103, #622).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeadlineRun {
+    /// The deadline ran, its change set applied with its arming spent.
+    Ran,
+    /// Nothing ran: the claim's message was gone before the unit could spend
+    /// it, or the deadline was armed or cleared since the claim.
+    ClaimLost,
+    /// Nothing ran: the row or the use is gone, and the arming was spent.
+    Gone(Refusal),
+    /// Nothing ran: a guard vetoed the fire, and the claimed message was
+    /// released to retry later.
+    Vetoed(Refusal),
+}
+
+impl DeadlineRun {
+    /// Whether the deadline ran.
+    pub fn ran(&self) -> bool {
+        matches!(self, DeadlineRun::Ran)
+    }
+
+    /// Why nothing ran: `claim lost`, `gone`, or `vetoed`; empty when it ran.
+    pub fn why(&self) -> &'static str {
+        match self {
+            DeadlineRun::Ran => "",
+            DeadlineRun::ClaimLost => "claim lost",
+            DeadlineRun::Gone(_) => "gone",
+            DeadlineRun::Vetoed(_) => "vetoed",
+        }
+    }
+}
+
+/// The refusal of a deadline run by a dialect's `Rules` that run none (#622).
+#[allow(dead_code)]
+pub(crate) fn no_deadlines(deadline: &CoreDeadline<'_>) -> Error {
+    Error::Definition(format!(
+        "{}.{} has a deadline {}, and the repositories' rules run none: regenerate the types crate, whose rules do (#622)",
+        deadline.table.name, deadline.use_id, deadline.name
+    ))
+}
+
 /// The refusal of a read through the core by a dialect's `Rules` that run
 /// none: a binding written before they could (#713).
 #[allow(dead_code)]

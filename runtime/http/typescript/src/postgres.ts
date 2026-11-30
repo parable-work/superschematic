@@ -535,6 +535,7 @@ export {
   matchesToolPattern,
   narrowPermissions,
   narrowReaches,
+  narrowTrust,
   paramsHash,
   redactTokens,
   trustOf,

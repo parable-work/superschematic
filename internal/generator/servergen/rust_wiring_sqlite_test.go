@@ -49,6 +49,7 @@ func TestRustWiringGoldenOnSQLite(t *testing.T) {
 		".handlers(fixture_wired_api_handlers)",
 		"fixture_wired_api_wired.routes(&fixture_wired_api_implementations)",
 		".with_call_gate(fixture_wired_api_wired.mcp_gate())",
+		"route_gate: Some(fixture_wired_api_wired.agents.route_gate()),",
 	} {
 		if !strings.Contains(server, want) {
 			t.Errorf("the server's main.rs has no %s:\n%s", want, server)

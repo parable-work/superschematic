@@ -120,8 +120,9 @@ pub mod worker;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub use auth::{
-    admit, bearer_token, covers, has_any_permission, ActingFor, Authenticator, Credential,
-    CredentialKind, GrantReach, Principal, PrincipalKind,
+    admit, bearer_token, check_route_gate, covers, has_any_permission, route_gate_args, ActingFor,
+    Authenticator, Credential, CredentialKind, GrantReach, McpGated, Principal, PrincipalKind,
+    RouteAutonomy, RouteGate,
 };
 pub use body::{json_body, query_values};
 pub use context::RequestContext;
@@ -152,8 +153,8 @@ pub use principal_ratelimit::{PrincipalRateLimitStore, RateLimitDecision};
 pub use ratelimit::{client_key, ClientIp, RateLimiter, RateLimits};
 pub use request_id::{request_id_of, request_ids};
 pub use response::{
-    error_response, json_response, problem_body, request_id_from_headers, status_title,
-    wrap_envelope, PROBLEM_CONTENT_TYPE,
+    error_response, json_response, problem_body, problem_response, request_id_from_headers,
+    status_title, wrap_envelope, PROBLEM_CONTENT_TYPE,
 };
 pub use service_auth::{
     ServiceAuthConfig, ServiceAuthenticator, ServiceCaller, ServiceCallerConfig, ServiceIssuer,

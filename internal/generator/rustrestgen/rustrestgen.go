@@ -138,6 +138,11 @@ type EndpointInfo struct {
 	// (src/accessgrants.rs), and its namespace's trait has no method for
 	// it.
 	AccessGrants *AccessGrantsInfo
+
+	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
+	// when undeclared: the router's handler passes it to RouterOptions.route_gate
+	// when an agent run calls the route directly.
+	Autonomy *ir.OperationAutonomy
 }
 
 // PageInfo is a paged operation's @paginated (D60) as the crate renders it.
@@ -339,6 +344,24 @@ func (e EndpointInfo) HasPathCaptures() bool {
 // applies RouteControls to it.
 func (e EndpointInfo) HasControls() bool {
 	return e.RequiresAuth || e.ServiceStep || e.RateLimit > 0 || e.BodyLimit > 0 || e.Timeout > 0 || e.Idempotent != nil
+}
+
+// AutonomyClassExpr is the Rust Option<&'static str> expression for the
+// endpoint's @autonomy class, or None when undeclared (#622).
+func (e EndpointInfo) AutonomyClassExpr() string {
+	if e.Autonomy == nil || e.Autonomy.Class == "" {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%s)", rustString(e.Autonomy.Class))
+}
+
+// AutonomyModeExpr is the Rust Option<&'static str> expression for the
+// endpoint's @autonomy mode, or None when undeclared (#622).
+func (e EndpointInfo) AutonomyModeExpr() string {
+	if e.Autonomy == nil || e.Autonomy.Mode == "" {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%s)", rustString(e.Autonomy.Mode))
 }
 
 // IdempotencyOperation names the endpoint to the store of its keys: its
@@ -1119,6 +1142,10 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 		fnName = "call"
 	}
 
+	var autonomy *ir.OperationAutonomy
+	if endpoint.Operation != nil {
+		autonomy = endpoint.Operation.Autonomy
+	}
 	handlerName := rustutil.ToPascalCase(ns) + rustutil.ToPascalCase(fnName)
 	return EndpointInfo{
 		Name:         endpoint.Name,
@@ -1148,6 +1175,7 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 		Manual:             endpoint.ManualRouteRegistration,
 		OperationID:        endpoint.HandlerName,
 		IdentityOperation:  endpoint.IdentityOperation,
+		Autonomy:           autonomy,
 	}
 }
 

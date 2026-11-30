@@ -39,9 +39,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
 use super::{
     row, values, wire, AccessCaller, Bound, Caller, Column, Constraint, ConstraintKind, CoreCreate,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, CreateOptions, Definition,
-    Dialect, Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage, Session, Table,
-    UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
+    CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions,
+    Found, Marks, PageOptions, RowPage, Session, Table, UpsertManyOptions, UpsertOptions, Upserted,
+    Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::error::{chain, ApiError};
@@ -86,6 +87,16 @@ pub trait Rules: Send + Sync {
     fn read(&self, connection: &Connection, read: CoreRead<'_>) -> Result<Value, Error> {
         let _ = connection;
         Err(super::no_reads(&read))
+    }
+    /// Runs a due deadline of a row through the core (D103, #622). Rules
+    /// written before they could run one refuse it.
+    fn deadline(
+        &self,
+        connection: &Connection,
+        deadline: CoreDeadline<'_>,
+    ) -> Result<DeadlineRun, Error> {
+        let _ = connection;
+        Err(super::no_deadlines(&deadline))
     }
 }
 
@@ -602,6 +613,16 @@ where
         self.repository.view(member, &wire(key)?)
     }
 
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), spending `claim` in the same unit when given.
+    pub fn run_deadline<D: Serialize + ?Sized>(
+        &self,
+        deadline: &D,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        self.repository.run_deadline(&wire(deadline)?, claim)
+    }
+
     /// Reseals under the current field key every envelope another key
     /// sealed, `batch` rows at a time, deleted rows among them, and answers
     /// how many rows it resealed (D85).
@@ -802,6 +823,16 @@ impl Repository<'_> {
     /// [`Error::NotFound`].
     pub fn view(&self, member: &str, key: &Value) -> Result<Values, Error> {
         finish(self.runner().view(member, key))
+    }
+
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), spending `claim` in the same unit when given.
+    pub fn run_deadline(
+        &self,
+        deadline: &Value,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        finish(self.runner().run_deadline(deadline, claim))
     }
 
     /// Runs `operation` of the behavior under `member` on the table as a
@@ -1052,6 +1083,11 @@ impl Client for SqliteClient<'_> {
 
     async fn core_read(&self, read: CoreRead<'_>) -> Result<Value, Error> {
         self.rules(&read.table.name)?.read(self.connection, read)
+    }
+
+    async fn core_deadline(&self, deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {
+        self.rules(&deadline.table.name)?
+            .deadline(self.connection, deadline)
     }
 }
 

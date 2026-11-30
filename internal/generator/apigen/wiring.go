@@ -258,3 +258,60 @@ func (o *APIOutput) HasSearchWorkers() bool {
 	}
 	return false
 }
+
+// AgentRouteAutonomy is one route entry for the generated Go route-to-operation
+// @autonomy mapper passed to agents.AuthenticatorOptions.OperationOf (#612).
+type AgentRouteAutonomy struct {
+	Method    string
+	Path      string
+	Operation string
+	ClassExpr string
+	ModeExpr  string
+}
+
+// AgentRouteAutonomies returns the API's routed endpoints mapped to their
+// operation names and @autonomy gate options (defaulting to agents.Read for
+// GET/HEAD and agents.InternalWrite otherwise).
+func (o *APIOutput) AgentRouteAutonomies() []AgentRouteAutonomy {
+	endpoints := o.RoutedEndpoints()
+	out := make([]AgentRouteAutonomy, 0, len(endpoints))
+	for _, ep := range endpoints {
+		opName := ep.Name
+		if ep.Namespace != "" {
+			opName = ep.Namespace + "." + ep.Name
+		}
+		classExpr := "agents.InternalWrite"
+		if ep.Method == "GET" || ep.Method == "HEAD" {
+			classExpr = "agents.Read"
+		}
+		modeExpr := ""
+		if ep.Operation != nil && ep.Operation.Autonomy != nil {
+			switch ep.Operation.Autonomy.Class {
+			case ir.AgentClassRead:
+				classExpr = "agents.Read"
+			case ir.AgentClassInternalWrite:
+				classExpr = "agents.InternalWrite"
+			case ir.AgentClassMessageParty:
+				classExpr = "agents.MessageParty"
+			case ir.AgentClassMoneyMovement:
+				classExpr = "agents.MoneyMovement"
+			}
+			switch ep.Operation.Autonomy.Mode {
+			case ir.AutonomyAuto:
+				modeExpr = "agents.Auto"
+			case ir.AutonomyTell:
+				modeExpr = "agents.Tell"
+			case ir.AutonomyAsk:
+				modeExpr = "agents.Ask"
+			}
+		}
+		out = append(out, AgentRouteAutonomy{
+			Method:    ep.Method,
+			Path:      ep.Path,
+			Operation: opName,
+			ClassExpr: classExpr,
+			ModeExpr:  modeExpr,
+		})
+	}
+	return out
+}

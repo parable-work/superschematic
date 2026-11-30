@@ -9,9 +9,10 @@ use std::fmt::Display;
 use serde_json::Value;
 
 use super::{
-    audience_conditions, invalid, Bound, Column, CoreCreate, CoreDelete, CoreOperation, CoreRead,
-    CoreTableOperation, CoreUpdate, Definition, Dialect, Error, Fence, FieldCell, FieldKeys,
-    FindOptions, Marks, OrderBy, PageOptions, Session, Table, UniqueKey, Values, WriteOptions,
+    audience_conditions, invalid, Bound, Column, CoreCreate, CoreDeadline, CoreDelete,
+    CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition, Dialect,
+    Error, Fence, FieldCell, FieldKeys, FindOptions, Marks, OrderBy, PageOptions, Session, Table,
+    UniqueKey, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -2677,6 +2678,64 @@ impl<'a> Plan<'a> {
                 params => params.clone(),
             },
             caller: self.session.caller(),
+        })
+    }
+
+    /// A due deadline of a row of the table, through the behaviors' core (#622).
+    pub(crate) fn core_deadline(
+        &self,
+        deadline: &Value,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<CoreDeadline<'a>, Error> {
+        let table = self.table;
+        if table.behaviors.is_none() {
+            return Err(invalid(format!(
+                "{} composes no behaviors (D103), so it has no deadlines",
+                table.name
+            )));
+        }
+        let Some(fields) = deadline.as_object() else {
+            return Err(invalid(format!(
+                "deadline of {}: message is no object",
+                table.name
+            )));
+        };
+        let key_value = fields
+            .get("rowKey")
+            .or_else(|| fields.get("key"))
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| invalid(format!("deadline of {}: message has no rowKey", table.name)))?;
+        let key = self.wire_key(key_value)?;
+        let use_id = fields
+            .get("useId")
+            .or_else(|| fields.get("use_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid(format!("deadline of {}: message has no useId", table.name)))?
+            .to_owned();
+        let name = fields
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid(format!("deadline of {}: message has no name", table.name)))?
+            .to_owned();
+        let at = fields
+            .get("at")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .ok_or_else(|| invalid(format!("deadline of {}: message has no at", table.name)))?;
+        let payload = fields.get("payload").cloned().unwrap_or(Value::Null);
+        Ok(CoreDeadline {
+            table,
+            key,
+            use_id,
+            name,
+            at,
+            payload,
+            caller: self.session.caller(),
+            claim,
         })
     }
 

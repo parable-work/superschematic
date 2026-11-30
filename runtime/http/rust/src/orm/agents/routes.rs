@@ -27,7 +27,9 @@ use super::dispatcher::{
 };
 use super::tools::{allowed, refusal_body};
 use super::OperationClass;
-use crate::auth::{bearer_token, covers, Authenticator, Principal, PrincipalKind};
+use crate::auth::{
+    bearer_token, covers, Authenticator, Principal, PrincipalKind, RouteAutonomy, RouteGate,
+};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{serve, CallGate, Options, Problem, RouteTool, ServerInfo, MCP_MAX_BODY_BYTES};
 use crate::orm::rfc3339_millis;
@@ -180,6 +182,16 @@ impl Agents {
     /// every other caller's runs.
     pub fn mcp_gate(&self) -> Arc<dyn CallGate> {
         Arc::new(McpGate {
+            agents: self.clone(),
+        })
+    }
+
+    /// The route gate of a generated API's HTTP routes (D158, D183, #622):
+    /// a direct route call an agent run makes with its token is held to the
+    /// run's autonomy policy by the route's `@autonomy` (read for GET/HEAD,
+    /// internalWrite otherwise when undeclared); every other caller's runs.
+    pub fn route_gate(&self) -> Arc<dyn RouteGate> {
+        Arc::new(AgentRouteGate {
             agents: self.clone(),
         })
     }
@@ -1345,6 +1357,49 @@ impl CallGate for McpGate {
             .gate(
                 principal,
                 &tool.tool.name,
+                &Value::Object(arguments.clone()),
+                Some(class),
+                mode,
+            )
+            .await?;
+        Ok(gated.problem())
+    }
+}
+
+struct AgentRouteGate {
+    agents: Agents,
+}
+
+#[async_trait]
+impl RouteGate for AgentRouteGate {
+    async fn check(
+        &self,
+        principal: Option<&Principal>,
+        route: RouteAutonomy,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Value>, BoxError> {
+        let Some(principal) = principal
+            .filter(|p| p.kind == PrincipalKind::Agent && p.claims.contains_key("run"))
+        else {
+            return Ok(None);
+        };
+        let default_class = if route.method.eq_ignore_ascii_case("GET")
+            || route.method.eq_ignore_ascii_case("HEAD")
+        {
+            OperationClass::Read
+        } else {
+            OperationClass::InternalWrite
+        };
+        let class = route
+            .class
+            .and_then(OperationClass::parse)
+            .unwrap_or(default_class);
+        let mode = route.mode.and_then(super::Autonomy::parse);
+        let gated = self
+            .agents
+            .gate(
+                principal,
+                route.operation,
                 &Value::Object(arguments.clone()),
                 Some(class),
                 mode,

@@ -151,9 +151,11 @@ type ORMTable struct {
 	Update []ORMMember
 	Filter []ORMMember
 
-	// Behaviors is whether the table composes behaviors (D103), and Uses
-	// its uses that have operations, each typed.
+	// Behaviors is whether the table composes behaviors (D103), Deadlines
+	// is whether any of its behaviors arm deadlines (#622), and Uses its
+	// uses that have operations, each typed.
 	Behaviors bool
+	Deadlines bool
 	Uses      []ORMUse
 
 	// ReadOnly is a table the repositories only read (D139): one that holds
@@ -662,7 +664,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 					behaviors.Reads[member] = append(behaviors.Reads[member], op.Name)
 				}
 			}
-			typed.Behaviors, info.Rules = true, true
+			typed.Behaviors, typed.Deadlines, info.Rules = true, l.Deadlines != nil, true
 			info.RulesTables = append(info.RulesTables, t.Type)
 			if ops, ok := operations[t.Type]; ok {
 				typed.Uses = ormUses(typed, ops)
@@ -1104,6 +1106,20 @@ func ormUses(table ORMTable, ops behaviortypes.TableOperations) []ORMUse {
 		out = append(out, u)
 	}
 	return out
+}
+
+// ORMDeadlines reports whether a table of the crate composes behaviors that
+// arm deadlines (#622), so the core's binding runs deadlines through the core.
+func (o *ModuleOutput) ORMDeadlines() bool {
+	if o.ORM == nil {
+		return false
+	}
+	for _, table := range o.ORM.Tables {
+		if table.Deadlines {
+			return true
+		}
+	}
+	return false
 }
 
 // ORMViews reports whether a table of the crate has a use with a view

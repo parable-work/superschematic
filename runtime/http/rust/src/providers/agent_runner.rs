@@ -135,6 +135,30 @@ struct Runner {
     credentials: Option<(Arc<dyn CredentialProvider>, String)>,
 }
 
+/// The JSON completion of a `/turn` answer: its JSON body, or the `data:` of
+/// its `done` SSE event when streamed.
+fn turn_body(text: &str) -> Value {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return value;
+    }
+    let mut event = "";
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("event:") {
+            event = name.trim();
+        } else if let Some(data) = trimmed.strip_prefix("data:") {
+            if event == "done" {
+                if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
+                    return value;
+                }
+            }
+        } else if trimmed.is_empty() {
+            event = "";
+        }
+    }
+    Value::Null
+}
+
 /// The JSON-RPC answer of an MCP endpoint: its body, or the data of the
 /// one message event it streams.
 fn rpc_body(text: &str) -> Value {
@@ -267,7 +291,7 @@ pub async fn run_agent_instance(
                 summary,
             });
         }
-        let completion: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let completion: Value = turn_body(&text);
         summary = completion["content"]
             .as_str()
             .unwrap_or_default()
@@ -327,5 +351,9 @@ mod tests {
             json!({ "id": 2 })
         );
         assert_eq!(rpc_body("not json"), Value::Null);
+        assert_eq!(
+            turn_body("event: tool_call\ndata: {\"name\":\"search\"}\n\nevent: done\ndata: {\"content\":\"ok\",\"toolCalls\":[]}\n\n"),
+            json!({ "content": "ok", "toolCalls": [] })
+        );
     }
 }

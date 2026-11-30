@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { AgentsError, createAgents, defaultAutonomy, effectiveAutonomy, narrowReaches, paramsHash, trustOf } from './agents.js';
+import { AgentsError, createAgents, defaultAutonomy, effectiveAutonomy, narrowReaches, narrowTrust, paramsHash, trustOf } from './agents.js';
 import { Injection, SecretValue, runAgentInstance, type CredentialProvider } from './providers/index.js';
+import type { QueueDefinition } from './queue.js';
 
 // The agent orchestration's pure parts and the sandbox-side runner (D158).
 // The dispatcher, the run's token, autonomy, budgets and stop switches run
@@ -46,6 +47,220 @@ describe('autonomy', () => {
   test('createAgents refuses an ORM with no orchestration tables', () => {
     expect(() => createAgents({ orm: {}, requests: {} as never, endpoint: 'http://localhost/api/agents' })).toThrow('no @agents("definitions") table');
     expect(new AgentsError(403, 'forbidden', 'no').status).toBe(403);
+  });
+
+  test('narrowTrust degrades verified senders on low or missing channel trust and preserves standard/high', () => {
+    expect(narrowTrust('verified', 'standard')).toBe('verified');
+    expect(narrowTrust('verified', 'high')).toBe('verified');
+    expect(narrowTrust('verified', 'low')).toBe('entered');
+    expect(narrowTrust('verified', undefined)).toBe('entered');
+    expect(narrowTrust('verified', null)).toBe('entered');
+    expect(narrowTrust('entered', 'high')).toBe('entered');
+  });
+
+  test('inbound { table, key } message populates text, trust, channel, scope, and narrows trust by @notifier("channelTrust")', async () => {
+    let seq = 0;
+    const matches = (row: Record<string, unknown>, filter?: Record<string, Record<string, unknown>>): boolean => {
+      if (!filter) return true;
+      for (const [k, cond] of Object.entries(filter)) {
+        if (!cond || typeof cond !== 'object') continue;
+        if ('eq' in cond && row[k] !== cond.eq) return false;
+        if ('isNull' in cond && Boolean(row[k] === null || row[k] === undefined) !== Boolean(cond.isNull)) return false;
+        if ('in' in cond && Array.isArray(cond.in) && !cond.in.includes(row[k])) return false;
+      }
+      return true;
+    };
+    const makeTable = (def: Record<string, unknown>, rows: Record<string, unknown>[] = []) => ({
+      def,
+      rows,
+      async findOne(filter?: Record<string, Record<string, unknown>>) {
+        return rows.find(r => matches(r, filter)) ?? null;
+      },
+      async findMany(filter?: Record<string, Record<string, unknown>>) {
+        const matched = rows.filter(r => matches(r, filter));
+        return { rows: matched, total: matched.length };
+      },
+      async createOne(input: Record<string, unknown>) {
+        const defaults = def.agents === 'runs' ? { status: 'queued' } : {};
+        const row = { id: input.id ?? `id-${++seq}`, ...defaults, ...input };
+        rows.push(row);
+        return row;
+      },
+      async updateOne(id: unknown, patch: Record<string, unknown>) {
+        const row = rows.find(r => r.id === id);
+        if (!row) throw new Error(`missing row ${String(id)}`);
+        Object.assign(row, patch);
+        return row;
+      },
+    });
+
+    const definitions = makeTable({ name: 'Agent', key: 'id', agents: 'definitions' }, [
+      { id: 'agent-1', name: 'responder', role: 'worker', inbound: true, _version: 1, tools: ['tasks.update'] },
+    ]);
+    const runs = makeTable({ name: 'AgentRun', key: 'id', agents: 'runs' });
+    const policies = makeTable({ name: 'AgentPolicy', key: 'id', agents: 'policies' });
+    const approvals = makeTable({ name: 'AgentApproval', key: 'id', agents: 'approvals' });
+    const controls = makeTable({ name: 'AgentControl', key: 'id', agents: 'controls', relations: [] }, [
+      { id: 'ctrl-all', agent: null, paused: false },
+      { id: 'ctrl-1', agent: 'agent-1', paused: false },
+    ]);
+    const roles = makeTable({ name: 'UserRole', key: 'id', access: 'roles' }, [
+      { id: 'role-worker', name: 'worker', permissions: ['tasks.read', 'tasks.write'], reaches: [] },
+      { id: 'role-customer', name: 'customer', permissions: ['tasks.read', 'tasks.write'], reaches: [] },
+    ]);
+    const grants = makeTable({ name: 'AccessGrant', key: 'id', access: 'grants' }, [
+      {
+        id: 'party-grant-1',
+        holder: 'party-1',
+        holderKind: 'party',
+        role: 'customer',
+        targetType: 'Task',
+        targetId: 'task-1',
+        tokenHash: 'party-hash',
+        startsAt: new Date('2026-01-01T00:00:00Z'),
+        endsAt: null,
+        revokedAt: null,
+      },
+    ]);
+    const channelTrust = makeTable({ name: 'ChannelTrust', key: 'id', notifier: 'channelTrust' }, [
+      { id: 'ct-email', channelKind: 'email', level: 'low', permissions: [] },
+    ]);
+    const customInbound = makeTable({ name: 'CustomInbound', key: 'id' }, [
+      { id: 'cmsg-1', body: 'Please update task 1', trust: 'verified', via: 'email' },
+    ]);
+    const customer = makeTable({ name: 'Customer', key: 'id', party: { title: 'name' } }, [
+      { id: 'party-1', name: 'Acme' },
+    ]);
+    const task = makeTable({ name: 'Task', key: 'id' }, [
+      { id: 'task-1', title: 'Fix pump' },
+    ]);
+
+    const orm: any = {
+      definitions,
+      runs,
+      policies,
+      approvals,
+      controls,
+      roles,
+      grants,
+      channelTrust,
+      customInbound,
+      customer,
+      task,
+      asSystem() {
+        return orm;
+      },
+      withBehaviorCaller() {
+        return orm;
+      },
+      async transaction(fn: (tx: any) => Promise<unknown>) {
+        return fn(orm);
+      },
+      async query() {
+        return { rows: [] };
+      },
+    };
+
+    const requests: QueueDefinition<any> = {
+      name: 'AgentRunRequest',
+      table: 'agent_run_request_queue',
+      retries: 3,
+      backoffSeconds: 10,
+      maxBackoffSeconds: 60,
+      leaseSeconds: 60,
+      retainSeconds: 0,
+      fields: [
+        { name: 'step', column: 'step' },
+        { name: 'run', column: 'run' },
+      ],
+      statements: {
+        insert: 'INSERT INTO agent_run_request_queue',
+        dueIn: "now() + make_interval(secs => $1)",
+        expire: '',
+        claim: '',
+        complete: '',
+        fail: '',
+        extend: '',
+        release: '',
+        prune: '',
+        slot: '',
+        nextDue: '',
+      },
+    };
+
+    let capturedToken = '';
+    const providers: any = {
+      configured(iface: string) {
+        return iface === 'sandbox' ? [{ slot: 'SANDBOX' }] : [];
+      },
+      async sandbox() {
+        return {
+          async start(spec: { secrets: Record<string, SecretValue<string>> }) {
+            capturedToken = spec.secrets.AGENT_RUN_TOKEN!.reveal();
+            return { id: 'inst-1', startedAt: new Date('2026-11-30T12:00:00Z') };
+          },
+          async status() {
+            return { state: 'running' };
+          },
+          async cancel() {},
+          async cost() {
+            return {};
+          },
+        };
+      },
+    };
+
+    const agents = createAgents({
+      orm,
+      requests,
+      endpoint: 'http://localhost/api/agents',
+      providers,
+      now: () => new Date('2026-11-30T12:00:00Z'),
+    });
+
+    await agents.handle({
+      step: 'start',
+      trigger: 'inbound',
+      party: { table: 'Customer', key: 'party-1' },
+      grant: 'party-grant-1',
+      message: { table: 'CustomInbound', key: 'cmsg-1' },
+    });
+
+    expect(runs.rows.length).toBe(1);
+    const run = runs.rows[0]!;
+    expect(run.trust).toBe('verified');
+    expect((run.input as Record<string, unknown>).inboundText).toBe('Please update task 1');
+    expect((run.input as Record<string, unknown>).channel).toBe('email');
+    expect(run.targets).toEqual([
+      { table: 'Task', key: 'task-1' },
+      { table: 'Customer', key: 'party-1' },
+      { table: 'CustomInbound', key: 'cmsg-1' },
+    ]);
+    expect(capturedToken.startsWith('grant_')).toBe(true);
+
+    const req = new Request('http://localhost/api/tasks', { headers: { authorization: `Bearer ${capturedToken}` } });
+    // With ChannelTrust(email) = 'low', verified sender is narrowed to 'entered':
+    const lowPrincipal = await agents.principalOf(req);
+    expect(lowPrincipal?.claims?.trust).toBe('entered');
+    const gatedLow = await agents.gate(lowPrincipal!, 'tasks.update', { id: 'task-1' }, { class: 'internalWrite' });
+    expect(gatedLow.run).toBe(false);
+    expect(gatedLow.status).toBe(428);
+
+    // With ChannelTrust(email) = 'standard', verified sender stays 'verified' and internalWrite runs:
+    channelTrust.rows[0]!.level = 'standard';
+    run.status = 'running';
+    const stdPrincipal = await agents.principalOf(req);
+    expect(stdPrincipal?.claims?.trust).toBe('verified');
+    const gatedStd = await agents.gate(stdPrincipal!, 'tasks.update', { id: 'task-1' }, { class: 'internalWrite' });
+    expect(gatedStd.run).toBe(true);
+
+    // With missing ChannelTrust row, verified sender degrades to 'entered':
+    channelTrust.rows.length = 0;
+    const missingPrincipal = await agents.principalOf(req);
+    expect(missingPrincipal?.claims?.trust).toBe('entered');
+    const gatedMissing = await agents.gate(missingPrincipal!, 'tasks.update', { id: 'task-1' }, { class: 'internalWrite' });
+    expect(gatedMissing.run).toBe(false);
+    expect(gatedMissing.status).toBe(428);
   });
 });
 

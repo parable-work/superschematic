@@ -33,8 +33,8 @@ use super::rowfeatures::{Attachment, BeginFile, FileOnto, FileRef, Reference, Ro
 #[cfg(feature = "sqlite")]
 use super::Table;
 use super::{
-    AccessCaller, Caller, Definition, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage,
-    Session, Values, WriteOptions,
+    AccessCaller, Caller, DeadlineClaim, DeadlineRun, Definition, Error, FieldKeys, FindOptions,
+    Found, PageOptions, RowPage, Session, Values, WriteOptions,
 };
 use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
 use crate::bucket::Bucket;
@@ -1012,6 +1012,16 @@ impl<C: PgClient> StoreRepository<'_, C> {
         params: &Value,
     ) -> Result<Value, Error> {
         on_table!(self, true, |r| r.table_operation(member, operation, params))
+    }
+
+    /// Runs a due deadline of a row of the table through the behaviors' core
+    /// (D103, #622), spending `claim` in the same unit when given.
+    pub async fn run_deadline(
+        &self,
+        deadline: &Value,
+        claim: Option<DeadlineClaim>,
+    ) -> Result<DeadlineRun, Error> {
+        on_table!(self, true, |r| r.run_deadline(deadline, claim))
     }
 }
 

@@ -36,12 +36,14 @@ type RustWiring struct {
 	// Handlers is whether a server wraps the implementation's
 	// authenticator (Wired::handlers), Routes the variable of the parts'
 	// routes it merges, Gate whether its MCP endpoint takes the
-	// dispatcher's call gate, and Tools whether it serves the calendar's
-	// and the search's tools (#617). All are a server's alone.
-	Handlers bool
-	Routes   string
-	Gate     bool
-	Tools    bool
+	// dispatcher's call gate, RouteGate whether its HTTP routes take the
+	// dispatcher's route gate (#622), and Tools whether it serves the
+	// calendar's and the search's tools (#617). All are a server's alone.
+	Handlers  bool
+	Routes    string
+	Gate      bool
+	RouteGate bool
+	Tools     bool
 }
 
 // planRustWiring plans the runtime parts of a's API, o, when its crate
@@ -73,6 +75,7 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 		wiring.Handlers = o.WiringAuthenticates()
 		wiring.Routes = taken.take(stem + "_wired_routes")
 		wiring.Gate = w.Agents() && o.MCP != nil
+		wiring.RouteGate = w.Agents()
 		wiring.Tools = (len(w.Search) > 0 || w.Calendar) && o.MCP != nil
 	}
 	a.Wiring = wiring
@@ -168,6 +171,12 @@ func (a *RustAPI) McpOptions(indent string) string {
 // search's tools.
 func (a *RustAPI) WiresMcp() bool {
 	return a.Wiring != nil && (a.Wiring.Gate || a.Wiring.Tools)
+}
+
+// WiresRouteGate reports whether the API's HTTP router takes the dispatcher's
+// route-level @autonomy gate (#622).
+func (a *RustAPI) WiresRouteGate() bool {
+	return a.Wiring != nil && a.Wiring.RouteGate
 }
 
 // RuntimeRun is a worker's statement that runs a queue a part of the API's

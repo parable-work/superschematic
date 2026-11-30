@@ -376,6 +376,7 @@ type Agents struct {
 	// total is the relation of the controls to the table of every agent's
 	// budget, its Budget meter's scope; nil for none.
 	total        *orchestration.Relation
+	channelTrust *orchestration.Table
 	messagesType string
 
 	actionStore   ActionStore
@@ -417,6 +418,12 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 	}
 	if messages, ok := defs.PartOf("messages"); ok {
 		a.messagesType = messages.Type
+	}
+	if notifDefs := host.Definitions(); notifDefs != nil {
+		if part, ok := notifDefs.Parts["channelTrust"]; ok {
+			t := orchestration.Table{Part: part}
+			a.channelTrust = &t
+		}
 	}
 	if opts.Actions != nil && opts.Actions.Store != nil {
 		a.actionStore = opts.Actions.Store
@@ -1210,28 +1217,102 @@ func (a *Agents) runFields(request Request, definition orchestration.Row, target
 	return fields
 }
 
-// inboundMessage is an inbound message by its key: its text, its row and
-// the trust its row records; nil when the dispatcher cannot read it.
+// inboundMessage is an inbound message by its key or { table, key }: its
+// text, its row, the trust its row records, and the channel (via) it came on;
+// nil when the dispatcher cannot read it.
 type inboundMessage struct {
 	text  string
 	row   *rowrefs.RowRef
 	trust string
+	via   string
 }
 
-func (a *Agents) readInbound(ctx context.Context, message string) (*inboundMessage, error) {
-	in := a.inboundOf()
-	if in == nil {
+func messageRefOf(message any) (rowrefs.RowRef, bool) {
+	switch m := message.(type) {
+	case rowrefs.RowRef:
+		if m.Table != "" && m.Key != "" {
+			return m, true
+		}
+	case *rowrefs.RowRef:
+		if m != nil && m.Table != "" && m.Key != "" {
+			return *m, true
+		}
+	case map[string]any:
+		table := orchestration.TextOf(m["table"])
+		key := orchestration.TextOf(m["key"])
+		if table != "" && key != "" {
+			return rowrefs.RowRef{Table: table, Key: key}, true
+		}
+	}
+	return rowrefs.RowRef{}, false
+}
+
+func (a *Agents) readInbound(ctx context.Context, message any) (*inboundMessage, error) {
+	if key, ok := message.(string); ok {
+		if key == "" {
+			return nil, nil
+		}
+		in := a.inboundOf()
+		if in == nil {
+			return nil, nil
+		}
+		row, err := in.Message(ctx, key)
+		if err != nil || row == nil {
+			return nil, err
+		}
+		out := &inboundMessage{text: row.Str("body"), trust: row.Str("trust"), via: row.Str("via")}
+		if a.messagesType != "" {
+			out.row = &rowrefs.RowRef{Table: a.messagesType, Key: row.Str("id")}
+		}
+		return out, nil
+	}
+	ref, ok := messageRefOf(message)
+	if !ok {
 		return nil, nil
 	}
-	row, err := in.Message(ctx, message)
-	if err != nil || row == nil {
+	if a.messagesType != "" && ref.Table == a.messagesType {
+		if in := a.inboundOf(); in != nil {
+			row, err := in.Message(ctx, ref.Key)
+			if err != nil || row == nil {
+				return nil, err
+			}
+			key := row.Str("id")
+			if key == "" {
+				key = ref.Key
+			}
+			return &inboundMessage{
+				text:  row.Str("body"),
+				row:   &rowrefs.RowRef{Table: ref.Table, Key: key},
+				trust: row.Str("trust"),
+				via:   row.Str("via"),
+			}, nil
+		}
+	}
+	keyField := "id"
+	if defs := a.host.Definitions(); defs != nil && len(defs.Tables) > 0 {
+		td, known := defs.Tables[ref.Table]
+		if !known {
+			return nil, nil
+		}
+		if td.Key != "" {
+			keyField = td.Key
+		}
+	}
+	rec, found, err := a.host.Record(a.host.System(ctx), ref.Table, ref.Key)
+	if err != nil || !found || rec == nil {
 		return nil, err
 	}
-	out := &inboundMessage{text: row.Str("body"), trust: row.Str("trust")}
-	if a.messagesType != "" {
-		out.row = &rowrefs.RowRef{Table: a.messagesType, Key: row.Str("id")}
+	row := orchestration.Row(rec)
+	key := row.Str(keyField)
+	if key == "" {
+		key = ref.Key
 	}
-	return out, nil
+	return &inboundMessage{
+		text:  row.Str("body"),
+		row:   &rowrefs.RowRef{Table: ref.Table, Key: key},
+		trust: row.Str("trust"),
+		via:   row.Str("via"),
+	}, nil
 }
 
 // scopeOf is the run's scope: the row it is about, the rows the request
@@ -1267,8 +1348,8 @@ func (a *Agents) scopeOf(ctx context.Context, request Request) ([]rowrefs.RowRef
 		// The party's own row, which a message to it reads, and the
 		// message's.
 		add(*request.Party)
-		if key, ok := request.Message.(string); ok {
-			read, err := a.readInbound(ctx, key)
+		if request.Message != nil {
+			read, err := a.readInbound(ctx, request.Message)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1390,14 +1471,17 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 			// its paths (D183).
 			input["grant"] = request.Grant
 			var read *inboundMessage
-			if key, ok := request.Message.(string); ok {
-				if read, err = a.readInbound(ctx, key); err != nil {
+			if request.Message != nil {
+				if read, err = a.readInbound(ctx, request.Message); err != nil {
 					return err
 				}
 			}
 			recorded := ""
 			if read != nil {
 				input["inboundText"] = read.text
+				if read.via != "" {
+					input["channel"] = read.via
+				}
 				recorded = read.trust
 			}
 			// The message's trust, as its row records it (D157): a sender
@@ -1691,6 +1775,9 @@ func taskOf(run, definition orchestration.Row) string {
 			}
 			base = strings.TrimSpace("Work on " + table + " " + run.Str("triggerKey"))
 		}
+	}
+	if strings.HasPrefix(base, "call ") && len(base) > 5 && !strings.ContainsRune(" \t\r\n", rune(base[5])) {
+		return base
 	}
 	// Surface structured run.event payload (e.g., recurrence.opened occurrence key/due) in the task prompt.
 	if ev, ok := run["event"].(map[string]any); ok && len(ev) > 0 {

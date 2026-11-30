@@ -56,6 +56,20 @@ func TrustOf(recorded any) string {
 	return Entered
 }
 
+// NarrowTrust narrows an inbound run's recorded identity trust by the
+// channel's trust level from @notifier("channelTrust"): standard and high
+// preserve a verified identity's trust; low, missing, or any other level
+// degrades effective trust to entered.
+func NarrowTrust(trust, channelLevel string) string {
+	if trust != Verified {
+		return Entered
+	}
+	if channelLevel == "standard" || channelLevel == "high" {
+		return Verified
+	}
+	return Entered
+}
+
 // EffectiveAutonomy is the autonomy a run has over an operation of class
 // (D158, D183): the policy's mode, but a money movement asks whatever it
 // says, and so does every operation but a read of a run whose sender was

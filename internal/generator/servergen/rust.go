@@ -695,6 +695,13 @@ func (a *RustAPI) RouterOptionsLet() string {
 	if a.MinClientVersions != "" {
 		fields = append(fields, indent+indent+"min_client_versions: "+a.MinClientVersions+".clone(),")
 	}
+	if a.WiresRouteGate() {
+		field := indent + indent + "route_gate: Some(" + a.Wiring.Wired + ".agents.route_gate()),"
+		if len(field) > rustWidth {
+			field = indent + indent + "route_gate: Some(\n" + indent + indent + indent + a.Wiring.Wired + ".agents.route_gate(),\n" + indent + indent + "),"
+		}
+		fields = append(fields, field)
+	}
 	return indent + "let " + a.RouterOptions + " = " + a.Alias + "::RouterOptions {\n" + strings.Join(fields, "\n") + "\n" + indent + indent + ".." + a.Alias + "::RouterOptions::default()\n" + indent + "};"
 }
 
@@ -1208,7 +1215,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		}
 		if o.HasWiring() && !bare {
 			planRustWiring(o, api, taken, stem, background)
-			if api.WiresMcp() && api.RouterOptions == "" {
+			if (api.WiresMcp() || api.WiresRouteGate()) && api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
 		}

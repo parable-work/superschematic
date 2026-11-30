@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { bestPolicy, budgetCrossing, defaultAutonomy, effectiveAutonomy, narrowPermissions, narrowReaches, paramsHash, redactTokens, trustOf, type Autonomy, type OperationClass } from './agents';
+import { bestPolicy, budgetCrossing, defaultAutonomy, effectiveAutonomy, narrowPermissions, narrowReaches, narrowTrust, paramsHash, redactTokens, trustOf, type Autonomy, type OperationClass, type RunTrust } from './agents';
 import { emailAuthenticated } from './inbound';
 
 /*
@@ -23,6 +23,8 @@ const CORPUS = fileURLToPath(new URL('../../testdata/agents_parity.json', import
 const classes: OperationClass[] = ['read', 'internalWrite', 'messageParty', 'moneyMovement'];
 const modes: Autonomy[] = ['auto', 'tell', 'ask'];
 const trusts: (string | null)[] = [null, 'verified', 'entered'];
+const runTrusts: RunTrust[] = ['verified', 'entered'];
+const channelLevels: (string | null)[] = [null, '', 'low', 'standard', 'high', 'STANDARD', 'unknown'];
 
 const reaches: { role: Record<string, string[]>; party: Record<string, string[]>[] }[] = [
   { role: { TaskNote: ['task'], Invoice: ['task'] }, party: [] },
@@ -112,6 +114,9 @@ function corpus() {
       'The agent orchestration\'s and the inbound path\'s pure parts (D157, D158, D183, D193). Every want is computed by runtime/http/typescript/src/agents-parity.test.ts from the inputs here; AGENTS_PARITY_WRITE=1 bun test src/agents-parity.test.ts writes this file. The Rust runtime\'s orm::agents and orm::inbound read it.',
     defaultAutonomy: classes.map(cls => ({ class: cls, want: defaultAutonomy(cls) })),
     trustOf: [null, 'verified', 'entered', 'unverified', 'VERIFIED', ''].map(recorded => ({ recorded, want: trustOf(recorded) })),
+    narrowTrust: runTrusts.flatMap(trust =>
+      channelLevels.map(channelLevel => ({ trust, channelLevel, want: narrowTrust(trust, channelLevel) }))
+    ),
     effectiveAutonomy: modes.flatMap(mode =>
       classes.flatMap(cls => trusts.map(trust => ({ mode, class: cls, trust, want: effectiveAutonomy(mode, cls, trust as 'verified' | 'entered' | null) })))
     ),
