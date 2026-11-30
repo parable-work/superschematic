@@ -21,9 +21,9 @@ use axum::Router;
 use http::request::Parts;
 use http::{HeaderMap, Method, Request, StatusCode};
 use serde_json::{json, Value};
-use superschematic_http_runtime::access::{
-    AccessLog, AccessLogEntry, AccessLogKind, Logged, TeamAuthenticator, TeamReader,
-};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use superschematic_http_runtime::access::{team_subjects, TeamAuthenticator, TeamReader};
+use superschematic_http_runtime::access::{AccessLog, AccessLogEntry, AccessLogKind, Logged};
 use superschematic_http_runtime::identity::{
     hash_password, hash_token, new_api_key, Argon2Params, Config, CreateApiKeyInput,
     IdentityAuthenticator, IdentityPrincipal, NewApiKey, NewUser, NewUserGrants, Route, Service,
@@ -2827,10 +2827,12 @@ async fn api_key_handlers_without_the_options() {
 /// keeping identity routes user-only (401 for non-user principals).
 #[tokio::test]
 async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging() {
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     struct StaticTeams {
         member: uuid::Uuid,
         team: String,
     }
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     #[async_trait]
     impl TeamReader for StaticTeams {
         async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError> {
@@ -2896,6 +2898,7 @@ async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging
     ));
     h.service = Arc::clone(&service);
 
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     let team_id = "11111111-1111-4111-8111-111111111111".to_owned();
     let grant_token = "ssg_grant-token-1".to_owned();
     let caller_key = "relay-caller-key-secret";
@@ -2909,12 +2912,10 @@ async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging
         token: grant_token.clone(),
         inner,
     });
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     let inner: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
         Arc::new(StaticTeams {
-            member: superschematic_http_runtime::access::team_subjects(&Principal::new(
-                h.admin_id.clone(),
-                Vec::<String>::new(),
-            ))[0],
+            member: team_subjects(&Principal::new(h.admin_id.clone(), Vec::<String>::new()))[0],
             team: team_id.clone(),
         }),
         inner,
@@ -3043,6 +3044,7 @@ async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging
     let user_orders = h.call("GET", "/orders", None, &user_header).await;
     assert_eq!(user_orders.status, StatusCode::OK);
     assert_eq!(user_orders.body["subject"], h.admin_id);
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     assert_eq!(user_orders.body["teams"], json!([team_id]));
     expect(
         &h.call("GET", "/auth/me", None, &user_header).await,
