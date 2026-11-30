@@ -134,6 +134,16 @@ type github struct {
 	cli, why string
 }
 
+// installDir is the directory, relative to the repository root, the
+// workflow is installed into: outputs.ci.github.install, or GitHubDir
+// when unset.
+func (g github) installDir() string {
+	if g.req.Options.Install != "" {
+		return g.req.Options.Install
+	}
+	return GitHubDir
+}
+
 // coreCLI is the binary a release ships: the core with the official
 // extensions linked.
 const coreCLI = release.CLI
@@ -358,8 +368,9 @@ func (g github) header(w *yamlWriter, notes []string) {
 	w.blank()
 }
 
-// check is the job that builds the stack and compiles its servers, jobs
-// and workers, with no credentials: levels 1 to 3 of section 10. Each Go
+// check is the job that builds the stack, checks that the committed
+// workflow matches what the build wrote (D47), and compiles its servers,
+// jobs and workers, with no credentials: levels 1 to 3 of section 10. Each Go
 // server, job and worker's module compiles, against the release's static
 // archives; for the TypeScript ones and the sites it
 // installs the output root's Bun workspace from the lockfile the project
@@ -408,7 +419,7 @@ func (g github) check() job {
 		packages = append([]step{setupBun()}, packages...)
 	}
 	steps = append(steps, packages...)
-	steps = append(steps, g.build())
+	steps = append(steps, g.build(), g.workflowCurrent())
 	if rulesGo {
 		steps = append(steps, rulesArchive(st.RulesCheckout))
 	}
@@ -502,6 +513,42 @@ const rustCheck = "cargo check --locked"
 func setupRust() step {
 	v := servergen.RustVersion
 	return step{name: "Set up Rust", run: fmt.Sprintf("rustup toolchain install %s --profile minimal\nrustup default %s", v, v)}
+}
+
+// workflowCurrent checks that the committed workflow matches what the
+// build wrote (D47). The build writes a copy under the output root and
+// installs it into installDir when that directory exists, so a workflow
+// git does not track is not committed, one the build changed is stale,
+// and one whose build copy is missing or differs was left behind when
+// outputs.ci.github was removed or moved.
+func (g github) workflowCurrent() step {
+	st := g.req.Stack
+	installed := path.Join(g.installDir(), st.Name+".yml")
+	generated := path.Join(st.OutputRoot, "ci", st.Name, GitHubRenderer, st.Name+".yml")
+	qInstalled := shellWord(installed)
+	qGenerated := shellWord(generated)
+	buildCmd := g.cli + " build-all"
+	if st.ServicesRoot != "" {
+		buildCmd += " " + st.ServicesRoot
+	}
+	fix := fmt.Sprintf("build every service (%s), which writes %s, and commit it", buildCmd, installed)
+	return step{
+		name: "Check the workflow " + installed,
+		run: strings.Join([]string{
+			fmt.Sprintf("if ! git ls-files --error-unmatch -- %s >/dev/null 2>&1; then", qInstalled),
+			fmt.Sprintf(`  echo "::error file=%s::%s is not committed; %s" && exit 1`, installed, installed, fix),
+			"fi",
+			fmt.Sprintf("git diff --quiet -- %s || {", qInstalled),
+			fmt.Sprintf(`  echo "::error file=%s::%s does not match what the build wrote; %s" && git --no-pager diff -- %s && exit 1`, installed, installed, fix, qInstalled),
+			"}",
+			fmt.Sprintf("if [ ! -f %s ]; then", qGenerated),
+			fmt.Sprintf(`  echo "::error file=%s::the build did not write %s; if outputs.ci.github was removed, remove %s, or %s" && exit 1`, installed, generated, installed, fix),
+			"fi",
+			fmt.Sprintf("diff -u -- %s %s || {", qInstalled, qGenerated),
+			fmt.Sprintf(`  echo "::error file=%s::%s does not match %s; if outputs.ci.github.install moved, remove %s and commit the new workflow, or %s" && exit 1`, installed, installed, generated, installed, fix),
+			"}",
+		}, "\n"),
+	}
 }
 
 // rustLockfile checks the output root's Cargo lockfile, which the project

@@ -325,13 +325,25 @@ func TestGoldenWorkflow(t *testing.T) {
 		t.Errorf("preview-review's destroy = %+v", s)
 	}
 	check := w.jobs["check"]
+	workflowCheck := "Check the workflow .github/workflows/shop-stack.yml"
+	if s := check.step(workflowCheck); s == nil || s.WorkingDirectory != "" {
+		t.Errorf("check checks the workflow with %+v", s)
+	}
+	if i, j := check.index("Build the services"), check.index(workflowCheck); i < 0 || j != i+1 {
+		t.Errorf("check checks the workflow at step %d, want %d, after Build the services", j, i+1)
+	}
+	for _, id := range w.order[1:] {
+		if w.jobs[id].step(workflowCheck) != nil {
+			t.Errorf("%s checks the workflow, which only check does", id)
+		}
+	}
 	// check compiles the module of each Go server, then of each Go job and
 	// worker, shop-orders' ShipOrders and FulfilOrders, which link the same
 	// archives and import the same implementation.
 	compiles := []struct{ kind, name string }{
 		{"server", "Orders"}, {"server", "shop-api"}, {"job", "shop-orders-ship-orders"}, {"worker", "shop-orders-fulfil-orders"},
 	}
-	previous := check.index("Build the services")
+	previous := check.index(workflowCheck)
 	for _, c := range compiles {
 		name := "Compile " + c.kind + " " + c.name
 		s := check.step(name)
@@ -481,6 +493,12 @@ func TestInstallTakesTheConfiguredDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.root, ".github", "workflows", "shop-stack.yml")); !os.IsNotExist(err) {
 		t.Errorf("the build installed into .github/workflows as well: %v", err)
+	}
+	if w.jobs["check"].step("Check the workflow ci/workflows/shop-stack.yml") == nil {
+		t.Errorf("check does not check the configured install path ci/workflows/shop-stack.yml")
+	}
+	if w.jobs["check"].step("Check the workflow .github/workflows/shop-stack.yml") != nil {
+		t.Errorf("check checks the default .github/workflows/shop-stack.yml instead of ci/workflows/shop-stack.yml")
 	}
 }
 
@@ -657,6 +675,7 @@ func TestGoJobsAndWorkersInCheck(t *testing.T) {
 	}
 	want := []string{
 		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Build the services",
+		"Check the workflow .github/workflows/storefront-stack.yml",
 		"Compile job shop-orders-ship-orders", "Compile worker shop-orders-fulfil-orders",
 	}
 	if !slices.Equal(names, want) {
@@ -747,7 +766,7 @@ func TestTypeScriptServersInCheck(t *testing.T) {
 	install := "Install the TypeScript workspace from schemas/dist/bun.lock"
 	want := []string{
 		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Set up Bun",
-		"Build the services", "Compile server Orders", install,
+		"Build the services", "Check the workflow .github/workflows/storefront-stack.yml", "Compile server Orders", install,
 		"Type-check server pricing", "Type-check server storefront",
 		"Type-check job shop-pricing-refresh-quotes", "Type-check worker shop-storefront-remind-shoppers",
 		"Type-check the implementation of shop-pricing", "Type-check the implementation of shop-storefront",
@@ -966,7 +985,7 @@ func TestSitesInTheWorkflow(t *testing.T) {
 		return out
 	}
 	if got, want := names("check"), []string{"Check out", "Install superschematic " + version, "Set up Bun", "Set up Node.js",
-		"Install the schemas root's packages", "Build the services", install, "Build site shop-web"}; !slices.Equal(got, want) {
+		"Install the schemas root's packages", "Build the services", "Check the workflow .github/workflows/web-stack.yml", install, "Build site shop-web"}; !slices.Equal(got, want) {
 		t.Errorf("check's steps:\n%q\nwant:\n%q", got, want)
 	}
 	if s := w.jobs["check"].step("Build site shop-web"); s.WorkingDirectory != "apps/web/shop-web" || s.Run != "bun run bundle" {
@@ -1400,4 +1419,192 @@ func TestAPITokenIdentity(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the name of a GitHub Actions secret") {
 		t.Errorf("a passphrase field that is no secret's name: %v", err)
 	}
+}
+
+// TestTheWorkflowStepRefusesAMissingOrStaleWorkflow runs check's workflow
+// freshness step in a repository: an untracked workflow fails; a committed
+// copy that matches the build output passes; one the build changed fails
+// with the git diff; a missing or differing build output copy fails
+// (catching removed outputs.ci.github or a moved outputs.ci.github.install);
+// a custom outputs.ci.github.install checks that path; and an extension CLI
+// names its own binary in the fix.
+func TestTheWorkflowStepRefusesAMissingOrStaleWorkflow(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	type harness struct {
+		repo string
+		run  func() (string, error)
+		git  func(args ...string)
+	}
+	setup := func(t *testing.T, script string) harness {
+		t.Helper()
+		dir := t.TempDir()
+		gitIn := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command(git, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+		}
+		gitIn("init", "--quiet")
+		return harness{
+			repo: dir,
+			git:  gitIn,
+			run: func() (string, error) {
+				cmd := exec.Command("bash", "-eo", "pipefail", "-c", script)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			},
+		}
+	}
+	write := func(t *testing.T, root, rel string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("default install dir", func(t *testing.T) {
+		files, err := cigen.GitHub().Render(storefrontRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const (
+			installed = ".github/workflows/storefront-stack.yml"
+			generated = "schemas/dist/ci/storefront-stack/github/storefront-stack.yml"
+		)
+		s := parseWorkflow(t, files[0].Data).jobs["check"].step("Check the workflow " + installed)
+		if s == nil || s.WorkingDirectory != "" {
+			t.Fatalf("workflow check step = %+v", s)
+		}
+		h := setup(t, s.Run)
+		installedPath := write(t, h.repo, installed, files[0].Data)
+		generatedPath := write(t, h.repo, generated, files[0].Data)
+
+		// Untracked workflow.
+		out, err := h.run()
+		if want := "::error file=" + installed + "::" + installed + " is not committed; build every service (superschematic build-all schemas/services), which writes " + installed + ", and commit it"; err == nil || !strings.Contains(out, want) {
+			t.Errorf("an untracked workflow: %v\n%s", err, out)
+		}
+
+		// Committed workflow matching the generated copy.
+		h.git("add", installed)
+		h.git("commit", "--quiet", "-m", "workflow")
+		if out, err := h.run(); err != nil {
+			t.Errorf("a committed workflow matching the build output: %v\n%s", err, out)
+		}
+
+		// Modified workflow (git diff mismatch, as when build-all overwrites a stale workflow).
+		modified := append(slices.Clone(files[0].Data), []byte("# stale diff\n")...)
+		if err := os.WriteFile(installedPath, modified, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err = h.run()
+		if want := "::error file=" + installed + "::" + installed + " does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes " + installed + ", and commit it"; err == nil || !strings.Contains(out, want) || !strings.Contains(out, "+# stale diff") {
+			t.Errorf("a modified workflow: %v\n%s", err, out)
+		}
+
+		// Restore installed so git diff is clean, then remove the generated copy.
+		h.git("checkout", "--", installed)
+		if err := os.Remove(generatedPath); err != nil {
+			t.Fatal(err)
+		}
+		out, err = h.run()
+		if want := "::error file=" + installed + "::the build did not write " + generated; err == nil || !strings.Contains(out, want) {
+			t.Errorf("a missing generated copy: %v\n%s", err, out)
+		}
+
+		// Differing generated copy (as when outputs.ci.github.install moved).
+		if err := os.WriteFile(generatedPath, append(slices.Clone(files[0].Data), []byte("# moved install\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err = h.run()
+		if want := "::error file=" + installed + "::" + installed + " does not match " + generated; err == nil || !strings.Contains(out, want) || !strings.Contains(out, "+# moved install") {
+			t.Errorf("a differing generated copy: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("custom install dir", func(t *testing.T) {
+		req := storefrontRequest()
+		req.Options.Install = "ci/workflows"
+		files, err := cigen.GitHub().Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wfPath := filepath.Join(t.TempDir(), "storefront-stack.yml")
+		if err := os.WriteFile(wfPath, files[0].Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lint(t, wfPath)
+
+		const (
+			installed = "ci/workflows/storefront-stack.yml"
+			generated = "schemas/dist/ci/storefront-stack/github/storefront-stack.yml"
+		)
+		s := parseWorkflow(t, files[0].Data).jobs["check"].step("Check the workflow " + installed)
+		if s == nil {
+			t.Fatalf("check has no step for custom install path %s", installed)
+		}
+		h := setup(t, s.Run)
+		installedPath := write(t, h.repo, installed, files[0].Data)
+		write(t, h.repo, generated, files[0].Data)
+
+		out, err := h.run()
+		if want := "::error file=" + installed + "::" + installed + " is not committed"; err == nil || !strings.Contains(out, want) {
+			t.Errorf("untracked custom install workflow: %v\n%s", err, out)
+		}
+		h.git("add", installed)
+		h.git("commit", "--quiet", "-m", "workflow")
+		if out, err := h.run(); err != nil {
+			t.Errorf("clean custom install workflow: %v\n%s", err, out)
+		}
+		if err := os.WriteFile(installedPath, append(slices.Clone(files[0].Data), []byte("# drift\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err = h.run()
+		if want := "::error file=" + installed + "::" + installed + " does not match what the build wrote"; err == nil || !strings.Contains(out, want) {
+			t.Errorf("modified custom install workflow: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("extension CLI", func(t *testing.T) {
+		files, err := cigen.GitHub().Render(appRequest("topcoat"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const (
+			installed = ".github/workflows/stock-stack.yml"
+			generated = "schemas/dist/ci/stock-stack/github/stock-stack.yml"
+		)
+		s := parseWorkflow(t, files[0].Data).jobs["check"].step("Check the workflow " + installed)
+		if s == nil {
+			t.Fatalf("check has no workflow freshness step")
+		}
+		if strings.Contains(s.Run, "(superschematic build-all") {
+			t.Errorf("workflow check step hardcodes superschematic instead of superschematic-topcoat:\n%s", s.Run)
+		}
+		h := setup(t, s.Run)
+		write(t, h.repo, installed, files[0].Data)
+		write(t, h.repo, generated, files[0].Data)
+
+		out, err := h.run()
+		if want := "(superschematic-topcoat build-all schemas/services)"; err == nil || !strings.Contains(out, want) {
+			t.Errorf("extension CLI untracked workflow: %v\n%s", err, out)
+		}
+		h.git("add", installed)
+		h.git("commit", "--quiet", "-m", "workflow")
+		if out, err := h.run(); err != nil {
+			t.Errorf("extension CLI clean workflow: %v\n%s", err, out)
+		}
+	})
 }

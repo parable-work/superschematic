@@ -49,6 +49,9 @@ func TestABinaryEnvironmentInCheck(t *testing.T) {
 		"Check the Rust workspace's lockfile schemas/dist/Cargo.lock", "Compile server notes-api",
 		"Check the recorded plans of Desktop", "Compile the binary of Desktop",
 	}
+	if i, j := slices.Index(names, "Build the services"), slices.Index(names, "Check the workflow .github/workflows/notes-stack.yml"); i < 0 || j != i+1 {
+		t.Errorf("check checks the workflow at step %d, want %d, after Build the services:\n%q", j, i+1, names)
+	}
 	if len(names) < len(tail) || !slices.Equal(names[len(names)-len(tail):], tail) {
 		t.Fatalf("check's last steps:\n%q\nwant:\n%q", names, tail)
 	}

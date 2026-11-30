@@ -72,7 +72,7 @@ func TestRustServersInCheck(t *testing.T) {
 	lockfile := "Check the Rust workspace's lockfile schemas/dist/Cargo.lock"
 	want := []string{
 		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Set up Rust",
-		"Build the services", "Compile server Orders", lockfile, "Compile server pricing", "Compile server stock",
+		"Build the services", "Check the workflow .github/workflows/stock-stack.yml", "Compile server Orders", lockfile, "Compile server pricing", "Compile server stock",
 		"Compile job shop-stock-place-restock-orders", "Compile worker shop-stock-reorder-stock",
 	}
 	if !slices.Equal(names, want) {

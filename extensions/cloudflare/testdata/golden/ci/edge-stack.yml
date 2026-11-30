@@ -65,6 +65,20 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build the services
         run: superschematic build-all schemas/services
+      - name: Check the workflow .github/workflows/edge-stack.yml
+        run: |
+          if ! git ls-files --error-unmatch -- .github/workflows/edge-stack.yml >/dev/null 2>&1; then
+            echo "::error file=.github/workflows/edge-stack.yml::.github/workflows/edge-stack.yml is not committed; build every service (superschematic build-all schemas/services), which writes .github/workflows/edge-stack.yml, and commit it" && exit 1
+          fi
+          git diff --quiet -- .github/workflows/edge-stack.yml || {
+            echo "::error file=.github/workflows/edge-stack.yml::.github/workflows/edge-stack.yml does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes .github/workflows/edge-stack.yml, and commit it" && git --no-pager diff -- .github/workflows/edge-stack.yml && exit 1
+          }
+          if [ ! -f schemas/dist/ci/edge-stack/github/edge-stack.yml ]; then
+            echo "::error file=.github/workflows/edge-stack.yml::the build did not write schemas/dist/ci/edge-stack/github/edge-stack.yml; if outputs.ci.github was removed, remove .github/workflows/edge-stack.yml, or build every service (superschematic build-all schemas/services), which writes .github/workflows/edge-stack.yml, and commit it" && exit 1
+          fi
+          diff -u -- .github/workflows/edge-stack.yml schemas/dist/ci/edge-stack/github/edge-stack.yml || {
+            echo "::error file=.github/workflows/edge-stack.yml::.github/workflows/edge-stack.yml does not match schemas/dist/ci/edge-stack/github/edge-stack.yml; if outputs.ci.github.install moved, remove .github/workflows/edge-stack.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/edge-stack.yml, and commit it" && exit 1
+          }
 
   prepare:
     name: prepare

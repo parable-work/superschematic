@@ -76,6 +76,20 @@ jobs:
           no-cache: "true"
       - name: Build the services
         run: superschematic build-all schemas/services
+      - name: Check the workflow .github/workflows/storefront-stack.yml
+        run: |
+          if ! git ls-files --error-unmatch -- .github/workflows/storefront-stack.yml >/dev/null 2>&1; then
+            echo "::error file=.github/workflows/storefront-stack.yml::.github/workflows/storefront-stack.yml is not committed; build every service (superschematic build-all schemas/services), which writes .github/workflows/storefront-stack.yml, and commit it" && exit 1
+          fi
+          git diff --quiet -- .github/workflows/storefront-stack.yml || {
+            echo "::error file=.github/workflows/storefront-stack.yml::.github/workflows/storefront-stack.yml does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes .github/workflows/storefront-stack.yml, and commit it" && git --no-pager diff -- .github/workflows/storefront-stack.yml && exit 1
+          }
+          if [ ! -f schemas/dist/ci/storefront-stack/github/storefront-stack.yml ]; then
+            echo "::error file=.github/workflows/storefront-stack.yml::the build did not write schemas/dist/ci/storefront-stack/github/storefront-stack.yml; if outputs.ci.github was removed, remove .github/workflows/storefront-stack.yml, or build every service (superschematic build-all schemas/services), which writes .github/workflows/storefront-stack.yml, and commit it" && exit 1
+          fi
+          diff -u -- .github/workflows/storefront-stack.yml schemas/dist/ci/storefront-stack/github/storefront-stack.yml || {
+            echo "::error file=.github/workflows/storefront-stack.yml::.github/workflows/storefront-stack.yml does not match schemas/dist/ci/storefront-stack/github/storefront-stack.yml; if outputs.ci.github.install moved, remove .github/workflows/storefront-stack.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/storefront-stack.yml, and commit it" && exit 1
+          }
       - name: Compile server Orders
         working-directory: schemas/dist/server/storefront-stack/Orders
         run: go build -mod=mod -o /dev/null .

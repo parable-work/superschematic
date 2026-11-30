@@ -75,6 +75,20 @@ jobs:
           rustup default 1.99.0
       - name: Build the services
         run: superschematic build-all schemas/services
+      - name: Check the workflow .github/workflows/stock-stack.yml
+        run: |
+          if ! git ls-files --error-unmatch -- .github/workflows/stock-stack.yml >/dev/null 2>&1; then
+            echo "::error file=.github/workflows/stock-stack.yml::.github/workflows/stock-stack.yml is not committed; build every service (superschematic build-all schemas/services), which writes .github/workflows/stock-stack.yml, and commit it" && exit 1
+          fi
+          git diff --quiet -- .github/workflows/stock-stack.yml || {
+            echo "::error file=.github/workflows/stock-stack.yml::.github/workflows/stock-stack.yml does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes .github/workflows/stock-stack.yml, and commit it" && git --no-pager diff -- .github/workflows/stock-stack.yml && exit 1
+          }
+          if [ ! -f schemas/dist/ci/stock-stack/github/stock-stack.yml ]; then
+            echo "::error file=.github/workflows/stock-stack.yml::the build did not write schemas/dist/ci/stock-stack/github/stock-stack.yml; if outputs.ci.github was removed, remove .github/workflows/stock-stack.yml, or build every service (superschematic build-all schemas/services), which writes .github/workflows/stock-stack.yml, and commit it" && exit 1
+          fi
+          diff -u -- .github/workflows/stock-stack.yml schemas/dist/ci/stock-stack/github/stock-stack.yml || {
+            echo "::error file=.github/workflows/stock-stack.yml::.github/workflows/stock-stack.yml does not match schemas/dist/ci/stock-stack/github/stock-stack.yml; if outputs.ci.github.install moved, remove .github/workflows/stock-stack.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/stock-stack.yml, and commit it" && exit 1
+          }
       - name: Compile server Orders
         working-directory: schemas/dist/server/stock-stack/Orders
         run: go build -mod=mod -o /dev/null .

@@ -65,6 +65,20 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build the services
         run: superschematic build-all schemas/services
+      - name: Check the workflow .github/workflows/reviews-stack.yml
+        run: |
+          if ! git ls-files --error-unmatch -- .github/workflows/reviews-stack.yml >/dev/null 2>&1; then
+            echo "::error file=.github/workflows/reviews-stack.yml::.github/workflows/reviews-stack.yml is not committed; build every service (superschematic build-all schemas/services), which writes .github/workflows/reviews-stack.yml, and commit it" && exit 1
+          fi
+          git diff --quiet -- .github/workflows/reviews-stack.yml || {
+            echo "::error file=.github/workflows/reviews-stack.yml::.github/workflows/reviews-stack.yml does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes .github/workflows/reviews-stack.yml, and commit it" && git --no-pager diff -- .github/workflows/reviews-stack.yml && exit 1
+          }
+          if [ ! -f schemas/dist/ci/reviews-stack/github/reviews-stack.yml ]; then
+            echo "::error file=.github/workflows/reviews-stack.yml::the build did not write schemas/dist/ci/reviews-stack/github/reviews-stack.yml; if outputs.ci.github was removed, remove .github/workflows/reviews-stack.yml, or build every service (superschematic build-all schemas/services), which writes .github/workflows/reviews-stack.yml, and commit it" && exit 1
+          fi
+          diff -u -- .github/workflows/reviews-stack.yml schemas/dist/ci/reviews-stack/github/reviews-stack.yml || {
+            echo "::error file=.github/workflows/reviews-stack.yml::.github/workflows/reviews-stack.yml does not match schemas/dist/ci/reviews-stack/github/reviews-stack.yml; if outputs.ci.github.install moved, remove .github/workflows/reviews-stack.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/reviews-stack.yml, and commit it" && exit 1
+          }
       - name: Install the TypeScript workspace from schemas/dist/bun.lock
         working-directory: schemas/dist
         run: |

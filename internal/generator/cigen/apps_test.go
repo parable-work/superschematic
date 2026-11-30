@@ -97,6 +97,9 @@ func TestAnAppsExtensionInstallsTheBinaryThatLinksIt(t *testing.T) {
 	if s := w.jobs["check"].step("Build the services"); s.Run != "superschematic-topcoat build-all schemas/services" {
 		t.Errorf("check builds with %q", s.Run)
 	}
+	if s := w.jobs["check"].step("Check the workflow .github/workflows/stock-stack.yml"); s == nil || !strings.Contains(s.Run, "(superschematic-topcoat build-all schemas/services)") {
+		t.Errorf("the workflow check's fix names another binary:\n%+v", s)
+	}
 	if s := w.jobs["check"].step("Check the Rust workspace's lockfile schemas/dist/Cargo.lock"); !strings.Contains(s.Run, "(superschematic-topcoat build-all)") {
 		t.Errorf("the lockfile's fix names another binary:\n%s", s.Run)
 	}
