@@ -214,12 +214,14 @@ func ClearHistoryActor(setting string) string {
 // TypeScript types' ./orm entry carries them for the runtime to fill.
 type Clauses struct {
 	// Eq, Gt, Gte, Lt, Lte and ILike compare the column %s with the
-	// parameter $%d; In with the placeholders %s; IsNull and IsNotNull
-	// test it; Search matches one word of a search text, its pattern the
-	// parameter, on the search column %s. Ne and NoneOf are a filter's ne
-	// and notIn (D112): the rows Eq and In leave out, a row whose column
-	// is NULL among them, which <> and NOT IN would drop.
-	Eq, Ne, Gt, Gte, Lt, Lte, ILike, In, NoneOf, IsNull, IsNotNull, Search string
+	// parameter $%d; In with the placeholders %s; ListContains, ListOverlaps
+	// and ListEq compare a native array column %s with an array parameter
+	// $%d (@>, &&, = on Postgres; json_each/json_tree subqueries on SQLite);
+	// IsNull and IsNotNull test it; Search matches one word of a search text,
+	// its pattern the parameter, on the search column %s. Ne and NoneOf are
+	// a filter's ne and notIn (D112): the rows Eq and In leave out, a row
+	// whose column is NULL among them, which <> and NOT IN would drop.
+	Eq, Ne, Gt, Gte, Lt, Lte, ILike, In, NoneOf, ListContains, ListOverlaps, ListEq, IsNull, IsNotNull, Search string
 	// Exists and NotExists wrap a probe %s of the rows that point at a row.
 	Exists, NotExists string
 	// Set and SetNull assign the column %s in an update, Set the parameter
@@ -252,39 +254,42 @@ type Clauses struct {
 // PostgresClauses are the clauses on Postgres.
 func PostgresClauses() Clauses {
 	return Clauses{
-		Eq:          "%s = $%d",
-		Ne:          "%s IS DISTINCT FROM $%d",
-		Gt:          "%s > $%d",
-		Gte:         "%s >= $%d",
-		Lt:          "%s < $%d",
-		Lte:         "%s <= $%d",
-		ILike:       "%s ILIKE $%d",
-		In:          "%s IN (%s)",
-		NoneOf:      "(%s IN (%s)) IS NOT TRUE",
-		IsNull:      "%s IS NULL",
-		IsNotNull:   "%s IS NOT NULL",
-		Search:      `%s ILIKE $%d ESCAPE '\'`,
-		Exists:      "EXISTS (%s)",
-		NotExists:   "NOT EXISTS (%s)",
-		Set:         "%s = $%d",
-		SetNull:     "%s = NULL",
-		PageKey:     "page_key.%s",
-		Placeholder: "$%d",
-		Default:     "DEFAULT",
-		Or:          " OR ",
-		Group:       "(%s)",
-		Where:       " WHERE ",
-		And:         " AND ",
-		OrderBy:     " ORDER BY ",
-		OrderTerm:   "%s %s",
-		Limit:       " LIMIT %d",
-		Offset:      " OFFSET %d",
-		SetExcluded: "%s = EXCLUDED.%s",
-		Excluded:    "EXCLUDED.%s",
-		Changed:     "(%s) IS DISTINCT FROM (%s)",
-		Never:       "FALSE",
-		Null:        "NULL",
-		NotIn:       "%s NOT IN (%s)",
+		Eq:           "%s = $%d",
+		Ne:           "%s IS DISTINCT FROM $%d",
+		Gt:           "%s > $%d",
+		Gte:          "%s >= $%d",
+		Lt:           "%s < $%d",
+		Lte:          "%s <= $%d",
+		ILike:        "%s ILIKE $%d",
+		In:           "%s IN (%s)",
+		NoneOf:       "(%s IN (%s)) IS NOT TRUE",
+		ListContains: "%s @> $%d",
+		ListOverlaps: "%s && $%d",
+		ListEq:       "%s = $%d",
+		IsNull:       "%s IS NULL",
+		IsNotNull:    "%s IS NOT NULL",
+		Search:       `%s ILIKE $%d ESCAPE '\'`,
+		Exists:       "EXISTS (%s)",
+		NotExists:    "NOT EXISTS (%s)",
+		Set:          "%s = $%d",
+		SetNull:      "%s = NULL",
+		PageKey:      "page_key.%s",
+		Placeholder:  "$%d",
+		Default:      "DEFAULT",
+		Or:           " OR ",
+		Group:        "(%s)",
+		Where:        " WHERE ",
+		And:          " AND ",
+		OrderBy:      " ORDER BY ",
+		OrderTerm:    "%s %s",
+		Limit:        " LIMIT %d",
+		Offset:       " OFFSET %d",
+		SetExcluded:  "%s = EXCLUDED.%s",
+		Excluded:     "EXCLUDED.%s",
+		Changed:      "(%s) IS DISTINCT FROM (%s)",
+		Never:        "FALSE",
+		Null:         "NULL",
+		NotIn:        "%s NOT IN (%s)",
 	}
 }
 
@@ -303,6 +308,9 @@ func SQLiteClauses() Clauses {
 	}
 	c.ILike = `%s LIKE ?%d ESCAPE '\'`
 	c.Search = `%s LIKE ?%d ESCAPE '\'`
+	c.ListContains = `EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`
+	c.ListOverlaps = `EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`
+	c.ListEq = `EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`
 	c.Default = ""
 	return c
 }
@@ -362,7 +370,9 @@ const DefaultLimit = 100
 func (c Clauses) AllClauses() []NamedStatement {
 	return []NamedStatement{
 		{"eq", c.Eq}, {"ne", c.Ne}, {"gt", c.Gt}, {"gte", c.Gte}, {"lt", c.Lt}, {"lte", c.Lte}, {"ilike", c.ILike},
-		{"in", c.In}, {"noneOf", c.NoneOf}, {"isNull", c.IsNull}, {"isNotNull", c.IsNotNull}, {"search", c.Search},
+		{"in", c.In}, {"noneOf", c.NoneOf},
+		{"listContains", c.ListContains}, {"listOverlaps", c.ListOverlaps}, {"listEq", c.ListEq},
+		{"isNull", c.IsNull}, {"isNotNull", c.IsNotNull}, {"search", c.Search},
 		{"exists", c.Exists}, {"notExists", c.NotExists},
 		{"set", c.Set}, {"setNull", c.SetNull}, {"pageKey", c.PageKey},
 		{"placeholder", c.Placeholder}, {"default", c.Default}, {"or", c.Or}, {"group", c.Group},

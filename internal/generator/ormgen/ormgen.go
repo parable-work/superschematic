@@ -102,12 +102,13 @@ type ORMOutput struct {
 	// whose filter is a DecimalFilter. NearestMetrics are the metrics
 	// Nearest orders by, sqlutil's, and DefaultNearestK the rows it reads
 	// unless told.
-	HasVectors        bool
-	HasVectorHistory  bool
-	HasDecimalHistory bool
-	HasDecimalFilters bool
-	NearestMetrics    []sqlutil.NearestMetric
-	DefaultNearestK   int
+	HasVectors         bool
+	HasVectorHistory   bool
+	HasDecimalHistory  bool
+	HasDecimalFilters  bool
+	HasUUIDListFilters bool
+	NearestMetrics     []sqlutil.NearestMetric
+	DefaultNearestK    int
 
 	// HasIntervalHistory is true when a versioned table has an INTERVAL or
 	// INTERVAL[] column; utils.go emits the helpers that read the interval
@@ -751,6 +752,8 @@ func goFilterKind(kind sqlutil.FilterKind) sqlutil.FilterKind {
 		return sqlutil.FilterString
 	case sqlutil.FilterLocalDateTime:
 		return sqlutil.FilterDate
+	case sqlutil.FilterLocalDateTimeList:
+		return sqlutil.FilterDateList
 	}
 	return kind
 }
@@ -787,19 +790,35 @@ func (f Field) CalendarLayout() string {
 // field, over its column's conditions sql.
 func filterConditions(field string, kind sqlutil.FilterKind, sql sqlutil.FilterConditions) []FilterCondition {
 	uuid := kind == sqlutil.FilterUUID
+	uuidList := kind == sqlutil.FilterUUIDList
 	min, max := "Min", "Max"
 	if kind == sqlutil.FilterDateTime || kind == sqlutil.FilterDate {
 		min, max = "Start", "End"
+	}
+	listValue := func(member string) string {
+		expr := field + "." + member
+		if uuidList {
+			return "uuidListArgs(" + expr + ")"
+		}
+		return expr
 	}
 	var out []FilterCondition
 	for _, op := range sqlutil.FilterOps(kind) {
 		c := FilterCondition{Op: op, Field: field}
 		switch op {
 		case sqlutil.FilterEq:
-			c.Member, c.SQL, c.Value = "Eq", sql.Eq, "*"+field+".Eq"
-			if uuid {
-				c.Value = field + ".Eq.ToUUID()"
+			if kind.IsList() {
+				c.Member, c.SQL, c.Value = "Eq", sql.ListEq, listValue("Eq")
+			} else {
+				c.Member, c.SQL, c.Value = "Eq", sql.Eq, "*"+field+".Eq"
+				if uuid {
+					c.Value = field + ".Eq.ToUUID()"
+				}
 			}
+		case sqlutil.FilterContains:
+			c.Member, c.SQL, c.Value = "Contains", sql.Contains, listValue("Contains")
+		case sqlutil.FilterOverlaps:
+			c.Member, c.SQL, c.Value = "Overlaps", sql.Overlaps, listValue("Overlaps")
 		case sqlutil.FilterNe:
 			c.Member, c.SQL, c.Value = "Ne", sql.Ne, "*"+field+".Ne"
 			if uuid {
@@ -1288,7 +1307,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	hasElementPointerLists := false
 	hasIntervalLists := false
 	hasIntervalHistory := false
-	hasVectors, hasVectorHistory, hasDecimalHistory, hasDecimalFilters := false, false, false, false
+	hasVectors, hasVectorHistory, hasDecimalHistory, hasDecimalFilters, hasUUIDListFilters := false, false, false, false, false
 	hasSearch := false
 	hasEncryptedFields := false
 	for _, p := range projections {
@@ -1307,6 +1326,11 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		}
 		if len(repo.EncryptedFields) > 0 {
 			hasEncryptedFields = true
+		}
+		for _, field := range repo.Fields {
+			if field.FilterKind == sqlutil.FilterUUIDList {
+				hasUUIDListFilters = true
+			}
 		}
 	}
 	geoPointListGoTypes := make(map[string]string)
@@ -1365,6 +1389,16 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			hasVectors = true
 		}
 	}
+	for _, p := range projections {
+		for _, field := range p.Fields {
+			if field.FilterKind == sqlutil.FilterDecimal {
+				hasDecimalFilters = true
+			}
+			if field.FilterKind == sqlutil.FilterUUIDList {
+				hasUUIDListFilters = true
+			}
+		}
+	}
 	geoPointListTypes := make([]GeoPointListType, 0, len(geoPointListGoTypes))
 	for symbol, goType := range geoPointListGoTypes {
 		geoPointListTypes = append(geoPointListTypes, GeoPointListType{GoType: goType, Symbol: symbol})
@@ -1405,6 +1439,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasVectorHistory:         hasVectorHistory,
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
+		HasUUIDListFilters:       hasUUIDListFilters,
 		NearestMetrics:           sqlutil.NearestMetrics(),
 		DefaultNearestK:          sqlutil.DefaultNearestK,
 		HistoryActorCTE:          sqlutil.HistoryActorCTE(opts.Naming.HistoryActorSetting),

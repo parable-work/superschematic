@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, QueryDefinition, QueryPageOptions, ReadRepository, ReferencedByFilter, Related, Repository, RowPage, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, ListFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, QueryDefinition, QueryPageOptions, ReadRepository, ReferencedByFilter, Related, Repository, RowPage, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -80,7 +80,9 @@ export interface DocumentFilter {
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   createdBy?: UuidFilter<T.IdentityUUID>;
   audience?: StringFilter<string>;
+  audienceNamed?: ListFilter<T.IdentityUUID> & NullFilter;
   agentAccess?: StringFilter<string>;
+  effectiveAudience?: ListFilter<T.IdentityUUID> & NullFilter;
   effectiveAgents?: StringFilter<string>;
   /** The rows whose folder is among the Folder rows the filter finds; a row whose folder is null is not among them (D90). */
   folder?: FolderFilter;
@@ -135,9 +137,9 @@ export const documentTable: TableDefinition = {
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "document.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "createdBy", column: "created_by", field: "createdBy", qualified: "document.created_by", uuid: true, required: true, audit: "createdBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "audience", column: "audience", field: "audience", qualified: "document.audience", required: true, default: "inherit", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "document.audience_named", list: true, uuid: true },
+    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "document.audience_named", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "agentAccess", column: "agent_access", field: "agentAccess", qualified: "document.agent_access", required: true, default: "readOnly", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "document.effective_audience", list: true, uuid: true },
+    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "document.effective_audience", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "effectiveAgents", column: "effective_agents", field: "effectiveAgents", qualified: "document.effective_agents", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
   ],
   statements: {
@@ -230,7 +232,9 @@ export interface FolderFilter {
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   createdBy?: UuidFilter<T.IdentityUUID>;
   audience?: StringFilter<string>;
+  audienceNamed?: ListFilter<T.IdentityUUID> & NullFilter;
   agentAccess?: StringFilter<string>;
+  effectiveAudience?: ListFilter<T.IdentityUUID> & NullFilter;
   effectiveAgents?: StringFilter<string>;
   /** The rows a Document row's folder points at, or none does. */
   referencedByDocumentFolder?: ReferencedByFilter;
@@ -285,9 +289,9 @@ export const folderTable: TableDefinition = {
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "folder.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "createdBy", column: "created_by", field: "createdBy", qualified: "folder.created_by", uuid: true, required: true, audit: "createdBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "audience", column: "audience", field: "audience", qualified: "folder.audience", required: true, default: "everyone", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "folder.audience_named", list: true, uuid: true },
+    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "folder.audience_named", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "agentAccess", column: "agent_access", field: "agentAccess", qualified: "folder.agent_access", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "folder.effective_audience", list: true, uuid: true },
+    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "folder.effective_audience", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "effectiveAgents", column: "effective_agents", field: "effectiveAgents", qualified: "folder.effective_agents", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
   ],
   statements: {
@@ -524,6 +528,9 @@ export const fixtureAudienceQueriesDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

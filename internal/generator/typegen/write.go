@@ -135,6 +135,32 @@ func (o *ModuleOutput) HasJSONObjectFields() bool {
 	return false
 }
 
+// RequiredStringFields returns the required single builtin string fields of t
+// (isRequiredStringField), in field order. UnmarshalJSON notes any of them
+// that the JSON left absent or null, which encoding/json leaves as "" just
+// like an explicit empty string; Validate reports "required" alone while the
+// field still holds "".
+func (t TypeInfo) RequiredStringFields() []FieldInfo {
+	var fields []FieldInfo
+	for _, field := range t.Fields {
+		if isRequiredStringField(field) {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// HasRequiredStringFields reports whether any type in types.go has a field
+// RequiredStringFields returns, so the file carries decodeRequiredStrings.
+func (o *ModuleOutput) HasRequiredStringFields() bool {
+	for _, typeInfo := range o.Types {
+		if len(typeInfo.RequiredStringFields()) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // DurationFields returns the fields of t that hold a duration scalar's
 // text (isDurationTextField), in field order. UnmarshalJSON reads each
 // through the scalar's rules and the scalar core (decodeDurationField);

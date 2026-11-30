@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -89,6 +89,7 @@ export interface BatchFilter {
   id?: UuidFilter<T.IdentityUUID>;
   title?: StringFilter<string>;
   topic?: StringFilter<string> & NullFilter;
+  flags?: ListFilter<string> & NullFilter;
   status?: StringFilter<'running' | 'done' | 'failed'>;
   statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   _version?: NumberFilter<number>;
@@ -161,7 +162,7 @@ export const batchTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "batch.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "title", column: "title", field: "title", qualified: "batch.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "topic", column: "topic", field: "topic", qualified: "batch.topic", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "flags", column: "flags", field: "flags", qualified: "batch.flags", list: true },
+    { name: "flags", column: "flags", field: "flags", qualified: "batch.flags", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "status", column: "status", field: "status", qualified: "batch.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "batch.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "_version", column: "_version", field: "_version", qualified: "batch._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
@@ -798,6 +799,9 @@ export const fixtureBlueprintDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

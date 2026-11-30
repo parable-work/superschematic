@@ -27,7 +27,7 @@ use superschematic_http_runtime::orm;
 // options, what it answers and what it fails with.
 pub use orm::{
     Caller, Constraint, ConstraintKind, Equals, Error, FieldCell, FieldKeyring, FieldKeys,
-    FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
+    FindOptions, Found, List, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
     UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
 };
 
@@ -118,6 +118,9 @@ pub const POSTGRES: &str = r#"{
     "ilike": "%s ILIKE $%d",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "%s @> $%d",
+    "listOverlaps": "%s && $%d",
+    "listEq": "%s = $%d",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s ILIKE $%d ESCAPE '\\'",

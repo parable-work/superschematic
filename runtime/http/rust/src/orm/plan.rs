@@ -722,6 +722,43 @@ impl<'a> Plan<'a> {
                     continue;
                 };
                 match op.as_str() {
+                    "contains" | "overlaps" => {
+                        let Value::Array(_) = value else {
+                            return Err(invalid(format!(
+                                "{}.{}: {op} takes a list",
+                                table.name, column.name
+                            )));
+                        };
+                        let clause = if op == "contains" {
+                            &c.list_contains
+                        } else {
+                            &c.list_overlaps
+                        };
+                        if clause.is_empty() {
+                            return Err(Error::Definition(format!(
+                                "{}.{}: this definition holds no clause for {op}: build it again",
+                                table.name, column.name
+                            )));
+                        }
+                        let n = push(value, op, args)?;
+                        conditions.push(fill(clause, &[q, &n])?);
+                    }
+                    "eq" if column.list => {
+                        let Value::Array(_) = value else {
+                            return Err(invalid(format!(
+                                "{}.{}: eq takes a list",
+                                table.name, column.name
+                            )));
+                        };
+                        if c.list_eq.is_empty() {
+                            return Err(Error::Definition(format!(
+                                "{}.{}: this definition holds no clause for eq: build it again",
+                                table.name, column.name
+                            )));
+                        }
+                        let n = push(value, op, args)?;
+                        conditions.push(fill(&c.list_eq, &[q, &n])?);
+                    }
                     "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => {
                         let clause = match (op.as_str(), json) {
                             ("eq", Some(json)) => &json.eq,
@@ -2818,5 +2855,82 @@ mod tests {
             let sets: Vec<String> = sets.iter().map(|&set| set.to_owned()).collect();
             assert_eq!(fence_bumps(fences, &sets), want, "a write of {sets:?}");
         }
+    }
+
+    #[test]
+    fn list_filters_compile_postgres_predicates_and_point_list_is_null() {
+        use crate::orm::List;
+        let json = r#"{
+          "dialect": "postgres",
+          "clauses": {
+            "eq": "%s = $%d", "ne": "%s IS DISTINCT FROM $%d", "gt": "%s > $%d", "gte": "%s >= $%d",
+            "lt": "%s < $%d", "lte": "%s <= $%d", "ilike": "%s ILIKE $%d", "in": "%s IN (%s)",
+            "noneOf": "(%s IN (%s)) IS NOT TRUE",
+            "listContains": "%s @> $%d", "listOverlaps": "%s && $%d", "listEq": "%s = $%d",
+            "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+            "search": "%s ILIKE $%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+            "set": "%s = $%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "$%d",
+            "default": "DEFAULT", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+            "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+            "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL"
+          },
+          "defaultLimit": 100,
+          "tables": [{
+            "name": "Item",
+            "table": "item",
+            "key": "id",
+            "columns": [
+              {"name": "id", "column": "id", "field": "id", "qualified": "item.id", "key": true, "required": true},
+              {"name": "tags", "column": "tags", "field": "tags", "qualified": "item.tags", "list": true, "filter": ["contains", "overlaps", "eq", "isNull"]},
+              {"name": "stops", "column": "stops", "field": "stops", "qualified": "item.stops", "list": true, "point": true, "filter": ["isNull"]}
+            ],
+            "statements": {
+              "columns": "\"id\", \"tags\", \"stops\"",
+              "qualifiedColumns": "item.id, item.tags, item.stops",
+              "findMany": "SELECT %s FROM item%s%s%s",
+              "count": "SELECT COUNT(*) FROM item%s"
+            }
+          }]
+        }"#;
+        let definition = Definition::parse(json).expect("definition");
+        let table = definition.table("Item").expect("table");
+        let session = Session::default();
+        let plan = Plan::new(&definition, table, &session).expect("plan");
+        let filter = serde_json::json!({
+            "tags": List {
+                contains: Some(vec!["a", "b"]),
+                overlaps: Some(vec!["c"]),
+                eq: Some(vec![]),
+                is_null: Some(false),
+            },
+            "stops": { "isNull": true }
+        });
+        let mut args = Vec::new();
+        let conditions = plan
+            .filter_conditions(table, filter.as_object(), &mut args, false)
+            .expect("conditions");
+        assert_eq!(
+            conditions,
+            vec![
+                "item.tags @> $1",
+                "item.tags && $2",
+                "item.tags = $3",
+                "item.tags IS NOT NULL",
+                "item.stops IS NULL",
+            ]
+        );
+        assert_eq!(args.len(), 3);
+        assert!(args[0].marks.list);
+        assert_eq!(args[0].value, serde_json::json!(["a", "b"]));
+        assert_eq!(args[1].value, serde_json::json!(["c"]));
+        assert_eq!(args[2].value, serde_json::json!([]));
+
+        // Non-array argument to contains is refused.
+        let bad = serde_json::json!({ "tags": { "contains": "not-a-list" } });
+        assert!(plan.filter_conditions(table, bad.as_object(), &mut Vec::new(), false).is_err());
+
+        // POINT[] rejects contains because its filter ops allow isNull alone.
+        let bad_point = serde_json::json!({ "stops": { "contains": [] } });
+        assert!(plan.filter_conditions(table, bad_point.as_object(), &mut Vec::new(), false).is_err());
     }
 }

@@ -348,6 +348,27 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 			}
 		}
 	}
+	if f.Tags != nil {
+		if f.Tags.Contains != nil {
+			*args = append(*args, sqliteListJSON(f.Tags.Contains))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(entry.tags) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`, len(*args)))
+		}
+		if f.Tags.Overlaps != nil {
+			*args = append(*args, sqliteListJSON(f.Tags.Overlaps))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(entry.tags) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`, len(*args)))
+		}
+		if f.Tags.Eq != nil {
+			*args = append(*args, sqliteListJSON(f.Tags.Eq))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(entry.tags) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`, len(*args)))
+		}
+		if f.Tags.IsNull != nil {
+			if *f.Tags.IsNull {
+				conditions = append(conditions, `entry.tags IS NULL`)
+			} else {
+				conditions = append(conditions, `entry.tags IS NOT NULL`)
+			}
+		}
+	}
 	if f.Metadata != nil {
 		if f.Metadata.Eq != nil {
 			*args = append(*args, *f.Metadata.Eq)

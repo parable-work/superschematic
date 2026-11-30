@@ -308,3 +308,83 @@ describe("a row rule's list of ids on SQLite", () => {
     }
   });
 });
+
+describe('list filters on SQLite', () => {
+  const listClauses: Clauses = {
+    ...clockDefinition.clauses,
+    listContains:
+      'EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)',
+    listOverlaps: 'EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)',
+    listEq:
+      'EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)',
+  };
+
+  const listCols = '"id", "name", "tags", "watchers", "counts", "flags", "durations"';
+  const listDefinition: OrmDefinition = {
+    ...clockDefinition,
+    clauses: listClauses,
+    tables: {
+      item: {
+        name: 'Item',
+        table: 'item',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'item.id', key: true, required: true },
+          { name: 'name', column: 'name', field: 'name', qualified: 'item.name', required: true },
+          { name: 'tags', column: 'tags', field: 'tags', qualified: 'item.tags', list: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'item.watchers', list: true, uuid: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'counts', column: 'counts', field: 'counts', qualified: 'item.counts', list: true, int64: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'flags', column: 'flags', field: 'flags', qualified: 'item.flags', list: true, boolean: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'durations', column: 'durations', field: 'durations', qualified: 'item.durations', list: true, interval: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+        ],
+        statements: {
+          ...clockNote.statements,
+          columns: listCols,
+          qualifiedColumns: 'item.id, item.name, item.tags, item.watchers, item.counts, item.flags, item.durations',
+          findMany: 'SELECT %s FROM item%s%s%s',
+          count: 'SELECT COUNT(*) FROM item%s',
+          insert: 'INSERT INTO item (%s) VALUES (%s) RETURNING %s',
+        },
+      },
+    },
+  };
+
+  interface ItemRepositories {
+    readonly item: {
+      createOne(input: Record<string, unknown>): Promise<{ name: string }>;
+      findMany(filter: Record<string, unknown>): Promise<{ rows: { name: string }[] }>;
+    };
+  }
+
+  test('filters string, UUID, integer, boolean and duration arrays by contains, overlaps, eq, empty array and isNull', async () => {
+    const db = openSqlite(join(dir, 'list-filters.sqlite'));
+    try {
+      await db.exec('CREATE TABLE item (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, tags TEXT, watchers TEXT, counts TEXT, flags TEXT, durations TEXT)');
+      const orm = sqliteOrm<ItemRepositories>(db, listDefinition) as Orm<ItemRepositories>;
+      const u1 = '00000000-0000-4000-8000-000000000011';
+      const u2 = '00000000-0000-4000-8000-000000000022';
+      await orm.item.createOne({ id: '1', name: 'ab', tags: ['a', 'b'], watchers: [u1, u2], counts: [10, 20], flags: [true, false], durations: ['1h', '30m'] });
+      await orm.item.createOne({ id: '2', name: 'ba', tags: ['b', 'a'], watchers: [u2, u1], counts: [20, 10], flags: [false, true], durations: ['30m'] });
+      await orm.item.createOne({ id: '3', name: 'empty', tags: [], watchers: [], counts: [], flags: [], durations: [] });
+      await orm.item.createOne({ id: '4', name: 'nulls', tags: null, watchers: null, counts: null, flags: null, durations: null });
+
+      const names = async (filter: Record<string, unknown>) => (await orm.item.findMany(filter)).rows.map(r => r.name).sort();
+      expect(await names({ tags: { contains: ['a', 'b'] } })).toEqual(['ab', 'ba']);
+      expect(await names({ tags: { eq: ['a', 'b'] } })).toEqual(['ab']);
+      expect(await names({ tags: { overlaps: ['b', 'z'] } })).toEqual(['ab', 'ba']);
+      expect(await names({ tags: { contains: [] } })).toEqual(['ab', 'ba', 'empty']);
+      expect(await names({ tags: { overlaps: [] } })).toEqual([]);
+      expect(await names({ tags: { eq: [] } })).toEqual(['empty']);
+      expect(await names({ tags: { isNull: true } })).toEqual(['nulls']);
+      expect(await names({ tags: { isNull: false } })).toEqual(['ab', 'ba', 'empty']);
+      expect(await names({ watchers: { contains: [u1, u2] } })).toEqual(['ab', 'ba']);
+      expect(await names({ watchers: { eq: [u1, u2] } })).toEqual(['ab']);
+      expect(await names({ counts: { eq: [20, 10] } })).toEqual(['ba']);
+      expect(await names({ flags: { eq: [true, false] } })).toEqual(['ab']);
+      expect(await names({ durations: { contains: ['1h0m0s'] } })).toEqual(['ab']);
+      expect(await names({ durations: { overlaps: ['30m0s'] } })).toEqual(['ab', 'ba']);
+    } finally {
+      db.close();
+    }
+  });
+});

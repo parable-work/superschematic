@@ -39,7 +39,7 @@ use superschematic_http_runtime::orm;
 // options, what it answers and what it fails with.
 pub use orm::{
     Caller, Constraint, ConstraintKind, Equals, Error, FieldCell, FieldKeyring, FieldKeys,
-    FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
+    FindOptions, Found, List, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
     UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
 };
 
@@ -138,8 +138,12 @@ pub struct NoteFilter {
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audience: Option<orm::Text<String>>,
+    #[serde(rename = "audienceNamed", skip_serializing_if = "Option::is_none")]
+    pub audience_named: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "agentAccess", skip_serializing_if = "Option::is_none")]
     pub agent_access: Option<orm::Text<String>>,
+    #[serde(rename = "effectiveAudience", skip_serializing_if = "Option::is_none")]
+    pub effective_audience: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "effectiveAgents", skip_serializing_if = "Option::is_none")]
     pub effective_agents: Option<orm::Text<String>>,
     /// The rows every one of the filters finds, beside the other members (D99).
@@ -573,6 +577,9 @@ pub const POSTGRES: &str = r#"{
     "ilike": "%s ILIKE $%d",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "%s @> $%d",
+    "listOverlaps": "%s && $%d",
+    "listEq": "%s = $%d",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s ILIKE $%d ESCAPE '\\'",
@@ -700,7 +707,13 @@ pub const POSTGRES: &str = r#"{
           "field": "audienceNamed",
           "qualified": "note.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -725,7 +738,13 @@ pub const POSTGRES: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "note.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",
@@ -1353,6 +1372,9 @@ pub const SQLITE: &str = r#"{
     "ilike": "%s LIKE ?%d ESCAPE '\\'",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)",
+    "listOverlaps": "EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)",
+    "listEq": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s LIKE ?%d ESCAPE '\\'",
@@ -1487,7 +1509,13 @@ pub const SQLITE: &str = r#"{
           "field": "audienceNamed",
           "qualified": "note.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -1512,7 +1540,13 @@ pub const SQLITE: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "note.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",

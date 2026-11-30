@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, ListFilter, NullFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -80,6 +80,7 @@ export interface OAuthClientFilter {
   kind?: StringFilter<string>;
   name?: StringFilter<string>;
   uri?: StringFilter<string> & NullFilter;
+  redirectUris?: ListFilter<string>;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   refreshedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   freshUntil?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -139,7 +140,7 @@ export const oAuthClientTable: TableDefinition = {
     { name: "kind", column: "kind", field: "kind", qualified: "oauth_client.kind", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "oauth_client.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "uri", column: "uri", field: "uri", qualified: "oauth_client.uri", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "redirectUris", column: "redirect_uris", field: "redirectUris", qualified: "oauth_client.redirect_uris", list: true, required: true },
+    { name: "redirectUris", column: "redirect_uris", field: "redirectUris", qualified: "oauth_client.redirect_uris", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "oauth_client.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "refreshedAt", column: "refreshed_at", field: "refreshedAt", qualified: "oauth_client.refreshed_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "freshUntil", column: "fresh_until", field: "freshUntil", qualified: "oauth_client.fresh_until", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -418,6 +419,7 @@ export interface OAuthGrantFilter {
   id?: UuidFilter<T.IdentityUUID>;
   userId?: UuidFilter<T.IdentityUUID>;
   clientId?: UuidFilter<T.IdentityUUID>;
+  permissions?: ListFilter<string> & NullFilter;
   resource?: StringFilter<string>;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   expiresAt?: DateTimeFilter<T.TemporalDateTime>;
@@ -482,7 +484,7 @@ export const oAuthGrantTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "oauth_grant.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "userId", column: "user_id", field: "user", qualified: "oauth_grant.user_id", uuid: true, required: true, relation: "User", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "clientId", column: "client_id", field: "client", qualified: "oauth_grant.client_id", uuid: true, required: true, relation: "OAuthClient", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "oauth_grant.permissions", list: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "oauth_grant.permissions", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "resource", column: "resource", field: "resource", qualified: "oauth_grant.resource", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "oauth_grant.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "expiresAt", column: "expires_at", field: "expiresAt", qualified: "oauth_grant.expires_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -710,6 +712,7 @@ export interface RoleUpdate {
 export interface RoleFilter {
   id?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
+  permissions?: ListFilter<string>;
   /** The rows a UserRoleGrant row's role points at, or none does. */
   referencedByUserRoleGrantRole?: ReferencedByFilter;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
@@ -759,7 +762,7 @@ export const roleTable: TableDefinition = {
   columns: [
     { name: "id", column: "id", field: "id", qualified: "role.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "role.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "role.permissions", list: true, required: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "role.permissions", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
   ],
   statements: {
     columns: "\"id\", \"name\", \"permissions\"",
@@ -1142,6 +1145,7 @@ export interface UserApiKeyFilter {
   userId?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
   tokenHash?: StringFilter<T.CryptoSHA256>;
+  permissions?: ListFilter<string> & NullFilter;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   expiresAt?: DateTimeFilter<T.TemporalDateTime>;
   lastUsedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -1197,7 +1201,7 @@ export const userApiKeyTable: TableDefinition = {
     { name: "userId", column: "user_id", field: "user", qualified: "user_api_key.user_id", uuid: true, required: true, relation: "User", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "name", column: "\"name\"", field: "name", qualified: "user_api_key.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "tokenHash", column: "token_hash", field: "tokenHash", qualified: "user_api_key.token_hash", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "user_api_key.permissions", list: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "user_api_key.permissions", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "user_api_key.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "expiresAt", column: "expires_at", field: "expiresAt", qualified: "user_api_key.expires_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "lastUsedAt", column: "last_used_at", field: "lastUsedAt", qualified: "user_api_key.last_used_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -1544,6 +1548,9 @@ export const fixtureUserModelDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

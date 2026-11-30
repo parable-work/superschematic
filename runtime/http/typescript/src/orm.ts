@@ -256,6 +256,10 @@ export interface Clauses {
   readonly in: string;
   /** A filter's notIn (D112): the rows in leaves out, a row whose column is NULL among them. Absent in types written before it. */
   readonly noneOf?: string;
+  /** A list filter's contains, overlaps and eq on a native array column. Absent in types written before them. */
+  readonly listContains?: string;
+  readonly listOverlaps?: string;
+  readonly listEq?: string;
   readonly isNull: string;
   readonly isNotNull: string;
   readonly search: string;
@@ -827,6 +831,16 @@ function negationClause(clauses: Clauses, clause: 'ne' | 'noneOf', table: string
   return text;
 }
 
+/** The clause of a list filter's contains, overlaps or eq, which types written before them do not carry. */
+function listClause(clauses: Clauses, clause: 'listContains' | 'listOverlaps' | 'listEq', table: string, column: string): string {
+  const text = clauses[clause];
+  if (!text) {
+    const op = clause === 'listContains' ? 'contains' : clause === 'listOverlaps' ? 'overlaps' : 'eq';
+    throw new Error(`orm: ${table}.${column}: these types hold no clause for ${op}: build them again`);
+  }
+  return text;
+}
+
 /** findPage's error for an after key that holds no key, or whose row no longer exists in an order by another column. */
 export class PageKeyError extends Error {
   constructor(message = 'the page key names no row of its sort') {
@@ -918,7 +932,13 @@ export interface BoolFilter {
   readonly in?: readonly boolean[];
   readonly notIn?: readonly boolean[];
 }
-/** A location's filter, which tests presence alone: Postgres has no equality for a POINT. */
+/** A list column's filter: contains (@>), overlaps (&&) and eq (=) over a native array. */
+export interface ListFilter<T = string> {
+  readonly contains?: readonly T[];
+  readonly overlaps?: readonly T[];
+  readonly eq?: readonly T[];
+}
+/** A location's (POINT or POINT[]) filter, which tests presence alone: Postgres has no equality for a POINT. */
 export type PointFilter = Record<never, never>;
 /** What a column that may be null adds to its filter. */
 export interface NullFilter {
@@ -2076,11 +2096,26 @@ class TableRepository implements PlainRepository<Values> {
         if (value === undefined || value === null) continue;
         switch (op) {
           case 'eq':
+            if (column.list) {
+              conditions.push(fill(listClause(c, 'listEq', this.def.name, column.name), q, ++n));
+            } else {
+              conditions.push(fill(json ? json.eq : c.eq, q, ++n));
+            }
+            args.push(this.encode(value, column, op));
+            break;
+          case 'contains':
+            conditions.push(fill(listClause(c, 'listContains', this.def.name, column.name), q, ++n));
+            args.push(this.encode(value, column, op));
+            break;
+          case 'overlaps':
+            conditions.push(fill(listClause(c, 'listOverlaps', this.def.name, column.name), q, ++n));
+            args.push(this.encode(value, column, op));
+            break;
           case 'gt':
           case 'gte':
           case 'lt':
           case 'lte':
-            conditions.push(fill(op === 'eq' && json ? json.eq : c[op as 'eq' | 'gt' | 'gte' | 'lt' | 'lte'], q, ++n));
+            conditions.push(fill(c[op as 'gt' | 'gte' | 'lt' | 'lte'], q, ++n));
             args.push(this.encode(value, column, op));
             break;
           case 'ne':

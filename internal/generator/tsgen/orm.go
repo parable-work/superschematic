@@ -1026,6 +1026,9 @@ func filterType(kind sqlutil.FilterKind, t string) string {
 	case sqlutil.FilterPoint:
 		return "PointFilter"
 	}
+	if kind.IsList() {
+		return "ListFilter<" + strings.TrimSuffix(t, "[]") + ">"
+	}
 	return ""
 }
 

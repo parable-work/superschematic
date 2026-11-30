@@ -57,7 +57,7 @@ func TestTablesOfModelsALedger(t *testing.T) {
 	}
 	for column, want := range map[string]FilterKind{
 		"id": FilterUUID, "account_id": FilterUUID, "amount_cents": FilterInt, "booked_on": FilterDate, "kind": FilterString,
-		"memo": FilterString, "tags": FilterNone, "metadata": FilterJSON, "reviewed_at": FilterDateTime, "settles_at": FilterLocalDateTime, "created_at": FilterDateTime,
+		"memo": FilterString, "tags": FilterStringList, "metadata": FilterJSON, "reviewed_at": FilterDateTime, "settles_at": FilterLocalDateTime, "created_at": FilterDateTime,
 		"created_by": FilterUUID, "deleted_at": FilterNone,
 	} {
 		if kinds[column] != want {
@@ -275,6 +275,77 @@ func TestFilterOpsAndClauses(t *testing.T) {
 	}
 	if err := CheckFormat("bad", "LIKE '%x'"); err == nil {
 		t.Error("a bare % is a verb the runtimes' fill refuses")
+	}
+}
+
+// TestListFilterKindsAndClauses holds FilterKind for every native array
+// class, POINT[] (IS NULL alone), non-filterable lists (nested arrays,
+// vectors, JSON/object lists), FilterOps, and Postgres/SQLite list clauses.
+func TestListFilterKindsAndClauses(t *testing.T) {
+	cases := []struct {
+		name  string
+		class ColumnClass
+		want  FilterKind
+	}{
+		{"string[]", ColumnClass{StringLike: true, List: true}, FilterStringList},
+		{"enum[]", ColumnClass{Enum: true, List: true}, FilterStringList},
+		{"uuid[]", ColumnClass{UUIDLike: true, StringLike: true, List: true}, FilterUUIDList},
+		{"int[]", ColumnClass{IntLike: true, List: true}, FilterIntList},
+		{"float[]", ColumnClass{FloatLike: true, List: true}, FilterFloatList},
+		{"bool[]", ColumnClass{BoolLike: true, List: true}, FilterBoolList},
+		{"datetime[]", ColumnClass{DateTimeLike: true, StringLike: true, List: true}, FilterDateTimeList},
+		{"date[]", ColumnClass{DateLike: true, StringLike: true, List: true}, FilterDateList},
+		{"localDateTime[]", ColumnClass{LocalDateTimeLike: true, StringLike: true, List: true}, FilterLocalDateTimeList},
+		{"duration[]", ColumnClass{Interval: true, StringLike: true, List: true}, FilterDurationList},
+		{"decimal[]", ColumnClass{Decimal: true, StringLike: true, List: true}, FilterDecimalList},
+		{"point[]", ColumnClass{Point: true, JSONLike: true, StringLike: true, List: true}, FilterPoint},
+		{"jsonField point[]", ColumnClass{JSON: true, JSONLike: true, StringLike: true}, FilterNone},
+		{"nested array T[][]", ColumnClass{StringLike: true, JSON: true}, FilterNone},
+		{"vector[]", ColumnClass{Vector: true, JSONLike: true, StringLike: true}, FilterNone},
+		{"anyJSON[]", ColumnClass{AnyJSON: true, JSONLike: true, StringLike: true, List: true}, FilterNone},
+		{"stringMap[]", ColumnClass{JSONLike: true, StringLike: true, List: true}, FilterNone},
+		{"object[]", ColumnClass{List: true}, FilterNone},
+		{"union[]", ColumnClass{Union: true, JSON: true}, FilterNone},
+	}
+	for _, tc := range cases {
+		if got := tc.class.FilterKind(true); got != tc.want {
+			t.Errorf("%s FilterKind(true) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	listKinds := []FilterKind{
+		FilterUUIDList, FilterStringList, FilterIntList, FilterFloatList, FilterBoolList,
+		FilterDateTimeList, FilterDateList, FilterLocalDateTimeList, FilterDurationList, FilterDecimalList,
+	}
+	for _, kind := range listKinds {
+		if !kind.IsList() {
+			t.Errorf("%q.IsList() = false, want true", kind)
+		}
+		if got := FilterOps(kind); !slices.Equal(got, []string{FilterContains, FilterOverlaps, FilterEq, FilterIsNull}) {
+			t.Errorf("FilterOps(%q) = %v", kind, got)
+		}
+	}
+	if FilterPoint.IsList() || FilterString.IsList() || FilterNone.IsList() {
+		t.Error("non-list filter kind reported IsList() == true")
+	}
+	if got := FilterOps(FilterPoint); !slices.Equal(got, []string{FilterIsNull}) {
+		t.Errorf("FilterOps(FilterPoint) = %v, want [isNull]", got)
+	}
+	pg := FilterConditionsOf("entry.tags")
+	if pg.Contains != "entry.tags @> $%d" || pg.Overlaps != "entry.tags && $%d" || pg.ListEq != "entry.tags = $%d" {
+		t.Errorf("Postgres list conditions = %+v", pg)
+	}
+	sq := SQLiteClauses()
+	for name, clause := range map[string]string{
+		"listContains": sq.ListContains,
+		"listOverlaps": sq.ListOverlaps,
+		"listEq":       sq.ListEq,
+	} {
+		if clause == "" || !strings.Contains(clause, "%s") || !strings.Contains(clause, "?%d") {
+			t.Errorf("SQLite %s = %q, want non-empty clause with %%s and ?%%d", name, clause)
+		}
+		if err := CheckFormat(name, clause); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

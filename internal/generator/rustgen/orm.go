@@ -505,7 +505,7 @@ func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 // ormClauses are the clauses the Rust runtime writes, by the names its
 // orm::Clauses declares.
 var ormClauses = []string{
-	"eq", "ne", "gt", "gte", "lt", "lte", "ilike", "in", "noneOf", "isNull", "isNotNull", "search",
+	"eq", "ne", "gt", "gte", "lt", "lte", "ilike", "in", "noneOf", "listContains", "listOverlaps", "listEq", "isNull", "isNotNull", "search",
 	"exists", "notExists", "set", "setNull", "pageKey", "placeholder", "default", "or", "group",
 	"where", "and", "orderBy", "orderTerm", "limit", "offset", "changed", "never", "null",
 	"setExcluded", "excluded",
@@ -1058,6 +1058,12 @@ func rustFilterType(kind sqlutil.FilterKind, t string) string {
 		return "orm::Text<" + t + ">"
 	case sqlutil.FilterInt, sqlutil.FilterFloat, sqlutil.FilterDecimal, sqlutil.FilterDateTime, sqlutil.FilterDate, sqlutil.FilterLocalDateTime, sqlutil.FilterDuration:
 		return "orm::Ordered<" + t + ">"
+	}
+	if kind.IsList() {
+		if elem, ok := strings.CutPrefix(t, "Vec<"); ok && strings.HasSuffix(elem, ">") {
+			return "orm::List<" + strings.TrimSuffix(elem, ">") + ">"
+		}
+		return "orm::List<" + t + ">"
 	}
 	return ""
 }

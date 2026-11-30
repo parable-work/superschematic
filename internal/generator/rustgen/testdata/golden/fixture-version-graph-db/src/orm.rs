@@ -30,7 +30,7 @@ use superschematic_http_runtime::orm;
 // options, what it answers and what it fails with.
 pub use orm::{
     Caller, Constraint, ConstraintKind, Equals, Error, FieldCell, FieldKeyring, FieldKeys,
-    FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
+    FindOptions, Found, List, OrderBy, Ordered, PageOptions, ReferencedBy, Refusal, RowPage, Text,
     UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions,
 };
 
@@ -1372,6 +1372,10 @@ pub struct TastingFilter {
     pub verdict: Option<orm::Text<Verdict>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remarks: Option<orm::Equals<GenericJSON>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<orm::List<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helpers: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
     #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
@@ -1499,6 +1503,9 @@ pub const POSTGRES: &str = r#"{
     "ilike": "%s ILIKE $%d",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "%s @> $%d",
+    "listOverlaps": "%s && $%d",
+    "listEq": "%s = $%d",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s ILIKE $%d ESCAPE '\\'",
@@ -4543,7 +4550,13 @@ pub const POSTGRES: &str = r#"{
           "field": "tags",
           "qualified": "tasting.tags",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "helpers",
@@ -4552,7 +4565,13 @@ pub const POSTGRES: &str = r#"{
           "qualified": "tasting.helpers",
           "list": true,
           "uuid": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "bites",

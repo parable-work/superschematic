@@ -143,6 +143,74 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// requiredStringDecode records required builtin string fields that
+// UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
+// just like an explicit empty string. Validate reports "required" alone
+// while the field still holds "", so a field set to a non-empty value
+// after decoding is checked as set.
+type requiredStringDecode map[string]bool
+
+// decodeRequiredStrings scans the JSON object data for each field in names,
+// matching keys exactly or else without regard to case (as encoding/json
+// does), and returns the fields that were absent or null, or nil when
+// every field was present with a non-null value.
+func decodeRequiredStrings(data []byte, names ...string) *requiredStringDecode {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	present := make([]bool, len(names))
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		key, _ := token.(string)
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return nil
+		}
+		if at := matchRequiredString(key, names); at >= 0 {
+			present[at] = !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+		}
+	}
+	var missing requiredStringDecode
+	for at, name := range names {
+		if !present[at] {
+			if missing == nil {
+				missing = requiredStringDecode{}
+			}
+			missing[name] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &missing
+}
+
+// matchRequiredString returns the index of the name key matches, exact first
+// and then without regard to case, or -1.
+func matchRequiredString(key string, names []string) int {
+	for at, name := range names {
+		if key == name {
+			return at
+		}
+	}
+	for at, name := range names {
+		if strings.EqualFold(key, name) {
+			return at
+		}
+	}
+	return -1
+}
+
+// missing reports whether field name was absent or null at decode and
+// still holds the empty string.
+func (d *requiredStringDecode) missing(name, current string) bool {
+	return d != nil && current == "" && (*d)[name]
+}
+
 func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	var result map[string]any
 	if err := yaml.Unmarshal(data, &result); err != nil {
@@ -225,6 +293,11 @@ type Shelf struct {
 	DeletedBy *IdentityUUID `json:"deletedBy,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Shelf with secret fields cleared.
@@ -274,6 +347,11 @@ func (t *Shelf) Validate() ValidationErrors {
 		if valid, fieldErrs := validateIdentityUUIDValue(*t.Id, false); !valid {
 			errors.SetFieldErrors("id", fieldErrs)
 		}
+	}
+
+	// Validate label (required string)
+	if t.requiredStrings.missing("label", t.Label) {
+		errors.AddFieldError("label", "required", "required field")
 	}
 
 	{
@@ -332,6 +410,10 @@ func (t *Shelf) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "label")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -520,6 +602,11 @@ type Stock struct {
 	Quantity GenericInt64 `json:"quantity"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Stock with secret fields cleared.
@@ -572,6 +659,11 @@ func (t *Stock) Validate() ValidationErrors {
 		errors.AddNestedError("shelf", fieldErrs)
 	}
 
+	// Validate ingredient (required string)
+	if t.requiredStrings.missing("ingredient", t.Ingredient) {
+		errors.AddFieldError("ingredient", "required", "required field")
+	}
+
 	// Validate quantity (required)
 
 	if valid, fieldErrs := validateGenericInt64Value(t.Quantity, true); !valid {
@@ -598,6 +690,10 @@ func (t *Stock) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "ingredient")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil

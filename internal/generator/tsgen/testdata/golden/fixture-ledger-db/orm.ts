@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateFilter, DateTimeFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -254,6 +254,7 @@ export interface EntryFilter {
   kind?: StringFilter<T.EntryKind>;
   memo?: StringFilter<string> & NullFilter;
   externalId?: StringFilter<string> & NullFilter;
+  tags?: ListFilter<string>;
   metadata?: JsonFilter<T.GenericJSON> & NullFilter;
   reviewedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   settlesAt?: DateFilter<T.TemporalLocalDateTime> & NullFilter;
@@ -321,7 +322,7 @@ export const entryTable: TableDefinition = {
     { name: "kind", column: "kind", field: "kind", qualified: "entry.kind", required: true, default: "debit", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "memo", column: "memo", field: "memo", qualified: "entry.memo", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "externalId", column: "external_id", field: "externalId", qualified: "entry.external_id", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "tags", column: "tags", field: "tags", qualified: "entry.tags", list: true, required: true },
+    { name: "tags", column: "tags", field: "tags", qualified: "entry.tags", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "metadata", column: "metadata", field: "metadata", qualified: "entry.metadata", json: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "reviewedAt", column: "reviewed_at", field: "reviewedAt", qualified: "entry.reviewed_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "settlesAt", column: "settles_at", field: "settlesAt", qualified: "entry.settles_at", localDateTime: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -402,6 +403,9 @@ export const fixtureLedgerDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

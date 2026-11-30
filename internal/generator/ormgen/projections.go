@@ -92,9 +92,8 @@ func (f Field) StructType() string {
 	return f.GoType
 }
 
-// FilterType is the Go filter of the field's column in a projection's
-// filter, or "" for a column it holds no condition on: query.go's filter
-// of its kind.
+// FilterType is the Go filter of the field's column, or "" for a column it
+// holds no condition on: query.go's filter of its kind.
 func (f Field) FilterType() string {
 	switch f.FilterKind {
 	case sqlutil.FilterUUID:
@@ -117,6 +116,24 @@ func (f Field) FilterType() string {
 		return "GeoPointFilter"
 	case sqlutil.FilterDecimal:
 		return "DecimalFilter"
+	case sqlutil.FilterUUIDList:
+		return "ArrayUUIDFilter"
+	case sqlutil.FilterStringList:
+		return "ArrayStringFilter"
+	case sqlutil.FilterIntList:
+		return "ArrayInt64Filter"
+	case sqlutil.FilterFloatList:
+		return "ArrayFloatFilter"
+	case sqlutil.FilterBoolList:
+		return "ArrayBoolFilter"
+	case sqlutil.FilterDateTimeList:
+		return "ArrayDateTimeFilter"
+	case sqlutil.FilterDateList:
+		return "ArrayDateFilter"
+	case sqlutil.FilterDurationList:
+		return "ArrayDurationFilter"
+	case sqlutil.FilterDecimalList:
+		return "ArrayDecimalFilter"
 	}
 	return ""
 }
