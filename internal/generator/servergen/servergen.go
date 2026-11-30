@@ -798,6 +798,7 @@ var reserved = []string{
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
 	"isConnectionError", "redis", "maintnotifications", "memorystore", "tls", "strconv",
+	"wiredIdentityCORS",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -1121,6 +1122,11 @@ func Plan(in Input) (*Server, error) {
 	}
 	s.APIs = apis
 	s.planWiring(in)
+	for _, a := range s.APIs {
+		if a.CORS && a.Wiring != nil {
+			a.CORSMethods = mergeMethods(a.CORSMethods, wiredCORSMethods(a.Wiring))
+		}
+	}
 	if s.Worker != nil {
 		s.Worker.Database = apis[0].Database
 	}
@@ -1591,6 +1597,9 @@ func templateFuncs() template.FuncMap {
 		},
 		"anyIdentity": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity })
+		},
+		"anyIdentityWired": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity && a.Wiring != nil && a.Wiring.Serves() })
 		},
 		"anyIdempotent": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Idempotent })

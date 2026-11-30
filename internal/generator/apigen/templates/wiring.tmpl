@@ -335,8 +335,8 @@ func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner fun
 {{- if $w.Agents }}
 //
 //   - The agent routes under the dispatcher's endpoint's path, which a
-//     run's token reaches, and its approvals' routes behind auth
-//     (agents.Agents.Routes).
+//     run's token reaches, and its approvals and run steering routes behind
+//     auth (agents.Agents.Routes).
 {{- end }}
 {{- if $w.Calendar }}
 //
@@ -367,9 +367,15 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 {{- end }}
 		notifier := deps.Notifier.Routes(options)
 		inbox := pathOr(options.InboxPath, notify.DefaultInboxPath)
-		r.With(auth).Handle(inbox, notifier)
-		r.With(auth).Handle(inbox+"/*", notifier)
-		r.Handle(pathOr(options.RelayPath, notify.DefaultRelayPath)+"/*", notifier)
+		r.With(auth).Method(http.MethodGet, inbox, notifier)
+		if inbox != "/" {
+			r.With(auth).Method(http.MethodGet, inbox+"/", notifier)
+		}
+		r.With(auth).Method(http.MethodPost, inbox+"/{id}/read", notifier)
+		r.With(auth).Method(http.MethodPost, inbox+"/{id}/ack", notifier)
+		relay := pathOr(options.RelayPath, notify.DefaultRelayPath)
+		r.Method(http.MethodPost, relay+"/{slot}/inbound", notifier)
+		r.Method(http.MethodPost, relay+"/{slot}/status", notifier)
 	}
 {{- end }}
 {{- if $w.Agents }}
@@ -379,8 +385,19 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 			options.Authenticate = principalOf
 		}
 		agentRoutes := deps.Agents.Routes(options)
-		r.Handle(deps.Agents.Path()+"/*", agentRoutes)
-		r.With(auth).Handle(deps.Agents.Path()+"/approvals/*", agentRoutes)
+		agentPath := deps.Agents.Path()
+		r.With(auth).Method(http.MethodPost, agentPath+"/approvals/{id}/approve", agentRoutes)
+		r.With(auth).Method(http.MethodPost, agentPath+"/approvals/{id}/deny", agentRoutes)
+		r.With(auth).Method(http.MethodPost, agentPath+"/runs/{id}/steer", agentRoutes)
+		r.Method(http.MethodGet, agentPath+"/task", agentRoutes)
+		r.Method(http.MethodGet, agentPath+"/steer", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/turn", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/mcp", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/credential", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/credential-fill", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/finish", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/gate", agentRoutes)
+		r.Method(http.MethodPost, agentPath+"/suspend", agentRoutes)
 	}
 {{- end }}
 {{- if $w.Calendar }}
@@ -393,11 +410,13 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 	}
 	calendarPath := pathOr(calendar.Base, "/api/calendar")
 	calendarRoutes := crosstable.CalendarRoutes(calendar)
-	r.With(auth).Handle(calendarPath, calendarRoutes)
-	r.With(auth).Handle(calendarPath+"/*", calendarRoutes)
+	r.With(auth).Method(http.MethodGet, calendarPath, calendarRoutes)
+	r.With(auth).Method(http.MethodPost, calendarPath+"/feeds", calendarRoutes)
+	r.With(auth).Method(http.MethodPost, calendarPath+"/feeds/{id}/rotate", calendarRoutes)
+	r.With(auth).Method(http.MethodDelete, calendarPath+"/feeds/{id}", calendarRoutes)
 	// A calendar client sends no header: a feed's fetch reads as the
 	// holder of the token its URL holds.
-	r.Handle(calendarPath+"/feed/*", calendarRoutes)
+	r.Method(http.MethodGet, calendarPath+"/feed/{token}", calendarRoutes)
 {{- end }}
 {{- if $w.Search }}
 	search := wiring.Search
@@ -407,9 +426,51 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 	if search.Authenticate == nil {
 		search.Authenticate = callerOf
 	}
-	r.With(auth).Handle(pathOr(search.Base, "/api/search"), crosstable.SearchRoutes(search))
+	r.With(auth).Method(http.MethodGet, pathOr(search.Base, "/api/search"), crosstable.SearchRoutes(search))
 {{- end }}
 	return r
+}
+
+// CORSRoutes reports whether a request's method and path match a
+// browser-facing route served by Routes (D192, #621). Relay callbacks and
+// internal sandbox agent routes are excluded so site CORS never advertises
+// them or shadows another API's routes.
+func CORSRoutes(deps Deps, wiring Wiring) func(method, path string) bool {
+	r := chi.NewRouter()
+	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+{{- if $w.Builds }}
+	if deps.Notifier != nil {
+		inbox := pathOr(wiring.NotifierRoutes.InboxPath, notify.DefaultInboxPath)
+		r.Method(http.MethodGet, inbox, noop)
+		if inbox != "/" {
+			r.Method(http.MethodGet, inbox+"/", noop)
+		}
+		r.Method(http.MethodPost, inbox+"/{id}/read", noop)
+		r.Method(http.MethodPost, inbox+"/{id}/ack", noop)
+	}
+{{- end }}
+{{- if $w.Agents }}
+	if deps.Agents != nil {
+		agentPath := deps.Agents.Path()
+		r.Method(http.MethodPost, agentPath+"/approvals/{id}/approve", noop)
+		r.Method(http.MethodPost, agentPath+"/approvals/{id}/deny", noop)
+		r.Method(http.MethodPost, agentPath+"/runs/{id}/steer", noop)
+	}
+{{- end }}
+{{- if $w.Calendar }}
+	calendarPath := pathOr(wiring.Calendar.Base, "/api/calendar")
+	r.Method(http.MethodGet, calendarPath, noop)
+	r.Method(http.MethodGet, calendarPath+"/feed/{token}", noop)
+	r.Method(http.MethodPost, calendarPath+"/feeds", noop)
+	r.Method(http.MethodPost, calendarPath+"/feeds/{id}/rotate", noop)
+	r.Method(http.MethodDelete, calendarPath+"/feeds/{id}", noop)
+{{- end }}
+{{- if $w.Search }}
+	r.Method(http.MethodGet, pathOr(wiring.Search.Base, "/api/search"), noop)
+{{- end }}
+	return func(method, path string) bool {
+		return r.Match(chi.NewRouteContext(), method, path)
+	}
 }
 
 // pathOr is path without a trailing slash, or fallback when it is empty.
