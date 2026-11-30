@@ -46,7 +46,16 @@
   "author": "{{ .Author }}",
   "license": "UNLICENSED",
   "private": true,
+{{- if .ProviderDependencies }}
+  "dependencies": {
+{{- $deps := .ProviderDependencies }}
+{{- range $i, $dep := $deps }}
+    {{ jsonString $dep.Name }}: {{ jsonString $dep.Spec }}{{ if lt (add $i 1) (len $deps) }},{{ end }}
+{{- end }}
+  },
+{{- else }}
   "dependencies": {},
+{{- end }}
   "peerDependencies": {
 {{- range $i, $pkg := .PeerPackages }}
     "{{ $pkg }}": "*",

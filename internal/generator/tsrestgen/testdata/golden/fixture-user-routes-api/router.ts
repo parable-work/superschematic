@@ -12,7 +12,7 @@
 // each with the runtime's handler, behind the same route controls.
 
 import { Hono, type Env } from 'hono';
-import type { OperationSpec } from '@superschematic/http-runtime';
+import type { Authenticator, OperationSpec } from '@superschematic/http-runtime';
 import {
   mountManualOperation,
   mountOperation,
@@ -21,6 +21,7 @@ import {
 import { mountOpenAPI, type OpenAPIOptions } from '@superschematic/http-runtime/openapi';
 import {
   IdentityService,
+  identityAuthenticator,
   identityCorsRoutes,
   identityHandler,
   identityRouterOptions,
@@ -350,6 +351,13 @@ export interface RouterOptions<E extends Env = Env> extends Omit<RouterRuntimeOp
   identity: IdentityService;
   /** Refused: the identity service authenticates every route. */
   authenticate?: never;
+  /**
+   * Wraps identityAuthenticator(identity) with additional authentication
+   * layers (such as grants, teams, or provider caller keys), keeping the
+   * identity service as the inner authenticator for end users. Identity
+   * routes still require an identity user principal.
+   */
+  wrapAuthenticate?: (inner: Authenticator) => Authenticator;
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
   /** Per-operation requests per minute; overrides the schema's @rateLimit (0 disables). The store and key are `rateLimit`. */
@@ -392,6 +400,10 @@ export const identityRegistration: RegistrationOptions = { approval: true, defau
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
   const runtime = identityRouterOptions(options);
+  // Identity routes always require an identity user principal, even when
+  // options.wrapAuthenticate adds grants, teams, or provider caller keys
+  // around non-identity routes.
+  const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
   const router = new Hono<E>();
   // The per-operation options, each read once: an optional chain on
   // options for every operation deepens TypeScript's flow analysis of
@@ -407,122 +419,122 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // before each route's handler.
   const cors = identityCorsRoutes(router, runtime.identity);
   for (const spec of Object.values(operationSpecs)) cors(spec);
-  mountManualOperation(router, operationSpecs.listRoles, identityHandler(runtime.identity, 'listRoles'), runtime, {
+  mountManualOperation(router, operationSpecs.listRoles, identityHandler(runtime.identity, 'listRoles'), identityRuntime, {
     bodyLimitBytes: bodyLimits.listRoles,
     rateLimitPerMinute: rateLimits.listRoles,
     timeoutSeconds: timeouts.listRoles,
   });
-  mountManualOperation(router, operationSpecs.createRole, identityHandler(runtime.identity, 'createRole'), runtime, {
+  mountManualOperation(router, operationSpecs.createRole, identityHandler(runtime.identity, 'createRole'), identityRuntime, {
     bodyLimitBytes: bodyLimits.createRole,
     rateLimitPerMinute: rateLimits.createRole,
     timeoutSeconds: timeouts.createRole,
   });
-  mountManualOperation(router, operationSpecs.deleteRole, identityHandler(runtime.identity, 'deleteRole'), runtime, {
+  mountManualOperation(router, operationSpecs.deleteRole, identityHandler(runtime.identity, 'deleteRole'), identityRuntime, {
     bodyLimitBytes: bodyLimits.deleteRole,
     rateLimitPerMinute: rateLimits.deleteRole,
     timeoutSeconds: timeouts.deleteRole,
   });
-  mountManualOperation(router, operationSpecs.updateRole, identityHandler(runtime.identity, 'updateRole'), runtime, {
+  mountManualOperation(router, operationSpecs.updateRole, identityHandler(runtime.identity, 'updateRole'), identityRuntime, {
     bodyLimitBytes: bodyLimits.updateRole,
     rateLimitPerMinute: rateLimits.updateRole,
     timeoutSeconds: timeouts.updateRole,
   });
-  mountManualOperation(router, operationSpecs.listUsers, identityHandler(runtime.identity, 'listUsers'), runtime, {
+  mountManualOperation(router, operationSpecs.listUsers, identityHandler(runtime.identity, 'listUsers'), identityRuntime, {
     bodyLimitBytes: bodyLimits.listUsers,
     rateLimitPerMinute: rateLimits.listUsers,
     timeoutSeconds: timeouts.listUsers,
   });
-  mountManualOperation(router, operationSpecs.createUser, identityHandler(runtime.identity, 'createUser'), runtime, {
+  mountManualOperation(router, operationSpecs.createUser, identityHandler(runtime.identity, 'createUser'), identityRuntime, {
     bodyLimitBytes: bodyLimits.createUser,
     rateLimitPerMinute: rateLimits.createUser,
     timeoutSeconds: timeouts.createUser,
   });
-  mountManualOperation(router, operationSpecs.getUser, identityHandler(runtime.identity, 'getUser'), runtime, {
+  mountManualOperation(router, operationSpecs.getUser, identityHandler(runtime.identity, 'getUser'), identityRuntime, {
     bodyLimitBytes: bodyLimits.getUser,
     rateLimitPerMinute: rateLimits.getUser,
     timeoutSeconds: timeouts.getUser,
   });
-  mountManualOperation(router, operationSpecs.approveUser, identityHandler(runtime.identity, 'approveUser'), runtime, {
+  mountManualOperation(router, operationSpecs.approveUser, identityHandler(runtime.identity, 'approveUser'), identityRuntime, {
     bodyLimitBytes: bodyLimits.approveUser,
     rateLimitPerMinute: rateLimits.approveUser,
     timeoutSeconds: timeouts.approveUser,
   });
-  mountManualOperation(router, operationSpecs.disableUser, identityHandler(runtime.identity, 'disableUser'), runtime, {
+  mountManualOperation(router, operationSpecs.disableUser, identityHandler(runtime.identity, 'disableUser'), identityRuntime, {
     bodyLimitBytes: bodyLimits.disableUser,
     rateLimitPerMinute: rateLimits.disableUser,
     timeoutSeconds: timeouts.disableUser,
   });
-  mountManualOperation(router, operationSpecs.enableUser, identityHandler(runtime.identity, 'enableUser'), runtime, {
+  mountManualOperation(router, operationSpecs.enableUser, identityHandler(runtime.identity, 'enableUser'), identityRuntime, {
     bodyLimitBytes: bodyLimits.enableUser,
     rateLimitPerMinute: rateLimits.enableUser,
     timeoutSeconds: timeouts.enableUser,
   });
-  mountManualOperation(router, operationSpecs.listUserApiKeys, identityHandler(runtime.identity, 'listUserApiKeys'), runtime, {
+  mountManualOperation(router, operationSpecs.listUserApiKeys, identityHandler(runtime.identity, 'listUserApiKeys'), identityRuntime, {
     bodyLimitBytes: bodyLimits.listUserApiKeys,
     rateLimitPerMinute: rateLimits.listUserApiKeys,
     timeoutSeconds: timeouts.listUserApiKeys,
   });
-  mountManualOperation(router, operationSpecs.revokeUserApiKey, identityHandler(runtime.identity, 'revokeUserApiKey'), runtime, {
+  mountManualOperation(router, operationSpecs.revokeUserApiKey, identityHandler(runtime.identity, 'revokeUserApiKey'), identityRuntime, {
     bodyLimitBytes: bodyLimits.revokeUserApiKey,
     rateLimitPerMinute: rateLimits.revokeUserApiKey,
     timeoutSeconds: timeouts.revokeUserApiKey,
   });
-  mountManualOperation(router, operationSpecs.setUserPassword, identityHandler(runtime.identity, 'setUserPassword'), runtime, {
+  mountManualOperation(router, operationSpecs.setUserPassword, identityHandler(runtime.identity, 'setUserPassword'), identityRuntime, {
     bodyLimitBytes: bodyLimits.setUserPassword,
     rateLimitPerMinute: rateLimits.setUserPassword,
     timeoutSeconds: timeouts.setUserPassword,
   });
-  mountManualOperation(router, operationSpecs.revokeRole, identityHandler(runtime.identity, 'revokeRole'), runtime, {
+  mountManualOperation(router, operationSpecs.revokeRole, identityHandler(runtime.identity, 'revokeRole'), identityRuntime, {
     bodyLimitBytes: bodyLimits.revokeRole,
     rateLimitPerMinute: rateLimits.revokeRole,
     timeoutSeconds: timeouts.revokeRole,
   });
-  mountManualOperation(router, operationSpecs.grantRole, identityHandler(runtime.identity, 'grantRole'), runtime, {
+  mountManualOperation(router, operationSpecs.grantRole, identityHandler(runtime.identity, 'grantRole'), identityRuntime, {
     bodyLimitBytes: bodyLimits.grantRole,
     rateLimitPerMinute: rateLimits.grantRole,
     timeoutSeconds: timeouts.grantRole,
   });
-  mountManualOperation(router, operationSpecs.capabilities, identityHandler(runtime.identity, 'capabilities'), runtime, {
+  mountManualOperation(router, operationSpecs.capabilities, identityHandler(runtime.identity, 'capabilities'), identityRuntime, {
     bodyLimitBytes: bodyLimits.capabilities,
     rateLimitPerMinute: rateLimits.capabilities,
     timeoutSeconds: timeouts.capabilities,
   });
-  mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), runtime, {
+  mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), identityRuntime, {
     bodyLimitBytes: bodyLimits.listApiKeys,
     rateLimitPerMinute: rateLimits.listApiKeys,
     timeoutSeconds: timeouts.listApiKeys,
   });
-  mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), runtime, {
+  mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), identityRuntime, {
     bodyLimitBytes: bodyLimits.createApiKey,
     rateLimitPerMinute: rateLimits.createApiKey,
     timeoutSeconds: timeouts.createApiKey,
   });
-  mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), runtime, {
+  mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), identityRuntime, {
     bodyLimitBytes: bodyLimits.revokeApiKey,
     rateLimitPerMinute: rateLimits.revokeApiKey,
     timeoutSeconds: timeouts.revokeApiKey,
   });
-  mountManualOperation(router, operationSpecs.login, identityHandler(runtime.identity, 'login'), runtime, {
+  mountManualOperation(router, operationSpecs.login, identityHandler(runtime.identity, 'login'), identityRuntime, {
     bodyLimitBytes: bodyLimits.login,
     rateLimitPerMinute: rateLimits.login,
     timeoutSeconds: timeouts.login,
   });
-  mountManualOperation(router, operationSpecs.logout, identityHandler(runtime.identity, 'logout'), runtime, {
+  mountManualOperation(router, operationSpecs.logout, identityHandler(runtime.identity, 'logout'), identityRuntime, {
     bodyLimitBytes: bodyLimits.logout,
     rateLimitPerMinute: rateLimits.logout,
     timeoutSeconds: timeouts.logout,
   });
-  mountManualOperation(router, operationSpecs.me, identityHandler(runtime.identity, 'me'), runtime, {
+  mountManualOperation(router, operationSpecs.me, identityHandler(runtime.identity, 'me'), identityRuntime, {
     bodyLimitBytes: bodyLimits.me,
     rateLimitPerMinute: rateLimits.me,
     timeoutSeconds: timeouts.me,
   });
-  mountManualOperation(router, operationSpecs.changePassword, identityHandler(runtime.identity, 'changePassword'), runtime, {
+  mountManualOperation(router, operationSpecs.changePassword, identityHandler(runtime.identity, 'changePassword'), identityRuntime, {
     bodyLimitBytes: bodyLimits.changePassword,
     rateLimitPerMinute: rateLimits.changePassword,
     timeoutSeconds: timeouts.changePassword,
   });
-  mountManualOperation(router, operationSpecs.register, identityHandler(runtime.identity, 'register'), runtime, {
+  mountManualOperation(router, operationSpecs.register, identityHandler(runtime.identity, 'register'), identityRuntime, {
     bodyLimitBytes: bodyLimits.register,
     rateLimitPerMinute: rateLimits.register,
     timeoutSeconds: timeouts.register,

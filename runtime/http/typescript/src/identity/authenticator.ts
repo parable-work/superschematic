@@ -1,4 +1,4 @@
-import type { Authenticator, Principal } from '../auth.js';
+import { unwrapPrincipal, type Authenticator, type Principal } from '../auth.js';
 import type { RequestContext } from '../operation.js';
 import { requestHost } from './crossorigin.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
@@ -47,7 +47,7 @@ export function principalOf(p: IdentityPrincipal): Principal {
 
 /** The identity principal an identityAuthenticator established, or undefined for any other principal. */
 export function identityPrincipalOf(principal: Principal | null | undefined): IdentityPrincipal | undefined {
-  return principal ? identityPrincipals.get(principal) : undefined;
+  return principal ? identityPrincipals.get(unwrapPrincipal(principal)) : undefined;
 }
 
 /**
@@ -68,16 +68,23 @@ export function identityAuthenticator(service: IdentityService): Authenticator {
 /**
  * The router options of a server of an API whose authDb has a User table
  * (D50): options with identityAuthenticator(options.identity) as
- * authenticate, so the identity service authenticates every route. A
- * generated router's buildRouter, and the engine's engineApp and
- * engineMcp, pass their options through it, and name themselves as who in
- * its refusals: options without the service, and options with an
+ * authenticate, optionally wrapped by options.wrapAuthenticate (for grants,
+ * teams, or provider caller keys), keeping identityAuthenticator as the inner
+ * authenticator. A generated router's buildRouter, and the engine's engineApp
+ * and engineMcp, pass their options through it, and name themselves as who in
+ * its refusals: options without the service, and options with a raw
  * authenticate beside it.
  */
-export function identityRouterOptions<O extends { readonly authenticate?: Authenticator; readonly identity?: IdentityService }>(
+export function identityRouterOptions<
+  O extends {
+    readonly authenticate?: Authenticator;
+    readonly identity?: IdentityService;
+    readonly wrapAuthenticate?: (inner: Authenticator) => Authenticator;
+  },
+>(
   options: O,
   who = 'buildRouter'
-): Omit<O, 'authenticate'> & { readonly identity: IdentityService; readonly authenticate: Authenticator } {
+): Omit<O, 'authenticate' | 'wrapAuthenticate'> & { readonly identity: IdentityService; readonly authenticate: Authenticator } {
   const identity = options?.identity;
   if (identity === undefined || identity === null || typeof identity.authenticate !== 'function') {
     throw new TypeError(`${who}: options.identity is required: the API's authDb has a User table, so the identity service authenticates every route (D50)`);
@@ -85,5 +92,11 @@ export function identityRouterOptions<O extends { readonly authenticate?: Authen
   if (options.authenticate !== undefined) {
     throw new TypeError(`${who}: options.authenticate is refused beside options.identity, which authenticates every route (D50)`);
   }
-  return { ...options, identity, authenticate: identityAuthenticator(identity) };
+  if (options.wrapAuthenticate !== undefined && typeof options.wrapAuthenticate !== 'function') {
+    throw new TypeError(`${who}: options.wrapAuthenticate must be a function when provided`);
+  }
+  const inner = identityAuthenticator(identity);
+  const authenticate = options.wrapAuthenticate ? options.wrapAuthenticate(inner) : inner;
+  const { authenticate: _auth, wrapAuthenticate: _wrap, ...rest } = options;
+  return { ...rest, identity, authenticate };
 }

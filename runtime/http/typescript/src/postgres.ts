@@ -661,6 +661,7 @@ export type {
   IsolationLevel,
   IterativeScan,
   JsonFilter,
+  ListFilter,
   Loaded,
   ManyDefinition,
   NearestDefinition,

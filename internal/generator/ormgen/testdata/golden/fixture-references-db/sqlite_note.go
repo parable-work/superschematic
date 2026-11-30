@@ -223,6 +223,27 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 			}
 		}
 	}
+	if f.AudienceNamed != nil {
+		if f.AudienceNamed.Contains != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.AudienceNamed.Contains))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(note.audience_named) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`, len(*args)))
+		}
+		if f.AudienceNamed.Overlaps != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.AudienceNamed.Overlaps))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(note.audience_named) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`, len(*args)))
+		}
+		if f.AudienceNamed.Eq != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.AudienceNamed.Eq))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(note.audience_named) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`, len(*args)))
+		}
+		if f.AudienceNamed.IsNull != nil {
+			if *f.AudienceNamed.IsNull {
+				conditions = append(conditions, `note.audience_named IS NULL`)
+			} else {
+				conditions = append(conditions, `note.audience_named IS NOT NULL`)
+			}
+		}
+	}
 	if f.AgentAccess != nil {
 		if f.AgentAccess.Eq != nil {
 			*args = append(*args, *f.AgentAccess.Eq)
@@ -257,6 +278,27 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 				conditions = append(conditions, `note.agent_access IS NULL`)
 			} else {
 				conditions = append(conditions, `note.agent_access IS NOT NULL`)
+			}
+		}
+	}
+	if f.EffectiveAudience != nil {
+		if f.EffectiveAudience.Contains != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.EffectiveAudience.Contains))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(note.effective_audience) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`, len(*args)))
+		}
+		if f.EffectiveAudience.Overlaps != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.EffectiveAudience.Overlaps))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(note.effective_audience) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`, len(*args)))
+		}
+		if f.EffectiveAudience.Eq != nil {
+			*args = append(*args, sqliteUUIDListJSON(f.EffectiveAudience.Eq))
+			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(note.effective_audience) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`, len(*args)))
+		}
+		if f.EffectiveAudience.IsNull != nil {
+			if *f.EffectiveAudience.IsNull {
+				conditions = append(conditions, `note.effective_audience IS NULL`)
+			} else {
+				conditions = append(conditions, `note.effective_audience IS NOT NULL`)
 			}
 		}
 	}

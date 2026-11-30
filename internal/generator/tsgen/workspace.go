@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -244,6 +245,11 @@ type WorkspaceRoot struct {
 	// Paths are the [paths] checkouts the root overrides the runtime
 	// packages with.
 	Paths naming.LocalPaths
+
+	// Providers are extra runtime provider package directories (absolute) to
+	// include in the workspace alongside those discovered from generated
+	// api/*/providers.ts files under OutputRoot (#608, #702).
+	Providers []string
 }
 
 // workspaceManifest is the root's package.json, its members in this order.
@@ -294,6 +300,11 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 			manifest.Workspaces = append(manifest.Workspaces, LeftOutPattern+member)
 		}
 	}
+	providerMembers, err := w.providerMembers(manifest.Workspaces)
+	if err != nil {
+		return "", fmt.Errorf("workspace root: %w", err)
+	}
+	manifest.Workspaces = append(manifest.Workspaces, providerMembers...)
 	for _, local := range []struct{ pkg, dir string }{
 		{n.ScalarNpmPackage, w.Paths.ScalarTypeScript},
 		{n.HTTPRuntimeNpmPackage, w.Paths.HTTPRuntimeTypeScript},
@@ -369,6 +380,167 @@ func readWorkspacePackage(dir string) (workspacePackage, error) {
 	return pkg, nil
 }
 
+// providerImportRE matches relative default imports of directory-listed
+// runtime provider packages written by tsrestgen into api/*/providers.ts.
+var providerImportRE = regexp.MustCompile(`(?m)^import\s+[A-Za-z_$][\w$]*\s+from\s+'(\.\.?/[^']+)';$`)
+
+// WorkspaceProviderDirs returns the absolute directories of directory-listed
+// runtime provider packages imported by generated api/*/providers.ts files
+// under outputRoot (#608, #702), sorted and deduplicated by physical path.
+func WorkspaceProviderDirs(outputRoot string) ([]string, error) {
+	if outputRoot == "" {
+		return nil, nil
+	}
+	matches, err := filepath.Glob(filepath.Join(outputRoot, "api", "*", "providers.ts"))
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	seen := map[string]bool{}
+	for _, file := range matches {
+		data, err := os.ReadFile(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		apiDir := filepath.Dir(file)
+		for _, m := range providerImportRE.FindAllStringSubmatch(string(data), -1) {
+			imp := m[1]
+			if imp == "./config" {
+				continue
+			}
+			dir := filepath.Clean(filepath.Join(apiDir, filepath.FromSlash(imp)))
+			if _, err := os.Stat(filepath.Join(dir, "package.json")); err != nil {
+				continue
+			}
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, err
+			}
+			phys := naming.PhysicalPath(abs)
+			if seen[phys] {
+				continue
+			}
+			seen[phys] = true
+			dirs = append(dirs, abs)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs, nil
+}
+
+// providerDirs returns the sorted, physically deduplicated provider package
+// directories for w: those discovered under w.OutputRoot plus w.Providers.
+func (w WorkspaceRoot) providerDirs() ([]string, error) {
+	discovered, err := WorkspaceProviderDirs(w.OutputRoot)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(dir string) error {
+		if dir == "" {
+			return nil
+		}
+		if _, err := os.Stat(filepath.Join(dir, "package.json")); err != nil {
+			return nil
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		phys := naming.PhysicalPath(abs)
+		if seen[phys] {
+			return nil
+		}
+		seen[phys] = true
+		out = append(out, abs)
+		return nil
+	}
+	for _, dir := range discovered {
+		if err := add(dir); err != nil {
+			return nil, err
+		}
+	}
+	for _, dir := range w.Providers {
+		if err := add(dir); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// providerMembers returns the workspace patterns relative to w.OutputRoot
+// for directory-listed provider packages not already covered by existing
+// patterns or package names in workspaces (#608, #702).
+func (w WorkspaceRoot) providerMembers(workspaces []string) ([]string, error) {
+	dirs, err := w.providerDirs()
+	if err != nil || len(dirs) == 0 {
+		return nil, err
+	}
+	coveredDirs := map[string]bool{}
+	coveredNames := map[string]bool{}
+	excluded := map[string]bool{}
+	for _, pattern := range workspaces {
+		if member, ok := strings.CutPrefix(pattern, LeftOutPattern); ok {
+			excluded[member] = true
+		}
+	}
+	for _, pattern := range workspaces {
+		if strings.HasPrefix(pattern, LeftOutPattern) {
+			continue
+		}
+		matches, err := filepath.Glob(filepath.Join(w.OutputRoot, filepath.FromSlash(pattern), "package.json"))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			dir := filepath.Dir(m)
+			if rel, err := naming.PhysicalRelPath(w.OutputRoot, dir); err == nil && excluded[rel] {
+				continue
+			}
+			coveredDirs[naming.PhysicalPath(dir)] = true
+			if pkg, err := readWorkspacePackage(dir); err == nil && pkg.name != "" {
+				coveredNames[pkg.name] = true
+			}
+		}
+	}
+	var out []string
+	for _, dir := range dirs {
+		phys := naming.PhysicalPath(dir)
+		if coveredDirs[phys] {
+			continue
+		}
+		pkg, err := readWorkspacePackage(dir)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		if pkg.name != "" && coveredNames[pkg.name] {
+			continue
+		}
+		rel, err := naming.PhysicalRelPath(w.OutputRoot, dir)
+		if err != nil {
+			return nil, err
+		}
+		if rel == "" || slices.Contains(out, rel) || slices.Contains(workspaces, rel) {
+			continue
+		}
+		coveredDirs[phys] = true
+		if pkg.name != "" {
+			coveredNames[pkg.name] = true
+		}
+		out = append(out, rel)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // leftOut returns the implementations and sites the root leaves out, as
 // members relative to the output root (rel is the repository root's):
 // each package the implementations' or the sites' pattern takes in that
@@ -392,6 +564,13 @@ func (w WorkspaceRoot) leftOut(rel string, n naming.Naming) ([]string, error) {
 				return nil, err
 			}
 			if pkg.name != "" {
+				present[pkg.name] = true
+			}
+		}
+	}
+	if pdirs, err := w.providerDirs(); err == nil {
+		for _, dir := range pdirs {
+			if pkg, err := readWorkspacePackage(dir); err == nil && pkg.name != "" {
 				present[pkg.name] = true
 			}
 		}

@@ -399,14 +399,15 @@ func (s *server) confirm(ctx context.Context, tool Tool, args map[string]any, pa
 			rest[key] = value
 		}
 	}
-	// A call that would not reach the implementation is refused before
-	// anyone is asked, and mints and claims nothing (D98).
-	refusal, err := s.tools.Check(ctx, tool.Name, rest)
+	// A call that would not reach the implementation (or already has a cached
+	// idempotent replay) is answered before anyone is asked, and mints and
+	// claims nothing (D98, #594).
+	outcome, err := s.tools.Check(ctx, tool.Name, rest)
 	if err != nil {
 		return nil, nil, err
 	}
-	if refusal != nil {
-		return nil, toolError(refusal), nil
+	if outcome != nil {
+		return nil, toolResult(*outcome), nil
 	}
 	confirmations := s.opts.Confirmations
 	if confirmations == nil {

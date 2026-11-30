@@ -201,6 +201,17 @@ type TypeScriptInput struct {
 	// and SDK, which its image holds whole.
 	PackageDirs map[string]string
 
+	// ProviderDirs are the directories of directory-listed runtime provider
+	// packages imported by the APIs the server serves (#608, #702).
+	ProviderDirs []string
+
+	// BoundProviders holds, by API service name, the runtime provider names
+	// bound across all environments that build a bundle for this deployable
+	// (#608, #702). When non-nil and Workers is true, listed providers of a
+	// served API not present in BoundProviders[service] are pruned from
+	// bundle.ts.
+	BoundProviders map[string][]string
+
 	// Paths are the naming file's [paths]: the image builds superscalar's
 	// Node addon and the HTTP runtime's package from the checkouts they
 	// name, which the workspace's root overrides the packages with.
@@ -328,6 +339,28 @@ type TypeScriptServer struct {
 	// the output root, which the server builds against outside the default
 	// output root (D65), one per API; none in the default one.
 	Mirrors []*TypeScriptMirror
+
+	// UnboundProviders are listed runtime provider packages of served APIs
+	// that no Workers environment binds on any slot (#608, #702). bundle.ts
+	// stubs out their imports from providers.ts so Node-only provider
+	// dependencies are never bundled into Workers.
+	UnboundProviders []UnboundProvider
+}
+
+// UnboundProvider is a runtime provider package listed in a served API's
+// config that no bundle environment binds on any slot (#608, #702).
+type UnboundProvider struct {
+	// Name is the provider's name in its manifest.
+	Name string
+	// Import is the specifier written in providers.ts.
+	Import string
+	// RelDir is the provider package directory relative to the server
+	// package directory (slash-separated) for directory-listed providers;
+	// empty for npm-named providers.
+	RelDir string
+	// RelImporter is the API package's providers.ts path relative to the
+	// server package directory (slash-separated), or empty when unknown.
+	RelImporter string
 }
 
 // TypeScriptWorker is the worker a TypeScript worker's entrypoint runs
@@ -486,8 +519,13 @@ type TypeScriptAPI struct {
 	// authenticates with the identity runtime over the user model (D50),
 	// empty otherwise, and IdentityField the identity config field the
 	// service's config is read from (ir.IdentityConfigField).
-	Identity      string
-	IdentityField string
+	// WrapAuthenticate is the wrapper function passed to
+	// RouterOptions.wrapAuthenticate (and applied around
+	// identityAuthenticator for wired runtime routes) when an identity API
+	// also wires grants, teams, or provider caller keys (#605, #702).
+	Identity         string
+	IdentityField    string
+	WrapAuthenticate string
 
 	// Callers is its callers field, which serviceAuthenticator reads, when
 	// an operation has a service clause (D37), and Loopback the variable of
@@ -616,7 +654,10 @@ type TypeScriptAPI struct {
 	// MCPConfirmationKey is the expression of its config that holds the key
 	// its MCP endpoint signs confirmations with, which its router is built
 	// with (D93); empty for an API whose endpoint serves no tool that asks.
-	MCPConfirmationKey string
+	// MCPConfirmationStore is the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCPConfirmationKey   string
+	MCPConfirmationStore *TypeScriptMemoryStore
 }
 
 // TypeScriptCall is a client in an API's Deps.
@@ -774,6 +815,11 @@ type TypeScriptDocker struct {
 	// it, each with the node_modules the install linked into it.
 	Runtime []string
 
+	// Providers are directory-listed runtime provider packages whose
+	// node_modules gets a fallback symlink to the server's HTTP runtime copy
+	// in Dockerfile when their package.json omits it (#608, #702).
+	Providers []tsProviderDocker
+
 	// Image is what the stack adds to the image, nil when it adds
 	// nothing (D144).
 	Image *Image
@@ -783,6 +829,14 @@ type TypeScriptDocker struct {
 	// image builds again.
 	Include []string
 	Exclude []string
+}
+
+// tsProviderDocker describes one directory-listed runtime provider package
+// for Dockerfile's fallback link to the HTTP runtime (#608, #702).
+type tsProviderDocker struct {
+	Dir             string
+	RuntimeScopeDir string
+	RuntimeLink     string
 }
 
 // tsRulesDocker is the behaviors' core's npm package (D103), TypeScript,
@@ -841,7 +895,7 @@ var tsReserved = []string{
 	// A database on Hyperdrive's, and drain.ts's, a worker's on Workers (D92).
 	"hyperdrivePool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
 	"drainSeconds", "workerDrainSeconds",
-	"Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
+	"Authenticator", "Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
 	// A deriver's of tables (D146).
 	"derivers", "deriver", "runDeriver", "inProcess", "DerivationAnswer", "DerivationItem", "answer", "item",
 	"deriving", "DerivedTable", "table",
@@ -1245,11 +1299,23 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.RateLimitStore = h
 			}
 		}
+		if api.MCPConfirmationKey != "" && !background {
+			if api.RateLimitStore != nil {
+				api.MCPConfirmationStore = api.RateLimitStore
+			} else if len(api.MemoryStores) > 0 {
+				api.MCPConfirmationStore = api.MemoryStores[0].Store
+			}
+		}
 		s.APIs = append(s.APIs, api)
 	}
 	slices.Sort(s.CloudSQL)
 	s.planLoopback(taken)
 	s.planPackage()
+	if s.Workers && in.BoundProviders != nil {
+		if err := s.planUnboundProviders(in); err != nil {
+			return nil, err
+		}
+	}
 	if in.DefaultOutputRoot != "" && !tsgen.SamePath(in.OutputRoot, in.DefaultOutputRoot) {
 		// The image holds each mirror whole in place of its package.
 		dirs := maps.Clone(in.PackageDirs)
@@ -1279,6 +1345,59 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 	}
 	return s, nil
+}
+
+// planUnboundProviders collects the listed runtime providers of s's served
+// APIs that no Workers environment binds on any slot (#608, #702).
+func (s *TypeScriptServer) planUnboundProviders(in TypeScriptInput) error {
+	serverDir, err := filepath.Abs(in.Dir)
+	if err != nil {
+		return err
+	}
+	for _, a := range in.APIs {
+		o := a.Output
+		if o == nil || o.Deps.Providers == nil {
+			continue
+		}
+		bound := in.BoundProviders[o.SchemaName]
+		var relImporter string
+		apiDir := in.PackageDirs[o.PackageName]
+		if apiDir != "" {
+			if rel, err := naming.PhysicalRelPath(serverDir, filepath.Join(apiDir, tsrestgen.ProvidersFile)); err == nil {
+				relImporter = rel
+			}
+		}
+		for _, pkg := range o.Deps.Providers.Packages {
+			if slices.Contains(bound, pkg.Name) {
+				continue
+			}
+			var relDir string
+			if strings.HasPrefix(pkg.Import, ".") {
+				dir := pkg.Dir
+				if dir == "" && apiDir != "" {
+					dir = filepath.Join(apiDir, filepath.FromSlash(pkg.Import))
+				}
+				if dir != "" {
+					if rel, err := naming.PhysicalRelPath(serverDir, dir); err == nil {
+						relDir = rel
+					}
+				}
+			}
+			s.UnboundProviders = append(s.UnboundProviders, UnboundProvider{
+				Name:        pkg.Name,
+				Import:      pkg.Import,
+				RelDir:      relDir,
+				RelImporter: relImporter,
+			})
+		}
+	}
+	slices.SortFunc(s.UnboundProviders, func(a, b UnboundProvider) int {
+		if c := strings.Compare(a.RelImporter, b.RelImporter); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return nil
 }
 
 // planLoopback gives a server that calls an API it serves itself, whose
@@ -1311,13 +1430,28 @@ func (s *TypeScriptServer) planLoopback(taken names) {
 // router with: its authenticator or its identity service, the service
 // authenticator over its callers field, and the handlers of its manually
 // registered operations, which the router mounts behind their auth gates.
+// RouterOptions returns the router options object properties for main.ts.
 func (a *TypeScriptAPI) RouterOptions() []string {
+	return a.routerOptions(true)
+}
+
+// WorkersRouterOptions returns the router options object properties for
+// fetch.ts: Workers memory stores are disabled, so MCP confirmations keep
+// their in-process fallback instead of wiring a fail-closed disabled store.
+func (a *TypeScriptAPI) WorkersRouterOptions() []string {
+	return a.routerOptions(false)
+}
+
+func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
 	var out []string
 	if a.Authenticate != "" {
 		out = append(out, "authenticate: "+a.Authenticate)
 	}
 	if a.Identity != "" {
 		out = append(out, "identity: "+a.Identity)
+	}
+	if a.WrapAuthenticate != "" {
+		out = append(out, "wrapAuthenticate: "+a.WrapAuthenticate)
 	}
 	switch {
 	case a.Callers != "" && a.Loopback != "":
@@ -1337,6 +1471,10 @@ func (a *TypeScriptAPI) RouterOptions() []string {
 	if a.MCPConfirmationKey != "" {
 		// Its MCP endpoint signs confirmations with the secret (D93).
 		mcp = append(mcp, "confirmationKey: "+a.MCPConfirmationKey)
+		if includeConfirmationStore && a.MCPConfirmationStore != nil {
+			// Share single-use confirmation claims across replicas in the configured memory store (#668).
+			mcp = append(mcp, fmt.Sprintf("confirmationStore: memoryStoreConfirmationStore(%s, %s)", a.MCPConfirmationStore.Var, tsQuote(a.Service)))
+		}
 	}
 	if a.Agents && a.MCP {
 		// A call an agent run makes with its token is held to the run's
@@ -1451,6 +1589,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.RateLimitStore != nil }) {
 		out = append(out, "memoryStoreRateLimitStore")
 	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.MCPConfirmationStore != nil }) {
+		out = append(out, "memoryStoreConfirmationStore")
+	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool {
 		return slices.ContainsFunc(a.Buckets, func(b TypeScriptBucketUse) bool { return b.ContentAddressed })
 	}) {
@@ -1466,6 +1607,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if request, _ := s.routesAuthenticate(); request {
 		// The runtime's routes authenticate as the router does (D153).
 		out = append(out, "requestAuthenticator")
+	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.WrapAuthenticate != "" }) {
+		out = append(out, "type Authenticator")
 	}
 	return out
 }
@@ -1534,6 +1678,9 @@ func (s *TypeScriptServer) DrainSeconds() int { return ir.DefaultWorkerDrainSeco
 func (s *TypeScriptServer) WorkersRuntimeImports() []string {
 	var out []string
 	for _, name := range s.RuntimeImports() {
+		if name == "memoryStoreConfirmationStore" {
+			continue
+		}
 		if name == "type Database" {
 			name = "type DatabaseConnection"
 		}
@@ -1841,6 +1988,42 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			runtime = append(runtime, r)
 		}
 	}
+	// Any other directory-listed provider that joined the output workspace
+	// needs its package.json in the build context so bun install can read
+	// every workspace member (#608, #702).
+	if workspaceProviders, err := tsgen.WorkspaceProviderDirs(in.OutputRoot); err == nil {
+		for _, pdir := range workspaceProviders {
+			r, ok := rel(pdir)
+			if !ok || slices.Contains(d.Include, r) {
+				continue
+			}
+			d.Include = append(d.Include, r+"/"+TypeScriptPackageFile)
+		}
+	}
+	// Directory-listed providers served by this server get a fallback link
+	// to the server's HTTP runtime copy in Dockerfile when their own
+	// package.json omits @superschematic/http-runtime (#608, #702).
+	seenProvider := map[string]bool{}
+	for _, pdir := range in.ProviderDirs {
+		r, ok := rel(pdir)
+		if !ok || seenProvider[r] {
+			continue
+		}
+		seenProvider[r] = true
+		runtimeTarget := path.Join(d.Context, "node_modules", s.Naming.HTTPRuntimeNpmPackage)
+		runtimeDest := path.Join(r, "node_modules", s.Naming.HTTPRuntimeNpmPackage)
+		runtimeScopeDir := path.Dir(runtimeDest)
+		runtimeLink, err := filepath.Rel(filepath.FromSlash(runtimeScopeDir), filepath.FromSlash(runtimeTarget))
+		if err != nil {
+			return nil, "", err
+		}
+		d.Providers = append(d.Providers, tsProviderDocker{
+			Dir:             r,
+			RuntimeScopeDir: runtimeScopeDir,
+			RuntimeLink:     filepath.ToSlash(runtimeLink),
+		})
+	}
+	slices.SortFunc(d.Providers, func(a, b tsProviderDocker) int { return strings.Compare(a.Dir, b.Dir) })
 	d.Include = append(d.Include, d.ScalarTypeScript, d.HTTPRuntime,
 		d.ScalarWorkspace+"/Cargo.toml", d.ScalarWorkspace+"/Cargo.lock", d.ScalarWorkspace+"/crates")
 	if versionGraph := in.Paths.VersionGraphTypeScript; versionGraph != "" {

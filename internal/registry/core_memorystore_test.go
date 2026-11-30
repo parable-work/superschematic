@@ -94,18 +94,22 @@ func TestMemoryStoreDeclarationChecks(t *testing.T) {
 	}
 }
 
-// TestMemoryStoreReservedDeclaration: a schema may not take rate-limit,
+// TestMemoryStoreReservedDeclaration: a schema may not take a reserved name,
 // nor mark a declaration of its own reserved.
 func TestMemoryStoreReservedDeclaration(t *testing.T) {
 	spec, _ := New(naming.Naming{}).Kind(string(ir.SchemaKindMemoryStore))
 	schema := ir.NewSchema("shop-cache", ir.SchemaKindMemoryStore)
 	schema.MemoryStoreDeclarations = []*ir.MemoryStoreDeclaration{
 		{Name: ir.MemoryStoreRateLimit, Symbol: "Limits", Kind: ir.MemoryStoreCounter, MaxTTLSeconds: 60},
+		{Name: ir.MemoryStoreMCPConfirmation, Symbol: "Confirmations", Kind: ir.MemoryStoreClaim, MaxTTLSeconds: 60},
 		{Name: "mine", Symbol: "Mine", Kind: ir.MemoryStoreCounter, MaxTTLSeconds: 60, Reserved: true},
 	}
 	var got findings
 	spec.Verify(schema, &got)
-	if len(got.errs) != 2 || !strings.Contains(got.errs[0], "takes the name rate-limit") || !strings.Contains(got.errs[1], "only the core's rate-limit is") {
+	if len(got.errs) != 3 ||
+		!strings.Contains(got.errs[0], "takes the name rate-limit") ||
+		!strings.Contains(got.errs[1], "takes the name mcp-confirmation") ||
+		!strings.Contains(got.errs[2], "is marked reserved") {
 		t.Errorf("errs = %v", got.errs)
 	}
 }

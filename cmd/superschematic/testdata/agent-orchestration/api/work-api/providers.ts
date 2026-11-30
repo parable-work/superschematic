@@ -33,7 +33,9 @@ export const channelSlots: readonly string[] = ['SMS'];
 
 /** The definitions of the provider packages work-api's config lists, each its package's default export. */
 export function providerDefinitions(): readonly ProviderDefinition<any>[] {
-  return [localSandboxProvider, smsRelayAProvider, stubModelProvider, vaultBrokerProvider];
+  return ([localSandboxProvider, smsRelayAProvider, stubModelProvider, vaultBrokerProvider] as readonly (ProviderDefinition<any> | undefined)[]).filter(
+    (definition): definition is ProviderDefinition<any> => definition !== undefined
+  );
 }
 
 /**

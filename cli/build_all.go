@@ -380,11 +380,40 @@ func writeTypeScriptWorkspaceRoot(outputRoot, schemasRoot string, services []bui
 					Mirrored:       tsgen.Mirrored(outputRoot, schemasRoot),
 					Naming:         n,
 					Paths:          n.LocalPaths(repoRoot),
+					Providers:      workspaceProviderDirs(services),
 				}.Write()
 			}
 		}
 	}
 	return nil
+}
+
+// workspaceProviderDirs returns the resolved directories of any npm-named
+// runtime providers declared with a workspace: spec across services (#608).
+func workspaceProviderDirs(services []buildplan.Service) []string {
+	var out []string
+	for _, svc := range services {
+		if svc.Config == nil {
+			continue
+		}
+		for _, entry := range svc.Config.Providers {
+			if strings.HasPrefix(entry, ".") || filepath.IsAbs(entry) {
+				continue
+			}
+			resolved, err := schemaconfig.ResolveProviderPackage(svc.Dir, entry)
+			if err != nil || !strings.HasPrefix(strings.TrimSpace(resolved.Spec), "workspace:") || resolved.Dir == "" {
+				continue
+			}
+			real, err := filepath.EvalSymlinks(resolved.Dir)
+			if err != nil {
+				continue
+			}
+			if !slices.Contains(strings.Split(filepath.ToSlash(filepath.Clean(real)), "/"), "node_modules") {
+				out = append(out, real)
+			}
+		}
+	}
+	return out
 }
 
 // runBuildAllHooks runs the hooks in registration order and stops at the

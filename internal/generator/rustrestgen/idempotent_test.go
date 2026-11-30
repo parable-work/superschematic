@@ -102,10 +102,21 @@ func TestIdempotentRoutesPlan(t *testing.T) {
 			t.Errorf("sqlite %t: Implementations::new takes no db:\n%s", sqlite, signature)
 		}
 	}
-	// An MCP check (D98) keeps no key: the run's call does.
+	// An MCP check (D98, #594) runs read-only idempotent_check instead of
+	// mutating idempotent, so replays short-circuit confirmation without
+	// inserting a running row.
 	for _, endpoint := range output.Endpoints {
-		if strings.Contains(strings.Join(endpoint.CheckControlCalls("authenticator", "Arc::clone(&state.implementations.service_authenticator)"), ""), "idempotent") {
-			t.Errorf("%s's check keeps a key", endpoint.Name)
+		joined := strings.Join(endpoint.CheckControlCalls("authenticator", "Arc::clone(&state.implementations.service_authenticator)"), "")
+		if strings.Contains(joined, ".idempotent(") {
+			t.Errorf("%s's check mutates idempotency store: %s", endpoint.Name, joined)
+		}
+		if endpoint.Idempotent != nil {
+			if !strings.Contains(joined, ".idempotent_check(") {
+				t.Errorf("%s's check lacks .idempotent_check(: %s", endpoint.Name, joined)
+			}
+			if !endpoint.HasCheckControls() {
+				t.Errorf("%s has @idempotent but HasCheckControls() is false", endpoint.Name)
+			}
 		}
 	}
 	// The Rust tool table marks each @idempotent operation's tool, so the

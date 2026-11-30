@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
+import { GRANT_TOKEN_PREFIX, grantAuthenticator, grantTokenHash } from '../access';
+import { requestAuthenticator } from '../auth';
 import { mountManualOperation, mountOperation } from '../hono';
 import type { OperationSpec } from '../operation';
+import { extensionAuthenticator } from '../providers/define';
+import { SecretValue } from '../secret';
+import { teamAuthenticator } from '../teams';
+import { uuidToDb } from '../uuid';
 import {
   IdentityService,
   hashPassword,
@@ -657,6 +663,200 @@ describe('identity routes', () => {
     expect(() => identityRouterOptions({ identity: service, authenticate: async () => null }, 'engineApp')).toThrow(
       /engineApp: options.authenticate is refused beside options.identity/
     );
+    expect(() => identityRouterOptions({ identity: service, wrapAuthenticate: 'bad' as never })).toThrow(/options.wrapAuthenticate must be a function/);
+  });
+
+  test('identityRouterOptions wrapAuthenticate composes extension, grant, and team authenticators while keeping identity routes user-only', async () => {
+    const db = await sqlite.open();
+    open.push(db);
+    const h = await harness(db);
+    const adminDbId = uuidToDb(h.adminId);
+    const teamId = '11111111-1111-4111-8111-111111111111';
+    const grantToken = `${GRANT_TOKEN_PREFIX}party-token-123`;
+    const grantHash = grantTokenHash(grantToken);
+
+    const orm = {
+      asSystem() {
+        return orm;
+      },
+      async query(_text: string, values: readonly unknown[]) {
+        const ids = Array.isArray(values[0]) ? (values[0] as string[]) : [];
+        return { rows: ids.includes(adminDbId) ? [{ id: teamId }] : [] };
+      },
+      accessGrants: {
+        def: { access: 'grants' },
+        async findOne(where: { tokenHash?: { eq?: string } }) {
+          if (where.tokenHash?.eq !== grantHash) return null;
+          return {
+            id: 'grant-1',
+            holder: 'party-1',
+            holderKind: 'party',
+            role: 'order-writer',
+            targetType: 'Order',
+            targetId: 'order-1',
+            startsAt: null,
+            expiresAt: null,
+            revokedAt: null,
+          };
+        },
+      },
+      userRoles: {
+        def: { access: 'roles' },
+        async findOne(where: { name?: { eq?: string } }) {
+          if (where.name?.eq !== 'order-writer') return null;
+          return { name: 'order-writer', permissions: ['orders.write'], reaches: [] };
+        },
+      },
+      teamMembers: {
+        def: { access: 'teamMembers', teams: 'SELECT id FROM teams WHERE member = ANY($1)' },
+      },
+    };
+
+    const relayKey = 'relay-secret-caller-key';
+    const wrapAuthenticate = (inner: ReturnType<typeof identityAuthenticator>) =>
+      extensionAuthenticator(
+        [{ key: new SecretValue(relayKey), provider: { name: 'relay', role: ['messages.relay'] } }],
+        teamAuthenticator({
+          orm,
+          inner: grantAuthenticator({ orm, inner, runTokens: 'inner' }),
+        })
+      );
+
+    const runtime = identityRouterOptions({ identity: h.service, wrapAuthenticate });
+    expect('wrapAuthenticate' in runtime).toBe(false);
+    expect(runtime.authenticate.readsAuthorization).toBe(true);
+    const identityRuntime = { ...runtime, authenticate: identityAuthenticator(runtime.identity) };
+
+    const app = new Hono();
+    const relaySpec: OperationSpec = {
+      name: 'relay',
+      namespace: 'relayed',
+      method: 'POST',
+      path: '/api/relayed',
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: ['messages.relay'] },
+      manual: false,
+    };
+    const meSpec: OperationSpec = {
+      name: 'me',
+      namespace: 'account',
+      method: 'GET',
+      path: '/api/auth/me',
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: [] },
+      manual: true,
+    };
+    const wrappedMeSpec: OperationSpec = {
+      ...meSpec,
+      name: 'wrappedMe',
+      path: '/api/auth/me-wrapped',
+    };
+    const adminUsersSpec: OperationSpec = {
+      name: 'listUsers',
+      namespace: 'admin',
+      method: 'GET',
+      path: '/api/auth/admin/users',
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: ['identity.users.read'] },
+      manual: true,
+    };
+
+    mountOperation(app, relaySpec, async ctx => ({
+      subject: ctx.principal?.subject,
+      kind: ctx.principal?.kind,
+      permissions: ctx.principal?.permissions,
+    }), runtime);
+    mountOperation(app, ORDERS, async ctx => ({
+      subject: ctx.principal?.subject,
+      kind: ctx.principal?.kind,
+      teams: ctx.principal?.teams ?? [],
+    }), runtime);
+    mountManualOperation(app, meSpec, identityHandler(runtime.identity, 'me'), identityRuntime);
+    // Also mount an identity handler behind the wrapped runtime directly to
+    // verify identityHandler itself rejects non-identity principals with 401
+    // even when a stray session cookie is also present.
+    mountManualOperation(app, wrappedMeSpec, identityHandler(runtime.identity, 'me'), runtime);
+    mountManualOperation(app, adminUsersSpec, identityHandler(runtime.identity, 'listUsers'), identityRuntime);
+
+    const adminToken = await h.login('admin@example.com', ADMIN_PASSWORD);
+    const cookieLogin = await h.do('POST', '/auth/login', { login: 'admin@example.com', password: ADMIN_PASSWORD, session: 'cookie' });
+    const cookieHeader = `${cookieLogin.cookies[0]!.name}=${cookieLogin.cookies[0]!.value}`;
+    const adminPrincipal = await h.service.authenticateToken(adminToken, 'bearer');
+    const createdKey = await h.service.createApiKey(adminPrincipal, { name: 'ci', permissions: ['orders.write'] });
+    const apiKey = createdKey.token;
+
+    // 1. Extension caller key authenticates on its capability route, is 403 on
+    // other capability routes, and is 401 on identity routes (even with cookie).
+    const relayed = await app.request('/api/relayed', { method: 'POST', headers: { authorization: `Bearer ${relayKey}` } });
+    expect(relayed.status).toBe(200);
+    expect(((await relayed.json()) as { data: unknown }).data).toEqual({
+      subject: 'extension:relay',
+      kind: 'extension',
+      permissions: ['messages.relay'],
+    });
+    const relayOnOrders = await app.request('/orders', { method: 'POST', headers: { authorization: `Bearer ${relayKey}` } });
+    expect([relayOnOrders.status, ((await relayOnOrders.json()) as { code: string }).code]).toEqual([403, 'forbidden']);
+    for (const path of ['/api/auth/me', '/api/auth/me-wrapped', '/api/auth/admin/users']) {
+      const r = await app.request(path, { headers: { authorization: `Bearer ${relayKey}`, cookie: cookieHeader } });
+      expect([path, r.status, ((await r.json()) as { code: string }).code]).toEqual([path, 401, 'unauthorized']);
+    }
+
+    // 2. Grant token authenticates on its capability route and is 401 on identity routes.
+    const grantOrder = await app.request('/orders', { method: 'POST', headers: { authorization: `Bearer ${grantToken}` } });
+    expect(grantOrder.status).toBe(200);
+    expect(((await grantOrder.json()) as { data: unknown }).data).toEqual({
+      subject: 'party-1',
+      kind: 'party',
+      teams: [],
+    });
+    for (const path of ['/api/auth/me', '/api/auth/me-wrapped', '/api/auth/admin/users']) {
+      const r = await app.request(path, { headers: { authorization: `Bearer ${grantToken}` } });
+      expect([path, r.status, ((await r.json()) as { code: string }).code]).toEqual([path, 401, 'unauthorized']);
+    }
+
+    // 3. User session & API key fall through cleanly: teamAuthenticator attaches
+    // teams and still preserves identityPrincipalOf on identity routes.
+    const adminOrder = await app.request('/orders', { method: 'POST', headers: { authorization: `Bearer ${adminToken}` } });
+    expect(adminOrder.status).toBe(200);
+    expect(((await adminOrder.json()) as { data: unknown }).data).toEqual({
+      subject: h.adminId,
+      kind: 'user',
+      teams: [teamId],
+    });
+    const keyOrder = await app.request('/orders', { method: 'POST', headers: { authorization: `Bearer ${apiKey}` } });
+    expect(keyOrder.status).toBe(200);
+    expect(((await keyOrder.json()) as { data: { subject: string; teams: string[] } }).data).toEqual({
+      subject: h.adminId,
+      kind: 'user',
+      teams: [teamId],
+    });
+    for (const path of ['/api/auth/me', '/api/auth/me-wrapped', '/api/auth/admin/users']) {
+      const r = await app.request(path, { headers: { authorization: `Bearer ${adminToken}` } });
+      expect([path, r.status]).toEqual([path, 200]);
+    }
+
+    // 4. Malformed Authorization header still returns 401 (readsAuthorization propagated).
+    const malformed = await app.request('/orders', { method: 'POST', headers: { authorization: 'Bearer' } });
+    expect([malformed.status, ((await malformed.json()) as { code: string }).code]).toEqual([401, 'unauthorized']);
+
+    // 5. requestAuthenticator (used by runtimeRoutes) accepts both caller keys and user sessions.
+    const authRequest = requestAuthenticator(runtime.authenticate);
+    expect(await authRequest(new Request('http://api.example/inbox', { headers: { authorization: `Bearer ${relayKey}` } }))).toMatchObject({
+      subject: 'extension:relay',
+      kind: 'extension',
+      permissions: ['messages.relay'],
+    });
+    expect(await authRequest(new Request('http://api.example/inbox', { headers: { authorization: `Bearer ${adminToken}` } }))).toMatchObject({
+      subject: h.adminId,
+      kind: 'user',
+      teams: [teamId],
+    });
   });
 
   test('the authenticator returns no principal for a request with no credential, and the identity principal otherwise', async () => {

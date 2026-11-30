@@ -426,17 +426,22 @@ func BuildInputTypeFieldsMap(apiOutput *apigen.APIOutput) map[string][]apigen.Pa
 	return result
 }
 
+// IdempotencyKeyParam is the parameter name added to tool schemas for
+// @idempotent operations whose own arguments do not already name one (#594).
+const IdempotencyKeyParam = "idempotencyKey"
+
+const idempotencyKeyDescription = "A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call."
+
 // BuildParametersSchema builds the JSON Schema for tool parameters: path
 // parameters, query parameters, the input type's fields (nested objects
 // expanded, unions as oneOf, enums with their values) or the scalar
-// arguments, the encryption key of an encrypted endpoint, and a paged
-// endpoint's cursor and limit (D60), both optional. A value that refers to
-// an item gives its reference (D61), the search argument its mark (D62),
+// arguments, the encryption key of an encrypted endpoint, a paged
+// endpoint's cursor and limit (D60), a filtered endpoint's filter (D106),
+// and an @idempotent endpoint's idempotencyKey (#594). A value that refers
+// to an item gives its reference (D61), the search argument its mark (D62),
 // and the sort argument its values and its mark (D60, amended), under the
-// keys' names. keys supplies the vendor keys; page is nil for an endpoint
-// that does not page, and filter for one that takes no filter (D106): one
-// that does takes it as an object under its argument's name
-// (FilterProperty).
+// keys' names. keys supplies the vendor keys; page, filter, and idempotent
+// are nil when unused.
 func BuildParametersSchema(
 	pathParams []ToolPathParam,
 	queryArgs []ToolQueryArg,
@@ -452,6 +457,7 @@ func BuildParametersSchema(
 	keys apigen.ToolKeys,
 	page *apigen.PageInfo,
 	filter *apigen.FilterInfo,
+	idempotent *ir.IdempotentConfig,
 ) JSONSchemaObject {
 	schema := JSONSchemaObject{
 		Vendor:     append([]apigen.ToolKeyValue(nil), keys.Parameters...),
@@ -547,6 +553,21 @@ func BuildParametersSchema(
 
 	if filter != nil {
 		schema.Properties[paramKeyFn(filter.Argument, "")] = FilterProperty(filter, scalars, inputTypeEnums)
+	}
+
+	if idempotent != nil {
+		if _, exists := schema.Properties[IdempotencyKeyParam]; !exists {
+			minLen, maxLen := 1, 255
+			schema.Properties[IdempotencyKeyParam] = JSONSchemaProperty{
+				Type:        "string",
+				MinLength:   &minLen,
+				MaxLength:   &maxLen,
+				Description: idempotencyKeyDescription,
+			}
+			if idempotent.Required {
+				schema.Required = append(schema.Required, IdempotencyKeyParam)
+			}
+		}
 	}
 
 	for name, prop := range schema.Properties {

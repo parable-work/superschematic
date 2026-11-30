@@ -74,9 +74,9 @@ use std::sync::Arc;
 pub use confirm::{
     ConfirmationBinding, ConfirmationClock, ConfirmationMode, ConfirmationRefusal,
     ConfirmationStore, ConfirmationToken, Confirmations, ConfirmationsError,
-    MemoryConfirmationStore, CONFIRMATION_ARGUMENT, CONFIRMATION_DECLINED, CONFIRMATION_INPUT,
-    CONFIRMATION_REQUIRED, DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS,
-    MIN_CONFIRMATION_KEY_BYTES,
+    MemoryConfirmationStore, MemoryStoreConfirmationStore, CONFIRMATION_ARGUMENT,
+    CONFIRMATION_DECLARATION, CONFIRMATION_DECLINED, CONFIRMATION_INPUT, CONFIRMATION_REQUIRED,
+    DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use json::canonical_json;
 pub use mount::{reached, ConfirmationKey, EndpointOptions, Mount};
@@ -336,21 +336,16 @@ pub trait ToolSet: Send + Sync {
         Ok(None)
     }
 
-    /// The refusal a call of the tool `name` with `arguments` would meet
-    /// before its implementation runs, its problem document; `None` for a
-    /// call that would reach the implementation (D98). The endpoint checks
-    /// a call of a tool [`ToolSet::confirms`] names with the arguments the
-    /// confirmation binds, the `confirmationToken`'s taken out, before it
-    /// asks the person or redeems a confirmation, and answers a refusal at
-    /// once, so a call that cannot run asks no one and spends nothing.
-    /// [`ToolError::UnknownTool`] for a tool the set has not got, as
-    /// [`ToolSet::call`]. Without it every such call is confirmed, and
-    /// refused, if at all, once it runs.
+    /// Checks a call of the tool `name` with `arguments` before its
+    /// implementation runs (D98, #594): returns a refusal or a cached
+    /// idempotent replay [`CallOutcome`], or `None` when the call would reach
+    /// the implementation and needs confirmation. [`ToolError::UnknownTool`]
+    /// for a tool the set has not got, as [`ToolSet::call`].
     async fn check(
         &self,
         _name: &str,
         _arguments: &Map<String, Value>,
-    ) -> Result<Option<Problem>, ToolError> {
+    ) -> Result<Option<CallOutcome>, ToolError> {
         Ok(None)
     }
 }

@@ -189,14 +189,37 @@ pub struct UserAdministration {
 /// no caller (401 from the router); one whose credential is refused is the
 /// service's 401 `unauthorized`, whose problem clears a refused session
 /// cookie, or 403 `cross_origin`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct IdentityAuthenticator {
     service: Arc<Service>,
+    outer: Option<Arc<dyn Authenticator>>,
+}
+
+impl std::fmt::Debug for IdentityAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityAuthenticator")
+            .field("service", &self.service)
+            .field("wrapped", &self.outer.is_some())
+            .finish()
+    }
 }
 
 impl IdentityAuthenticator {
     pub fn new(service: Arc<Service>) -> Self {
-        IdentityAuthenticator { service }
+        IdentityAuthenticator {
+            service,
+            outer: None,
+        }
+    }
+
+    /// Wraps `service` with an outer [`Authenticator`] chain (for example
+    /// grant, team, access-log, or provider caller-key authenticators) while
+    /// keeping `service` available for identity routes.
+    pub fn wrap(service: Arc<Service>, outer: Arc<dyn Authenticator>) -> Self {
+        IdentityAuthenticator {
+            service,
+            outer: Some(outer),
+        }
     }
 
     pub fn service(&self) -> &Arc<Service> {
@@ -207,6 +230,9 @@ impl IdentityAuthenticator {
 #[async_trait]
 impl Authenticator for IdentityAuthenticator {
     async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+        if let Some(outer) = &self.outer {
+            return outer.authenticate(request).await;
+        }
         Ok(self
             .service
             .authenticate(request)
@@ -215,7 +241,22 @@ impl Authenticator for IdentityAuthenticator {
     }
 
     fn permits(&self, held: &[String], required: &[String]) -> bool {
+        if let Some(outer) = &self.outer {
+            return outer.permits(held, required);
+        }
         self.service.permits(held, required)
+    }
+
+    async fn called(
+        &self,
+        principal: Option<&Principal>,
+        operation: &str,
+        method: &Method,
+    ) -> Result<(), ApiError> {
+        if let Some(outer) = &self.outer {
+            return outer.called(principal, operation, method).await;
+        }
+        Ok(())
     }
 }
 
@@ -547,14 +588,11 @@ impl Service {
     }
 
     /// The request's caller: the one the router's authenticator put on it,
-    /// or one authenticated now.
+    /// or one authenticated now. A non-user principal (such as an extension
+    /// or access grant) is refused 401 without falling back to the service.
     async fn caller(&self, parts: &Parts) -> Result<IdentityPrincipal, ApiError> {
-        if let Some(caller) = parts
-            .extensions
-            .get::<Principal>()
-            .and_then(IdentityPrincipal::from_principal)
-        {
-            return Ok(caller);
+        if let Some(principal) = parts.extensions.get::<Principal>() {
+            return IdentityPrincipal::from_principal(principal).ok_or_else(unauthenticated);
         }
         self.authenticate(parts).await?.ok_or_else(unauthenticated)
     }

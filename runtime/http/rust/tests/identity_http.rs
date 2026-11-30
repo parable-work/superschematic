@@ -13,23 +13,30 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::Extension;
 use axum::routing::{get, post};
 use axum::Router;
+use http::request::Parts;
 use http::{HeaderMap, Method, Request, StatusCode};
 use serde_json::{json, Value};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use superschematic_http_runtime::access::{team_subjects, TeamAuthenticator, TeamReader};
+use superschematic_http_runtime::access::{AccessLog, AccessLogEntry, AccessLogKind, Logged};
 use superschematic_http_runtime::identity::{
     hash_password, hash_token, new_api_key, Argon2Params, Config, CreateApiKeyInput,
     IdentityAuthenticator, IdentityPrincipal, NewApiKey, NewUser, NewUserGrants, Route, Service,
     SqlStore, Store, Transport, UserAdministration, UserSessions, API_KEY_LENGTH, API_KEY_PREFIX,
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
     CODE_INVALID_PERMISSION, CODE_NOT_FOUND, CODE_UNAUTHORIZED, HOST_COOKIE_NAME, OPERATIONS,
-    OP_CREATE_API_KEY, OP_LIST_API_KEYS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_REVOKE_API_KEY,
-    OP_REVOKE_USER_API_KEY, TOKEN_LENGTH,
+    OP_CREATE_API_KEY, OP_LIST_API_KEYS, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_ME,
+    OP_REVOKE_API_KEY, OP_REVOKE_USER_API_KEY, TOKEN_LENGTH,
 };
+use superschematic_http_runtime::providers::{ExtensionAuthenticator, ExtensionKey, SecretValue};
 use superschematic_http_runtime::{
-    request_ids, Authenticator, OperationInfo, Principal, RouteControls,
+    request_ids, ApiError, Authenticator, Credential, CredentialKind, OperationInfo, Principal,
+    PrincipalKind, RouteControls,
 };
 use support::{at, databases, sqlite, TestDb};
 use tower::ServiceExt;
@@ -2813,4 +2820,268 @@ async fn api_key_handlers_without_the_options() {
     expect_true(&h.call("DELETE", &second, None, &admin).await);
     let left = h.keys(&users, &admin).await;
     assert!(left.is_empty(), "after both revocations: {left:?}");
+}
+
+/// `IdentityAuthenticator::wrap` composes `ExtensionAuthenticator`, grant
+/// auth, `TeamAuthenticator`, and `Logged` around an identity service while
+/// keeping identity routes user-only (401 for non-user principals).
+#[tokio::test]
+async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging() {
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    struct StaticTeams {
+        member: uuid::Uuid,
+        team: String,
+    }
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[async_trait]
+    impl TeamReader for StaticTeams {
+        async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError> {
+            Ok(if ids.contains(&self.member) {
+                vec![self.team.clone()]
+            } else {
+                vec![]
+            })
+        }
+    }
+
+    struct StubGrantAuth {
+        token: String,
+        inner: Arc<dyn Authenticator>,
+    }
+    #[async_trait]
+    impl Authenticator for StubGrantAuth {
+        async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+            let auth = request
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok());
+            if auth == Some(&format!("Bearer {}", self.token)) {
+                return Ok(Some(
+                    Principal::new("party-1", ["orders.read".to_owned()])
+                        .of_kind(PrincipalKind::Party)
+                        .with_credential(Credential {
+                            kind: CredentialKind::Grant,
+                            id: "grant-1".to_owned(),
+                        }),
+                ));
+            }
+            self.inner.authenticate(request).await
+        }
+
+        fn permits(&self, held: &[String], required: &[String]) -> bool {
+            self.inner.permits(held, required)
+        }
+
+        async fn called(
+            &self,
+            principal: Option<&Principal>,
+            operation: &str,
+            method: &Method,
+        ) -> Result<(), ApiError> {
+            self.inner.called(principal, operation, method).await
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryLog(Mutex<Vec<AccessLogEntry>>);
+    #[async_trait]
+    impl AccessLog for MemoryLog {
+        async fn record(&self, entry: AccessLogEntry) -> Result<(), ApiError> {
+            self.0.lock().unwrap().push(entry);
+            Ok(())
+        }
+    }
+
+    let mut h = harness(sqlite(), TEST_CONFIG).await;
+    let service = Arc::new(with_api_keys(
+        Service::new(h.store.clone(), h.config.clone()).unwrap(),
+    ));
+    h.service = Arc::clone(&service);
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    let team_id = "11111111-1111-4111-8111-111111111111".to_owned();
+    let grant_token = "ssg_grant-token-1".to_owned();
+    let caller_key = "relay-caller-key-secret";
+
+    let plain = IdentityAuthenticator::new(Arc::clone(&service));
+    assert!(format!("{plain:?}").contains("wrapped: false"));
+
+    let log = Arc::new(MemoryLog::default());
+    let inner: Arc<dyn Authenticator> = Arc::new(plain);
+    let inner: Arc<dyn Authenticator> = Arc::new(StubGrantAuth {
+        token: grant_token.clone(),
+        inner,
+    });
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    let inner: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
+        Arc::new(StaticTeams {
+            member: team_subjects(&Principal::new(h.admin_id.clone(), Vec::<String>::new()))[0],
+            team: team_id.clone(),
+        }),
+        inner,
+    ));
+    let inner: Arc<dyn Authenticator> =
+        Arc::new(Logged::new(inner, Arc::clone(&log) as Arc<dyn AccessLog>));
+    let inner: Arc<dyn Authenticator> = Arc::new(
+        ExtensionAuthenticator::new(vec![ExtensionKey {
+            key: SecretValue::new(caller_key),
+            name: "relay".to_owned(),
+            role: vec!["messages.relay".to_owned()],
+        }])
+        .with_next(inner),
+    );
+    let wrapped = Arc::new(IdentityAuthenticator::wrap(Arc::clone(&service), inner));
+    assert!(Arc::ptr_eq(wrapped.service(), &service));
+    assert!(format!("{wrapped:?}").contains("wrapped: true"));
+
+    let auth: Arc<dyn Authenticator> = wrapped;
+    let echo = |Extension(principal): Extension<Principal>| async move {
+        axum::Json(json!({
+            "subject": principal.subject,
+            "kind": format!("{:?}", principal.kind),
+            "permissions": principal.permissions,
+            "teams": principal.teams.unwrap_or_default(),
+        }))
+    };
+
+    let relayed = RouteControls::new()
+        .authorize(Arc::clone(&auth), &["messages.relay"])
+        .operation("relay")
+        .apply(post(echo));
+    let orders = RouteControls::new()
+        .authorize(Arc::clone(&auth), &["orders.read"])
+        .operation("listOrders")
+        .apply(get(echo));
+    let me = RouteControls::new()
+        .authorize(Arc::clone(&auth), &[])
+        .operation("me")
+        .apply(service.handler(OP_ME).unwrap());
+    let admin_users = RouteControls::new()
+        .authorize(Arc::clone(&auth), &[])
+        .operation("listUsers")
+        .apply(service.handler(OP_LIST_USERS).unwrap());
+    let login = service.handler(OP_LOGIN).unwrap();
+
+    h.router = Router::new()
+        .route("/relayed", relayed)
+        .route("/orders", orders)
+        .route("/auth/login", login)
+        .route("/auth/me", me)
+        .route("/auth/admin/users", admin_users)
+        .layer(axum::middleware::from_fn(request_ids));
+
+    // Issue a real user session, session cookie, and API key.
+    let admin_token = h.login("admin@example.com", ADMIN_PASSWORD).await;
+    let cookie_reply = h
+        .send(
+            "POST",
+            "/auth/login",
+            Some(json!({"login": "admin@example.com", "password": ADMIN_PASSWORD, "session": "cookie"})),
+            &[],
+        )
+        .await;
+    expect(&cookie_reply, 200, "");
+    let cookie = session_cookie(&cookie_value(&cookie_reply.cookies[0]));
+    let admin_principal = service
+        .authenticate_token(&admin_token, Transport::Bearer)
+        .await
+        .unwrap();
+    let api_key = service
+        .create_api_key(
+            &admin_principal,
+            &CreateApiKeyInput {
+                name: "ci".to_owned(),
+                ..CreateApiKeyInput::default()
+            },
+        )
+        .await
+        .unwrap()
+        .token;
+
+    // 1. Extension caller key authenticates on its capability route, gets 403
+    // on other capability routes, and gets 401 on identity routes even with a
+    // stray valid session cookie.
+    let ext_header = bearer(caller_key);
+    let ok = h.call("POST", "/relayed", None, &ext_header).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(ok.body["subject"], "extension:relay");
+    assert_eq!(ok.body["kind"], "Extension");
+    assert_eq!(ok.body["permissions"], json!(["messages.relay"]));
+
+    let forbidden = h.call("GET", "/orders", None, &ext_header).await;
+    expect(&forbidden, 403, CODE_FORBIDDEN);
+
+    for path in ["/auth/me", "/auth/admin/users"] {
+        let refused = h
+            .send(
+                "GET",
+                path,
+                None,
+                &[
+                    ("authorization", ext_header.as_str()),
+                    ("cookie", cookie.as_str()),
+                ],
+            )
+            .await;
+        expect(&refused, 401, CODE_UNAUTHORIZED);
+    }
+
+    // 2. Grant principal authenticates on capability route, gets logged by
+    // Logged::called, and gets 401 on identity routes.
+    let grant_header = bearer(&grant_token);
+    let grant_ok = h.call("GET", "/orders", None, &grant_header).await;
+    assert_eq!(grant_ok.status, StatusCode::OK);
+    assert_eq!(grant_ok.body["subject"], "party-1");
+    assert_eq!(grant_ok.body["kind"], "Party");
+    for path in ["/auth/me", "/auth/admin/users"] {
+        let refused = h.call("GET", path, None, &grant_header).await;
+        expect(&refused, 401, CODE_UNAUTHORIZED);
+    }
+
+    // 3. User session and API key fall through cleanly: teams are attached and
+    // identity routes succeed; API key calls are recorded in the access log.
+    let user_header = bearer(&admin_token);
+    let user_orders = h.call("GET", "/orders", None, &user_header).await;
+    assert_eq!(user_orders.status, StatusCode::OK);
+    assert_eq!(user_orders.body["subject"], h.admin_id);
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    assert_eq!(user_orders.body["teams"], json!([team_id]));
+    expect(
+        &h.call("GET", "/auth/me", None, &user_header).await,
+        200,
+        "",
+    );
+    expect(
+        &h.call("GET", "/auth/admin/users", None, &user_header).await,
+        200,
+        "",
+    );
+
+    let key_header = bearer(&api_key);
+    let key_orders = h.call("GET", "/orders", None, &key_header).await;
+    assert_eq!(key_orders.status, StatusCode::OK);
+
+    let recorded = log.0.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|entry| entry.kind == AccessLogKind::GrantCall
+                && entry.credential.as_deref() == Some("grant-1")
+                && entry.operation.as_deref() == Some("listOrders")),
+        "expected grant call in access log, got {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|entry| entry.kind == AccessLogKind::KeyCall
+                && entry.principal.as_deref() == Some(h.admin_id.as_str())
+                && entry.operation.as_deref() == Some("listOrders")),
+        "expected API key call in access log, got {recorded:?}"
+    );
+
+    // 4. IdentityPrincipal::from_principal refuses non-user principals even if
+    // identity-like claims are present.
+    let mut forged = admin_principal.to_principal();
+    forged.kind = PrincipalKind::Extension;
+    assert!(IdentityPrincipal::from_principal(&forged).is_none());
 }

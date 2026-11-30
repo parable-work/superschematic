@@ -210,3 +210,102 @@ describe("a table's fences", () => {
     for (const [fences, sets, want] of cases) expect(fenceBumps(fences, sets)).toEqual(want);
   });
 });
+
+describe('list filters on Postgres', () => {
+  const pgClauses: Clauses = {
+    eq: '%s = $%d',
+    ne: '%s IS DISTINCT FROM $%d',
+    gt: '%s > $%d',
+    gte: '%s >= $%d',
+    lt: '%s < $%d',
+    lte: '%s <= $%d',
+    ilike: '%s ILIKE $%d',
+    in: '%s IN (%s)',
+    noneOf: '(%s IN (%s)) IS NOT TRUE',
+    listContains: '%s @> $%d',
+    listOverlaps: '%s && $%d',
+    listEq: '%s = $%d',
+    isNull: '%s IS NULL',
+    isNotNull: '%s IS NOT NULL',
+    search: "%s ILIKE $%d ESCAPE '\\'",
+    exists: 'EXISTS (%s)',
+    notExists: 'NOT EXISTS (%s)',
+    set: '%s = $%d',
+    setNull: '%s = NULL',
+    pageKey: 'page_key.%s',
+    placeholder: '$%d',
+    default: 'DEFAULT',
+    where: ' WHERE ',
+    and: ' AND ',
+    orderBy: ' ORDER BY ',
+    orderTerm: '%s %s',
+    limit: ' LIMIT %d',
+    offset: ' OFFSET %d',
+    setExcluded: '%s = EXCLUDED.%s',
+    excluded: 'EXCLUDED.%s',
+    changed: '(%s) IS DISTINCT FROM (%s)',
+    never: 'FALSE',
+    null: 'NULL',
+    notIn: '%s NOT IN (%s)',
+    or: ' OR ',
+    group: '(%s)',
+  };
+
+  const listDef: OrmDefinition = {
+    clauses: pgClauses,
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      item: {
+        name: 'Item',
+        table: 'item',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'item.id', key: true, required: true, uuid: true, filter: ['eq'] },
+          { name: 'tags', column: 'tags', field: 'tags', qualified: 'item.tags', list: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'watchers', column: 'watchers', field: 'watchers', qualified: 'item.watchers', list: true, uuid: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'durations', column: 'durations', field: 'durations', qualified: 'item.durations', list: true, interval: true, filter: ['contains', 'overlaps', 'eq', 'isNull'] },
+          { name: 'stops', column: 'stops', field: 'stops', qualified: 'item.stops', list: true, point: true, filter: ['isNull'] },
+        ],
+        statements: {
+          columns: 'id, tags, watchers, durations, stops',
+          qualifiedColumns: 'item.id, item.tags, item.watchers, item.durations, item.stops',
+          findMany: 'SELECT %s FROM item%s%s%s',
+          count: 'SELECT COUNT(*) FROM item%s',
+        } as unknown as TableStatements,
+      },
+    },
+  };
+
+  test('emits @>, &&, = and IS NULL predicates with encoded list parameters, and IS NULL alone for POINT[]', async () => {
+    const queries: { text: string; values: unknown[] }[] = [];
+    const queryable: OrmQueryable = {
+      async query(config) {
+        queries.push({ text: config.text, values: [...(config.values ?? [])] });
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const pool: OrmPool = {
+      ...queryable,
+      async connect() {
+        return { ...queryable, release: () => undefined };
+      },
+    };
+    const orm = ormOf<{ item: { findMany(filter: Record<string, unknown>, opts?: { count?: boolean }): Promise<unknown> } }>(pool, listDef);
+    await orm.item.findMany(
+      {
+        tags: { contains: ['a', 'b'], overlaps: ['c'], eq: [], isNull: false },
+        watchers: { contains: ['00000000-0000-4000-8000-000000000001'] },
+        durations: { overlaps: ['1h30m'] },
+        stops: { isNull: true },
+      },
+      { count: false }
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.text).toBe(
+      'SELECT item.id, item.tags, item.watchers, item.durations, item.stops FROM item WHERE item.tags @> $1 AND item.tags && $2 AND item.tags = $3 AND item.tags IS NOT NULL AND item.watchers @> $4 AND item.durations && $5 AND item.stops IS NULL LIMIT 100'
+    );
+    expect(queries[0]!.values).toEqual([['a', 'b'], ['c'], [], ['00000000-0000-4000-8000-000000000001'], ['1:30:00']]);
+  });
+});

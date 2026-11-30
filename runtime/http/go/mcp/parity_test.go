@@ -116,7 +116,7 @@ func (t replayTools) Call(context.Context, string, map[string]any) (CallOutcome,
 
 func (replayTools) Confirms(context.Context, string) (*Tool, error) { return nil, nil }
 
-func (replayTools) Check(context.Context, string, map[string]any) (json.RawMessage, error) {
+func (replayTools) Check(context.Context, string, map[string]any) (*CallOutcome, error) {
 	return nil, nil
 }
 

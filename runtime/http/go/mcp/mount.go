@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/parable-work/superschematic/runtime/http/go/idempotency"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 )
@@ -248,10 +249,10 @@ func (t *requestTools) Confirms(_ context.Context, name string) (*Tool, error) {
 	return &listed, nil
 }
 
-// Check is the call's request through its route's check (D98): the same
+// Check is the call's request through its route's check (D98, #594): the same
 // request Call makes, through every step of the route and its decoding,
-// stopped before the implementation.
-func (t *requestTools) Check(ctx context.Context, name string, args map[string]any) (json.RawMessage, error) {
+// stopped before the implementation, peeking @idempotent stores read-only.
+func (t *requestTools) Check(ctx context.Context, name string, args map[string]any) (*CallOutcome, error) {
 	if _, ok := t.endpoint.served[name]; ok {
 		return nil, nil
 	}
@@ -265,13 +266,17 @@ func (t *requestTools) Check(ctx context.Context, name string, args map[string]a
 	reached := false
 	request, refusal := ToolRequest(requestctx.WithRouteCheck(t.callContext(ctx, tool), &reached), *tool, args, t.request)
 	if refusal != nil {
-		return t.refusalProblem(refusal), nil
+		return &CallOutcome{Problem: t.refusalProblem(refusal)}, nil
 	}
 	answer := t.serve(request)
+	if answer.header.Get(idempotency.ReplayHeader) == "true" {
+		outcome := OutcomeOf(answer.status, answer.header, answer.body.Bytes(), t.requestID, request.URL.EscapedPath())
+		return &outcome, nil
+	}
 	if reached || answer.status < 400 {
 		return nil, nil
 	}
-	return ProblemOf(answer.status, answer.header, answer.body.Bytes(), t.requestID), nil
+	return &CallOutcome{Problem: ProblemOf(answer.status, answer.header, answer.body.Bytes(), t.requestID)}, nil
 }
 
 func (t *requestTools) Call(ctx context.Context, name string, args map[string]any) (CallOutcome, error) {

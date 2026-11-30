@@ -49,6 +49,10 @@ func (a *API) AuthenticateVar() string { return a.Var + "Authenticate" }
 // beside the API's own, the API package's Routes.
 func (a *API) WiredVar() string { return a.Var + "Wired" }
 
+// WiredCORSVar is the variable of the browser-facing wired route matcher in
+// run, the API package's CORSRoutes.
+func (a *API) WiredCORSVar() string { return a.Var + "WiredCORS" }
+
 // UsesAuthenticate reports whether the server establishes the callers of
 // the API's routes with the API package's Authenticator: a server's API
 // whose database keeps grants or the agent dispatcher, or whose routes the
@@ -68,6 +72,26 @@ func (a *API) RouteAuthVar() string {
 	return a.Var + "Auth"
 }
 
-// DeclaresRouteAuth reports whether the provider's key is the only auth
-// step of the API's routes, which main.go declares (#744).
-func (a *API) DeclaresRouteAuth() bool { return !a.Public && !a.UsesAuthenticate() }
+// AuthWired reports whether RegisterRoutes wires Config.AuthMiddleware on
+// its protected route group rather than applying auth middleware across
+// the whole router (including public routes such as login and OpenAPI).
+func (a *API) AuthWired() bool { return a.Public || a.Identity }
+
+// DeclaresRouteAuth reports whether main.go declares the route auth
+// variable for CallerAuthenticator (#744) rather than reassigning an
+// existing AuthMiddleware or Authenticate variable.
+func (a *API) DeclaresRouteAuth() bool { return !a.UsesAuthenticate() && (!a.Public || a.Identity) }
+
+// CallerAuthInner is the inner middleware passed to CallerAuthenticator
+// (#744): the existing route auth variable when already declared, the
+// identity service's middleware for an unwrapped identity API, or nil.
+func (a *API) CallerAuthInner() string {
+	switch {
+	case !a.DeclaresRouteAuth():
+		return a.RouteAuthVar()
+	case a.Identity:
+		return a.Var + "Identity.Middleware"
+	default:
+		return "nil"
+	}
+}

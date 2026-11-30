@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { mountOperation, type RouterRuntimeOptions } from './hono';
 import { memoryIdempotencyStore, type Authenticator, type OperationSpec } from './index';
-import { MCP_IDEMPOTENCY_ARGUMENT, mountMcp, type McpRouteTool } from './mcp';
+import { MCP_CONFIRMATION_ARGUMENT, MCP_IDEMPOTENCY_ARGUMENT, mountMcp, type McpRouteTool } from './mcp';
 
 /*
 The MCP endpoint and @idempotent operations (D140): a tool call has no
@@ -204,5 +204,79 @@ describe('the MCP endpoint and @idempotent operations (D140)', () => {
       expect((await call(app, 'ada', 'tag_order', { idempotencyKey: 'blue' })).result.structuredContent).toEqual({ tag: 'blue' });
     }
     expect(runs).toEqual(['tag blue', 'tag blue']);
+  });
+
+  test('a confirming @idempotent tool short-circuits confirmation on replay and refuses mismatch or missing key before asking (#594)', async () => {
+    const app = new Hono();
+    const runs: string[] = [];
+    const options: RouterRuntimeOptions = { authenticate, idempotencyStore: memoryIdempotencyStore() };
+    mountOperation(
+      app,
+      specs.placeOrder,
+      async (ctx, request) => {
+        runs.push(`place ${request.body.sku} by ${ctx.principal?.subject}`);
+        return { number: runs.length, sku: request.body.sku };
+      },
+      options
+    );
+    mountOperation(
+      app,
+      specs.cancelOrder,
+      async (_ctx, request) => {
+        runs.push(`cancel ${request.path.number}`);
+        return { number: request.path.number, cancelled: true };
+      },
+      options
+    );
+    const confirmingTools: McpRouteTool[] = [
+      { ...tool('place_order', 'placeOrder', [{ key: 'sku', in: 'body', name: 'sku' }], ['sku']), confirm: true },
+      { ...tool('cancel_order', 'cancelOrder', [{ key: 'number', in: 'path', name: 'number' }], ['number']), confirm: true },
+    ];
+    mountMcp(
+      app,
+      { placeOrder: specs.placeOrder, cancelOrder: specs.cancelOrder },
+      confirmingTools,
+      options,
+      { api: 'orders-api', version: '1.0.0', requiresAuth: true },
+      { confirmationKey: 'a random confirmation key of at least 32 bytes' }
+    );
+
+    // Missing required idempotencyKey is refused 400 before asking for confirmation.
+    const missing = await call(app, 'ada', 'cancel_order', { number: '7' });
+    expect(missing.result.isError).toBe(true);
+    expect(missing.result.structuredContent).toMatchObject({ status: 400, code: 'idempotency_key_required' });
+    expect(missing.result.structuredContent.details?.confirmationToken).toBeUndefined();
+    expect(runs).toEqual([]);
+
+    // First call asks for confirmation and inserts no idempotency row.
+    const asked = await call(app, 'ada', 'place_order', { sku: 'tea', idempotencyKey: 'confirm-1' });
+    expect(asked.result.isError).toBe(true);
+    expect(asked.result.structuredContent).toMatchObject({ status: 428, code: 'confirmation_required' });
+    const token: string = asked.result.structuredContent.details[MCP_CONFIRMATION_ARGUMENT];
+    expect(token).toBeTruthy();
+    expect(runs).toEqual([]);
+
+    // Confirmed call executes once and stores the answer.
+    const confirmed = await call(app, 'ada', 'place_order', {
+      sku: 'tea',
+      idempotencyKey: 'confirm-1',
+      [MCP_CONFIRMATION_ARGUMENT]: token,
+    });
+    expect(confirmed.result.isError).toBeUndefined();
+    expect(confirmed.result.structuredContent).toEqual({ number: 1, sku: 'tea' });
+    expect(runs).toEqual(['place tea by ada']);
+
+    // Repeat call with same idempotencyKey and NO confirmationToken returns the cached answer without asking again!
+    const replayed = await call(app, 'ada', 'place_order', { sku: 'tea', idempotencyKey: 'confirm-1' });
+    expect(replayed.result.isError).toBeUndefined();
+    expect(replayed.result.structuredContent).toEqual({ number: 1, sku: 'tea' });
+    expect(runs).toEqual(['place tea by ada']);
+
+    // Mismatched payload with the same idempotencyKey returns 422 before asking for confirmation!
+    const mismatch = await call(app, 'ada', 'place_order', { sku: 'coffee', idempotencyKey: 'confirm-1' });
+    expect(mismatch.result.isError).toBe(true);
+    expect(mismatch.result.structuredContent).toMatchObject({ status: 422, code: 'idempotency_key_reused' });
+    expect(mismatch.result.structuredContent.details?.confirmationToken).toBeUndefined();
+    expect(runs).toEqual(['place tea by ada']);
   });
 });

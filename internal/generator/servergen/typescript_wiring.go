@@ -38,14 +38,17 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		}
 	}
 	if !background {
-		api.Grants = o.Deps.Routes.Grants && api.Identity == ""
-		api.Teams = o.Deps.Routes.Teams && api.Identity == ""
+		hasAuth := api.Authenticate != "" || api.Identity != ""
+		api.Grants = o.Deps.Routes.Grants && hasAuth
+		api.Teams = o.Deps.Routes.Teams && hasAuth
 		api.AccessLog = o.Deps.Routes.AccessLog
 		// A provider that calls the app with its key runs as itself on
-		// the routes the implementation's authenticator establishes
-		// (#744); an API whose identity service establishes its callers
-		// takes no key yet.
-		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && api.Authenticate != ""
+		// the routes the API authenticates, whether through a custom
+		// authenticator or the identity service (#744, #605).
+		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && hasAuth
+		if api.Identity != "" && (api.Grants || api.Teams || api.CallerKeys) {
+			api.WrapAuthenticate = taken.take(stem + "WrapAuthenticate")
+		}
 	}
 }
 
@@ -91,10 +94,32 @@ func (a *TypeScriptAPI) RouteAuthenticator() string {
 	switch {
 	case a.Authenticate != "":
 		return "requestAuthenticator(" + a.Authenticate + ")"
+	case a.WrapAuthenticate != "":
+		return "requestAuthenticator(" + a.WrapAuthenticate + "(identityAuthenticator(" + a.Identity + ")))"
 	case a.Identity != "":
 		return "requestAuthenticator(identityAuthenticator(" + a.Identity + "))"
 	}
 	return "async () => null"
+}
+
+// WrapIdentityExpr is the expression a server's wrapAuthenticate callback
+// returns around the identity service's authenticator (#605, #702): inside
+// grantAuthenticator for a database with grants (D156), which hands a
+// run's token on to it (D194), inside teamAuthenticator for a database
+// with teams (#735), and inside the API package's callerAuthenticator,
+// outermost, when a provider its config lists calls the app (#744).
+func (a *TypeScriptAPI) WrapIdentityExpr() string {
+	inner := "inner"
+	if a.Grants {
+		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
+	}
+	if a.Teams {
+		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+	}
+	if a.CallerKeys {
+		inner = a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
+	}
+	return inner
 }
 
 // AuthenticatorFactory is the expression a server builds the router's
@@ -158,8 +183,8 @@ func (s *TypeScriptServer) AccessEntry() string {
 func (s *TypeScriptServer) AccessImports() []string {
 	var grants, log, teams bool
 	for _, a := range s.APIs {
-		grants = grants || (a.Grants && a.Authenticate != "")
-		teams = teams || (a.Teams && a.Authenticate != "")
+		grants = grants || a.Grants
+		teams = teams || a.Teams
 		log = log || a.AccessLog
 	}
 	var out []string

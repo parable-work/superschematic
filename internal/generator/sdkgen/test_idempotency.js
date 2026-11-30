@@ -12,6 +12,7 @@ if (!sdkDir) {
 
 const { FixtureIdempotentApiSDK } = await import(pathToFileURL(path.join(sdkDir, "index.ts")).href);
 const { newIdempotencyKey } = await import(pathToFileURL(path.join(sdkDir, "client.ts")).href);
+const { invokeTool } = await import(pathToFileURL(path.join(sdkDir, "tools", "index.ts")).href);
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const order = { number: 1, sku: "tea", quantity: 2, cancelled: false };
@@ -81,5 +82,16 @@ describe("TypeScript SDK Idempotency-Key", () => {
     } finally {
       globalThis.crypto.randomUUID = randomUUID;
     }
+  });
+
+  test("invokeTool forwards idempotencyKey as the Idempotency-Key header (#594)", async () => {
+    const { sdk, seen } = sdkWith();
+    await invokeTool(sdk, "orders.placeOrder", { sku: "tea", quantity: 2, idempotencyKey: "tool-key-1" });
+    await invokeTool(sdk, "orders.placeOrder", { sku: "tea", quantity: 2 });
+    await invokeTool(sdk, "orders.cancelOrder", { number: 1, idempotencyKey: "tool-key-2" });
+    expect(seen[0]).toStrictEqual({ method: "POST", key: "tool-key-1" });
+    expect(seen[1].method).toBe("POST");
+    expect(seen[1].key).toMatch(uuidV4);
+    expect(seen[2]).toStrictEqual({ method: "DELETE", key: "tool-key-2" });
   });
 });

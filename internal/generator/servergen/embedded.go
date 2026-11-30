@@ -350,6 +350,19 @@ func (w *EmbeddedWorker) DefinitionLet() string {
 func (a *EmbeddedAPI) DepsLet(name string) string {
 	const indent = "        "
 	lines := []string{"    let " + name + " = " + a.Alias + "::Deps {"}
+	if a.Providers {
+		service, config := rustString(a.Service), a.Alias+"::providers::from_config(&"+a.Config+")"
+		if line := indent + "providers: Arc::new(configure(" + service + ", " + config + ")?),"; len(line) <= rustWidth {
+			lines = append(lines, line)
+		} else {
+			lines = append(lines,
+				indent+"providers: Arc::new(configure(",
+				indent+"    "+service+",",
+				indent+"    "+config+",",
+				indent+")?),",
+			)
+		}
+	}
 	if a.Config != "" {
 		lines = append(lines, indent+"config: "+a.Config+".clone(),")
 	}
@@ -504,7 +517,7 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		taken[name] = true
 	}
 	for _, a := range server.APIs {
-		for _, name := range []string{a.Alias, a.ImplAlias, a.Config, a.Deps, a.Handlers, a.Implementations, a.Router, a.ServiceAuthenticator, a.RouterOptions, a.Identity} {
+		for _, name := range []string{a.Alias, a.ImplAlias, a.Config, a.Deps, a.Handlers, a.Implementations, a.Router, a.ServiceAuthenticator, a.RouterOptions, a.Identity, a.IdentityAuthenticator, a.CallerProviders} {
 			taken[name] = true
 		}
 	}
@@ -522,6 +535,10 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		if a.RateLimitStore != nil {
 			return nil, fmt.Errorf("%s, and %s counts its rate limits in %s, a memory store, which the binary does not reach", where, a.Service, a.RateLimitStore.Service)
 		}
+		// Embedded runs in a single desktop process with disabled memory stores,
+		// so MCP confirmations keep their in-process store instead of a fail-closed
+		// disabled store.
+		a.MCPConfirmationStore = nil
 		// A server over a SQLite file builds its database's runtime parts
 		// (#725); the binary builds none of them yet, nor runs their
 		// queues' workers in the process.
@@ -847,6 +864,9 @@ func (c *EmbeddedCrate) LibUses() []string {
 	var root []string
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {
 		root = append(root, "block_on")
+	}
+	if c.AnyWrapsIdentity() {
+		root = append(root, "Authenticator")
 	}
 	if c.AnyIdentity() {
 		root = append(root, "IdentityAuthenticator")

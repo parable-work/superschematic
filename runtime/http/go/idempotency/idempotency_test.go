@@ -492,3 +492,63 @@ func TestBindLeavesQuotedTextAlone(t *testing.T) {
 		t.Errorf("SQLite bind = %s, want the query as written", got)
 	}
 }
+
+func TestPeekIsReadOnlyAcrossStores(t *testing.T) {
+	all := stores(t)
+	all["memory"] = func() Store { return NewMemoryStore() }
+	for dialect, open := range all {
+		t.Run(dialect, func(t *testing.T) {
+			ctx := context.Background()
+			store := open()
+			lookup := strings.Repeat("a", 64)
+			attempt := func(hash string, now, expires, takeOver int64) Attempt {
+				return Attempt{
+					Lookup:         lookup,
+					Operation:      "orders.placeOrder",
+					Principal:      "ada",
+					Key:            "k1",
+					RequestHash:    hash,
+					Now:            now,
+					ExpiresAt:      expires,
+					TakeOverBefore: takeOver,
+				}
+			}
+
+			// Absent returns None and does NOT insert a running row.
+			if got, err := store.Peek(ctx, attempt("hash-1", 1000, 5000, 500)); err != nil || got.Kind != None {
+				t.Fatalf("peek absent = %+v, %v; want None", got, err)
+			}
+			if got, err := store.Begin(ctx, attempt("hash-1", 1000, 5000, 500)); err != nil || got.Kind != Started {
+				t.Fatalf("begin after peek = %+v, %v; want Started", got, err)
+			}
+
+			// Running, mismatch, and stale running (without taking over).
+			if got, err := store.Peek(ctx, attempt("hash-1", 1200, 5000, 500)); err != nil || got.Kind != Running || got.StartedAt != 1000 {
+				t.Fatalf("peek running = %+v, %v; want Running@1000", got, err)
+			}
+			if got, err := store.Peek(ctx, attempt("hash-other", 1200, 5000, 500)); err != nil || got.Kind != Mismatch {
+				t.Fatalf("peek mismatch = %+v, %v; want Mismatch", got, err)
+			}
+			if got, err := store.Peek(ctx, attempt("hash-1", 2000, 5000, 1500)); err != nil || got.Kind != None {
+				t.Fatalf("peek stale = %+v, %v; want None", got, err)
+			}
+			if err := store.Finish(ctx, lookup, 1000, http.StatusCreated, `{"data":{"ok":true}}`); err != nil {
+				t.Fatalf("finish after stale peek: %v", err)
+			}
+
+			// Replay, mismatch on done, and expired (without taking over).
+			if got, err := store.Peek(ctx, attempt("hash-1", 2000, 5000, 1500)); err != nil || got.Kind != Replay || got.Status != http.StatusCreated || got.Body != `{"data":{"ok":true}}` {
+				t.Fatalf("peek replay = %+v, %v; want Replay 201", got, err)
+			}
+			if got, err := store.Peek(ctx, attempt("hash-other", 2000, 5000, 1500)); err != nil || got.Kind != Mismatch {
+				t.Fatalf("peek done mismatch = %+v, %v; want Mismatch", got, err)
+			}
+			if got, err := store.Peek(ctx, attempt("hash-1", 5000, 9000, 4500)); err != nil || got.Kind != None {
+				t.Fatalf("peek expired = %+v, %v; want None", got, err)
+			}
+			if got, err := store.Begin(ctx, attempt("hash-1", 5000, 9000, 4500)); err != nil || got.Kind != Started {
+				t.Fatalf("begin after expired peek = %+v, %v; want Started", got, err)
+			}
+		})
+	}
+}

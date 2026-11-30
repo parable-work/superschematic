@@ -475,9 +475,12 @@ type RustAPI struct {
 	// Identity is the variable of its identity service when it
 	// authenticates with the identity runtime over the user model (D50),
 	// empty otherwise, and IdentityField the EnvConfig field its config
-	// is.
-	Identity      string
-	IdentityField string
+	// is. IdentityAuthenticator is the variable of its wrapped
+	// IdentityAuthenticator when wired authenticators (grants, teams,
+	// access log) and/or provider caller keys wrap it (#610, #614).
+	Identity              string
+	IdentityField         string
+	IdentityAuthenticator string
 
 	// ServiceAuthenticator is the variable of its service authenticator,
 	// and Callers the EnvConfig field it verifies callers against, when an
@@ -507,10 +510,8 @@ type RustAPI struct {
 
 	// CallerProviders is the variable a server keeps Deps' providers in
 	// when a provider the API's config lists calls the app with its key
-	// (#744): the handlers' authenticator is then the API crate's
-	// providers::caller_authenticator around it, outermost. Empty
-	// otherwise, and for an API whose identity service establishes its
-	// callers, which takes no key yet.
+	// (#744, #614): the API's authenticator is then wrapped in the API
+	// crate's providers::caller_authenticator, outermost.
 	CallerProviders string
 	// HandlersRest is whether Handlers has fields beside the
 	// authenticator, which the wrapped handlers keep (..handlers).
@@ -573,7 +574,10 @@ type RustAPI struct {
 	// MCPConfirmationKey is the expression of its config that holds the key
 	// its MCP endpoint signs confirmations with, which its router options
 	// carry (D93, D116); empty for an API whose endpoint confirms no tool.
-	MCPConfirmationKey string
+	// MCPConfirmationStore is the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCPConfirmationKey   string
+	MCPConfirmationStore *RustMemoryStore
 
 	// Wiring is how main.rs builds the runtime parts of the API's database
 	// (#620, #622, #617, #610), nil for an API whose database has none.
@@ -1002,7 +1006,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		if a.Config != nil && o.HasEnvConfig {
 			api.Config = taken.take(stem + "_config")
 			api.Providers = o.Providers != nil
-			if api.Providers && o.Providers.CallerKeys && o.ChecksEndUsers() && !background {
+			if api.Providers && o.Providers.CallerKeys && (o.ChecksEndUsers() || o.Identity != nil) && !background {
 				api.CallerProviders = taken.take(stem + "_caller_providers")
 				api.HandlersRest = len(o.HandlersFields()) > 1
 			}
@@ -1201,6 +1205,11 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose MCP endpoint runs %s only once the person confirms the call, and whose config holds no confirmation key; set outputs.api.mcpConfirmationKey (D93)", in.Stack, in.Server, o.SchemaName, tools)
 			}
 			api.MCPConfirmationKey = api.Config + "." + envgen.RustFieldName(o.MCP.ConfirmationKey)
+			if api.RateLimitStore != nil {
+				api.MCPConfirmationStore = api.RateLimitStore
+			} else if len(api.MemoryStores) > 0 {
+				api.MCPConfirmationStore = api.MemoryStores[0].Store
+			}
 			if api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
@@ -1218,6 +1227,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if (api.WiresMcp() || api.WiresRouteGate()) && api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
+		}
+		if api.WrapsIdentity() {
+			api.IdentityAuthenticator = taken.take(stem + "_authenticator")
 		}
 		if s.Worker != nil {
 			if api.Database == nil {
@@ -1757,6 +1769,13 @@ func (s *RustServer) AnyIdentity() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.Identity != "" })
 }
 
+// AnyWrapsIdentity reports whether an API of the server wraps its
+// IdentityAuthenticator in wired authenticators and/or provider caller
+// keys, so main.rs imports Authenticator (#610, #614).
+func (s *RustServer) AnyWrapsIdentity() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.WrapsIdentity() })
+}
+
 // AnyServiceAuth reports whether an API of the server verifies its
 // callers' service credentials.
 func (s *RustServer) AnyServiceAuth() bool {
@@ -1811,7 +1830,11 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationKey != "" || a.WiresMcp() }) {
-		uses = append(uses, rustutil.UseLine(runtime+"::mcp", []string{"EndpointOptions"}))
+		mcpUses := []string{"EndpointOptions"}
+		if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationStore != nil }) {
+			mcpUses = append(mcpUses, "MemoryStoreConfirmationStore")
+		}
+		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
 	}
 	uses = append(uses, s.memoryStoreUses(runtime)...)
 	if len(s.Files) > 0 {
@@ -1827,6 +1850,9 @@ func (s *RustServer) RuntimeUses() []string {
 	var root []string
 	if s.AnyCORS() || s.Dispatches() {
 		root = append(root, "cors")
+	}
+	if s.AnyWrapsIdentity() {
+		root = append(root, "Authenticator")
 	}
 	if s.AnyIdentity() {
 		root = append(root, "IdentityAuthenticator")
@@ -1929,6 +1955,9 @@ func (s *RustServer) appUses(runtime string) []string {
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string
+	if s.AnyWrapsIdentity() {
+		root = append(root, "Authenticator")
+	}
 	if s.AnyIdentity() {
 		root = append(root, "IdentityAuthenticator")
 	}
@@ -2014,7 +2043,11 @@ func (s *RustServer) CrateUses() []string {
 func (a *RustAPI) ImplementationsArgs() []string {
 	args := []string{a.Handlers}
 	if a.Identity != "" {
-		args = append(args, "Arc::new(IdentityAuthenticator::new(Arc::new("+a.Identity+")))")
+		if a.WrapsIdentity() {
+			args = append(args, a.IdentityAuthenticator)
+		} else {
+			args = append(args, "Arc::new(IdentityAuthenticator::new(Arc::new("+a.Identity+")))")
+		}
 	}
 	if a.ServiceAuthenticator != "" {
 		args = append(args, "Arc::new("+a.ServiceAuthenticator+")")

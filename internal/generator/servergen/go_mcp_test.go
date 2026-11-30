@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // goMCPGoldenRoot holds the entrypoint of a Go server whose API serves its
@@ -59,5 +61,46 @@ func TestGoServerBuildsItsMCPEndpointGolden(t *testing.T) {
 	}
 	if strings.Contains(string(main), "MCPOptions") {
 		t.Errorf("the worker builds an MCP endpoint:\n%s", main)
+	}
+}
+
+// TestGoServerWiresSharedMCPConfirmationStore verifies that a Go server with
+// MCP confirming tools wires MemoryStoreConfirmationStore into Config.MCP when
+// the API has a memory store configured (#668), preferring rateLimitStore, and
+// omits ConfirmationStore when no memory store is configured.
+func TestGoServerWiresSharedMCPConfirmationStore(t *testing.T) {
+	repoRoot := testpaths.TempDir(t)
+	in := goWiringInput(repoRoot)
+	o := in.APIs[0].Output
+	o.MCP = &apigen.GoMCP{RequiresAuth: true, Confirming: []string{"close_duty"}, ConfirmationKey: "McpConfirmationKey"}
+	o.Deps.MemoryStores = []apigen.DepsMemoryStore{{Service: "shop-cache", Field: "ShopCache"}}
+	o.Deps.RateLimitStore = "shop-cache"
+	o.EnvConfig.Derived = append(o.EnvConfig.Derived, envgen.DerivedField{
+		Key:     "SHOP_CACHE_MEMORY_STORE",
+		GoName:  "ShopCacheMemoryStore",
+		Kind:    ir.EdgeMemoryStore,
+		Service: "shop-cache",
+	})
+
+	s, err := servergen.Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.Write(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(mainBytes)
+	for _, want := range []string{
+		`runtimemcp "github.com/parable-work/superschematic/runtime/http/go/mcp"`,
+		`ConfirmationKey:   []byte(fixtureWorkflowApiConfig.McpConfirmationKey),`,
+		`ConfirmationStore: runtimemcp.NewMemoryStoreConfirmationStore(shopCacheStore, "fixture-workflow-api"),`,
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("main.go missing %q:\n%s", want, main)
+		}
 	}
 }

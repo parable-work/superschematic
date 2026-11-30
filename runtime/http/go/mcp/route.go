@@ -126,7 +126,16 @@ func withProperty(schema json.RawMessage, name string, property map[string]any, 
 	object["properties"] = properties
 	if required {
 		listed, _ := object["required"].([]any)
-		object["required"] = append(listed, name)
+		present := false
+		for _, item := range listed {
+			if item == name {
+				present = true
+				break
+			}
+		}
+		if !present {
+			object["required"] = append(listed, name)
+		}
 	}
 	return marshal(object)
 }

@@ -1,4 +1,4 @@
-import type { Authenticator, Principal } from './auth.js';
+import { derivePrincipal, type Authenticator, type Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
 import { ormDialect } from './orm.js';
 import { uuidToDb, uuidValue } from './uuid.js';
@@ -86,7 +86,7 @@ export function teamAuthenticator(options: TeamAuthenticatorOptions): Authentica
     const ids = [principal.subject];
     if (principal.kind === 'agent' && principal.actingFor?.subject) ids.push(principal.actingFor.subject);
     const teams = await teamsOf(orm, ids);
-    return teams.length === 0 ? principal : { ...principal, teams };
+    return teams.length === 0 ? principal : derivePrincipal(principal, { ...principal, teams });
   };
   return inner.readsAuthorization ? Object.assign(authenticate, { readsAuthorization: true }) : authenticate;
 }

@@ -46,12 +46,15 @@ const (
 
 // The files of a server's bundle, the names its bundle.ts writes and the
 // version's modules carry (section 18.5): the main module, its source map,
-// and superscalar's WebAssembly module, which the main module imports as
-// `./superscalar_wasm_bg.wasm`, the name its workerd build imports it by.
+// superscalar's WebAssembly module, which the main module imports as
+// `./superscalar_wasm_bg.wasm`, and when the deployable runs table behaviors
+// (D103, #600), the behaviors' core's WebAssembly module, imported as
+// `./superschematic_rules_wasm.wasm`.
 const (
-	MainModule = "main.js"
-	SourceMap  = "main.js.map"
-	WasmModule = "superscalar_wasm_bg.wasm"
+	MainModule      = "main.js"
+	SourceMap       = "main.js.map"
+	WasmModule      = "superscalar_wasm_bg.wasm"
+	RulesWasmModule = "superschematic_rules_wasm.wasm"
 )
 
 // BundleModules are the files of a server's bundle, the main module first,
@@ -257,12 +260,19 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	modules := make([]any, 0, len(BundleModules))
+	modules := make([]any, 0, len(BundleModules)+1)
 	for _, m := range BundleModules {
 		modules = append(modules, map[string]any{
 			"name":        m.Name,
 			"contentType": m.ContentType,
 			"contentFile": ir.BundlePath(d.Name, m.Name),
+		})
+	}
+	if d.Rules {
+		modules = append(modules, map[string]any{
+			"name":        RulesWasmModule,
+			"contentType": "application/wasm",
+			"contentFile": ir.BundlePath(d.Name, RulesWasmModule),
 		})
 	}
 	date := settingString(d.Settings, "compatibilityDate", CompatibilityDate)

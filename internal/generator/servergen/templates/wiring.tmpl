@@ -22,6 +22,9 @@ exactly as a server does.
 {{- if anyIdentity .APIs }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/identity"
 {{- end }}
+{{- if anyMCPConfirmationStore .APIs }}
+	runtimemcp "{{ .Naming.HTTPRuntimeGoModule }}/mcp"
+{{- end }}
 {{- if .Clients }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/serviceauth"
 {{- end }}

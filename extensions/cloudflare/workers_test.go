@@ -590,3 +590,58 @@ func TestWorkersCIGolden(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkerRulesWasmModule (#600): a deployable connected to a database with
+// table behaviors (Rules: true) carries superschematic_rules_wasm.wasm in its
+// Worker version modules alongside superscalar_wasm_bg.wasm, while a deployable
+// without behaviors carries only the three default modules.
+func TestWorkerRulesWasmModule(t *testing.T) {
+	reg := assemble(t)
+	services := d1Services()
+	for i := range services {
+		if services[i].Name == "reviews-db" {
+			services[i].Rules = true
+		}
+	}
+	env, errs := resolveOver(t, reg, d1Stack(), services, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	reviews := env.Deployable("reviews")
+	if reviews == nil || !reviews.Rules {
+		t.Fatalf("reviews deployable = %+v, want Rules=true", reviews)
+	}
+	version := node(t, env, "reviews.version")
+	var names []string
+	var rulesModule map[string]any
+	for _, raw := range version.Properties["modules"].([]any) {
+		m := raw.(map[string]any)
+		names = append(names, m["name"].(string))
+		if m["name"] == cloudflare.RulesWasmModule {
+			rulesModule = m
+		}
+	}
+	wantNames := []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule, cloudflare.RulesWasmModule}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("modules = %v, want %v", names, wantNames)
+	}
+	if rulesModule["contentType"] != "application/wasm" || rulesModule["contentFile"] != ir.BundlePath("reviews", cloudflare.RulesWasmModule) {
+		t.Errorf("rules module = %v, want application/wasm at %s", rulesModule, ir.BundlePath("reviews", cloudflare.RulesWasmModule))
+	}
+
+	// Without behaviors, superschematic_rules_wasm.wasm is omitted.
+	plain, errs := resolveOver(t, reg, d1Stack(), d1Services(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if d := plain.Deployable("reviews"); d == nil || d.Rules {
+		t.Fatalf("plain reviews deployable = %+v, want Rules=false", d)
+	}
+	var plainNames []string
+	for _, raw := range node(t, plain, "reviews.version").Properties["modules"].([]any) {
+		plainNames = append(plainNames, raw.(map[string]any)["name"].(string))
+	}
+	if !slices.Equal(plainNames, []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule}) {
+		t.Fatalf("plain modules = %v, want three default modules without rules wasm", plainNames)
+	}
+}

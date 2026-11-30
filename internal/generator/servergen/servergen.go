@@ -596,10 +596,13 @@ type API struct {
 	Wiring *apigen.DepsWiring
 
 	// MCP is true for a server's API that serves its MCP endpoint (D81,
-	// #660), and MCPConfirmationKey the expression of its config that
-	// holds the key the endpoint signs confirmations with (go_mcp.go).
-	MCP                bool
-	MCPConfirmationKey string
+	// #660), MCPConfirmationKey the expression of its config that holds the
+	// key the endpoint signs confirmations with (go_mcp.go), and
+	// MCPConfirmationStore the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCP                  bool
+	MCPConfirmationKey   string
+	MCPConfirmationStore *MemoryStore
 }
 
 // Call is a client in an API's Deps.
@@ -797,7 +800,8 @@ var reserved = []string{
 	"cloudSQLProxy", "cloudSQLDialerOf", "runtimemiddleware", "identity", "serviceauth", "streams", "filepath", "slog",
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
-	"isConnectionError", "redis", "maintnotifications", "memorystore", "tls", "strconv",
+	"isConnectionError", "redis", "maintnotifications", "memorystore", "runtimemcp", "tls", "strconv",
+	"wiredIdentityCORS",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -953,9 +957,9 @@ func Plan(in Input) (*Server, error) {
 			apis[i].AccessGrants = o.HasAccessGrantEndpoints()
 			apis[i].Attachments = o.RowFeatureBucket() != ""
 			// A provider that calls the app with its key runs as itself on
-			// the API's routes (#744); an API whose identity service
-			// establishes its callers takes no key yet.
-			apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys && !o.Auth.Identity
+			// the API's routes (#744), whether the API authenticates with
+			// its own middleware or the identity service.
+			apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys
 			if a.CORS {
 				apis[i].CORS = true
 				apis[i].CORSMethods = endpointMethods(o)
@@ -1121,6 +1125,11 @@ func Plan(in Input) (*Server, error) {
 	}
 	s.APIs = apis
 	s.planWiring(in)
+	for _, a := range s.APIs {
+		if a.CORS && a.Wiring != nil {
+			a.CORSMethods = mergeMethods(a.CORSMethods, wiredCORSMethods(a.Wiring))
+		}
+	}
 	if s.Worker != nil {
 		s.Worker.Database = apis[0].Database
 	}
@@ -1592,8 +1601,14 @@ func templateFuncs() template.FuncMap {
 		"anyIdentity": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity })
 		},
+		"anyIdentityWired": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity && a.Wiring != nil && a.Wiring.Serves() })
+		},
 		"anyIdempotent": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Idempotent })
+		},
+		"anyMCPConfirmationStore": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPConfirmationStore != nil })
 		},
 		"anyQueues": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.Queues })

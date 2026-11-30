@@ -336,13 +336,13 @@ func verifyMemoryStore(schema *ir.Schema, r VerifyReporter) {
 		}
 		where := fmt.Sprintf("declaration %s (class %s)", decl.Name, decl.Symbol)
 		if decl.Reserved {
-			if decl.Name != ir.MemoryStoreRateLimit {
-				r.Errorf(decl.File, "%s is marked reserved; only the core's %s is", where, ir.MemoryStoreRateLimit)
+			if !ir.IsReservedMemoryStoreDeclaration(decl.Name) {
+				r.Errorf(decl.File, "%s is marked reserved; only the core's %s and %s are", where, ir.MemoryStoreRateLimit, ir.MemoryStoreMCPConfirmation)
 			}
 			continue
 		}
-		if decl.Name == ir.MemoryStoreRateLimit {
-			r.Errorf(decl.File, "%s takes the name %s, which the core declares in every %s schema for the shared rate limit; give it another name", where, ir.MemoryStoreRateLimit, ir.SchemaKindMemoryStore)
+		if ir.IsReservedMemoryStoreDeclaration(decl.Name) {
+			r.Errorf(decl.File, "%s takes the name %s, which the core declares in every %s schema; give it another name", where, decl.Name, ir.SchemaKindMemoryStore)
 			continue
 		}
 		if err := CheckMemoryStoreDeclaration(decl); err != nil {

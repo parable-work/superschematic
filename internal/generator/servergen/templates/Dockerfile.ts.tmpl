@@ -157,7 +157,11 @@ WORKDIR /src/{{ .Docker.Workspace }}
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     if [ -f bun.lock ]; then frozen=--frozen-lockfile; else frozen=; \
       echo "{{ .Docker.Workspace }}/bun.lock is not in the context: resolving the workspace afresh; commit it to pin these packages" >&2; fi \
-    && bun install --production $frozen
+    && bun install --production $frozen{{- range .Docker.Providers }} \
+    && if [ ! -e /src/{{ .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }} ]; then \
+      mkdir -p /src/{{ .RuntimeScopeDir }} \
+      && ln -sfn {{ .RuntimeLink }} /src/{{ .Dir }}/node_modules/{{ $.Naming.HTTPRuntimeNpmPackage }}; \
+    fi{{- end }}
 
 FROM oven/bun:${BUN_VERSION}
 {{- if and .Docker.Image .Docker.Image.Packages }}

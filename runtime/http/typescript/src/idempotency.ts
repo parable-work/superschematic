@@ -123,12 +123,25 @@ export type IdempotencyBegin =
   /** A running row with the same hash, too young to take over: when it started. */
   | { readonly kind: 'running'; readonly startedAt: number };
 
+/** What a read-only peek decides, without inserting or taking over a row (#594). */
+export type IdempotencyPeek =
+  /** No live row exists for this key (absent, expired, or stale running). */
+  | { readonly kind: 'none' }
+  /** A done row with the same hash: its answer. */
+  | { readonly kind: 'replay'; readonly status: number; readonly body: string }
+  /** A row with another hash. */
+  | { readonly kind: 'mismatch' }
+  /** A running row with the same hash, too young to take over: when it started. */
+  | { readonly kind: 'running'; readonly startedAt: number };
+
 /**
  * Where the keys are kept. finish and abandon name the attempt by when it
  * started, so an attempt whose row another took over changes nothing.
  */
 export interface IdempotencyStore {
   begin(attempt: IdempotencyAttempt): Promise<IdempotencyBegin>;
+  /** Read-only check for an existing live row without inserting or taking over (#594). */
+  peek(attempt: IdempotencyAttempt): Promise<IdempotencyPeek>;
   /** Stores the answer of the attempt that started at startedAt, as done. */
   finish(lookup: string, startedAt: number, status: number, body: string): Promise<void>;
   /** Deletes the running row of the attempt that started at startedAt, so a retry runs again. */
@@ -200,6 +213,21 @@ export function sqlIdempotencyStore(run: IdempotencySql, names: IdempotencyTable
       // Every try lost its row to another request: one of them is running.
       return { kind: 'running', startedAt: attempt.now };
     },
+    async peek(attempt) {
+      const found = await run(
+        `SELECT ${column.requestHash} AS request_hash, ${column.state} AS state, ${column.status} AS status, ${column.body} AS body, ${column.startedAt} AS started_at, ${column.expiresAt} AS expires_at FROM ${table} WHERE ${column.lookup} = ?`,
+        [attempt.lookup]
+      );
+      const row = found.rows[0];
+      if (row === undefined) return { kind: 'none' };
+      const startedAt = Number(row.started_at);
+      const expired = Number(row.expires_at) <= attempt.now;
+      const stale = row.state === 'running' && startedAt < attempt.takeOverBefore;
+      if (!expired && row.request_hash !== attempt.requestHash) return { kind: 'mismatch' };
+      if (!expired && row.state === 'done') return { kind: 'replay', status: Number(row.status), body: String(row.body ?? '') };
+      if (!expired && !stale) return { kind: 'running', startedAt };
+      return { kind: 'none' };
+    },
     async finish(lookup, startedAt, status, body) {
       await run(`UPDATE ${table} SET ${column.state} = 'done', ${column.status} = ?, ${column.body} = ? WHERE ${column.lookup} = ? AND ${column.startedAt} = ? AND ${column.state} = 'running'`, [
         status,
@@ -267,6 +295,14 @@ export function memoryIdempotencyStore(): IdempotencyStore {
       if (row.requestHash !== attempt.requestHash) return { kind: 'mismatch' };
       if (row.state === 'done') return { kind: 'replay', status: row.status ?? 200, body: row.body ?? '' };
       if (row.startedAt < attempt.takeOverBefore) return fresh();
+      return { kind: 'running', startedAt: row.startedAt };
+    },
+    async peek(attempt) {
+      const row = rows.get(attempt.lookup);
+      if (row === undefined || row.expiresAt <= attempt.now) return { kind: 'none' };
+      if (row.requestHash !== attempt.requestHash) return { kind: 'mismatch' };
+      if (row.state === 'done') return { kind: 'replay', status: row.status ?? 200, body: row.body ?? '' };
+      if (row.startedAt < attempt.takeOverBefore) return { kind: 'none' };
       return { kind: 'running', startedAt: row.startedAt };
     },
     async finish(lookup, startedAt, status, body) {
@@ -404,4 +440,60 @@ export async function runIdempotent(
   // step ignores the error too).
   await store.finish(lookup, startedAt, response.status, body).catch(() => undefined);
   return response;
+}
+
+/**
+ * Read-only idempotency check for route checks (D98, #594): validates the
+ * Idempotency-Key header and peeks the store without inserting or taking over
+ * a row. Returns the stored replay with Idempotent-Replay: true when present,
+ * throws HttpProblem on missing/invalid/mismatch/in-flight, or delegates to
+ * work when no live row exists.
+ */
+export async function peekIdempotent(
+  request: IdempotentRequest,
+  config: OperationIdempotency,
+  store: IdempotencyStore,
+  work: () => Promise<Response>,
+  now: () => number = Date.now
+): Promise<Response> {
+  const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+  if (key === null) {
+    if (config.required) throw new HttpProblem(400, `${request.operation} needs an ${IDEMPOTENCY_KEY_HEADER} header`, { code: IdempotencyCode.REQUIRED });
+    return work();
+  }
+  if (!isIdempotencyKey(key)) {
+    throw new HttpProblem(400, `${IDEMPOTENCY_KEY_HEADER} is 1 to 255 printable ASCII characters`, { code: IdempotencyCode.INVALID });
+  }
+  const [lookup, requestHash] = await Promise.all([
+    idempotencyLookup(request.operation, request.principal, key),
+    request.body().then(body => idempotencyRequestHash(request.method, request.pathAndQuery, body)),
+  ]);
+  const startedAt = now();
+  const inFlightMs = (request.timeoutSeconds ?? DEFAULT_IDEMPOTENCY_IN_FLIGHT_SECONDS) * 1000;
+  const peek = await store.peek({
+    lookup,
+    operation: request.operation,
+    principal: request.principal,
+    key,
+    requestHash,
+    now: startedAt,
+    expiresAt: startedAt + Math.max(config.ttlSeconds * 1000, inFlightMs),
+    takeOverBefore: startedAt - inFlightMs,
+  });
+  switch (peek.kind) {
+    case 'replay':
+      return replayResponse(peek.status, peek.body, request.requestId);
+    case 'mismatch':
+      throw new HttpProblem(422, `This ${IDEMPOTENCY_KEY_HEADER} was used for another request`, { code: IdempotencyCode.REUSED });
+    case 'running': {
+      const retryAfter = Math.max(1, Math.ceil((peek.startedAt + inFlightMs - startedAt) / 1000));
+      throw new HttpProblem(409, `The first request under this ${IDEMPOTENCY_KEY_HEADER} is still running`, {
+        code: IdempotencyCode.IN_FLIGHT,
+        details: { retryAfterSeconds: retryAfter },
+        headers: { 'retry-after': String(retryAfter) },
+      });
+    }
+    case 'none':
+      return work();
+  }
 }

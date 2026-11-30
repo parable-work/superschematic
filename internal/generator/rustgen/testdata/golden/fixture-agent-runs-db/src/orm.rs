@@ -39,7 +39,7 @@ use superschematic_http_runtime::orm;
 // options, what it answers and what it fails with.
 pub use orm::{
     Caller, Constraint, ConstraintKind, DeadlineClaim, DeadlineRun, Equals, Error, FieldCell,
-    FieldKeyring, FieldKeys, FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy,
+    FieldKeyring, FieldKeys, FindOptions, Found, List, OrderBy, Ordered, PageOptions, ReferencedBy,
     Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
     WriteOptions,
 };
@@ -1537,6 +1537,8 @@ pub struct ChannelTrustFilter {
     pub channel_kind: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<orm::Text<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<ChannelTrustFilter>,
@@ -2416,6 +2418,8 @@ pub struct MessageFilter {
     pub message_id: Option<orm::Text<String>>,
     #[serde(rename = "inReplyTo", skip_serializing_if = "Option::is_none")]
     pub in_reply_to: Option<orm::Text<String>>,
+    #[serde(rename = "threadRefs", skip_serializing_if = "Option::is_none")]
+    pub thread_refs: Option<orm::List<String>>,
     #[serde(rename = "providerMessageId", skip_serializing_if = "Option::is_none")]
     pub provider_message_id: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2788,6 +2792,8 @@ pub struct NoticePreferenceFilter {
     pub event_kind: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub urgency: Option<orm::Text<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<orm::List<String>>,
     #[serde(rename = "quietStart", skip_serializing_if = "Option::is_none")]
     pub quiet_start: Option<orm::Text<TemporalTime>>,
     #[serde(rename = "quietEnd", skip_serializing_if = "Option::is_none")]
@@ -3034,6 +3040,8 @@ pub struct OAuthClientFilter {
     pub name: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<orm::Text<String>>,
+    #[serde(rename = "redirectUris", skip_serializing_if = "Option::is_none")]
+    pub redirect_uris: Option<orm::List<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "refreshedAt", skip_serializing_if = "Option::is_none")]
@@ -3313,6 +3321,8 @@ pub struct OAuthGrantFilter {
     pub user_id: Option<orm::Equals<IdentityUUID>>,
     #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
     pub client_id: Option<orm::Equals<IdentityUUID>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<orm::Text<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
@@ -3689,6 +3699,10 @@ pub struct RoleFilter {
     pub id: Option<orm::Equals<IdentityUUID>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<orm::Text<IdentitySlug>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<orm::List<String>>,
     /// The rows some UserRoleGrant row's role points at, or those none does.
     #[serde(rename = "referencedByUserRoleGrantRole", skip_serializing_if = "Option::is_none")]
     pub referenced_by_user_role_grant_role: Option<orm::ReferencedBy>,
@@ -4019,6 +4033,8 @@ pub struct UserApiKeyFilter {
     pub name: Option<orm::Text<String>>,
     #[serde(rename = "tokenHash", skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<orm::Text<CryptoSHA256>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
@@ -5641,6 +5657,9 @@ pub const POSTGRES: &str = r#"{
     "ilike": "%s ILIKE $%d",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "%s @> $%d",
+    "listOverlaps": "%s && $%d",
+    "listEq": "%s = $%d",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s ILIKE $%d ESCAPE '\\'",
@@ -8491,7 +8510,13 @@ pub const POSTGRES: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "channel_trust.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -9805,7 +9830,13 @@ pub const POSTGRES: &str = r#"{
           "column": "thread_refs",
           "field": "threadRefs",
           "qualified": "message.thread_refs",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "providerMessageId",
@@ -10620,7 +10651,13 @@ pub const POSTGRES: &str = r#"{
           "field": "channels",
           "qualified": "notice_preference.channels",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "quietStart",
@@ -11042,7 +11079,13 @@ pub const POSTGRES: &str = r#"{
           "field": "redirectUris",
           "qualified": "oauth_client.redirect_uris",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -11560,7 +11603,13 @@ pub const POSTGRES: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "oauth_grant.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "resource",
@@ -12316,14 +12365,26 @@ pub const POSTGRES: &str = r#"{
           "field": "permissions",
           "qualified": "role.permissions",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "reaches",
           "column": "reaches",
           "field": "reaches",
           "qualified": "role.reaches",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -12987,7 +13048,13 @@ pub const POSTGRES: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -14706,6 +14773,9 @@ pub const SQLITE: &str = r#"{
     "ilike": "%s LIKE ?%d ESCAPE '\\'",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)",
+    "listOverlaps": "EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)",
+    "listEq": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s LIKE ?%d ESCAPE '\\'",
@@ -17563,7 +17633,13 @@ pub const SQLITE: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "channel_trust.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -18877,7 +18953,13 @@ pub const SQLITE: &str = r#"{
           "column": "thread_refs",
           "field": "threadRefs",
           "qualified": "message.thread_refs",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "providerMessageId",
@@ -19692,7 +19774,13 @@ pub const SQLITE: &str = r#"{
           "field": "channels",
           "qualified": "notice_preference.channels",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "quietStart",
@@ -20114,7 +20202,13 @@ pub const SQLITE: &str = r#"{
           "field": "redirectUris",
           "qualified": "oauth_client.redirect_uris",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -20632,7 +20726,13 @@ pub const SQLITE: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "oauth_grant.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "resource",
@@ -21388,14 +21488,26 @@ pub const SQLITE: &str = r#"{
           "field": "permissions",
           "qualified": "role.permissions",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "reaches",
           "column": "reaches",
           "field": "reaches",
           "qualified": "role.reaches",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -22061,7 +22173,13 @@ pub const SQLITE: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",

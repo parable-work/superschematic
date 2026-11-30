@@ -208,6 +208,9 @@ impl IdentityPrincipal {
     /// The caller a [`Principal`] the identity runtime made carries, or
     /// `None` for one another authenticator made.
     pub fn from_principal(principal: &Principal) -> Option<IdentityPrincipal> {
+        if principal.kind != crate::auth::PrincipalKind::User {
+            return None;
+        }
         let claims = &principal.claims;
         let text = |key: &str| claims.get(key)?.as_str().map(str::to_owned);
         let transport = match claims.get("transport")?.as_str()? {

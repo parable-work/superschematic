@@ -164,6 +164,15 @@ func requiredSingleValue(field FieldInfo) bool {
 	return !autoFilledField(field)
 }
 
+// isRequiredStringField reports whether field is a required single builtin
+// string that Validate checks for presence: not a scalar, union, RequiredNull,
+// list, map, wrapper, defaulted, or auto-filled field.
+func isRequiredStringField(field FieldInfo) bool {
+	return !field.IsScalar && !field.IsUnion && !field.RequiredNull &&
+		field.Type == codegen.PrimitiveString && field.GoType == "string" &&
+		requiredSingleValue(field)
+}
+
 // autoFilledField reports whether Validate leaves a required field alone
 // because the store fills it: internal metadata and the audit fields.
 func autoFilledField(field FieldInfo) bool {
@@ -415,6 +424,7 @@ func templateFuncs() template.FuncMap {
 		"isValidatableScalarField":    isValidatableScalarField,
 		"requiredAnyJSONField":        requiredAnyJSONField,
 		"requiredStructuredJSONField": requiredStructuredJSONField,
+		"isRequiredStringField":       isRequiredStringField,
 		"jsonObjectFieldLiteral":      jsonObjectFieldLiteral,
 		"scalarSymbol":                scalarSymbol,
 		"isGeneratedType":             isGeneratedType,

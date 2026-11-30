@@ -336,13 +336,13 @@ func TestOptionalInputEmptyBody(t *testing.T) {
 			name: "an empty body of an optional input", method: http.MethodPost, target: "/api/widgets/touch", body: "",
 			defaults: bodyRequired,
 			options: answer{Status: 400, Code: "bad_request", Detail: "Request body does not match the declared input", Reason: "validation failed",
-				Errors: "count=min name=minLength"},
+				Errors: "count=min name=required"},
 		},
 		{
 			name: "white space of an optional input", method: http.MethodPost, target: "/api/widgets/touch", body: " \n",
 			defaults: bodyRequired,
 			options: answer{Status: 400, Code: "bad_request", Detail: "Request body does not match the declared input", Reason: "validation failed",
-				Errors: "count=min name=minLength"},
+				Errors: "count=min name=required"},
 		},
 		{
 			name: "an empty body of a required input", method: http.MethodPost, target: "/api/widgets", body: "",

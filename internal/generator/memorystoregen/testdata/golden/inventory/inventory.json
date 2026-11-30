@@ -3,6 +3,27 @@
   "store": "shop-cache",
   "declarations": [
     {
+      "symbol": "MCPConfirmation",
+      "kind": "claim",
+      "name": "mcp-confirmation",
+      "namePattern": "{store}:mcp-confirmation:{service}:{nonce}",
+      "parts": [
+        {
+          "name": "service",
+          "type": "string",
+          "format": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "string",
+          "format": "string"
+        }
+      ],
+      "maxTtlSeconds": 604800,
+      "doc": "Single-use claims of MCP confirmation tokens for each API that shares confirmations in this store: one per service and nonce.",
+      "reserved": true
+    },
+    {
       "symbol": "RateLimit",
       "kind": "counter",
       "name": "rate-limit",

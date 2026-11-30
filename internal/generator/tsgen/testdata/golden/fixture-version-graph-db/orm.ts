@@ -36,7 +36,7 @@ delete, and the table no create, update or unique key type. A raw SQL
 write of its rows is never refused.
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -2028,6 +2028,8 @@ export interface TastingFilter {
   rested?: DurationFilter<T.TemporalDuration>;
   verdict?: StringFilter<T.Verdict>;
   remarks?: JsonFilter<T.GenericJSON>;
+  tags?: ListFilter<string>;
+  helpers?: ListFilter<T.IdentityUUID>;
   entityKey?: UuidFilter<T.IdentityUUID>;
   refId?: UuidFilter<T.IdentityUUID>;
   deletedOnRef?: BoolFilter;
@@ -2094,8 +2096,8 @@ export const tastingTable: TableDefinition = {
     { name: "rested", column: "rested", field: "rested", qualified: "tasting.rested", interval: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "isNull"], sortable: true },
     { name: "verdict", column: "verdict", field: "verdict", qualified: "tasting.verdict", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "remarks", column: "remarks", field: "remarks", qualified: "tasting.remarks", json: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "tags", column: "tags", field: "tags", qualified: "tasting.tags", list: true, required: true },
-    { name: "helpers", column: "helpers", field: "helpers", qualified: "tasting.helpers", list: true, uuid: true, required: true },
+    { name: "tags", column: "tags", field: "tags", qualified: "tasting.tags", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "helpers", column: "helpers", field: "helpers", qualified: "tasting.helpers", list: true, uuid: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "bites", column: "bites", field: "bites", qualified: "tasting.bites", json: true, required: true },
     { name: "entityKey", column: "entity_key", field: "entityKey", qualified: "tasting.entity_key", uuid: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "refId", column: "ref_id", field: "ref", qualified: "tasting.ref_id", uuid: true, required: true, relation: "RecipeRef", filter: ["eq", "ne", "in", "notIn", "isNull"] },
@@ -2326,6 +2328,9 @@ export const fixtureVersionGraphDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

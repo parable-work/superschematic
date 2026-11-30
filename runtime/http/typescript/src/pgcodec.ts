@@ -205,8 +205,6 @@ export function decodeValue(value: unknown, codec: ValueCodec): unknown {
   if (codec.json) return value;
   // A TEXT column's JSON is decoded once, as a queue's claim decodes it.
   if (codec.jsonText) return decodeJSONText(value);
-  if (codec.point) return decodePoint(value);
-  if (codec.interval) return decodeInterval(value);
   if (codec.vector) return decodeVector(value);
   if (codec.list) {
     // A list of a type pg does not know, such as citext[], arrives as its
@@ -219,6 +217,8 @@ export function decodeValue(value: unknown, codec: ValueCodec): unknown {
 }
 
 function decodeScalar(value: unknown, codec: ValueCodec): unknown {
+  if (codec.point) return decodePoint(value);
+  if (codec.interval) return decodeInterval(value);
   if (codec.uuid) return uuidFromDb(value);
   if (codec.int64) {
     if (typeof value === 'number') {
@@ -355,14 +355,14 @@ export function encodeParam(value: unknown, codec: ValueCodec): unknown {
     return JSON.stringify(value);
   }
   if (value === null) return null;
-  if (codec.point) return pointText(value);
-  if (codec.interval) return intervalText(value);
   if (codec.vector) return vectorText(value);
   if (codec.list && Array.isArray(value)) return value.map(element => (element === null || element === undefined ? null : encodeScalar(element, codec)));
   return encodeScalar(value, codec);
 }
 
 function encodeScalar(value: unknown, codec: ValueCodec): unknown {
+  if (codec.point) return pointText(value);
+  if (codec.interval) return intervalText(value);
   if (codec.uuid) return uuidToDb(value);
   if (codec.int64 && typeof value === 'bigint') {
     if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) return value.toString();

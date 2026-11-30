@@ -303,6 +303,11 @@ type ResolvedDeployable struct {
 	Language string `json:"language,omitempty"`
 	Dialect  string `json:"dialect,omitempty"`
 
+	// Rules is true when a deployable that runs code connects to a database
+	// whose tables compose behaviors (D103, #600): its Workers bundle carries
+	// the behaviors' core's WebAssembly module alongside superscalar's.
+	Rules bool `json:"rules,omitempty"`
+
 	// Artifact is what a deploy builds, pins and records for a server, a
 	// job or a worker, as its platform says: an image, or a bundle of files
 	// (D64). Empty for every other kind.

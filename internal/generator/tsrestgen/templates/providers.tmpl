@@ -37,7 +37,13 @@ export const channelSlots: readonly string[] = [{{ range $i, $s := .Deps.Provide
 
 /** The definitions of the provider packages {{ .SchemaName }}'s config lists, each its package's default export. */
 export function providerDefinitions(): readonly ProviderDefinition<any>[] {
-  return [{{ range $i, $p := .Deps.Providers.Packages }}{{ if $i }}, {{ end }}{{ $p.Ident }}{{ end }}];
+{{- if .Deps.Providers.Packages }}
+  return ([{{ range $i, $p := .Deps.Providers.Packages }}{{ if $i }}, {{ end }}{{ $p.Ident }}{{ end }}] as readonly (ProviderDefinition<any> | undefined)[]).filter(
+    (definition): definition is ProviderDefinition<any> => definition !== undefined
+  );
+{{- else }}
+  return [];
+{{- end }}
 }
 
 /**

@@ -1,7 +1,18 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { mountOperation, type RouterRuntimeOptions } from './hono';
-import { HttpProblem, problemBody, type Authenticator, type OperationSpec } from './index';
+import {
+  HttpProblem,
+  InProcessMemoryStore,
+  MAX_TTL_MS,
+  MemoryStoreUnavailableError,
+  disabledMemoryStore,
+  memoryStoreConfirmationStore,
+  problemBody,
+  type Authenticator,
+  type MemoryStore,
+  type OperationSpec,
+} from './index';
 import { forbidden } from './problem';
 import {
   MCP_CONFIRMATION_ARGUMENT,
@@ -629,5 +640,71 @@ describe('the transport', () => {
     const summary: string = first.structuredContent.details.summary;
     expect(summary).toStartWith('Rename an item (rename_item) with {"id":"i1","newName":"xxx');
     expect(summary).toEndWith(`… (${canonicalJson({ id: 'i1', newName: long }).length - 2000} more characters)`);
+  });
+
+  test('memoryStoreConfirmationStore shares single-use claims across replicas, clamps TTL, and fails closed on outage', async () => {
+    let now = 1_800_000_000_000;
+    const shared = new InProcessMemoryStore('shop-cache', { now: () => now });
+    const replicaA = new McpConfirmations({
+      key: KEY,
+      scope: 'items-api',
+      store: memoryStoreConfirmationStore(shared, 'items-api'),
+      now: () => now,
+    });
+    const replicaB = new McpConfirmations({
+      key: KEY,
+      scope: 'items-api',
+      store: memoryStoreConfirmationStore(shared, 'items-api'),
+      now: () => now,
+    });
+
+    // Token minted on replica A redeems once on replica B, then is rejected as used on replica A.
+    const { token } = await replicaA.mint('token', ADA);
+    expect(await replicaB.redeem(token, 'token', ADA)).toBeUndefined();
+    expect(await replicaA.redeem(token, 'token', ADA)).toBe('used');
+
+    // TTL past MAX_TTL_MS is clamped so store.claim accepts it rather than throwing RangeError.
+    const store = memoryStoreConfirmationStore(shared, 'items-api');
+    expect(await store.claim('long-ttl-nonce', MAX_TTL_MS + 60_000, now)).toBe(true);
+    expect(await store.claim('long-ttl-nonce', MAX_TTL_MS + 60_000, now)).toBe(false);
+    expect(await store.claim('zero-ttl-nonce', 0, now)).toBe(false);
+
+    // Outage fails closed: disabled store and throwing store reject, and serveMcp runs nothing.
+    const disabled = memoryStoreConfirmationStore(disabledMemoryStore('shop-cache'), 'items-api');
+    await expect(disabled.claim('n1', 60_000, now)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+
+    const brokenStore: MemoryStore = {
+      ...shared,
+      name: shared.name,
+      available: () => true,
+      claim: async () => {
+        throw new MemoryStoreUnavailableError('shop-cache', 'connection lost');
+      },
+    };
+    const brokenConfirmations = new McpConfirmations({
+      key: KEY,
+      scope: 'items-api',
+      store: memoryStoreConfirmationStore(brokenStore, 'items-api'),
+      now: () => now,
+    });
+    const { token: fresh } = await brokenConfirmations.mint('token', { ...ADA, caller: 'ada' });
+    runs.length = 0;
+    const response = await serveMcp(
+      new Request('http://api.test/api/mcp', {
+        method: 'POST',
+        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: ++ids,
+          method: 'tools/call',
+          params: rename({ id: 'i1', newName: 'Desk', [MCP_CONFIRMATION_ARGUMENT]: fresh }),
+        }),
+      }),
+      tools,
+      { serverInfo: { name: 'items-api', version: '1.0.0' }, confirmations: brokenConfirmations, caller: 'ada', requestId: 'req-1' }
+    );
+    const body = JSON.parse((await response.text()).slice('event: message\ndata: '.length));
+    expect(body.error).toEqual({ code: -32603, message: 'Internal error' });
+    expect(runs).toEqual([]);
   });
 });

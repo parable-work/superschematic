@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TestTypeScriptMemoryStoreWiring: ts-shop lists the memory store ts-cache
@@ -68,5 +72,73 @@ func TestTypeScriptMemoryStoreWiring(t *testing.T) {
 	fetch := read(workers, servergen.TypeScriptFetchFile)
 	if !strings.Contains(fetch, "const tsCacheStore = disabledMemoryStore('ts-cache');") || strings.Contains(fetch, "/redis") {
 		t.Errorf("fetch.ts does not hold ts-cache disabled, or imports the Redis entry:\n%s", fetch)
+	}
+}
+
+// TestTypeScriptWiresSharedMCPConfirmationStore verifies that a TypeScript
+// server wires memoryStoreConfirmationStore into RouterOptions.mcp in main.ts
+// when the API has confirming MCP tools and a memory store (#668), while
+// omitting it in Workers fetch.ts (where memory stores are disabled).
+func TestTypeScriptWiresSharedMCPConfirmationStore(t *testing.T) {
+	in := servergen.TypeScriptInput{
+		Stack:   "shop-stack",
+		Server:  "shop-api",
+		Dir:     t.TempDir(),
+		Workers: true,
+		APIs: []servergen.TypeScriptAPIInput{{
+			Output: &tsrestgen.APIOutput{
+				SchemaName:   "shop-api",
+				PackageName:  "@schemas/shop-api-api",
+				HasEnvConfig: true,
+				MCP: &tsrestgen.MCPInfo{
+					Confirming: []string{"cancel_order"},
+				},
+				Deps: tsrestgen.DepsInfo{
+					MemoryStores:       []tsrestgen.DepsMemoryStore{{Service: "shop-cache", Field: "shopCache"}},
+					RateLimitStore:     "shop-cache",
+					MCPConfirmationKey: "MCP_CONFIRMATION_KEY",
+				},
+			},
+			Routes: &apigen.APIOutput{SchemaName: "shop-api"},
+			Config: &envgen.ConfigOutput{
+				SchemaName: "shop-api",
+				Fields:     []envgen.ConfigField{{Key: "MCP_CONFIRMATION_KEY", Secret: true}},
+				Derived: []envgen.DerivedField{
+					{Key: "SHOP_CACHE_MEMORY_STORE", Kind: ir.EdgeMemoryStore, Service: "shop-cache"},
+				},
+			},
+			Implementation: servergen.TypeScriptImplementation{Package: "@schemas/shop-api-implementation"},
+		}},
+	}
+	s, err := servergen.PlanTypeScript(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.WriteTypeScript(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(in.Dir, servergen.TypeScriptMainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(mainBytes)
+	for _, want := range []string{
+		"memoryStoreConfirmationStore",
+		"mcp: { confirmationKey: shopApiConfig.MCP_CONFIRMATION_KEY, confirmationStore: memoryStoreConfirmationStore(shopCacheStore, 'shop-api') }",
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, main)
+		}
+	}
+	fetchBytes, err := os.ReadFile(filepath.Join(in.Dir, servergen.TypeScriptFetchFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := string(fetchBytes)
+	if strings.Contains(fetch, "memoryStoreConfirmationStore") || strings.Contains(fetch, "confirmationStore:") {
+		t.Errorf("fetch.ts should not wire disabledMemoryStore into fail-closed confirmationStore:\n%s", fetch)
+	}
+	if !strings.Contains(fetch, "mcp: { confirmationKey: shopApiConfig.MCP_CONFIRMATION_KEY }") {
+		t.Errorf("fetch.ts missing confirmationKey:\n%s", fetch)
 	}
 }

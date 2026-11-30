@@ -351,6 +351,15 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 			return "sqliteBoolValue(" + expr + ")"
 		case sqlutil.FilterDuration:
 			return "sqliteDurationText(" + expr + ")"
+		case sqlutil.FilterUUIDList:
+			return "sqliteUUIDListJSON(" + expr + ")"
+		case sqlutil.FilterDateTimeList:
+			return "sqliteTimeListJSON(" + expr + ")"
+		case sqlutil.FilterDurationList:
+			return "sqliteDurationListJSON(" + expr + ")"
+		}
+		if kind.IsList() {
+			return "sqliteListJSON(" + expr + ")"
 		}
 		return expr
 	}
@@ -363,7 +372,15 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		c := SQLiteCondition{Op: op, Field: field, Placeholder: placeholder}
 		switch op {
 		case sqlutil.FilterEq:
-			c.Member, c.SQL, c.Value = "Eq", eq, value("*"+field+".Eq")
+			if kind.IsList() {
+				c.Member, c.SQL, c.Value = "Eq", on(clauses.ListEq), value(field+".Eq")
+			} else {
+				c.Member, c.SQL, c.Value = "Eq", eq, value("*"+field+".Eq")
+			}
+		case sqlutil.FilterContains:
+			c.Member, c.SQL, c.Value = "Contains", on(clauses.ListContains), value(field+".Contains")
+		case sqlutil.FilterOverlaps:
+			c.Member, c.SQL, c.Value = "Overlaps", on(clauses.ListOverlaps), value(field+".Overlaps")
 		case sqlutil.FilterNe:
 			c.Member, c.SQL, c.Value = "Ne", ne, value("*"+field+".Ne")
 		case sqlutil.FilterGt:

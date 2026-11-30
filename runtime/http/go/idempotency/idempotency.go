@@ -129,6 +129,8 @@ type Attempt struct {
 type Kind string
 
 const (
+	// None: no live row exists for the lookup (Peek only).
+	None Kind = "none"
 	// Started: the row is this request's, and the handler runs.
 	Started Kind = "started"
 	// Replay: a done row with the same hash, whose answer Begin holds.
@@ -139,7 +141,7 @@ const (
 	Running Kind = "running"
 )
 
-// Begin is Store.Begin's answer.
+// Begin is Store.Begin's and Store.Peek's answer.
 type Begin struct {
 	Kind Kind
 	// Status and Body are a replay's stored answer.
@@ -154,6 +156,9 @@ type Begin struct {
 // nothing.
 type Store interface {
 	Begin(ctx context.Context, attempt Attempt) (Begin, error)
+	// Peek checks for an existing live row without inserting or taking over
+	// a row (#594). Returns Kind None when absent, expired, or stale.
+	Peek(ctx context.Context, attempt Attempt) (Begin, error)
 	// Finish stores the answer of the attempt that started at startedAt,
 	// as done.
 	Finish(ctx context.Context, lookup string, startedAt int64, status int, body string) error
@@ -282,6 +287,36 @@ func (s *SQLStore) Begin(ctx context.Context, a Attempt) (Begin, error) {
 	return Begin{Kind: Running, StartedAt: a.Now}, nil
 }
 
+// Peek implements Store.
+func (s *SQLStore) Peek(ctx context.Context, a Attempt) (Begin, error) {
+	c := s.c
+	var hash, state string
+	var status sql.NullFloat64
+	var body sql.NullString
+	var startedAt, expiresAt float64
+	err := s.db.QueryRowContext(ctx, s.bind("SELECT "+c.RequestHash+", "+c.State+", "+c.Status+", "+c.Body+", "+c.StartedAt+", "+c.ExpiresAt+" FROM "+s.table+" WHERE "+c.Lookup+" = ?"), a.Lookup).
+		Scan(&hash, &state, &status, &body, &startedAt, &expiresAt)
+	if err == sql.ErrNoRows {
+		return Begin{Kind: None}, nil
+	}
+	if err != nil {
+		return Begin{}, fmt.Errorf("idempotency: peek: %w", err)
+	}
+	started := int64(math.Round(startedAt))
+	expired := int64(math.Round(expiresAt)) <= a.Now
+	stale := state == "running" && started < a.TakeOverBefore
+	switch {
+	case !expired && hash != a.RequestHash:
+		return Begin{Kind: Mismatch}, nil
+	case !expired && state == "done":
+		return Begin{Kind: Replay, Status: int(math.Round(status.Float64)), Body: body.String}, nil
+	case !expired && !stale:
+		return Begin{Kind: Running, StartedAt: started}, nil
+	default:
+		return Begin{Kind: None}, nil
+	}
+}
+
 // Finish implements Store.
 func (s *SQLStore) Finish(ctx context.Context, lookup string, startedAt int64, status int, body string) error {
 	c := s.c
@@ -309,6 +344,128 @@ func (s *SQLStore) Sweep(ctx context.Context, now int64, limit int) (int64, erro
 		return 0, fmt.Errorf("idempotency: sweep: %w", err)
 	}
 	return swept, nil
+}
+
+type memoryRow struct {
+	requestHash string
+	state       string
+	status      int
+	body        string
+	startedAt   int64
+	expiresAt   int64
+}
+
+// MemoryStore is an in-process Store, for tests or a single process.
+type MemoryStore struct {
+	mu   sync.Mutex
+	rows map[string]memoryRow
+}
+
+// NewMemoryStore returns an empty in-memory Store.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{rows: map[string]memoryRow{}}
+}
+
+// Begin implements Store.
+func (s *MemoryStore) Begin(_ context.Context, a Attempt) (Begin, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fresh := func() Begin {
+		s.rows[a.Lookup] = memoryRow{
+			requestHash: a.RequestHash,
+			state:       "running",
+			startedAt:   a.Now,
+			expiresAt:   a.ExpiresAt,
+		}
+		return Begin{Kind: Started}
+	}
+	row, ok := s.rows[a.Lookup]
+	if !ok || row.expiresAt <= a.Now {
+		return fresh(), nil
+	}
+	if row.requestHash != a.RequestHash {
+		return Begin{Kind: Mismatch}, nil
+	}
+	if row.state == "done" {
+		return Begin{Kind: Replay, Status: row.status, Body: row.body}, nil
+	}
+	if row.startedAt < a.TakeOverBefore {
+		return fresh(), nil
+	}
+	return Begin{Kind: Running, StartedAt: row.startedAt}, nil
+}
+
+// Peek implements Store.
+func (s *MemoryStore) Peek(_ context.Context, a Attempt) (Begin, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.rows[a.Lookup]
+	if !ok || row.expiresAt <= a.Now {
+		return Begin{Kind: None}, nil
+	}
+	if row.requestHash != a.RequestHash {
+		return Begin{Kind: Mismatch}, nil
+	}
+	if row.state == "done" {
+		return Begin{Kind: Replay, Status: row.status, Body: row.body}, nil
+	}
+	if row.startedAt < a.TakeOverBefore {
+		return Begin{Kind: None}, nil
+	}
+	return Begin{Kind: Running, StartedAt: row.startedAt}, nil
+}
+
+// Finish implements Store.
+func (s *MemoryStore) Finish(_ context.Context, lookup string, startedAt int64, status int, body string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if row, ok := s.rows[lookup]; ok && row.state == "running" && row.startedAt == startedAt {
+		row.state = "done"
+		row.status = status
+		row.body = body
+		s.rows[lookup] = row
+	}
+	return nil
+}
+
+// Abandon implements Store.
+func (s *MemoryStore) Abandon(_ context.Context, lookup string, startedAt int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if row, ok := s.rows[lookup]; ok && row.state == "running" && row.startedAt == startedAt {
+		delete(s.rows, lookup)
+	}
+	return nil
+}
+
+// Sweep implements Store.
+func (s *MemoryStore) Sweep(_ context.Context, now int64, limit int) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type item struct {
+		lookup    string
+		expiresAt int64
+	}
+	var expired []item
+	for lookup, row := range s.rows {
+		if row.expiresAt <= now {
+			expired = append(expired, item{lookup: lookup, expiresAt: row.expiresAt})
+		}
+	}
+	for i := 0; i < len(expired); i++ {
+		for j := i + 1; j < len(expired); j++ {
+			if expired[j].expiresAt < expired[i].expiresAt {
+				expired[i], expired[j] = expired[j], expired[i]
+			}
+		}
+	}
+	if limit > 0 && len(expired) > limit {
+		expired = expired[:limit]
+	}
+	for _, it := range expired {
+		delete(s.rows, it.lookup)
+	}
+	return int64(len(expired)), nil
 }
 
 // Options are one route's @idempotent, as its middleware takes it.
@@ -410,12 +567,7 @@ func Middleware(opts Options) func(http.Handler) http.Handler {
 	keep := max(ttl, inFlight)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A route's check (D98) keeps no key: the key is the run's, and
-			// a check that kept it would answer the run what it answered.
-			if requestctx.IsRouteCheck(r.Context()) {
-				next.ServeHTTP(w, r)
-				return
-			}
+			isCheck := requestctx.IsRouteCheck(r.Context())
 			keys, sent := r.Header[KeyHeader]
 			if !sent {
 				if opts.Required {
@@ -453,11 +605,23 @@ func Middleware(opts Options) func(http.Handler) http.Handler {
 			}
 			lookup := Lookup(opts.Operation, principal, key)
 			startedAt := now().UnixMilli()
-			begin, err := opts.Store.Begin(r.Context(), Attempt{
+			attempt := Attempt{
 				Lookup: lookup, Operation: opts.Operation, Principal: principal, Key: key,
 				RequestHash: RequestHash(r.Method, pathAndQuery, body),
 				Now:         startedAt, ExpiresAt: startedAt + keep.Milliseconds(), TakeOverBefore: startedAt - inFlight.Milliseconds(),
-			})
+			}
+			var (
+				begin Begin
+				err   error
+			)
+			if isCheck {
+				// A route's check (D98, #594) peeks read-only without inserting
+				// or taking over a row, so cached replays short-circuit confirmation
+				// and mismatches/in-flight calls refuse before prompting.
+				begin, err = opts.Store.Peek(r.Context(), attempt)
+			} else {
+				begin, err = opts.Store.Begin(r.Context(), attempt)
+			}
 			if err != nil {
 				response.LoggedError(w, r, http.StatusInternalServerError, "An unexpected error occurred", "internal_error")
 				return
@@ -486,6 +650,13 @@ func Middleware(opts Options) func(http.Handler) http.Handler {
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 				response.RequestErrorWithDetails(w, r, http.StatusConflict, "The first request under this "+KeyHeader+" is still running", CodeInFlight, map[string]any{"retryAfterSeconds": retryAfter})
+				return
+			case None:
+				next.ServeHTTP(w, r)
+				return
+			}
+			if isCheck {
+				next.ServeHTTP(w, r)
 				return
 			}
 			if sweeps.due(opts.Store, startedAt) {

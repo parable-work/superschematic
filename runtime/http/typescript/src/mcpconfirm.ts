@@ -1,3 +1,4 @@
+import { MAX_TTL_MS, MemoryStoreUnavailableError, memoryStoreName, type MemoryStore, type Ref } from './memorystore.js';
 import { revealed, type Revealable } from './secret.js';
 import { base64urlDecode, base64urlEncode } from './serviceauth.js';
 
@@ -80,6 +81,9 @@ export interface McpConfirmationStore {
   claim(id: string, ttlMs: number, now: number): boolean | Promise<boolean>;
 }
 
+/** The reserved declaration shared MCP confirmation claims use (#668). */
+export const MCP_CONFIRMATION_DECLARATION = 'mcp-confirmation';
+
 /**
  * Claims in process memory. maxClaims bounds it: past it, expired claims
  * are dropped, and while it is full of live ones a claim is refused rather
@@ -102,6 +106,44 @@ export class MemoryMcpConfirmationStore implements McpConfirmationStore {
     this.claims.set(id, now + ttlMs);
     return true;
   }
+}
+
+/**
+ * Single-use confirmation claims backed by a shared MemoryStore (#668).
+ *
+ * Each nonce is claimed under the reserved `mcp-confirmation:<service>:<nonce>`
+ * key so a confirmation token minted on one replica redeems at most once across
+ * all replicas. Unlike rate limiting, an outage fails closed: when the store is
+ * unavailable or returns an error, claim throws so the endpoint refuses the
+ * call without weakening single-use guarantees across replicas.
+ */
+export class MemoryStoreMcpConfirmationStore implements McpConfirmationStore {
+  constructor(
+    private readonly store: MemoryStore,
+    private readonly service: string
+  ) {
+    memoryStoreName(MCP_CONFIRMATION_DECLARATION, service);
+  }
+
+  async claim(id: string, ttlMs: number, _now: number): Promise<boolean> {
+    if (!this.store.available()) {
+      throw new MemoryStoreUnavailableError(this.store.name);
+    }
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+      return false;
+    }
+    const clampedTtl = Math.min(MAX_TTL_MS, Math.max(1, Math.ceil(ttlMs)));
+    const ref: Ref = {
+      declaration: MCP_CONFIRMATION_DECLARATION,
+      name: memoryStoreName(MCP_CONFIRMATION_DECLARATION, this.service, id),
+    };
+    return this.store.claim(ref, clampedTtl);
+  }
+}
+
+/** Shared single-use MCP confirmation store for service over a MemoryStore (#668). */
+export function memoryStoreConfirmationStore(store: MemoryStore, service: string): MemoryStoreMcpConfirmationStore {
+  return new MemoryStoreMcpConfirmationStore(store, service);
 }
 
 /** What McpConfirmations is built with. */

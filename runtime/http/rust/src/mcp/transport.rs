@@ -476,31 +476,14 @@ impl Server<'_> {
             .call(name, confirmed.as_ref().unwrap_or(arguments))
             .await
             .map_err(RpcError::of_call)?;
-        Ok(match outcome {
-            CallOutcome::Problem(problem) => tool_error(problem),
-            CallOutcome::Content(items) => {
-                let items: Vec<Value> = items.iter().map(Content::to_value).collect();
-                json!({"content": items})
-            }
-            CallOutcome::Result(result) => {
-                let mut out = Map::new();
-                out.insert(
-                    "content".to_owned(),
-                    json!([{"type": "text", "text": result.to_string()}]),
-                );
-                if result.is_object() {
-                    out.insert("structuredContent".to_owned(), result);
-                }
-                Value::Object(out)
-            }
-        })
+        Ok(tool_result(outcome))
     }
 
     // confirm is the confirmation of a call of tool, which asks the person
     // first (D93): the arguments it runs with, the token's taken out, once
     // the call carries a confirmation that redeems, else what the call
-    // answers instead, the refusal its check met, a confirmation to ask for
-    // or the person's refusal.
+    // answers instead, the refusal or cached idempotent replay its check met
+    // (#594), a confirmation to ask for or the person's refusal.
     async fn confirm(
         &self,
         tool: &Tool,
@@ -514,17 +497,17 @@ impl Server<'_> {
             .filter(|(key, _)| key.as_str() != CONFIRMATION_ARGUMENT)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        // A call that would not reach the implementation is refused before
-        // anyone is asked, and mints and claims nothing (D98). It is
-        // checked with the arguments the binding covers and the call runs
-        // with.
-        let refusal = self
+        // A call that would not reach the implementation (or already has a
+        // cached idempotent replay) is answered before anyone is asked, and
+        // mints and claims nothing (D98, #594). It is checked with the
+        // arguments the binding covers and the call runs with.
+        let checked = self
             .tools
             .check(&tool.name, &rest)
             .await
             .map_err(RpcError::of_call)?;
-        if let Some(refusal) = refusal {
-            return Ok(Gate::Answer(tool_error(refusal)));
+        if let Some(outcome) = checked {
+            return Ok(Gate::Answer(tool_result(outcome)));
         }
         let Some(confirmations) = self.options.confirmations.as_deref() else {
             let problem = ApiError::internal(format!(
@@ -646,6 +629,27 @@ fn refusal_text(refused: ConfirmationRefusal) -> &'static str {
         ConfirmationRefusal::Expired => "The confirmation sent has expired.",
         ConfirmationRefusal::Mismatch => "The confirmation sent is for another call.",
         ConfirmationRefusal::Used => "The confirmation sent was used already.",
+    }
+}
+
+fn tool_result(outcome: CallOutcome) -> Value {
+    match outcome {
+        CallOutcome::Problem(problem) => tool_error(problem),
+        CallOutcome::Content(items) => {
+            let items: Vec<Value> = items.iter().map(Content::to_value).collect();
+            json!({"content": items})
+        }
+        CallOutcome::Result(result) => {
+            let mut out = Map::new();
+            out.insert(
+                "content".to_owned(),
+                json!([{"type": "text", "text": result.to_string()}]),
+            );
+            if result.is_object() {
+                out.insert("structuredContent".to_owned(), result);
+            }
+            Value::Object(out)
+        }
     }
 }
 

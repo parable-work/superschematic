@@ -169,7 +169,12 @@ pub fn with_idempotency_argument(input_schema: &Value, required: bool) -> Value 
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        listed.push(Value::from(IDEMPOTENCY_ARGUMENT));
+        if !listed
+            .iter()
+            .any(|item| item.as_str() == Some(IDEMPOTENCY_ARGUMENT))
+        {
+            listed.push(Value::from(IDEMPOTENCY_ARGUMENT));
+        }
         schema.insert("required".to_owned(), Value::Array(listed));
     }
     Value::Object(schema)

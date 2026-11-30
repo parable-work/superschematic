@@ -2234,15 +2234,7 @@ var vectors = []parityVector{
 // actual verdicts. When the generator is fixed the pin goes stale and this
 // test fails, forcing the entry's removal in the same change. The runtime
 // suites take no pins: every runtime returns the expected column.
-var knownDivergences = map[string]map[string]map[string][]string{
-	"go": {
-		// json.Unmarshal decodes a missing required string field into "",
-		// which Validate cannot tell from a present empty string, and a
-		// present "" satisfies a required builtin string in every
-		// validator. D14's amendment lists it as open.
-		"req_str_absent": {},
-	},
-}
+var knownDivergences = map[string]map[string]map[string][]string{}
 
 func stageParityService(t *testing.T) string {
 	t.Helper()

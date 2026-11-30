@@ -224,6 +224,15 @@ pub struct Clauses {
     #[serde(rename = "in")]
     pub in_: String,
     pub none_of: String,
+    /// A list filter's contains, overlaps and eq on a native array column;
+    /// empty in a definition a compiler before list filters wrote, which
+    /// refuses them.
+    #[serde(default)]
+    pub list_contains: String,
+    #[serde(default)]
+    pub list_overlaps: String,
+    #[serde(default)]
+    pub list_eq: String,
     pub is_null: String,
     pub is_not_null: String,
     pub search: String,
@@ -1196,6 +1205,27 @@ pub struct Text<T> {
     pub is_null: Option<bool>,
 }
 
+/// The conditions of a native array column: containment (`@>`), overlap
+/// (`&&`), equality (`=`) and `IS NULL`. Each member set is one condition,
+/// all of them ANDed. `Some(vec![])` compares against an empty array;
+/// `None` adds no condition.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct List<T> {
+    /// The column holds every value in the list (`@>` on Postgres).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contains: Option<Vec<T>>,
+    /// The column holds at least one value in the list (`&&` on Postgres).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlaps: Option<Vec<T>>,
+    /// The column equals the list (`=` on Postgres).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eq: Option<Vec<T>>,
+    /// The column is null, or is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_null: Option<bool>,
+}
+
 // Default by hand: a derive would ask it of T, which a filter holds none of
 // until set.
 impl<T> Default for Equals<T> {
@@ -1240,6 +1270,17 @@ impl<T> Default for Text<T> {
     }
 }
 
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        Self {
+            contains: None,
+            overlaps: None,
+            eq: None,
+            is_null: None,
+        }
+    }
+}
+
 impl<T> Equals<T> {
     /// The rows whose column is `value`.
     pub fn eq(value: T) -> Self {
@@ -1265,6 +1306,32 @@ impl<T> Text<T> {
     pub fn eq(value: T) -> Self {
         Self {
             eq: Some(value),
+            ..Self::default()
+        }
+    }
+}
+
+impl<T> List<T> {
+    /// The rows whose list holds every value in `values`.
+    pub fn contains(values: Vec<T>) -> Self {
+        Self {
+            contains: Some(values),
+            ..Self::default()
+        }
+    }
+
+    /// The rows whose list shares at least one value with `values`.
+    pub fn overlaps(values: Vec<T>) -> Self {
+        Self {
+            overlaps: Some(values),
+            ..Self::default()
+        }
+    }
+
+    /// The rows whose list equals `values`.
+    pub fn eq(values: Vec<T>) -> Self {
+        Self {
+            eq: Some(values),
             ..Self::default()
         }
     }

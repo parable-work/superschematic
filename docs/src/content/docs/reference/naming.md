@@ -901,9 +901,21 @@ field declares with `Validate<T, {...}>`: `<Type><Field>MinLength`,
 `OrderNotesMaxLength = 2000`. The value is the bound `Validate` checks:
 the field's limit merged with its scalar's, the larger minimum and the
 smaller maximum. A length counts Unicode code points. A module that
-aliases a dependency's type aliases its constants beside it. Two
-constants with one name, or a constant with the name of a type, enum or
-union, fail the build. `off` writes none. Any other value fails the load.
+aliases a dependency's type aliases its constants beside it.
+
+It also writes `argument_limits.go` in the types package of a schema
+whose operations declare limits on their arguments: one untyped constant
+for each limit an argument declares with `Validate<T, {...}>`. The name
+is the operation's handler name in the router without `Handler`, then the
+argument and the kind: the `ids` argument of `CatalogQueries.listItems`,
+`Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
+`CatalogListItemsIdsListMin = 1` and `CatalogListItemsIdsListMax = 100`.
+The value is the argument's own bound, the one the router checks. It is
+not merged with the scalar's.
+
+Two constants with one name, or a constant with the name of a type, enum
+or union, fail the build. `off` writes none. Any other value fails the
+load.
 
 ### `go.optional_zero`
 

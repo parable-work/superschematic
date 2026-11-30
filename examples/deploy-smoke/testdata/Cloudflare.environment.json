@@ -27,6 +27,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "wakes": [
         {
@@ -207,6 +208,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -430,6 +432,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -641,6 +644,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -852,6 +856,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -1072,6 +1077,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -1289,6 +1295,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -1509,6 +1516,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -1729,6 +1737,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -1949,6 +1958,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "worker": {
         "api": "smoke-api",
@@ -2169,6 +2179,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "bundle",
       "job": {
         "api": "smoke-api",
@@ -2991,6 +3002,11 @@
               "contentFile": "artifacts/smoke-api-alert-reactions/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-alert-reactions/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -3455,6 +3471,11 @@
               "contentFile": "artifacts/smoke-api-bill-reminders/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-bill-reminders/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -3919,6 +3940,11 @@
               "contentFile": "artifacts/smoke-api-check-in-wake-ups/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-check-in-wake-ups/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -4383,6 +4409,11 @@
               "contentFile": "artifacts/smoke-api-drain-line-items/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-drain-line-items/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -4847,6 +4878,11 @@
               "contentFile": "artifacts/smoke-api-follow-up-timers/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-follow-up-timers/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -5311,6 +5347,11 @@
               "contentFile": "artifacts/smoke-api-index-search/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-index-search/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -5775,6 +5816,11 @@
               "contentFile": "artifacts/smoke-api-notify/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-notify/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -6239,6 +6285,11 @@
               "contentFile": "artifacts/smoke-api-release-files/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-release-files/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -6703,6 +6754,11 @@
               "contentFile": "artifacts/smoke-api-runs/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-runs/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -7127,6 +7183,11 @@
               "contentFile": "artifacts/smoke-api-sync-all-linked-accounts/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api-sync-all-linked-accounts/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {
@@ -7418,6 +7479,11 @@
               "contentFile": "artifacts/smoke-api/{bundle-digest}/superscalar_wasm_bg.wasm",
               "contentType": "application/wasm",
               "name": "superscalar_wasm_bg.wasm"
+            },
+            {
+              "contentFile": "artifacts/smoke-api/{bundle-digest}/superschematic_rules_wasm.wasm",
+              "contentType": "application/wasm",
+              "name": "superschematic_rules_wasm.wasm"
             }
           ],
           "workerId": {

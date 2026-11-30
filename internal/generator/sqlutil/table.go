@@ -283,7 +283,7 @@ func ClassifyColumn(f *ir.FieldDef, schema *ir.Schema, scalar ScalarClass, isSca
 
 // FilterKind is the kind of a column's filter, which decides its
 // operations (FilterOps). FilterNone is a column a filter does not compare:
-// a list, a JSON value.
+// a vector, a nested list, or an object/map JSON value.
 type FilterKind string
 
 const (
@@ -307,16 +307,77 @@ const (
 	// FilterDecimal is a NUMERIC column's (D84): its values compare as
 	// numbers, each bound as its text.
 	FilterDecimal FilterKind = "decimal"
+	// List filters compare native array columns by containment (@>),
+	// overlap (&&), equality (=) and IS NULL. POINT[] uses FilterPoint
+	// (IS NULL alone), since Postgres defines no =, @> or && on POINT[].
+	FilterUUIDList          FilterKind = "uuidList"
+	FilterStringList        FilterKind = "stringList"
+	FilterIntList           FilterKind = "intList"
+	FilterFloatList         FilterKind = "floatList"
+	FilterBoolList          FilterKind = "boolList"
+	FilterDateTimeList      FilterKind = "datetimeList"
+	FilterDateList          FilterKind = "dateList"
+	FilterLocalDateTimeList FilterKind = "localDateTimeList"
+	FilterDurationList      FilterKind = "durationList"
+	FilterDecimalList       FilterKind = "decimalList"
 )
 
-// FilterKind is the kind of the filter on a column of the class: the first
-// that holds of a list or a vector (none), a column of any JSON value
-// (Generic.JSON's JSONB equality), a POINT, an INTERVAL, a UUID, a time, a
-// date, a wall date-time, text, an integer, a number and a boolean; any other value but JSON
-// compares as text, and other JSON, an object's or a map's, not at all.
+// IsList reports whether k is a list column's filter (contains, overlaps,
+// equality and IS NULL over a native array).
+func (k FilterKind) IsList() bool {
+	switch k {
+	case FilterUUIDList, FilterStringList, FilterIntList, FilterFloatList, FilterBoolList,
+		FilterDateTimeList, FilterDateList, FilterLocalDateTimeList, FilterDurationList, FilterDecimalList:
+		return true
+	}
+	return false
+}
+
+// FilterKind is the kind of the filter on a column of the class: for a
+// native array, POINT[] gets FilterPoint (IS NULL alone), each scalar or
+// enum array gets its typed list filter, and JSON, vector, nested-list and
+// object lists get FilterNone; for a single column, the first that holds of
+// a vector (none), a column of any JSON value (Generic.JSON's JSONB
+// equality), a POINT, an INTERVAL, a DECIMAL, a UUID, a time, a date, a
+// wall date-time, text, an integer, a number and a boolean; any other value
+// but JSON compares as text, and other JSON, an object's or a map's, not at
+// all.
 func (c ColumnClass) FilterKind(isArray bool) FilterKind {
+	if isArray {
+		switch {
+		case c.JSON, c.Vector, c.AnyJSON:
+			return FilterNone
+		case c.Point:
+			return FilterPoint
+		case c.JSONLike:
+			return FilterNone
+		case c.Interval:
+			return FilterDurationList
+		case c.Decimal:
+			return FilterDecimalList
+		case c.UUIDLike:
+			return FilterUUIDList
+		case c.DateTimeLike:
+			return FilterDateTimeList
+		case c.DateLike:
+			return FilterDateList
+		case c.LocalDateTimeLike:
+			return FilterLocalDateTimeList
+		case c.StringLike:
+			return FilterStringList
+		case c.IntLike:
+			return FilterIntList
+		case c.FloatLike:
+			return FilterFloatList
+		case c.BoolLike:
+			return FilterBoolList
+		case c.Enum:
+			return FilterStringList
+		}
+		return FilterNone
+	}
 	switch {
-	case isArray, c.Vector:
+	case c.Vector:
 		return FilterNone
 	case c.AnyJSON:
 		return FilterJSON
@@ -348,40 +409,53 @@ func (c ColumnClass) FilterKind(isArray bool) FilterKind {
 	return FilterNone
 }
 
-// The operations of a filter, as both ORMs name them: Eq, Ne, In, NotIn,
-// ILike, Gt, Gte, Lt, Lte, Between and IsNull in Go, eq, ne, in, notIn,
-// ilike, gt, gte, lt, lte, between and isNull in TypeScript. Ne and NotIn
-// negate Eq and In (D112): each keeps the rows the other leaves out, a row
-// whose column is NULL among them.
+// The operations of a filter, as the ORMs name them: Eq, Ne, In, NotIn,
+// ILike, Gt, Gte, Lt, Lte, Between, Contains, Overlaps and IsNull in Go,
+// and eq, ne, in, notIn, ilike, gt, gte, lt, lte, between, contains,
+// overlaps and isNull in TypeScript and Rust. Ne and NotIn negate Eq and In
+// (D112): each keeps the rows the other leaves out, a row whose column is
+// NULL among them.
 const (
-	FilterEq      = "eq"
-	FilterNe      = "ne"
-	FilterIn      = "in"
-	FilterNotIn   = "notIn"
-	FilterILike   = "ilike"
-	FilterGt      = "gt"
-	FilterGte     = "gte"
-	FilterLt      = "lt"
-	FilterLte     = "lte"
-	FilterBetween = "between"
-	FilterIsNull  = "isNull"
+	FilterEq       = "eq"
+	FilterNe       = "ne"
+	FilterIn       = "in"
+	FilterNotIn    = "notIn"
+	FilterILike    = "ilike"
+	FilterGt       = "gt"
+	FilterGte      = "gte"
+	FilterLt       = "lt"
+	FilterLte      = "lte"
+	FilterBetween  = "between"
+	FilterContains = "contains"
+	FilterOverlaps = "overlaps"
+	FilterIsNull   = "isNull"
 )
 
 // filterOps are the operations of each kind of filter, in the order a
 // filter writes their conditions.
 var filterOps = map[FilterKind][]string{
-	FilterUUID:          {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
-	FilterString:        {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterILike, FilterIsNull},
-	FilterInt:           {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
-	FilterFloat:         {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
-	FilterDateTime:      {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
-	FilterDate:          {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
-	FilterLocalDateTime: {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
-	FilterDuration:      {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIsNull},
-	FilterBool:          {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
-	FilterPoint:         {FilterIsNull},
-	FilterJSON:          {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
-	FilterDecimal:       {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterUUID:              {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
+	FilterString:            {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterILike, FilterIsNull},
+	FilterInt:               {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterFloat:             {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterDateTime:          {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterDate:              {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterLocalDateTime:     {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterDuration:          {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIsNull},
+	FilterBool:              {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
+	FilterPoint:             {FilterIsNull},
+	FilterJSON:              {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
+	FilterDecimal:           {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterUUIDList:          {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterStringList:        {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterIntList:           {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterFloatList:         {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterBoolList:          {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterDateTimeList:      {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterDateList:          {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterLocalDateTimeList: {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterDurationList:      {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
+	FilterDecimalList:       {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
 }
 
 // FilterOps are the operations of a filter of kind, in the order its
@@ -398,6 +472,7 @@ func FilterOps(kind FilterKind) []string {
 type FilterConditions struct {
 	Eq, Ne, Gt, Gte, Lt, Lte, ILike string
 	In, NotIn                       string
+	Contains, Overlaps, ListEq      string
 	IsNull, IsNotNull               string
 }
 
@@ -416,6 +491,9 @@ func FilterConditionsOf(qualified string) FilterConditions {
 		ILike:     on(c.ILike),
 		In:        on(c.In),
 		NotIn:     on(c.NoneOf),
+		Contains:  on(c.ListContains),
+		Overlaps:  on(c.ListOverlaps),
+		ListEq:    on(c.ListEq),
 		IsNull:    on(c.IsNull),
 		IsNotNull: on(c.IsNotNull),
 	}

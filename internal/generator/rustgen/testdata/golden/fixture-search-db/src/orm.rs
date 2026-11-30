@@ -39,7 +39,7 @@ use superschematic_http_runtime::orm;
 // options, what it answers and what it fails with.
 pub use orm::{
     Caller, Constraint, ConstraintKind, DeadlineClaim, DeadlineRun, Equals, Error, FieldCell,
-    FieldKeyring, FieldKeys, FindOptions, Found, OrderBy, Ordered, PageOptions, ReferencedBy,
+    FieldKeyring, FieldKeys, FindOptions, Found, List, OrderBy, Ordered, PageOptions, ReferencedBy,
     Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
     WriteOptions,
 };
@@ -329,8 +329,12 @@ pub struct DocumentFilter {
     pub created_by: Option<orm::Equals<IdentityUUID>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audience: Option<orm::Text<String>>,
+    #[serde(rename = "audienceNamed", skip_serializing_if = "Option::is_none")]
+    pub audience_named: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "agentAccess", skip_serializing_if = "Option::is_none")]
     pub agent_access: Option<orm::Text<String>>,
+    #[serde(rename = "effectiveAudience", skip_serializing_if = "Option::is_none")]
+    pub effective_audience: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "effectiveAgents", skip_serializing_if = "Option::is_none")]
     pub effective_agents: Option<orm::Text<String>>,
     /// The rows whose folder is among the Folder rows the filter finds (D90).
@@ -433,8 +437,12 @@ pub struct FolderFilter {
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audience: Option<orm::Text<String>>,
+    #[serde(rename = "audienceNamed", skip_serializing_if = "Option::is_none")]
+    pub audience_named: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "agentAccess", skip_serializing_if = "Option::is_none")]
     pub agent_access: Option<orm::Text<String>>,
+    #[serde(rename = "effectiveAudience", skip_serializing_if = "Option::is_none")]
+    pub effective_audience: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "effectiveAgents", skip_serializing_if = "Option::is_none")]
     pub effective_agents: Option<orm::Text<String>>,
     /// The rows some Document row's folder points at, or those none does.
@@ -772,6 +780,8 @@ pub struct OAuthClientFilter {
     pub name: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<orm::Text<String>>,
+    #[serde(rename = "redirectUris", skip_serializing_if = "Option::is_none")]
+    pub redirect_uris: Option<orm::List<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "refreshedAt", skip_serializing_if = "Option::is_none")]
@@ -1052,6 +1062,8 @@ pub struct OAuthGrantFilter {
     #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
     pub client_id: Option<orm::Equals<IdentityUUID>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<orm::Text<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
@@ -1299,6 +1311,10 @@ pub struct RoleFilter {
     pub id: Option<orm::Equals<IdentityUUID>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<orm::Text<IdentitySlug>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<orm::List<String>>,
     /// The rows some UserRoleGrant row's role points at, or those none does.
     #[serde(rename = "referencedByUserRoleGrantRole", skip_serializing_if = "Option::is_none")]
     pub referenced_by_user_role_grant_role: Option<orm::ReferencedBy>,
@@ -1566,6 +1582,8 @@ pub struct UserApiKeyFilter {
     pub name: Option<orm::Text<String>>,
     #[serde(rename = "tokenHash", skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<orm::Text<CryptoSHA256>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<orm::List<String>>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
@@ -2113,6 +2131,9 @@ pub const POSTGRES: &str = r#"{
     "ilike": "%s ILIKE $%d",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "%s @> $%d",
+    "listOverlaps": "%s && $%d",
+    "listEq": "%s = $%d",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s ILIKE $%d ESCAPE '\\'",
@@ -2658,7 +2679,13 @@ pub const POSTGRES: &str = r#"{
           "field": "audienceNamed",
           "qualified": "document.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -2683,7 +2710,13 @@ pub const POSTGRES: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "document.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",
@@ -2872,7 +2905,13 @@ pub const POSTGRES: &str = r#"{
           "field": "audienceNamed",
           "qualified": "folder.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -2897,7 +2936,13 @@ pub const POSTGRES: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "folder.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",
@@ -3511,7 +3556,13 @@ pub const POSTGRES: &str = r#"{
           "field": "redirectUris",
           "qualified": "oauth_client.redirect_uris",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -4029,7 +4080,13 @@ pub const POSTGRES: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "oauth_grant.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "resource",
@@ -4608,14 +4665,26 @@ pub const POSTGRES: &str = r#"{
           "field": "permissions",
           "qualified": "role.permissions",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "reaches",
           "column": "reaches",
           "field": "reaches",
           "qualified": "role.reaches",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -5138,7 +5207,13 @@ pub const POSTGRES: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -6227,6 +6302,9 @@ pub const SQLITE: &str = r#"{
     "ilike": "%s LIKE ?%d ESCAPE '\\'",
     "in": "%s IN (%s)",
     "noneOf": "(%s IN (%s)) IS NOT TRUE",
+    "listContains": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)",
+    "listOverlaps": "EXISTS (SELECT 1 FROM json_each(%s) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)",
+    "listEq": "EXISTS (SELECT 1 FROM json_tree(%s) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)",
     "isNull": "%s IS NULL",
     "isNotNull": "%s IS NOT NULL",
     "search": "%s LIKE ?%d ESCAPE '\\'",
@@ -6779,7 +6857,13 @@ pub const SQLITE: &str = r#"{
           "field": "audienceNamed",
           "qualified": "document.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -6804,7 +6888,13 @@ pub const SQLITE: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "document.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",
@@ -6993,7 +7083,13 @@ pub const SQLITE: &str = r#"{
           "field": "audienceNamed",
           "qualified": "folder.audience_named",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "agentAccess",
@@ -7018,7 +7114,13 @@ pub const SQLITE: &str = r#"{
           "field": "effectiveAudience",
           "qualified": "folder.effective_audience",
           "list": true,
-          "uuid": true
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "effectiveAgents",
@@ -7632,7 +7734,13 @@ pub const SQLITE: &str = r#"{
           "field": "redirectUris",
           "qualified": "oauth_client.redirect_uris",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",
@@ -8150,7 +8258,13 @@ pub const SQLITE: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "oauth_grant.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "resource",
@@ -8729,14 +8843,26 @@ pub const SQLITE: &str = r#"{
           "field": "permissions",
           "qualified": "role.permissions",
           "list": true,
-          "required": true
+          "required": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "reaches",
           "column": "reaches",
           "field": "reaches",
           "qualified": "role.reaches",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         }
       ],
       "statements": {
@@ -9259,7 +9385,13 @@ pub const SQLITE: &str = r#"{
           "column": "permissions",
           "field": "permissions",
           "qualified": "user_api_key.permissions",
-          "list": true
+          "list": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
         },
         {
           "name": "createdAt",

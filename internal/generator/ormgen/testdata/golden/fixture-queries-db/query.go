@@ -210,8 +210,9 @@ type DurationRange struct {
 }
 
 // GeoPointFilter provides filtering operations for location fields stored as
-// POINT. Postgres has no equality operator for a point, and its ~= compares
-// coordinates within 1e-6 on a plane, so a location matches on presence only.
+// POINT or POINT[]. Postgres has no equality operator for a point, and its ~=
+// compares coordinates within 1e-6 on a plane, so a location matches on
+// presence only.
 type GeoPointFilter struct {
 	IsNull *bool // true for IS NULL, false for IS NOT NULL
 }
@@ -232,11 +233,85 @@ type ReferencedByFilter struct {
 	IncludeDeleted bool
 }
 
-// ArrayStringFilter provides filtering operations for string array fields
+// ArrayStringFilter provides filtering operations for string and enum array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
 type ArrayStringFilter struct {
 	Contains []string
 	Overlaps []string
 	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayUUIDFilter provides filtering operations for UUID array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayUUIDFilter struct {
+	Contains []types.IdentityUUID
+	Overlaps []types.IdentityUUID
+	Eq       []types.IdentityUUID
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayInt64Filter provides filtering operations for integer array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayInt64Filter struct {
+	Contains []int64
+	Overlaps []int64
+	Eq       []int64
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayFloatFilter provides filtering operations for float array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayFloatFilter struct {
+	Contains []float64
+	Overlaps []float64
+	Eq       []float64
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayBoolFilter provides filtering operations for boolean array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayBoolFilter struct {
+	Contains []bool
+	Overlaps []bool
+	Eq       []bool
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDateTimeFilter provides filtering operations for DateTime array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDateTimeFilter struct {
+	Contains []time.Time
+	Overlaps []time.Time
+	Eq       []time.Time
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDateFilter provides filtering operations for Date and LocalDateTime array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDateFilter struct {
+	Contains []string
+	Overlaps []string
+	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDurationFilter provides filtering operations for duration array fields stored as INTERVAL[].
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDurationFilter struct {
+	Contains []time.Duration
+	Overlaps []time.Duration
+	Eq       []time.Duration
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDecimalFilter provides filtering operations for decimal array fields stored as NUMERIC[].
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDecimalFilter struct {
+	Contains []string
+	Overlaps []string
+	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
 }
 
 // ErrPageKey is FindPage's error for an After that holds no primary key, or

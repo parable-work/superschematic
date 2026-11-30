@@ -11,7 +11,11 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/mcptools"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/testpaths"
@@ -225,4 +229,73 @@ func TestRustServerServesItsMCPEndpoint(t *testing.T) {
 	}
 	warehouse.expect(t, http.MethodGet, "/api/mcp", http.StatusMethodNotAllowed)
 	warehouse.stop(t)
+}
+
+// TestRustEntrypointWiresSharedMCPConfirmationStore verifies that a Rust server
+// wires MemoryStoreConfirmationStore into EndpointOptions when the API has
+// confirming MCP tools and a memory store (#668), and passes rustfmt --check.
+func TestRustEntrypointWiresSharedMCPConfirmationStore(t *testing.T) {
+	dir := t.TempDir()
+	in := servergen.RustInput{
+		Stack:  "shop-stack",
+		Server: "Warehouse",
+		Dir:    dir,
+		Paths:  rustFakePaths(dir),
+		APIs: []servergen.RustAPIInput{{
+			Output: &rustrestgen.APIOutput{
+				SchemaName:   "rs-catalog",
+				CrateName:    naming.Default().RustAPICrate("rs-catalog"),
+				HasEnvConfig: true,
+				MCP: &rustrestgen.MCPInfo{
+					Endpoint:        &mcptools.Endpoint{Confirming: []string{"get_entry"}},
+					ConfirmationKey: "MCP_CONFIRMATION_KEY",
+				},
+				Deps: &rustrestgen.DepsInfo{
+					MemoryStores:   []rustrestgen.DepsMemoryStore{{Service: "rs-cache", Field: "rs_cache"}},
+					RateLimitStore: "rs-cache",
+				},
+			},
+			Routes: &apigen.APIOutput{SchemaName: "rs-catalog"},
+			Config: &envgen.ConfigOutput{
+				SchemaName: "rs-catalog",
+				Fields:     []envgen.ConfigField{{Key: "MCP_CONFIRMATION_KEY", Secret: true}},
+				Derived: []envgen.DerivedField{
+					{Key: "RS_CACHE_MEMORY_STORE", Kind: ir.EdgeMemoryStore, Service: "rs-cache"},
+				},
+			},
+			Implementation: servergen.RustImplementation{
+				Crate: "rs-catalog-implementation",
+				Lib:   "rs_catalog_implementation",
+			},
+		}},
+	}
+	s, err := servergen.PlanRust(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.WriteRust(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, filepath.FromSlash(servergen.RustMainFile))
+	mainBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := string(mainBytes)
+	for _, want := range []string{
+		"use superschematic_http_runtime::mcp::{EndpointOptions, MemoryStoreConfirmationStore};\n",
+		".with_confirmation_key(rs_catalog_config.mcp_confirmation_key.as_str())",
+		".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(",
+		`"rs-catalog",`,
+		"Arc::clone(&rs_cache_store),",
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("main.rs missing %q:\n%s", want, main)
+		}
+	}
+	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+		if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", path).CombinedOutput(); err != nil {
+			t.Errorf("rustfmt lays out main.rs otherwise: %v\n%s", err, diff)
+		}
+	}
 }

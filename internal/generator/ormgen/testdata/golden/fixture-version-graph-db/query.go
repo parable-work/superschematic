@@ -183,8 +183,9 @@ type DurationRange struct {
 }
 
 // GeoPointFilter provides filtering operations for location fields stored as
-// POINT. Postgres has no equality operator for a point, and its ~= compares
-// coordinates within 1e-6 on a plane, so a location matches on presence only.
+// POINT or POINT[]. Postgres has no equality operator for a point, and its ~=
+// compares coordinates within 1e-6 on a plane, so a location matches on
+// presence only.
 type GeoPointFilter struct {
 	IsNull *bool // true for IS NULL, false for IS NOT NULL
 }
@@ -205,11 +206,95 @@ type ReferencedByFilter struct {
 	IncludeDeleted bool
 }
 
-// ArrayStringFilter provides filtering operations for string array fields
+// ArrayStringFilter provides filtering operations for string and enum array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
 type ArrayStringFilter struct {
 	Contains []string
 	Overlaps []string
 	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayUUIDFilter provides filtering operations for UUID array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayUUIDFilter struct {
+	Contains []types.IdentityUUID
+	Overlaps []types.IdentityUUID
+	Eq       []types.IdentityUUID
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayInt64Filter provides filtering operations for integer array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayInt64Filter struct {
+	Contains []int64
+	Overlaps []int64
+	Eq       []int64
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayFloatFilter provides filtering operations for float array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayFloatFilter struct {
+	Contains []float64
+	Overlaps []float64
+	Eq       []float64
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayBoolFilter provides filtering operations for boolean array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayBoolFilter struct {
+	Contains []bool
+	Overlaps []bool
+	Eq       []bool
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDateTimeFilter provides filtering operations for DateTime array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDateTimeFilter struct {
+	Contains []time.Time
+	Overlaps []time.Time
+	Eq       []time.Time
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDateFilter provides filtering operations for Date and LocalDateTime array fields.
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDateFilter struct {
+	Contains []string
+	Overlaps []string
+	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDurationFilter provides filtering operations for duration array fields stored as INTERVAL[].
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDurationFilter struct {
+	Contains []time.Duration
+	Overlaps []time.Duration
+	Eq       []time.Duration
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// ArrayDecimalFilter provides filtering operations for decimal array fields stored as NUMERIC[].
+// A nil slice adds no condition; a non-nil empty slice compares against an empty array.
+type ArrayDecimalFilter struct {
+	Contains []string
+	Overlaps []string
+	Eq       []string
+	IsNull   *bool // true for IS NULL, false for IS NOT NULL
+}
+
+// uuidListArgs converts a list of UUID scalars to the 16-byte values pgx
+// encodes for a Postgres UUID[] parameter.
+func uuidListArgs(ids []types.IdentityUUID) [][16]byte {
+	out := make([][16]byte, len(ids))
+	for i, id := range ids {
+		out[i] = [16]byte(id.ToUUID())
+	}
+	return out
 }
 
 // ErrPageKey is FindPage's error for an After that holds no primary key, or
@@ -10820,8 +10905,7 @@ type TastingFilter struct {
 	Verdict      *StringFilter
 	Remarks      *StringFilter
 	Tags         *ArrayStringFilter
-	Helpers      *ArrayStringFilter
-	Bites        *ArrayStringFilter
+	Helpers      *ArrayUUIDFilter
 	EntityKey    *UUIDFilter
 	DeletedOnRef *BoolFilter
 	Version      *Int64Filter
@@ -11538,6 +11622,54 @@ func (f *TastingFilter) conditions(args *[]interface{}, paramOffset int) []strin
 				conditions = append(conditions, `tasting.remarks IS NULL`)
 			} else {
 				conditions = append(conditions, `tasting.remarks IS NOT NULL`)
+			}
+		}
+	}
+	if f.Tags != nil {
+		if f.Tags.Contains != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.tags @> $%d`, paramNum))
+			*args = append(*args, f.Tags.Contains)
+		}
+		if f.Tags.Overlaps != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.tags && $%d`, paramNum))
+			*args = append(*args, f.Tags.Overlaps)
+		}
+		if f.Tags.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.tags = $%d`, paramNum))
+			*args = append(*args, f.Tags.Eq)
+		}
+		if f.Tags.IsNull != nil {
+			if *f.Tags.IsNull {
+				conditions = append(conditions, `tasting.tags IS NULL`)
+			} else {
+				conditions = append(conditions, `tasting.tags IS NOT NULL`)
+			}
+		}
+	}
+	if f.Helpers != nil {
+		if f.Helpers.Contains != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.helpers @> $%d`, paramNum))
+			*args = append(*args, uuidListArgs(f.Helpers.Contains))
+		}
+		if f.Helpers.Overlaps != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.helpers && $%d`, paramNum))
+			*args = append(*args, uuidListArgs(f.Helpers.Overlaps))
+		}
+		if f.Helpers.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`tasting.helpers = $%d`, paramNum))
+			*args = append(*args, uuidListArgs(f.Helpers.Eq))
+		}
+		if f.Helpers.IsNull != nil {
+			if *f.Helpers.IsNull {
+				conditions = append(conditions, `tasting.helpers IS NULL`)
+			} else {
+				conditions = append(conditions, `tasting.helpers IS NOT NULL`)
 			}
 		}
 	}

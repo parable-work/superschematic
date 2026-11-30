@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
+	"github.com/parable-work/superschematic/runtime/http/go/idempotency"
+	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/routing"
@@ -423,5 +426,229 @@ func TestAGateHoldsACallAndAServedToolIsOffered(t *testing.T) {
 	}
 	if _, err := (Mount{API: "items-api", Tools: tools, Routes: it.mux}).Handler(EndpointOptions{ConfirmationKey: testKey, Tools: []ServedTool{{Tool: Tool{Name: "purge"}}}}); err == nil {
 		t.Error("a served tool named as a route's tool mounted")
+	}
+}
+
+type failingClaimMemoryStore struct {
+	memorystore.Store
+	err error
+}
+
+func (f failingClaimMemoryStore) Available() bool { return true }
+
+func (f failingClaimMemoryStore) Claim(context.Context, memorystore.Ref, time.Duration) (bool, error) {
+	return false, f.err
+}
+
+func TestMemoryStoreConfirmationStoreSharesClaimsAndFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_800_000_000, 0)
+	shared := memorystore.NewInProcess("shop-cache", memorystore.WithClock(func() time.Time { return now }))
+	replicaA, err := NewConfirmations(ConfirmationOptions{
+		Key:   testKey,
+		Scope: "items-api",
+		Store: NewMemoryStoreConfirmationStore(shared, "items-api"),
+		Now:   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaB, err := NewConfirmations(ConfirmationOptions{
+		Key:   testKey,
+		Scope: "items-api",
+		Store: NewMemoryStoreConfirmationStore(shared, "items-api"),
+		Now:   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binding := ConfirmationBinding{Tool: "purge", Caller: `["ada",null]`, Args: map[string]any{"id": "i1"}}
+	minted, err := replicaA.Mint(ModeToken, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused, err := replicaB.Redeem(ctx, minted.Token, ModeToken, binding); err != nil || refused != "" {
+		t.Fatalf("first redeem on replica B = %q, %v; want redeemed", refused, err)
+	}
+	if refused, err := replicaA.Redeem(ctx, minted.Token, ModeToken, binding); err != nil || refused != RefusedUsed {
+		t.Fatalf("second redeem on replica A = %q, %v; want used", refused, err)
+	}
+
+	// TTL clamping against max TTL and non-positive refusal.
+	store := NewMemoryStoreConfirmationStore(shared, "items-api")
+	if ok, err := store.Claim(ctx, "long-ttl", confirmationMaxTTL+time.Hour, now); err != nil || !ok {
+		t.Fatalf("clamped long TTL claim = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := store.Claim(ctx, "long-ttl", confirmationMaxTTL+time.Hour, now); err != nil || ok {
+		t.Fatalf("repeat clamped claim = %v, %v; want false, nil", ok, err)
+	}
+	if ok, err := store.Claim(ctx, "zero-ttl", 0, now); err != nil || ok {
+		t.Fatalf("zero TTL claim = %v, %v; want false, nil", ok, err)
+	}
+
+	// Unavailable or nil store fails closed.
+	if _, err := NewMemoryStoreConfirmationStore(nil, "items-api").Claim(ctx, "n1", time.Minute, now); !errors.Is(err, memorystore.ErrUnavailable) {
+		t.Fatalf("nil store err = %v, want ErrUnavailable", err)
+	}
+	if _, err := NewMemoryStoreConfirmationStore(memorystore.Disabled("shop-cache"), "items-api").Claim(ctx, "n1", time.Minute, now); !errors.Is(err, memorystore.ErrUnavailable) {
+		t.Fatalf("disabled store err = %v, want ErrUnavailable", err)
+	}
+
+	// Outage through the endpoint fails closed with JSON-RPC internal error and runs nothing.
+	outage := failingClaimMemoryStore{Store: shared, err: memorystore.ErrUnavailable}
+	it := newItems(t, EndpointOptions{
+		ConfirmationKey:   testKey,
+		ConfirmationStore: NewMemoryStoreConfirmationStore(outage, "items-api"),
+	})
+	first := structured(it.call(t, "ada", "rename_item", `{"id":"i1","newName":"Desk"}`))
+	token := first["details"].(map[string]any)[ConfirmationArgument].(string)
+	_, reply := it.rpc(t, "ada", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rename_item","arguments":{"id":"i1","newName":"Desk","confirmationToken":"`+token+`"}}}`, false)
+	errObj, _ := reply["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != float64(-32603) {
+		t.Fatalf("outage reply = %v, want JSON-RPC -32603 internal error", reply)
+	}
+	if it.renames.Load() != 0 {
+		t.Fatalf("outage still ran the tool %d times", it.renames.Load())
+	}
+}
+
+func TestConfirmingIdempotentReplayShortCircuitsConfirmation(t *testing.T) {
+	mux := chi.NewRouter()
+	mux.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if caller, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && caller != "" {
+				r = r.WithContext(session.ContextWithPrincipalID(r.Context(), caller))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	store := idempotency.NewMemoryStore()
+	writeEnvelope := func(w http.ResponseWriter, data any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "meta": map[string]any{}})
+	}
+	var runs atomic.Int32
+	mux.With(idempotency.Middleware(idempotency.Options{
+		Store:     store,
+		Operation: "orders.placeOrder",
+		Principal: idempotency.CallerPrincipal,
+	})).Post("/api/orders", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SKU *string `json:"sku"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SKU == nil || *body.SKU == "" {
+			response.RequestError(w, r, http.StatusBadRequest, "sku is required", "bad_request")
+			return
+		}
+		if err := requestctx.CheckContext(r.Context()); err != nil {
+			apperror.Respond(w, nil, err)
+			return
+		}
+		n := runs.Add(1)
+		writeEnvelope(w, map[string]any{"number": n, "sku": *body.SKU})
+	})
+
+	mux.With(idempotency.Middleware(idempotency.Options{
+		Store:     store,
+		Operation: "orders.cancelOrder",
+		Required:  true,
+		Principal: idempotency.CallerPrincipal,
+	})).Delete("/api/orders/{number}", func(w http.ResponseWriter, r *http.Request) {
+		if err := requestctx.CheckContext(r.Context()); err != nil {
+			apperror.Respond(w, nil, err)
+			return
+		}
+		runs.Add(1)
+		writeEnvelope(w, map[string]any{"number": chi.URLParam(r, "number"), "cancelled": true})
+	})
+
+	rawTools := `[
+	  {
+	    "name": "place_order",
+	    "title": "Place an order",
+	    "inputSchema": {"type":"object","additionalProperties":false,"properties":{"sku":{"type":"string"}},"required":["sku"]},
+	    "operation": "orders.placeOrder",
+	    "method": "POST",
+	    "path": "/api/orders",
+	    "arguments": [{"key":"sku","in":"body","name":"sku"}],
+	    "confirm": true,
+	    "idempotent": {"required": false}
+	  },
+	  {
+	    "name": "cancel_order",
+	    "title": "Cancel an order",
+	    "inputSchema": {"type":"object","additionalProperties":false,"properties":{"number":{"type":"string"}},"required":["number"]},
+	    "operation": "orders.cancelOrder",
+	    "method": "DELETE",
+	    "path": "/api/orders/{number}",
+	    "arguments": [{"key":"number","in":"path","name":"number"}],
+	    "confirm": true,
+	    "idempotent": {"required": true}
+	  }
+	]`
+	tools, err := ParseRouteTools(rawTools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := Mount{
+		API:          "orders-api",
+		Version:      "1.0.0",
+		RequiresAuth: true,
+		Tools:        tools,
+		Routes:       mux,
+		Checked:      map[string]bool{"place_order": true, "cancel_order": true},
+	}.Handler(EndpointOptions{ConfirmationKey: testKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle(Path, handler)
+	it := &items{mux: mux}
+
+	// Missing required idempotencyKey returns 400 before asking for confirmation.
+	missing := structured(it.call(t, "ada", "cancel_order", `{"number":"7"}`))
+	if missing["status"] != float64(400) || missing["code"] != idempotency.CodeRequired {
+		t.Fatalf("missing required key = %v, want 400 %s", missing, idempotency.CodeRequired)
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("missing key ran %d times", runs.Load())
+	}
+
+	// First call asks for confirmation and inserts no idempotency row.
+	asked := structured(it.call(t, "ada", "place_order", `{"sku":"tea","idempotencyKey":"order-1"}`))
+	if asked["status"] != float64(428) || asked["code"] != ConfirmationRequired {
+		t.Fatalf("first call = %v, want 428 confirmation_required", asked)
+	}
+	token := asked["details"].(map[string]any)[ConfirmationArgument].(string)
+	if runs.Load() != 0 {
+		t.Fatalf("first call ran %d times", runs.Load())
+	}
+
+	// Confirmed call runs once and stores the answer.
+	confirmed := it.call(t, "ada", "place_order", `{"sku":"tea","idempotencyKey":"order-1","confirmationToken":"`+token+`"}`)
+	if confirmed["isError"] != nil || structured(confirmed)["number"] != float64(1) || structured(confirmed)["sku"] != "tea" {
+		t.Fatalf("confirmed call = %v", confirmed)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("confirmed call ran %d times, want 1", runs.Load())
+	}
+
+	// Repeated call with same idempotencyKey and NO confirmationToken replays immediately without asking!
+	replayed := it.call(t, "ada", "place_order", `{"sku":"tea","idempotencyKey":"order-1"}`)
+	if replayed["isError"] != nil || structured(replayed)["number"] != float64(1) || structured(replayed)["sku"] != "tea" {
+		t.Fatalf("replayed call = %v, want cached answer without confirmation", replayed)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("replayed call ran %d times, want 1", runs.Load())
+	}
+
+	// Mismatched payload with same idempotencyKey returns 422 before asking for confirmation!
+	mismatch := it.call(t, "ada", "place_order", `{"sku":"coffee","idempotencyKey":"order-1"}`)
+	if mismatch["isError"] != true || structured(mismatch)["status"] != float64(422) || structured(mismatch)["code"] != idempotency.CodeReused {
+		t.Fatalf("mismatch call = %v, want 422 %s", mismatch, idempotency.CodeReused)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("mismatch call ran %d times, want 1", runs.Load())
 	}
 }

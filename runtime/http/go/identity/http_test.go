@@ -16,8 +16,10 @@ import (
 
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/routing"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
 // testConfig is a config at a low argon2 cost, so a test hashes quickly.
@@ -784,4 +786,81 @@ func TestUnknownLoginTakesAVerify(t *testing.T) {
 	if unknown < wrong/3 || refused < wrong/3 {
 		t.Errorf("a wrong password takes %v, an unknown login %v and a refused one %v: the unknown logins skip the verify", wrong, unknown, refused)
 	}
+}
+
+// TestExtensionAuthenticatorWrapsIdentityMiddleware verifies that wrapping
+// Service.Middleware in providers.ExtensionAuthenticator lets a provider's
+// caller key authenticate as extension:<name> on capability-gated routes,
+// refuses it 401 on identity routes even if a valid session cookie is also
+// sent, and falls through cleanly to user sessions.
+func TestExtensionAuthenticatorWrapsIdentityMiddleware(t *testing.T) {
+	h := newHarness(t, testDB{dialect: identity.SQLite, db: openSQLite(t)}, testConfig)
+	const relayKey = "relay-secret-caller-key"
+	auth := providers.ExtensionAuthenticator([]providers.ExtensionKey{{
+		Key:      providers.NewSecret(relayKey),
+		Provider: "relay",
+		Role:     []string{"messages.relay"},
+	}}, h.svc.Middleware)
+
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := session.GetCaller(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subject": caller.Subject,
+			"kind":    string(caller.Kind),
+		})
+	})
+
+	r := chi.NewRouter()
+	loginHandler, _ := h.svc.Handler(ir.IdentityOpLogin)
+	meHandler, _ := h.svc.Handler(ir.IdentityOpMe)
+	listUsersHandler, _ := h.svc.Handler(ir.IdentityOpListUsers)
+	r.Post("/auth/login", loginHandler.ServeHTTP)
+	r.Group(func(r chi.Router) {
+		r.Use(auth)
+		r.With(session.RequirePermissions("messages.relay")).Post("/relayed", echo.ServeHTTP)
+		r.With(session.RequirePermissions("orders.read")).Get("/orders", echo.ServeHTTP)
+		r.Get("/auth/me", meHandler.ServeHTTP)
+		r.With(h.svc.RequirePermissions("identity.users.read")).Get("/auth/admin/users", listUsersHandler.ServeHTTP)
+	})
+	h.router = r
+
+	adminToken := h.login("admin@example.com", adminPassword)
+	memberToken := h.login("member@example.com", userPassword)
+	cookieLogin := h.do("POST", "/auth/login", map[string]any{"login": "admin@example.com", "password": adminPassword, "session": "cookie"})
+	h.expect(cookieLogin, 200, "")
+	if len(cookieLogin.cookies) == 0 {
+		t.Fatal("cookie login set no session cookie")
+	}
+	cookieHeader := cookieLogin.cookies[0].Name + "=" + cookieLogin.cookies[0].Value
+
+	// 1. Valid CALLER_KEY authenticates as extension:relay on its capability route.
+	relayed := h.do("POST", "/relayed", nil, bearer(relayKey)...)
+	if relayed.status != http.StatusOK || relayed.body["subject"] != "extension:relay" || relayed.body["kind"] != string(access.KindExtension) {
+		t.Fatalf("POST /relayed with caller key = %d %v", relayed.status, relayed.body)
+	}
+	// 2. CALLER_KEY is refused 403 on routes outside its role.
+	if got := h.do("GET", "/orders", nil, bearer(relayKey)...); got.status != http.StatusForbidden {
+		t.Fatalf("GET /orders with caller key = %d, want 403", got.status)
+	}
+	// 3. CALLER_KEY is refused 401 on identity routes, even with a valid session cookie.
+	for _, path := range []string{"/auth/me", "/auth/admin/users"} {
+		refused := h.do("GET", path, nil, "Authorization", "Bearer "+relayKey, "Cookie", cookieHeader)
+		h.expect(refused, http.StatusUnauthorized, identity.CodeUnauthorized)
+	}
+	// 4. User sessions fall through cleanly to Service.Middleware.
+	adminOrders := h.do("GET", "/orders", nil, bearer(adminToken)...)
+	if adminOrders.status != http.StatusOK || adminOrders.body["subject"] != h.adminID {
+		t.Fatalf("GET /orders as admin = %d %v", adminOrders.status, adminOrders.body)
+	}
+	if got := h.do("POST", "/relayed", nil, bearer(adminToken)...); got.status != http.StatusForbidden {
+		t.Fatalf("POST /relayed as admin = %d, want 403", got.status)
+	}
+	h.expect(h.do("GET", "/auth/me", nil, bearer(adminToken)...), http.StatusOK, "")
+	h.expect(h.do("GET", "/auth/admin/users", nil, bearer(adminToken)...), http.StatusOK, "")
+	h.expect(h.do("GET", "/auth/me", nil, bearer(memberToken)...), http.StatusOK, "")
+	h.expect(h.do("GET", "/auth/admin/users", nil, bearer(memberToken)...), http.StatusForbidden, identity.CodeForbidden)
+	// 5. Unknown or missing token is 401.
+	h.expect(h.do("POST", "/relayed", nil, bearer("wrong-key")...), http.StatusUnauthorized, identity.CodeUnauthorized)
+	h.expect(h.do("POST", "/relayed", nil), http.StatusUnauthorized, identity.CodeUnauthorized)
 }

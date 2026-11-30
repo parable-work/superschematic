@@ -65,6 +65,10 @@ pub const MAX_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// `rateLimitStore` the store is.
 pub const RATE_LIMIT_DECLARATION: &str = "rate-limit";
 
+/// The reserved declaration the core makes in every MemoryStore schema:
+/// the single-use claims of MCP confirmation tokens shared across replicas (#668).
+pub const MCP_CONFIRMATION_DECLARATION: &str = "mcp-confirmation";
+
 /// What [`RATE_LIMIT_DECLARATION`]'s counter TTL adds to two windows.
 pub const RATE_LIMIT_SLACK: Duration = Duration::from_secs(5);
 

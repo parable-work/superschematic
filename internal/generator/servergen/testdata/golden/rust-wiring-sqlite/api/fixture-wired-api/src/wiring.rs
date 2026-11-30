@@ -139,7 +139,7 @@ pub struct Wired {
     pub agents: Agents,
     pub inbound: Inbound,
     pub search: SearchOptions,
-    /// The implementation's `Wire`, which `handlers` asks for the
+    /// The implementation's `Wire`, which `wrap_authenticator` asks for the
     /// authenticator; a wiring that wraps none has no use for it.
     wire: Arc<dyn Wire>,
 }
@@ -182,19 +182,28 @@ impl Wired {
         })
     }
 
+    /// `inner` wrapped as `Wire::authenticator` answers: by default inside
+    /// the grants' authenticator (or agents' and grants'), so a request whose
+    /// bearer is a grant's or running agent run's token runs as its holder
+    /// (D156, D193), the caller's teams (#735), and the access log, which
+    /// records each call, as the database has each.
+    pub fn wrap_authenticator(
+        &self,
+        inner: Arc<dyn Authenticator>,
+    ) -> Result<Arc<dyn Authenticator>, BoxError> {
+        let wired: Arc<dyn Authenticator> =
+            Arc::new(self.agents.authenticator(Some(Arc::clone(&inner)))?);
+        Ok(self.wire.authenticator(wired, inner))
+    }
+
     /// `handlers` with its authenticator wrapped as `Wire::authenticator`
     /// answers: by default inside the grants' authenticator, so a request
     /// whose bearer is a grant's token runs as the grant's holder (D156),
     /// and inside the access log, which records each call, as the database
     /// has either.
     pub fn handlers(&self, handlers: Handlers) -> Result<Handlers, BoxError> {
-        let implementation = handlers.authenticator;
-        let wired: Arc<dyn Authenticator> = Arc::new(
-            self.agents
-                .authenticator(Some(Arc::clone(&implementation)))?,
-        );
         Ok(Handlers {
-            authenticator: self.wire.authenticator(wired, implementation),
+            authenticator: self.wrap_authenticator(handlers.authenticator)?,
             ..handlers
         })
     }

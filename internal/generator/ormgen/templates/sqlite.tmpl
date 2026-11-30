@@ -561,6 +561,46 @@ func sqliteDurationText(d time.Duration) string {
 	return sign + time.Duration(rest).String()
 }
 
+// sqliteListJSON encodes a non-nil slice as the JSON array text SQLite list
+// filters compare with json_each / json_tree.
+func sqliteListJSON[T any](values []T) string {
+	data, err := json.Marshal(values)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
+// sqliteUUIDListJSON encodes a non-nil UUID slice as a JSON array of
+// lowercase hyphenated UUID strings, matching sqliteValueOf on list columns.
+func sqliteUUIDListJSON(ids []{{ .UUIDGoType }}) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.ToUUID().String()
+	}
+	return sqliteListJSON(out)
+}
+
+// sqliteTimeListJSON encodes a non-nil timestamp slice as a JSON array of
+// RFC 3339 UTC strings, matching sqliteValueOf on list columns.
+func sqliteTimeListJSON(times []time.Time) string {
+	out := make([]string, len(times))
+	for i, t := range times {
+		out[i] = t.UTC().Format(time.RFC3339Nano)
+	}
+	return sqliteListJSON(out)
+}
+
+// sqliteDurationListJSON encodes a non-nil duration slice as a JSON array of
+// canonical duration strings, matching sqliteValueOf on list columns.
+func sqliteDurationListJSON(durations []time.Duration) string {
+	out := make([]string, len(durations))
+	for i, d := range durations {
+		out[i] = sqliteDurationText(d)
+	}
+	return sqliteListJSON(out)
+}
+
 // sqliteCellOf is the value a member's JSON, raw, writes to its column c.
 func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 	if sqliteIsNull(raw) {
