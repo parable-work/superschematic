@@ -39,10 +39,19 @@ func corsPolicy(api string) (cors.Policy, error) {
 	return cors.Policy{Origins: origins, Methods: a.methods}, nil
 }
 
-// corsRoutes reports whether router takes method on path, as dispatch
-// matches a request to the API whose router registers it.
-func corsRoutes(router *chi.Mux) func(method, path string) bool {
+// corsRoutes reports whether router, or any extra matcher such as an API's
+// browser-facing wired routes, takes method on path, as dispatch matches a
+// request to the API whose router registers it.
+func corsRoutes(router *chi.Mux, extra ...func(method, path string) bool) func(method, path string) bool {
 	return func(method, path string) bool {
-		return router.Match(chi.NewRouteContext(), method, path)
+		if router.Match(chi.NewRouteContext(), method, path) {
+			return true
+		}
+		for _, match := range extra {
+			if match != nil && match(method, path) {
+				return true
+			}
+		}
+		return false
 	}
 }

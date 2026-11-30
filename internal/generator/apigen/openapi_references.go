@@ -3,6 +3,7 @@ package apigen
 import (
 	"sort"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -114,7 +115,7 @@ func resolveReference(schema *ir.Schema, dependencies map[string]*ir.Schema, ref
 // its OpenAPI operationId, the handler name operationToEndpoint gives it
 // (handlerName), and its tool name (ToolName), as the SDKs name it.
 func endpointNames(set *ir.OperationSet, op *ir.FieldDef) (operationID, tool string) {
-	namespace := extractNamespace(set.Name)
+	namespace := codegen.OperationNamespace(set.Name)
 	return handlerName(namespace, op.Name), ToolName(namespace, op.Name)
 }
 

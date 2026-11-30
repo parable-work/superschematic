@@ -84,6 +84,9 @@ func (r *resolver) deriveEdges() {
 		for _, served := range d.res.Services {
 			if db, ok := r.databaseOf(r.services[served.Name]); ok {
 				r.addEdge(ir.EdgeSQL, d, db)
+				if r.services[db] != nil && r.services[db].Rules {
+					d.res.Rules = true
+				}
 			}
 		}
 		for _, callee := range d.res.Calls {

@@ -3,6 +3,7 @@ package tsrestgen
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 )
@@ -76,12 +77,51 @@ type DepsProviderSlot struct {
 
 // DepsProviderPackage is one provider package the API's config lists: its
 // provider's name, the identifier providers.ts imports its default export
-// as, and the path it imports it from, the package's directory relative
-// to the API package's, which the dispatch layer sets.
+// as, and what it imports it from: the package's directory relative to the
+// API package's for a directory-listed provider, or its npm package name
+// for an npm-listed one (#608), which the dispatch layer sets.
 type DepsProviderPackage struct {
 	Name   string
 	Ident  string
 	Import string
+
+	// Package is the package's npm name when listed by npm name (#608),
+	// empty for a directory-listed provider.
+	Package string
+
+	// Spec is the dependency spec written into package.json's dependencies
+	// when Package is set (#608).
+	Spec string
+
+	// Dir is the absolute directory of the provider package on disk when
+	// needed by the workspace or Docker build context: the provider
+	// directory for a directory-listed provider, or the resolved target
+	// directory for a local file:/workspace: npm provider. Empty for a
+	// registry-installed npm provider.
+	Dir string
+}
+
+// ProviderDependency is one npm-listed runtime provider package written
+// into the API package's dependencies in package.json (#608).
+type ProviderDependency struct {
+	Name string
+	Spec string
+}
+
+// ProviderDependencies returns the npm-listed runtime provider packages
+// that carry a dependency spec, sorted by package name, for package.tmpl.
+func (o *APIOutput) ProviderDependencies() []ProviderDependency {
+	if !o.HasProviders() {
+		return nil
+	}
+	var out []ProviderDependency
+	for _, pkg := range o.Deps.Providers.Packages {
+		if pkg.Package != "" && pkg.Spec != "" {
+			out = append(out, ProviderDependency{Name: pkg.Package, Spec: pkg.Spec})
+		}
+	}
+	slices.SortFunc(out, func(a, b ProviderDependency) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
 // ChannelSlots are the slots that take a channel adapter, in order: the

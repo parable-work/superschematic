@@ -139,24 +139,30 @@ func fieldLimitValue(field *ir.FieldDef, kind LimitKind) (float64, bool) {
 	if field == nil {
 		return 0, false
 	}
+	return ruleLimitValue(field.ValueRules, kind)
+}
+
+// ruleLimitValue returns the bound of kind that rules declare, as a field's
+// or an argument's Validate<> sets it.
+func ruleLimitValue(rules ir.ValueRules, kind LimitKind) (float64, bool) {
 	var intValue *int
 	switch kind {
 	case LimitMinLength:
-		intValue = field.ValidateMinLength
+		intValue = rules.ValidateMinLength
 	case LimitMaxLength:
-		intValue = field.ValidateMaxLength
+		intValue = rules.ValidateMaxLength
 	case LimitListMin:
-		intValue = field.ValidateListMin
+		intValue = rules.ValidateListMin
 	case LimitListMax:
-		intValue = field.ValidateListMax
+		intValue = rules.ValidateListMax
 	case LimitMin:
-		if field.ValidateMin != nil {
-			return *field.ValidateMin, true
+		if rules.ValidateMin != nil {
+			return *rules.ValidateMin, true
 		}
 		return 0, false
 	case LimitMax:
-		if field.ValidateMax != nil {
-			return *field.ValidateMax, true
+		if rules.ValidateMax != nil {
+			return *rules.ValidateMax, true
 		}
 		return 0, false
 	}

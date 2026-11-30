@@ -3,6 +3,7 @@ package generator
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,10 +15,11 @@ import (
 )
 
 // typeScriptProviders is what a TypeScript API's Deps holds of its runtime
-// providers (D159, #702): the slots its @envVars class names, and the provider
-// packages its config lists, each imported by its directory relative to
-// the API package's. A provider of a Rust crate alone has no package a
-// TypeScript server links, and providersFrom refuses a slot that names it
+// providers (D159, #608, #702): the slots its @envVars class names, and the
+// provider packages its config lists, each imported by its npm package name
+// when listed by name or by its directory relative to the API package's
+// when listed by directory. A provider of a Rust crate alone has no package
+// a TypeScript server links, and providersFrom refuses a slot that names it
 // at start. Nil for an API whose config names no slot.
 func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
 	slots, err := r.Schema.ProviderSlotsOf()
@@ -36,6 +38,27 @@ func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
 		if p == nil || p.Package == "" {
 			continue
 		}
+		ident := tsutil.ToCamelCase(p.Name) + "Provider"
+		for i := 2; idents[ident]; i++ {
+			ident = fmt.Sprintf("%sProvider%d", tsutil.ToCamelCase(p.Name), i)
+		}
+		idents[ident] = true
+		if p.Npm != "" {
+			spec, targetDir, err := resolveNpmProviderSpec(r.Config.Name, p, apiDir)
+			if err != nil {
+				return nil, err
+			}
+			out.Packages = append(out.Packages, tsrestgen.DepsProviderPackage{
+				Name:    p.Name,
+				Ident:   ident,
+				Import:  p.Npm,
+				Package: p.Npm,
+				Spec:    spec,
+				Dir:     targetDir,
+			})
+			out.CallerKeys = out.CallerKeys || p.CallsTheApp()
+			continue
+		}
 		if p.Dir == "" {
 			return nil, fmt.Errorf("generator: the TypeScript server of %s links runtime provider %s, whose directory the loader did not read", r.Config.Name, p.Name)
 		}
@@ -47,15 +70,76 @@ func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
 		if !strings.HasPrefix(rel, ".") {
 			rel = "./" + rel
 		}
-		ident := tsutil.ToCamelCase(p.Name) + "Provider"
-		for i := 2; idents[ident]; i++ {
-			ident = fmt.Sprintf("%sProvider%d", tsutil.ToCamelCase(p.Name), i)
-		}
-		idents[ident] = true
-		out.Packages = append(out.Packages, tsrestgen.DepsProviderPackage{Name: p.Name, Ident: ident, Import: rel})
+		out.Packages = append(out.Packages, tsrestgen.DepsProviderPackage{
+			Name:   p.Name,
+			Ident:  ident,
+			Import: rel,
+			Dir:    p.Dir,
+		})
 		out.CallerKeys = out.CallerKeys || p.CallsTheApp()
 	}
 	return out, nil
+}
+
+// resolveNpmProviderSpec returns the package.json dependency spec for an
+// npm-listed provider p in the generated API package at apiDir, plus the
+// local directory on disk when the spec refers to a local package (file: or
+// workspace:). Relative file: specs are rewritten against apiDir; missing
+// or unresolvable specs are refused (#608).
+func resolveNpmProviderSpec(apiName string, p *ir.RuntimeProvider, apiDir string) (spec, targetDir string, err error) {
+	rawSpec := strings.TrimSpace(p.NpmSpec)
+	if rawSpec == "" {
+		return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s), which no enclosing package.json declares in dependencies; add %q to package.json, or list its directory instead (#608)", apiName, p.Name, p.Npm, p.Npm)
+	}
+	for _, unsupported := range []string{"link:", "portal:", "catalog:"} {
+		if strings.HasPrefix(rawSpec, unsupported) {
+			return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s) with spec %q, which cannot be resolved in the generated API package's workspace; use a registry range, a file: path, or list its directory instead (#608)", apiName, p.Name, p.Npm, rawSpec)
+		}
+	}
+	if strings.HasPrefix(rawSpec, "file:") || strings.HasPrefix(rawSpec, "./") || strings.HasPrefix(rawSpec, "../") {
+		rawPath := strings.TrimPrefix(rawSpec, "file:")
+		if rawPath == "" {
+			return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s) with empty file: spec %q (#608)", apiName, p.Name, p.Npm, rawSpec)
+		}
+		native := filepath.FromSlash(rawPath)
+		if filepath.IsAbs(native) {
+			clean := filepath.Clean(native)
+			if _, err := os.Stat(clean); err != nil {
+				return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s) with spec %q, whose target %s cannot be read: %w (#608)", apiName, p.Name, p.Npm, rawSpec, clean, err)
+			}
+			return "file:" + filepath.ToSlash(clean), clean, nil
+		}
+		if p.NpmSpecDir == "" {
+			return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s) with relative spec %q, whose enclosing package.json directory the loader did not record (#608)", apiName, p.Name, p.Npm, rawSpec)
+		}
+		target := filepath.Clean(filepath.Join(p.NpmSpecDir, native))
+		if _, err := os.Stat(target); err != nil {
+			return "", "", fmt.Errorf("generator: the TypeScript server of %s links npm provider %s (%s) with spec %q, whose target %s cannot be read: %w (#608)", apiName, p.Name, p.Npm, rawSpec, target, err)
+		}
+		rel, err := naming.RelPath(apiDir, target)
+		if err != nil {
+			return "", "", err
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.HasPrefix(rel, ".") {
+			rel = "./" + rel
+		}
+		return "file:" + rel, target, nil
+	}
+	if strings.HasPrefix(rawSpec, "workspace:") {
+		if p.Dir != "" {
+			if real, err := filepath.EvalSymlinks(p.Dir); err == nil && !isInsideNodeModules(real) {
+				targetDir = real
+			}
+		}
+		return rawSpec, targetDir, nil
+	}
+	return rawSpec, "", nil
+}
+
+// isInsideNodeModules reports whether path lies inside a node_modules directory.
+func isInsideNodeModules(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(filepath.Clean(p)), "/"), "node_modules")
 }
 
 // typeScriptRuntime sets what deps holds of the runtime pieces db, the

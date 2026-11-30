@@ -1041,7 +1041,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.TypeEnums = types.allTypeEnums()
 
 	for _, set := range schema.OperationSets {
-		namespace := extractNamespace(set.Name)
+		namespace := codegen.OperationNamespace(set.Name)
 		defaultMethod := defaultMethodForSet(set.Name)
 
 		for _, op := range set.Operations {
@@ -1262,22 +1262,6 @@ func (o *APIOutput) summarizeRoute(endpoint EndpointInfo) {
 	if endpoint.ServiceCallers != nil {
 		o.HasServiceCallers = true
 	}
-}
-
-// extractNamespace derives the kebab-case namespace from an operation set
-// name (e.g. "OrderQueries" -> "order", "ConnectorOperations" -> "connector").
-func extractNamespace(setName string) string {
-	if setName == "Query" || setName == "Mutation" {
-		return "root"
-	}
-	name := strings.TrimSuffix(setName, "Queries")
-	name = strings.TrimSuffix(name, "Mutations")
-	name = strings.TrimSuffix(name, "Operations")
-	name = strings.TrimSuffix(name, "Actions")
-	if name == "" {
-		name = setName
-	}
-	return codegen.ToKebabCase(name)
 }
 
 // RateLimitOperation names the operation in the shared rate limit's keys

@@ -40,6 +40,46 @@ func endpointMethods(o *apigen.APIOutput) []string {
 	return out
 }
 
+// wiredCORSMethods returns the HTTP methods of the browser-facing wired
+// routes that w serves beside the API's own router: the notifier inbox
+// (GET, POST), agent approvals and run steering (POST), the calendar
+// (GET, POST, DELETE), and search (GET). Relay webhooks and internal
+// sandbox agent routes are excluded.
+func wiredCORSMethods(w *apigen.DepsWiring) []string {
+	if !w.Serves() {
+		return nil
+	}
+	var out []string
+	if w.Builds() {
+		out = append(out, "GET", "POST")
+	}
+	if w.Agents != "" {
+		out = append(out, "POST")
+	}
+	if w.Calendar {
+		out = append(out, "GET", "POST", "DELETE")
+	}
+	if w.Search {
+		out = append(out, "GET")
+	}
+	return out
+}
+
+// mergeMethods returns base and extra deduplicated and sorted.
+func mergeMethods(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	for _, m := range extra {
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // writeCORS writes cors.go into dir when a site calls an API of s. A
 // job's never answers CORS: it serves no request.
 func writeCORS(s *Server, dir string) error {

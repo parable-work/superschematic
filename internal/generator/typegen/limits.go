@@ -34,6 +34,37 @@ func fieldLimitConsts(typeName, fieldGoName string, limits []codegen.FieldLimit)
 	return consts
 }
 
+// ArgumentLimitInfo holds the limit constants of one operation argument,
+// such as CatalogListItemsIdsListMax = 100 for the ids of the
+// CatalogQueries operation listItems.
+type ArgumentLimitInfo struct {
+	// Operation is the operation's schema name, such as listItems.
+	Operation string
+	// Argument is the argument's schema name, such as ids.
+	Argument string
+	Consts   []LimitConst
+}
+
+// argumentLimitInfos names the constants of each argument limit: the
+// operation's limit stem (codegen.OperationLimitStem, the router's
+// handler name without "Handler"), the argument and the kind. The value
+// is the argument's declared bound, the bound the router checks.
+func argumentLimitInfos(arguments []codegen.ArgumentLimits) []ArgumentLimitInfo {
+	var infos []ArgumentLimitInfo
+	for _, argument := range arguments {
+		info := ArgumentLimitInfo{Operation: argument.OperationName, Argument: argument.ArgumentName}
+		for _, limit := range argument.Limits {
+			info.Consts = append(info.Consts, LimitConst{
+				Name:    goutil.LimitConstName(argument.Stem(), codegen.ToPascalCase(argument.ArgumentName), limit.Kind),
+				Kind:    limit.Kind,
+				Literal: limit.Literal(),
+			})
+		}
+		infos = append(infos, info)
+	}
+	return infos
+}
+
 // setLimitConsts gives each field of types its limit constants. codegenTypes
 // are the types convertTypes converted, in the same order.
 func setLimitConsts(types []TypeInfo, codegenTypes []codegen.TypeInfo) {
@@ -75,10 +106,11 @@ func (t TypeInfo) HasLimitConsts() bool {
 	return false
 }
 
-// checkLimitConstNames refuses a module whose limit constants collide with
-// each other or with another Go name of the module. A type name that ends
-// in a field name can give the name of a shorter type's constant, and Go
-// refuses the duplicate declaration.
+// checkLimitConstNames refuses a module whose limit constants, of fields
+// and of operation arguments, collide with each other or with another Go
+// name of the module. A type name that ends in a field name can give the
+// name of a shorter type's constant, an argument's constant can take a
+// field's, and Go refuses the duplicate declaration.
 func checkLimitConstNames(output *ModuleOutput) error {
 	taken := declaredTypeNames(output)
 	claim := func(name, owner string) error {
@@ -100,6 +132,13 @@ func checkLimitConstNames(output *ModuleOutput) error {
 	for _, imported := range output.ImportedTypes {
 		for _, name := range imported.LimitConsts {
 			if err := claim(name, imported.Name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, argument := range output.ArgumentLimits {
+		for _, limitConst := range argument.Consts {
+			if err := claim(limitConst.Name, "argument "+argument.Operation+"("+argument.Argument+")"); err != nil {
 				return err
 			}
 		}

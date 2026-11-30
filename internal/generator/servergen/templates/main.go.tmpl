@@ -211,6 +211,15 @@ func run(logger *zap.Logger) error {
 	// The routes the runtime serves beside its own (D190, D192, D187):
 	// {{ if .Wiring.Builds }}the inbox and the relays' callbacks{{ if .Wiring.Agents }}, the agent routes{{ end }}{{ if or .Wiring.Calendar .Wiring.Search }}, {{ end }}{{ end }}{{ if .Wiring.Calendar }}the calendar{{ if .Wiring.Search }} and {{ end }}{{ end }}{{ if .Wiring.Search }}search{{ end }}.
 	{{ .WiredVar }} := {{ .Package }}.Routes({{ .Var }}Deps, {{ .Database.Var }}, {{ .WiringVar }}, {{ .AuthenticateVar }})
+{{- if or .CORS .Identity }}
+	{{ .WiredCORSVar }} := {{ .Package }}.CORSRoutes({{ .Var }}Deps, {{ .WiringVar }})
+{{- end }}
+{{- if .Identity }}
+	// The identity runtime's credentialed CORS middleware runs before auth on
+	// the browser-facing wired routes so preflights from trusted origins
+	// succeed (D192, #621).
+	{{ .WiredVar }} = wiredIdentityCORS({{ .WiredVar }}, {{ .WiredCORSVar }}, {{ .Var }}Identity.CORS())
+{{- end }}
 {{- end }}
 {{- if .CORS }}
 	{{ .Var }}CORS, err := corsPolicy({{ quote .Service }})
@@ -246,7 +255,7 @@ func run(logger *zap.Logger) error {
 	handler = cors.Handler(handler, []cors.API{
 {{- range .APIs }}
 {{- if .CORS }}
-		{Policy: {{ .Var }}CORS, Match: corsRoutes({{ .Var }}Router)},
+		{Policy: {{ .Var }}CORS, Match: corsRoutes({{ .Var }}Router{{ if and .Wiring .Wiring.Serves }}, {{ .WiredCORSVar }}{{ end }})},
 {{- end }}
 {{- end }}
 	})
@@ -375,6 +384,36 @@ func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, dra
 	logger.Info("stopped")
 	return nil
 }
+{{- if anyIdentityWired .APIs }}
+
+// wiredIdentityCORS wraps a wired runtime router with an identity service's
+// CORS middleware on its browser-facing routes so preflights from trusted
+// origins succeed before auth or 405, while relay callbacks and internal
+// sandbox agent routes never advertise identity CORS.
+func wiredIdentityCORS(routes *chi.Mux, browser func(method, path string) bool, corsMiddleware func(http.Handler) http.Handler) *chi.Mux {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		withCORS := corsMiddleware(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			method := req.Method
+			if requested := req.Header.Get("Access-Control-Request-Method"); method == http.MethodOptions && requested != "" {
+				method = requested
+			}
+			path := req.URL.RawPath
+			if path == "" {
+				path = req.URL.Path
+			}
+			if browser(method, path) {
+				withCORS.ServeHTTP(w, req)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	r.Mount("/", routes)
+	return r
+}
+{{- end }}
 {{- template "functions" . }}
 
 // writeJSON answers with status and body as JSON.

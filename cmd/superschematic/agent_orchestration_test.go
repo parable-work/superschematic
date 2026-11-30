@@ -375,3 +375,189 @@ func TestAgentOrchestrationExampleOnCloudflare(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentOrchestrationExampleOnCloudflarePrunesUnboundLocalSandbox (#608, #702):
+// when work-api lists both local-sandbox (which imports node:child_process) and
+// a portable cloud-sandbox, and the Cloudflare environment binds SANDBOX to
+// cloud-sandbox (leaving local-sandbox bound only in Local), work-api's
+// Workers bundle.ts stubs out local-sandbox so node:child_process is never
+// pulled into main.js.
+func TestAgentOrchestrationExampleOnCloudflarePrunesUnboundLocalSandbox(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	example := filepath.Join(repoRoot, "examples", "agent-orchestration")
+	examples := t.TempDir()
+	project := filepath.Join(examples, "agent-orchestration")
+	schemasRoot := filepath.Join(project, "schemas")
+	copyTree(t, filepath.Join(example, "schemas", "services"), filepath.Join(schemasRoot, "services"))
+	copyTree(t, filepath.Join(example, "typescript"), filepath.Join(project, "typescript"))
+	providersRoot := filepath.Join(examples, "runtime-providers", "providers")
+	copyTree(t, filepath.Join(repoRoot, "examples", "runtime-providers", "providers"), providersRoot)
+
+	// Add a portable cloud-sandbox provider beside local-sandbox.
+	cloudSandboxDir := filepath.Join(providersRoot, "cloud-sandbox")
+	if err := os.MkdirAll(filepath.Join(cloudSandboxDir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cloudSandboxDir, "package.json"), []byte(`{
+  "name": "@example-providers/cloud-sandbox",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "superschematic": {
+    "provider": {
+      "name": "cloud-sandbox",
+      "implements": "sandbox"
+    }
+  }
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cloudSandboxDir, "src", "index.ts"), []byte(`import { defineProvider, type SandboxProvider } from '@superschematic/http-runtime/providers';
+
+export default defineProvider({
+  name: 'cloud-sandbox',
+  implements: 'sandbox',
+  create(): SandboxProvider {
+    return {
+      async start(spec) { return { id: 'cloud-' + spec.runId, startedAt: new Date() }; },
+      async cancel() {},
+      async status(id) { return { id, state: 'succeeded', exitCode: 0 }; },
+      async cost(id) { return { id, wallSeconds: 0, cpuSeconds: 0 }; },
+    };
+  },
+});
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rel, err := filepath.Rel(project, repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel = filepath.ToSlash(rel)
+	for name, replace := range map[string]*strings.Replacer{
+		"superschematic.toml": strings.NewReplacer(`"../../`, `"`+rel+"/", `"../.."`, `"`+rel+`"`),
+		"tsconfig.base.json":  strings.NewReplacer(`"../../../`, `"../`+rel+"/"),
+	} {
+		data, err := os.ReadFile(filepath.Join(example, "schemas", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(schemasRoot, name), []byte(replace.Replace(string(data))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// List cloud-sandbox alongside local-sandbox in work-api's schema config.
+	workAPIConfigPath := filepath.Join(schemasRoot, "services", "work-api", "schema.config.ts")
+	workAPIConfig, err := os.ReadFile(workAPIConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedConfig := strings.Replace(
+		string(workAPIConfig),
+		`"../../../../runtime-providers/providers/local-sandbox",`,
+		`"../../../../runtime-providers/providers/local-sandbox",`+"\n    "+`"../../../../runtime-providers/providers/cloud-sandbox",`,
+		1,
+	)
+	if err := os.WriteFile(workAPIConfigPath, []byte(updatedConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add the Cloudflare Edge environment binding SANDBOX to cloud-sandbox
+	// (leaving local-sandbox unbound on Cloudflare).
+	target, err := os.ReadFile(filepath.Join(repoRoot, "examples", "deploy-smoke", "schemas", "services", "smoke-stack", "src", "cloudflare-target.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackSchemaPath := filepath.Join(schemasRoot, "services", "work-stack", "src", "stack.schema.ts")
+	stackSchema, err := os.ReadFile(stackSchemaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeCloud := strings.Replace(edgeEnvironment, `SANDBOX: "local-sandbox"`, `SANDBOX: "cloud-sandbox"`, 1)
+	updatedStack := strings.Replace(string(stackSchema), `import { WorkApi } from "@schemas/work-api";`, `import { WorkApi } from "@schemas/work-api";`+"\n"+`import { WorkDb } from "@schemas/work-db";`, 1)
+	updatedStack += edgeCloud + strings.Replace(string(target), "export {};", "", 1)
+	if err := os.WriteFile(stackSchemaPath, []byte(updatedStack), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(project)
+	out := filepath.Join(schemasRoot, "dist")
+	buf := new(bytes.Buffer)
+	root := cli.New(cli.Config{Name: "superschematic"}, extensions()...)
+	root.SetOut(buf)
+	root.SetErr(buf)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"build-all", filepath.Join(schemasRoot, "services"), "--out", out})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("build-all: %v\n%s", err, buf)
+	}
+
+	bundleTS, err := os.ReadFile(filepath.Join(out, "server", "work-stack", "work-api", "bundle.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bundleTS), "local-sandbox") {
+		t.Errorf("work-api bundle.ts did not list local-sandbox as unbound:\n%s", bundleTS)
+	}
+	if strings.Contains(string(bundleTS), "cloud-sandbox") {
+		t.Errorf("work-api bundle.ts unexpectedly marked bound cloud-sandbox as unbound:\n%s", bundleTS)
+	}
+	if testing.Short() {
+		return
+	}
+
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	install := exec.Command(bun, "install")
+	install.Dir = out
+	if output, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
+	}
+	runtime, err := filepath.EvalSymlinks(filepath.Join(project, "typescript", "work-api", "node_modules", "@superschematic", "http-runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modules := filepath.Join(filepath.Dir(project), "runtime-providers", "node_modules", "@superschematic")
+	if err := os.MkdirAll(modules, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(runtime, filepath.Join(modules, "http-runtime")); err != nil {
+		t.Fatal(err)
+	}
+
+	bundleOut := t.TempDir()
+	bundleCmd := exec.Command(bun, "bundle.ts", bundleOut)
+	bundleCmd.Dir = filepath.Join(out, "server", "work-stack", "work-api")
+	if output, err := bundleCmd.CombinedOutput(); err != nil {
+		t.Fatalf("work-api bundle.ts failed: %v\n%s", err, output)
+	}
+	mainJS, err := os.ReadFile(filepath.Join(bundleOut, "main.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(mainJS, []byte("node:child_process")) {
+		t.Errorf("work-api Cloudflare bundle pulled node:child_process from unbound local-sandbox")
+	}
+	if !bytes.Contains(mainJS, []byte("cloud-sandbox")) {
+		t.Errorf("work-api Cloudflare bundle missing bound cloud-sandbox provider")
+	}
+	if _, err := os.Stat(filepath.Join(bundleOut, "superschematic_rules_wasm.wasm")); err != nil {
+		t.Errorf("work-api Cloudflare bundle missing superschematic_rules_wasm.wasm: %v", err)
+	}
+	edgeEnv, err := os.ReadFile(filepath.Join(out, "stack", "work-stack", "Edge", "environment.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(edgeEnv, []byte("superschematic_rules_wasm.wasm")) {
+		t.Errorf("work-stack Edge environment.json missing superschematic_rules_wasm.wasm module")
+	}
+}

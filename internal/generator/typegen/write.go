@@ -337,6 +337,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		{Condition: output.HasBehaviors(), Template: "behaviors.tmpl", Filename: "behaviors.go"},
 		{Condition: output.HasStateMachines(), Template: "state_machines.tmpl", Filename: "state_machines.go"},
 		{Condition: output.ProjectionCapture != nil, Template: "projection_capture.tmpl", Filename: "projection_capture.go"},
+		{Condition: len(output.ArgumentLimits) > 0, Template: "argument_limits.tmpl", Filename: "argument_limits.go"},
 	}
 
 	if err := codegen.WriteConditionalFilesParallel(conditionalFiles, outputDir, func(templateName, outputPath string) error {

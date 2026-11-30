@@ -2568,14 +2568,24 @@ const ConfigFile = "config.ts"
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
 		"tsString":     tsString,
+		"jsonString":   jsonStringLiteral,
 		"toPascalCase": codegen.ToPascalCase,
 		"splitLines":   func(s string) []string { return strings.Split(strings.TrimSpace(s), "\n") },
 		"join":         strings.Join,
+		"add":          func(a, b int) int { return a + b },
 		"sub":          func(a, b int) int { return a - b },
 		// jsdoc keeps text from ending the JSDoc comment it goes in: a
 		// schedule such as */15 would.
 		"jsdoc": codegen.JSDocEscape,
 	}
+}
+
+func jsonStringLiteral(s string) string {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	return string(data)
 }
 
 // IdempotentLiteral is the operation table's idempotent, its

@@ -74,10 +74,11 @@ func loadProviders(servicePath string, schema *ir.Schema, cfg *schemaconfig.Sche
 // package of its npm name in the service's node_modules (#608), whose
 // package.json then declares the provider under that name.
 func ReadListedProvider(servicePath, entry string) (*ir.RuntimeProvider, error) {
-	dir, err := schemaconfig.ResolveProvider(servicePath, entry)
+	resolved, err := schemaconfig.ResolveProviderPackage(servicePath, entry)
 	if err != nil {
 		return nil, err
 	}
+	dir := resolved.Dir
 	p, err := readProvider(dir)
 	if err != nil {
 		return nil, err
@@ -91,6 +92,8 @@ func ReadListedProvider(servicePath, entry string) (*ir.RuntimeProvider, error) 
 			return nil, fmt.Errorf("%s holds package %q, whose package.json names it other than %s; a provider listed by its npm name is that package (#608)", dir, p.Package, entry)
 		}
 		p.Npm = entry
+		p.NpmSpec = resolved.Spec
+		p.NpmSpecDir = resolved.SpecDir
 	}
 	return p, nil
 }

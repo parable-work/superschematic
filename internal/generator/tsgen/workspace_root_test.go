@@ -589,3 +589,66 @@ func TestPartialWorkspaceInstallKeepsTheLockfile(t *testing.T) {
 	}
 	install("--frozen-lockfile")
 }
+
+// TestWorkspaceRootIncludesProviderPackages (#608, #702): directory-listed
+// provider packages imported from generated api/*/providers.ts files and
+// extra workspace: provider directories join the output root's workspaces
+// (in both default and mirrored output roots) so bun install resolves
+// @superschematic/http-runtime consistently through root overrides.
+func TestWorkspaceRootIncludesProviderPackages(t *testing.T) {
+	repo := t.TempDir()
+	out := filepath.Join(repo, "schemas", "dist")
+	apiDir := filepath.Join(out, "api", "notes-api")
+	if err := os.MkdirAll(apiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	relayDir := filepath.Join(repo, "providers", "sms-relay")
+	writePackageJSON(t, relayDir, `{"name": "@acme/sms-relay", "version": "0.0.0"}`)
+	wsDir := filepath.Join(repo, "providers", "ws-model")
+	writePackageJSON(t, wsDir, `{"name": "@acme/ws-model", "version": "0.0.0"}`)
+
+	providersTS := "import smsRelayProvider from '../../../../providers/sms-relay';\nexport { smsRelayProvider };\n"
+	if err := os.WriteFile(filepath.Join(apiDir, "providers.ts"), []byte(providersTS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w := WorkspaceRoot{
+		OutputRoot:     out,
+		RepositoryRoot: repo,
+		Naming:         naming.Naming{NpmScope: "@acme"},
+		Providers:      []string{wsDir, relayDir},
+	}
+	got, err := w.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Workspaces []string `json:"workspaces"`
+	}
+	if err := json.Unmarshal([]byte(got), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"../../providers/sms-relay", "../../providers/ws-model"} {
+		found := false
+		for _, ws := range manifest.Workspaces {
+			if ws == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("default workspace missing %q:\n%s", want, got)
+		}
+	}
+
+	// Mirrored output root keeps impl/* and still includes the provider packages.
+	w.Mirrored = true
+	mirrored, err := w.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"impl/*"`, `"../../providers/sms-relay"`, `"../../providers/ws-model"`} {
+		if !strings.Contains(mirrored, want) {
+			t.Errorf("mirrored workspace missing %s:\n%s", want, mirrored)
+		}
+	}
+}

@@ -126,6 +126,17 @@ type RuntimeProvider struct {
 	// provider listed by its directory.
 	Npm string `json:"npm,omitempty"`
 
+	// NpmSpec is the dependency spec (registry range, file:, or workspace:)
+	// read from the enclosing package.json where an npm-named provider
+	// resolved (#608). It is the loader's alone, and no schema.json holds it.
+	NpmSpec string `json:"-"`
+
+	// NpmSpecDir is the absolute directory of the package.json NpmSpec came
+	// from, so a relative file: spec can be rewritten against a generated
+	// API package's directory (#608). It is the loader's alone, and no
+	// schema.json holds it.
+	NpmSpecDir string `json:"-"`
+
 	// Module is the Go module the directory holds, as its go.mod names it
 	// (D184): the module a Go server imports, whose root package exports
 	// Definition() (runtime/http/go/providers). Empty for a provider of no

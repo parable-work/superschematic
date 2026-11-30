@@ -205,6 +205,11 @@ type Service struct {
 	// Embedding.Vector with dimensions, whose DDL enables pgvector's vector
 	// extension (D84).
 	Vectors bool
+
+	// Rules reports that a DB service has a table that composes behaviors
+	// (D103, #600), so deployables connected to it carry the behaviors'
+	// core's WebAssembly module in Workers bundles.
+	Rules bool
 }
 
 // Operation is what admits a caller to one operation of an API service.

@@ -18,7 +18,10 @@ type GoConfig struct {
 	// type, an untyped constant for each limit a field declares with
 	// Validate<T, {...}>, at the bound Validate checks: the field's limit
 	// merged with its scalar's (D160). A module that aliases a
-	// dependency's type aliases its constants too.
+	// dependency's type aliases its constants too. It also writes
+	// argument_limits.go: a constant for each limit an operation argument
+	// declares, at the bound the router checks, named
+	// <Namespace><Operation><Argument><Kind>.
 	LimitConstants string `toml:"limit_constants"`
 
 	// OptionalZero is "omit" (default) or "keep" (D161). "omit" is the

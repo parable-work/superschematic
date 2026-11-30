@@ -117,6 +117,7 @@ func (r run) generateServers() error {
 	}
 	var plans []planned
 	var tsPlans []*servergen.TypeScriptServer
+	var tsWorkspaceProviders []string
 	var rustPlans []*servergen.RustServer
 	scaffolding := map[string]bool{}
 	tsScaffolding := map[string]bool{}
@@ -135,11 +136,12 @@ func (r run) generateServers() error {
 				scaffolding[sc.output.SchemaName] = true
 			}
 		case APILanguageTypeScript:
-			server, scaffolds, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name])
+			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name], facts.bundleProviders[s.Name])
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, server)
+			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 			tsScaffolds = append(tsScaffolds, scaffolds...)
 			for _, sc := range scaffolds {
 				tsScaffolding[sc.SchemaName] = true
@@ -178,11 +180,12 @@ func (r run) generateServers() error {
 			plans = append(plans, planned{server: job})
 		case APILanguageTypeScript:
 			withJobRun(j, services)
-			job, _, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name])
+			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name], facts.bundleProviders[j.Name])
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, job)
+			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
 			job, _, err := r.planRustServer(st.Name, j, nil)
 			if err != nil {
@@ -216,11 +219,12 @@ func (r run) generateServers() error {
 			if err := r.checkTypeScriptQueue(st.Name, w, services); err != nil {
 				return err
 			}
-			worker, _, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name])
+			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name], facts.bundleProviders[w.Name])
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, worker)
+			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
 			worker, _, err := r.planRustServer(st.Name, w, nil)
 			if err != nil {
@@ -250,11 +254,12 @@ func (r run) generateServers() error {
 			}
 			plans = append(plans, planned{server: deriver})
 		case APILanguageTypeScript:
-			deriver, _, err := r.planTypeScriptServer(st.Name, d, cloudSQL[d.Name], nil, facts.bundles[d.Name])
+			deriver, _, providers, err := r.planTypeScriptServer(st.Name, d, cloudSQL[d.Name], nil, facts.bundles[d.Name], facts.bundleProviders[d.Name])
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, deriver)
+			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
 			deriver, _, err := r.planRustServer(st.Name, d, nil)
 			if err != nil {
@@ -321,7 +326,7 @@ func (r run) generateServers() error {
 	if len(tsPlans) > 0 {
 		// The servers and the implementations join the output root's Bun
 		// workspace.
-		if err := r.writeTypeScriptWorkspace(); err != nil {
+		if err := r.writeTypeScriptWorkspace(tsWorkspaceProviders...); err != nil {
 			return fmt.Errorf("stack %s: %w", st.Name, err)
 		}
 		r.noteIgnoredLockfile()
@@ -1306,9 +1311,12 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 // typescript template. cloudSQL are the DB services some environment
 // connects it to on Cloud SQL; bundle is true when some environment places
 // it on a platform whose artifact is a bundle, Cloudflare Workers, whose
-// package then gets fetch.ts and bundle.ts (D64). It returns the APIs
-// whose implementation is missing, which the caller scaffolds.
-func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, error) {
+// package then gets fetch.ts and bundle.ts (D64); boundProviders lists, by
+// served API service name, the providers bound across all bundle
+// environments (#608, #702). It returns the APIs whose implementation is
+// missing, which the caller scaffolds, and any workspace: npm provider
+// directories to include in the output Bun workspace.
+func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, []string, error) {
 	out := r.Options.OutputRoot
 	in := servergen.TypeScriptInput{
 		Stack:              stackName,
@@ -1324,6 +1332,7 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 		CloudSQL:           cloudSQL,
 		Image:              r.imageInput(s),
 		Workers:            bundle,
+		BoundProviders:     boundProviders,
 	}
 	if s.Job != nil {
 		// A job's timeout and retries are its @job's in every environment;
@@ -1337,42 +1346,43 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
 	}
 	var scaffolds []*tsrestgen.APIOutput
+	var workspaceProviders []string
 	// The API whose router answers the server's POST /api/mcp (D81).
 	mcp := ""
 	for _, ref := range s.Services {
 		served, err := r.servedRun(stackName, s.Name, ref.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		output, config, err := served.typeScriptAPI()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if output == nil {
-			return nil, nil, fmt.Errorf("stack %s: server %s serves %s, which declares no operations", stackName, s.Name, ref.Name)
+			return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, which declares no operations", stackName, s.Name, ref.Name)
 		}
 		if output.MCP != nil && s.Kind == ir.DeployableServer {
 			if mcp != "" {
-				return nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
+				return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
 			}
 			mcp = ref.Name
 		}
 		if err := r.checkIdentityDescriptor(stackName, s.Name, output); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		routes, err := served.APIOutput()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		dir := r.Options.Naming.TypeScriptImplementationDir(r.Options.RepositoryRoot, ref.Name)
 		exists, err := tsrestgen.ImplementationExists(dir)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if !exists {
 			scaffolds = append(scaffolds, output)
 		} else if _, err := os.Stat(filepath.Join(dir, servergen.TypeScriptPackageFile)); errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s holds no package.json, by which the Bun workspace links it; add one named %s", stackName, s.Name, ref.Name, dir, r.Options.Naming.NpmImplementationPackage(ref.Name))
+			return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s holds no package.json, by which the Bun workspace links it; add one named %s", stackName, s.Name, ref.Name, dir, r.Options.Naming.NpmImplementationPackage(ref.Name))
 		} else {
 			// The build no longer writes the implementation, whose
 			// package.json predates what the API gained since, such as a
@@ -1380,7 +1390,7 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			r.warnScaffoldDependencies(fmt.Sprintf("stack %s: the implementation of %s", stackName, ref.Name), dir, output.ImplementationDependencies(), "its scaffold depends on now")
 			if s.Kind == ir.DeployableServer && output.HasManualRoutes() {
 				if err := r.checkTypeScriptManualRoutes(stackName, output); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 			}
 			// Every entrypoint of an API whose Deps holds the agent
@@ -1388,13 +1398,13 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			if output.HasAgents() {
 				options := []string{"    endpoint: 'https://<this server>/api/agents',", "    // providers, notifier, inbound, tools: the rest of createAgents' options"}
 				if err := r.checkTypeScriptExport(stackName, output.SchemaName, "a database whose agent dispatcher its Deps holds", tsrestgen.AgentOptionsFunc, "AgentOptionsConstructor", options, "8.6"); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 			}
 		}
 		pkg, err := servergen.ImplementationPackage(r.Options.Naming, ref.Name, dir)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		in.APIs = append(in.APIs, servergen.TypeScriptAPIInput{
 			Output:         output,
@@ -1409,12 +1419,24 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			in.PackageDirs[call.Package] = SDKDir(out, LangTypeScript, call.Service)
 		}
 		// providers.ts imports each provider package the API's config lists
-		// by its directory (D159), so the image holds that directory too; a
-		// package listed by its npm name resolves from node_modules (#608).
+		// by its directory (D159), so the image holds that directory too; an
+		// npm-named provider with a local file: or workspace: target is also
+		// packaged into the image context (#608, #702).
 		if p := output.Deps.Providers; p != nil {
 			for _, pkg := range p.Packages {
-				if strings.HasPrefix(pkg.Import, ".") {
-					in.PackageDirs["provider "+pkg.Name] = filepath.Join(APIDir(out, ref.Name), filepath.FromSlash(pkg.Import))
+				switch {
+				case strings.HasPrefix(pkg.Import, "."):
+					pdir := pkg.Dir
+					if pdir == "" {
+						pdir = filepath.Join(APIDir(out, ref.Name), filepath.FromSlash(pkg.Import))
+					}
+					in.PackageDirs["provider "+pkg.Name] = pdir
+					in.ProviderDirs = append(in.ProviderDirs, pdir)
+				case pkg.Dir != "":
+					in.PackageDirs["provider "+pkg.Name] = pkg.Dir
+					if strings.HasPrefix(pkg.Spec, "workspace:") {
+						workspaceProviders = append(workspaceProviders, pkg.Dir)
+					}
 				}
 			}
 		}
@@ -1426,9 +1448,9 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 	}
 	server, err := servergen.PlanTypeScript(in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return server, scaffolds, nil
+	return server, scaffolds, workspaceProviders, nil
 }
 
 // planRustServer plans the entrypoint of the Rust server s of the stack
@@ -1585,6 +1607,11 @@ type stackFacts struct {
 	// holds fetch.ts and bundle.ts.
 	bundles map[string]bool
 
+	// bundleProviders holds, by deployable that has at least one bundle
+	// environment, the runtime provider names bound across all bundle
+	// environments, keyed by API service name (#608, #702).
+	bundleProviders map[string]map[string][]string
+
 	// environments are the stack's environments, resolved, in declaration
 	// order: one that builds as one binary gets a crate of its own (D116;
 	// embedded.go).
@@ -1600,7 +1627,12 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 	if err != nil {
 		return stackFacts{}, err
 	}
-	out := stackFacts{cloudSQL: map[string][]string{}, bundles: map[string]bool{}, environments: envs}
+	out := stackFacts{
+		cloudSQL:        map[string][]string{},
+		bundles:         map[string]bool{},
+		bundleProviders: map[string]map[string][]string{},
+		environments:    envs,
+	}
 	for _, env := range envs {
 		edges := map[string]*ir.Edge{}
 		for _, e := range env.Edges {
@@ -1609,6 +1641,16 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 		for _, d := range env.Deployables {
 			if d.HasBundle() {
 				out.bundles[d.Name] = true
+				byAPI := out.bundleProviders[d.Name]
+				if byAPI == nil {
+					byAPI = map[string][]string{}
+					out.bundleProviders[d.Name] = byAPI
+				}
+				for _, p := range d.Providers {
+					if !slices.Contains(byAPI[p.Service], p.Provider) {
+						byAPI[p.Service] = append(byAPI[p.Service], p.Provider)
+					}
+				}
 			}
 			for _, b := range d.Bindings {
 				e := edges[b.Edge]
@@ -1623,6 +1665,11 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 	}
 	for _, dbs := range out.cloudSQL {
 		slices.Sort(dbs)
+	}
+	for _, byAPI := range out.bundleProviders {
+		for _, names := range byAPI {
+			slices.Sort(names)
+		}
 	}
 	return out, nil
 }

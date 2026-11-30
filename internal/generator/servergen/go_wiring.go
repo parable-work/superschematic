@@ -49,6 +49,10 @@ func (a *API) AuthenticateVar() string { return a.Var + "Authenticate" }
 // beside the API's own, the API package's Routes.
 func (a *API) WiredVar() string { return a.Var + "Wired" }
 
+// WiredCORSVar is the variable of the browser-facing wired route matcher in
+// run, the API package's CORSRoutes.
+func (a *API) WiredCORSVar() string { return a.Var + "WiredCORS" }
+
 // UsesAuthenticate reports whether the server establishes the callers of
 // the API's routes with the API package's Authenticator: a server's API
 // whose database keeps grants or the agent dispatcher, or whose routes the
