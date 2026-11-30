@@ -136,18 +136,18 @@ func run(logger *zap.Logger) error {
 	// runs as the provider with its role alone, before any other auth step
 	// (#744).
 {{- if .DeclaresRouteAuth }}
-	{{ .RouteAuthVar }} := {{ .Package }}.CallerAuthenticator(*{{ .Var }}Config, nil)
+	{{ .RouteAuthVar }} := {{ .Package }}.CallerAuthenticator(*{{ .Var }}Config, {{ .CallerAuthInner }})
 {{- else }}
-	{{ .RouteAuthVar }} = {{ .Package }}.CallerAuthenticator(*{{ .Var }}Config, {{ .RouteAuthVar }})
+	{{ .RouteAuthVar }} = {{ .Package }}.CallerAuthenticator(*{{ .Var }}Config, {{ .CallerAuthInner }})
 {{- end }}
 {{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}
 	{{ .Var }}Router.Use(runtimemiddleware.Logger({{ .Var }}Logger, {{ .Package }}.ContextWithLogger))
 {{- end }}
-{{- if and .CallerKeys (not .Public) }}
+{{- if and .CallerKeys (not .AuthWired) }}
 	{{ .Var }}Router.Use({{ .RouteAuthVar }})
-{{- else if and .UsesAuthenticate .Wiring.Authenticates (not .Public) }}
+{{- else if and .UsesAuthenticate .Wiring.Authenticates (not .AuthWired) }}
 	{{ .Var }}Router.Use({{ .AuthenticateVar }})
 {{- end }}
 	err = {{ .Package }}.RegisterRoutes({{ .Var }}Router, {{ .Package }}.Config{
@@ -167,8 +167,8 @@ func run(logger *zap.Logger) error {
 {{- end }}
 {{- if .Identity }}
 		Identity: {{ .Var }}Identity,
-{{- if and .UsesAuthenticate .Wiring.Authenticates }}
-		AuthMiddleware: {{ .AuthenticateVar }},
+{{- if or .CallerKeys (and .UsesAuthenticate .Wiring.Authenticates) }}
+		AuthMiddleware: {{ .RouteAuthVar }},
 {{- end }}
 {{- end }}
 {{- if .ServiceAuth }}

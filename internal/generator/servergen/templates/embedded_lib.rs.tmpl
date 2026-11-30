@@ -480,7 +480,16 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // {{ .Service }}: its implementation, built from its Deps.
 {{ .ServerDepsLet }}
+{{- if .CallerProviders }}
+{{ .CallerProvidersLet }}
+{{- end }}
 {{ rustLet .Handlers (printf "%s::create(%s)" .ImplAlias .Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" .Service) }}
+{{- if and .CallerProviders (not .Identity) }}
+    // A provider that calls the app with its key, its slot's CALLER_KEY,
+    // runs as the provider with its role alone, before any other
+    // authenticator (#744).
+{{ .CallerHandlersLet }}
+{{- end }}
 {{- if .Identity }}
     // The identity runtime authenticates its callers and serves its user
     // model's routes, with the config its identity config field holds.
@@ -489,6 +498,9 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         {{ .Config }}.{{ .IdentityField }}.clone(),
     )
     .map_err(|err| format!("identity of {{ .Service }}: {err}"))?;
+{{- if .WrapsIdentity }}
+{{ .IdentityAuthenticatorLets }}
+{{- end }}
 {{- end }}
 {{- if .ServiceAuthenticator }}
     // It verifies a calling service's credential against its callers

@@ -253,6 +253,21 @@ async function build(): Promise<Handle> {
   const {{ .Identity }} = await construct({{ tsQuote .Service }}, 'identity', () =>
     {{ .Module }}.identityService({ store: {{ .Database.Store }}, config: identityConfig({{ tsQuote .IdentityField }}, values) })
   );
+{{- if .WrapAuthenticate }}
+{{- if .Grants }}
+  // A grant's token runs as its holder (D156), and the identity runtime
+  // establishes every other caller, a run's token among them where it is
+  // the dispatcher's (D194).
+{{- end }}
+{{- if .Teams }}
+  // The caller's teams, read on every call, go on its principal (#735).
+{{- end }}
+{{- if .CallerKeys }}
+  // A provider that calls the app with its key, its slot's CALLER_KEY,
+  // runs as the provider with its role alone, before any other (#744).
+{{- end }}
+  const {{ .WrapAuthenticate }} = (inner: Authenticator): Authenticator => {{ .WrapIdentityExpr }};
+{{- end }}
 {{- end }}
 {{- if .ManualRoutes }}
   // The handlers of its @manualRouteRegistration operations, which its

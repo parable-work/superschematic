@@ -232,13 +232,12 @@ func (o *APIOutput) Wiring() *DepsWiring {
 	return o.Deps.Wiring
 }
 
-// WiringAuthenticates reports whether src/wiring.rs wraps the
-// implementation's authenticator: in the grants' authenticator, the
-// caller's teams (#735), the access log, or each (#610). An API over the user model (D50) keeps the
-// identity runtime's.
+// WiringAuthenticates reports whether src/wiring.rs wraps the API's
+// authenticator: in the grants' authenticator, the caller's teams (#735),
+// the access log, or each (#610), for both custom-auth and user-model APIs.
 func (o *APIOutput) WiringAuthenticates() bool {
 	w := o.Wiring()
-	return w != nil && o.ChecksEndUsers() && (w.Grants || w.Teams || w.AccessLog)
+	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog)
 }
 
 // RoutesAuthenticator is the expression of Implementations' authenticator

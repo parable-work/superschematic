@@ -7,7 +7,7 @@ import { readCapped } from '../read-capped.js';
 import { identityAuthenticator, identityPrincipalOf } from './authenticator.js';
 import { hasNonIntegerLexeme } from './config.js';
 import { corsAnswer, requestHost, type CorsAnswer } from './crossorigin.js';
-import { bodyRefusal, crossOrigin, identityNotFound } from './errors.js';
+import { bodyRefusal, crossOrigin, identityNotFound, unauthenticated } from './errors.js';
 import type { ApproveOAuthRequestInput, DenyOAuthRequestInput, OAuthServer } from './oauth.js';
 import { oauthBaseOf } from './oauth-hono.js';
 import {
@@ -311,10 +311,12 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
       }
     };
   // The caller: the principal the router's gate established, or one
-  // authenticated now.
+  // authenticated now. Non-identity principals (such as provider extension
+  // keys or grant tokens established by a wrapped authenticator) are refused.
   const principal = async (c: Context<E>, ctx: RequestContext | undefined): Promise<IdentityPrincipal> => {
     const established = identityPrincipalOf(ctx?.principal);
     if (established) return established;
+    if (ctx?.principal) throw unauthenticated();
     const raw = c.req.raw;
     return service.authenticate({ method: raw.method, host: requestHost(raw), headers: raw.headers });
   };

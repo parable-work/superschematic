@@ -74,7 +74,7 @@ pub struct Wired {
     /// The database's tables, which each part runs over.
     pub tables: Tables,
     pub calendar: CalendarOptions,
-    /// The implementation's `Wire`, which `handlers` asks for the
+    /// The implementation's `Wire`, which `wrap_authenticator` asks for the
     /// authenticator; a wiring that wraps none has no use for it.
     wire: Arc<dyn Wire>,
 }
@@ -90,16 +90,17 @@ impl Wired {
         })
     }
 
-    /// `handlers` with its authenticator wrapped as `Wire::authenticator`
-    /// answers: by default inside the grants' authenticator, so a request
-    /// whose bearer is a grant's token runs as the grant's holder (D156),
-    /// and inside the access log, which records each call, as the database
-    /// has either.
-    pub fn handlers(&self, handlers: Handlers) -> Result<Handlers, BoxError> {
-        let implementation = handlers.authenticator;
+    /// `inner` wrapped as `Wire::authenticator` answers: by default inside
+    /// the grants' authenticator, so a request whose bearer is a grant's
+    /// token runs as the grant's holder (D156), the caller's teams (#735),
+    /// and the access log, which records each call, as the database has
+    /// each.
+    pub fn wrap_authenticator(
+        &self,
+        inner: Arc<dyn Authenticator>,
+    ) -> Result<Arc<dyn Authenticator>, BoxError> {
         let grants = GrantAuthenticator::new(self.tables.clone())?;
-        let wired: Arc<dyn Authenticator> =
-            Arc::new(grants.with_inner(Arc::clone(&implementation)));
+        let wired: Arc<dyn Authenticator> = Arc::new(grants.with_inner(Arc::clone(&inner)));
         // The caller's teams, read on every call, go on its principal (#735).
         let wired: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
             Arc::new(SqliteTeams::new(self.tables.clone())?),
@@ -109,8 +110,17 @@ impl Wired {
             Some(log) => Arc::new(Logged::new(wired, Arc::new(log))),
             None => wired,
         };
+        Ok(self.wire.authenticator(wired, inner))
+    }
+
+    /// `handlers` with its authenticator wrapped as `Wire::authenticator`
+    /// answers: by default inside the grants' authenticator, so a request
+    /// whose bearer is a grant's token runs as the grant's holder (D156),
+    /// and inside the access log, which records each call, as the database
+    /// has either.
+    pub fn handlers(&self, handlers: Handlers) -> Result<Handlers, BoxError> {
         Ok(Handlers {
-            authenticator: self.wire.authenticator(wired, implementation),
+            authenticator: self.wrap_authenticator(handlers.authenticator)?,
         })
     }
 

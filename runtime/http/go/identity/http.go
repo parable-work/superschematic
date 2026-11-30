@@ -96,10 +96,17 @@ func (s *Service) CORS() func(http.Handler) http.Handler {
 }
 
 // principal is the request's principal: the one Middleware put on it, or
-// one authenticated now. It answers the refusal itself and reports false.
+// one authenticated now. A request already authenticated as a non-identity
+// caller (such as a provider extension or access grant) is refused 401
+// without falling back to the identity service. It answers the refusal
+// itself and reports false.
 func (s *Service) principal(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 	if p, ok := PrincipalFromContext(r.Context()); ok {
 		return p, true
+	}
+	if !session.GetCaller(r.Context()).Anonymous() {
+		WriteError(w, r, unauthenticated(nil))
+		return Principal{}, false
 	}
 	p, transport, err := s.authenticate(r)
 	if err != nil {

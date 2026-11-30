@@ -27,7 +27,7 @@
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-{{- if or .AnyIdentity .AnyServiceAuth .Buckets }}
+{{- if or .AnyIdentity .AnyServiceAuth .Buckets $api.Wiring $api.CallerProviders }}
 use std::sync::Arc;
 {{- end }}
 {{ range .RuntimeUses }}
@@ -120,9 +120,12 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 
     // {{ $api.Service }}: its implementation, built from its Deps.
+{{- if $api.Wiring }}
+{{ $api.WiringLets }}
+{{- end }}
     let {{ $api.Deps }} = {{ $api.Alias }}::Deps {
 {{- if $api.Providers }}
-        providers: std::sync::Arc::new(configure({{ rustString $api.Service }}, {{ $api.Alias }}::providers::from_config(&{{ $api.Config }}))?),
+        providers: {{ $api.ProvidersInit }},
 {{- end }}
 {{- if $api.Config }}
         config: {{ $api.Config }}.clone(),
@@ -136,9 +139,26 @@ async fn run() -> Result<(), Failure> {
 {{- range $api.Buckets }}
 {{ .Init "        " true }}
 {{- end }}
+{{- range $api.WiredFields }}
+{{ . }}
+{{- end }}
         span: logging::api_span({{ rustString $api.Service }}),
     };
+{{- if $api.CallerProviders }}
+{{ $api.CallerProvidersLet }}
+{{- end }}
 {{ rustLet $api.Handlers (printf "%s::create(%s.clone())" $api.ImplAlias $api.Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" $api.Service) }}
+{{- if and $api.Wiring $api.Wiring.Handlers (not $api.Identity) }}
+    // Its routes establish their callers in the grants' authenticator
+    // around its own, and its access log records each call (#610).
+{{ $api.WiredHandlersLet }}
+{{- end }}
+{{- if and $api.CallerProviders (not $api.Identity) }}
+    // A provider that calls the app with its key, its slot's CALLER_KEY,
+    // runs as the provider with its role alone, before any other
+    // authenticator (#744).
+{{ $api.CallerHandlersLet }}
+{{- end }}
 {{- if $api.Identity }}
     // The identity runtime authenticates its callers, with the config its
     // identity config field holds.
@@ -147,6 +167,9 @@ async fn run() -> Result<(), Failure> {
         {{ $api.Config }}.{{ $api.IdentityField }}.clone(),
     )
     .map_err(|err| format!("identity of {{ $api.Service }}: {err}"))?;
+{{- if $api.WrapsIdentity }}
+{{ $api.IdentityAuthenticatorLets }}
+{{- end }}
 {{- end }}
 {{- if $api.ServiceAuthenticator }}
     // It verifies a calling service's credential against its callers field

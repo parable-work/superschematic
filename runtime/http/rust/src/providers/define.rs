@@ -555,7 +555,8 @@ impl Authenticator for ExtensionAuthenticator {
     async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
         if let Some(token) = bearer_token(&request.headers) {
             for entry in &self.keys {
-                if equal(token.as_bytes(), entry.key.reveal().as_bytes()) {
+                let want = entry.key.reveal();
+                if !want.is_empty() && equal(token.as_bytes(), want.as_bytes()) {
                     return Ok(Some(extension_principal(&entry.name, &entry.role)));
                 }
             }

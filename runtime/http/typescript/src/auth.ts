@@ -76,6 +76,25 @@ export interface Assurance {
   readonly userVerified?: boolean;
 }
 
+const principalSources = new WeakMap<Principal, Principal>();
+
+/**
+ * Records that derived carries the same underlying principal as base (for
+ * example when teamAuthenticator copies a principal to attach teams), so
+ * WeakMap lookups like identityPrincipalOf follow the derived principal back.
+ */
+export function derivePrincipal(base: Principal, derived: Principal): Principal {
+  principalSources.set(derived, base);
+  return derived;
+}
+
+/** Follows any derivePrincipal links back to the innermost principal. */
+export function unwrapPrincipal(principal: Principal): Principal {
+  let current = principal;
+  while (principalSources.has(current)) current = principalSources.get(current)!;
+  return current;
+}
+
 /**
  * The kinds of principal (D156): a user, a party, an agent run, or a
  * runtime provider (D159), which acts as itself with the narrow role its

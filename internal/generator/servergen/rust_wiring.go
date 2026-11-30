@@ -221,3 +221,49 @@ func (a *RustAPI) CallerHandlersLet() string {
 	b.WriteString(indent + "};")
 	return b.String()
 }
+
+// WrapsIdentity reports whether a server wraps the API's
+// IdentityAuthenticator in wired authenticators (grants, teams, access
+// log) and/or provider caller keys (#610, #614).
+func (a *RustAPI) WrapsIdentity() bool {
+	return a.Identity != "" && ((a.Wiring != nil && a.Wiring.Handlers) || a.CallerProviders != "")
+}
+
+// IdentityAuthenticatorLets are a server's statements that wrap the API's
+// IdentityAuthenticator inside its wired authenticators (grants, teams,
+// access log) and/or provider caller keys, then wrap the chain back into
+// an IdentityAuthenticator so identity routes keep their Service
+// (#610, #614).
+func (a *RustAPI) IdentityAuthenticatorLets() string {
+	const indent = "    "
+	var b strings.Builder
+	b.WriteString(rustLet(a.Identity, "Arc::new("+a.Identity+")") + "\n")
+	init := "Arc::new(IdentityAuthenticator::new(Arc::clone(&" + a.Identity + ")))"
+	typed := indent + "let " + a.IdentityAuthenticator + ": Arc<dyn Authenticator> = " + init + ";"
+	if len(typed) <= rustWidth {
+		b.WriteString(typed + "\n")
+	} else {
+		b.WriteString(indent + "let " + a.IdentityAuthenticator + ": Arc<dyn Authenticator> =\n" + indent + indent + init + ";\n")
+	}
+	if a.Wiring != nil && a.Wiring.Handlers {
+		b.WriteString(indent + "// Its routes establish their callers in the grants' authenticator\n")
+		b.WriteString(indent + "// around the identity service, and its access log records each call (#610).\n")
+		b.WriteString(rustLetChain(a.IdentityAuthenticator, a.Wiring.Wired, "wrap_authenticator("+a.IdentityAuthenticator+")", "map_err(|err| format!(\"authenticator of "+a.Service+": {err}\"))?") + "\n")
+	}
+	if a.CallerProviders != "" {
+		b.WriteString(indent + "// A provider that calls the app with its key, its slot's CALLER_KEY,\n")
+		b.WriteString(indent + "// runs as the provider with its role alone, before any other\n")
+		b.WriteString(indent + "// authenticator (#744, #614).\n")
+		b.WriteString(rustLetCall(a.IdentityAuthenticator, a.Alias+"::providers::caller_authenticator", "", "&"+a.CallerProviders, a.IdentityAuthenticator) + "\n")
+	}
+	wrapOne := indent + "let " + a.IdentityAuthenticator + " = Arc::new(IdentityAuthenticator::wrap(" + a.Identity + ", " + a.IdentityAuthenticator + "));"
+	if len(wrapOne) <= rustWidth {
+		b.WriteString(wrapOne)
+	} else {
+		b.WriteString(indent + "let " + a.IdentityAuthenticator + " = Arc::new(IdentityAuthenticator::wrap(\n")
+		b.WriteString(indent + indent + a.Identity + ",\n")
+		b.WriteString(indent + indent + a.IdentityAuthenticator + ",\n")
+		b.WriteString(indent + "));")
+	}
+	return b.String()
+}

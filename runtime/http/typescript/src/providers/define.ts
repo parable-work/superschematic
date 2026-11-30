@@ -1,5 +1,6 @@
 import type { Authenticator, Principal } from '../auth.js';
 import type { Logger } from '../logger.js';
+import type { RequestContext } from '../operation.js';
 import { SECRET_MASK, SecretValue, type Revealable } from '../secret.js';
 import type { ChannelAdapter } from './channel.js';
 import { CALLER_KEY, contractOf, extensionSubject, RUNTIME_CONTRACTS, type RuntimeInterface } from './contracts.js';
@@ -208,6 +209,17 @@ export interface ExtensionKey {
   readonly provider: Pick<ProviderDefinition, 'name' | 'role'>;
 }
 
+/** Extracts a Bearer token from ctx.bearerToken or the Authorization header. */
+function bearerTokenFrom(ctx: RequestContext): string | undefined {
+  if (ctx.bearerToken) return ctx.bearerToken;
+  const header = ctx.headers?.get('authorization');
+  if (!header) return undefined;
+  const space = header.indexOf(' ');
+  if (space < 0 || header.slice(0, space).toLowerCase() !== 'bearer') return undefined;
+  const token = header.slice(space + 1).trim();
+  return token === '' ? undefined : token;
+}
+
 /**
  * An Authenticator for the providers that call the app over HTTP, a
  * messaging bridge that connects outward and relays replies, for one: a
@@ -223,13 +235,15 @@ export function extensionAuthenticator(keys: readonly ExtensionKey[], next?: Aut
     for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
     return diff === 0;
   };
-  return async ctx => {
-    const token = ctx.bearerToken;
+  const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
+    const token = bearerTokenFrom(ctx);
     if (token) {
       for (const entry of keys) {
-        if (equal(token, entry.key.reveal())) return extensionPrincipal(entry.provider);
+        const want = entry.key.reveal();
+        if (want !== '' && equal(token, want)) return extensionPrincipal(entry.provider);
       }
     }
     return next ? next(ctx) : null;
   };
+  return next?.readsAuthorization ? Object.assign(authenticate, { readsAuthorization: true }) : authenticate;
 }

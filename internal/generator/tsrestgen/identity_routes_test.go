@@ -188,11 +188,13 @@ func TestGenerateUserRoutes(t *testing.T) {
 	router := read("router.ts")
 	for _, want := range []string{
 		"identityHandler(runtime.identity, 'changePassword')",
-		"mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), runtime, {",
-		"mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), runtime, {",
-		"mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), runtime, {",
-		"mountManualOperation(router, operationSpecs.listUserApiKeys, identityHandler(runtime.identity, 'listUserApiKeys'), runtime, {",
-		"mountManualOperation(router, operationSpecs.revokeUserApiKey, identityHandler(runtime.identity, 'revokeUserApiKey'), runtime, {",
+		"wrapAuthenticate?: (inner: Authenticator) => Authenticator;",
+		"const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;",
+		"mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.listUserApiKeys, identityHandler(runtime.identity, 'listUserApiKeys'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.revokeUserApiKey, identityHandler(runtime.identity, 'revokeUserApiKey'), identityRuntime, {",
 		// createApiKey's entry of the operation table: a caller, no
 		// permission, and its rate limit.
 		"    path: '/api/auth/keys',\n    pathParams: [],\n    queryParams: [],\n    bodyParams: [],\n    auth: { public: false, required: true, permissions: [] },\n    rateLimitPerMinute: 10,\n    manual: true,\n",

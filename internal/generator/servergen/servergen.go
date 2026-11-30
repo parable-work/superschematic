@@ -953,9 +953,9 @@ func Plan(in Input) (*Server, error) {
 			apis[i].AccessGrants = o.HasAccessGrantEndpoints()
 			apis[i].Attachments = o.RowFeatureBucket() != ""
 			// A provider that calls the app with its key runs as itself on
-			// the API's routes (#744); an API whose identity service
-			// establishes its callers takes no key yet.
-			apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys && !o.Auth.Identity
+			// the API's routes (#744), whether the API authenticates with
+			// its own middleware or the identity service.
+			apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys
 			if a.CORS {
 				apis[i].CORS = true
 				apis[i].CORSMethods = endpointMethods(o)

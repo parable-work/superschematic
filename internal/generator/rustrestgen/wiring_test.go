@@ -2,6 +2,7 @@ package rustrestgen
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -251,5 +252,72 @@ func TestWriteRustAPIGoldenAccessWiring(t *testing.T) {
 	}
 	if strings.Contains(string(deps), "pub notifier:") || strings.Contains(string(deps), "pub agents:") {
 		t.Errorf("Deps holds a part the database has none of:\n%s", deps)
+	}
+}
+
+// TestIdentityAPIWiringEmitsWrapAuthenticator verifies that a user-model
+// Rust API (Identity != nil) enables WiringAuthenticates when its database
+// holds grants, teams, or an access log (#610), emitting
+// Wired::wrap_authenticator without referencing Handlers (which has no
+// authenticator field for identity APIs).
+func TestIdentityAPIWiringEmitsWrapAuthenticator(t *testing.T) {
+	const api, db = "fixture-access-api", "fixture-access-db"
+	f := behaviorFixture{api: api, db: db}
+	_, schema, _ := f.load(t)
+	output := f.generate(t, schema)
+	if err := output.SetDeps(DepsInfo{Database: db, DatabaseTypesCrate: naming.Default().RustTypesCrate(db), DatabaseTypesPath: "../../types/rust/" + db}); err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	output.Identity = &IdentityInfo{
+		AuthDB:           db,
+		Descriptor:       `r#"{}"#`,
+		PermissionPrefix: "identity.",
+		ScalarCrate:      "superscalar",
+		ScalarRegistry:   "superscalar::Registry::new()",
+	}
+	if !output.HasAuth || output.ChecksEndUsers() {
+		t.Fatalf("HasAuth = %v, ChecksEndUsers = %v, want true and false", output.HasAuth, output.ChecksEndUsers())
+	}
+	if !output.WiringAuthenticates() {
+		t.Fatal("WiringAuthenticates = false for user-model API with grants/teams/access-log, want true")
+	}
+	if err := SetReplacePaths(output, naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust", ScalarRust: "/repo/third_party/superscalar/crates/core"}, "/repo/schemas/dist/api/"+api); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("write api: %v", err)
+	}
+	wiringPath := filepath.Join(dir, "src", WiringFile)
+	got, err := os.ReadFile(wiringPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	for _, want := range []string{
+		"use crate::Implementations;",
+		"pub fn wrap_authenticator(",
+		"GrantAuthenticator::new(self.tables.clone())?",
+		"TeamAuthenticator::new(",
+		"access_log_of(&self.tables)?",
+		"self.wire.authenticator(wired, inner)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("wiring.rs does not contain %q:\n%s", want, text)
+		}
+	}
+	for _, absent := range []string{
+		"use crate::{Handlers, Implementations};",
+		"pub fn handlers(&self, handlers: Handlers)",
+	} {
+		if strings.Contains(text, absent) {
+			t.Errorf("wiring.rs for identity API unexpectedly contains %q:\n%s", absent, text)
+		}
+	}
+	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+		cmd := exec.Command(rustfmt, "--edition", "2021", "--check", wiringPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("rustfmt --check on identity wiring.rs failed: %v\n%s", err, out)
+		}
 	}
 }

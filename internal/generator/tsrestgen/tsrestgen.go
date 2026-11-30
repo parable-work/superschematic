@@ -1121,6 +1121,9 @@ func (o *APIOutput) RuntimeImport() string {
 	if o.HasAccessGrants() {
 		types = append(types, "AccessGrantsOperation")
 	}
+	if o.Identity != nil {
+		types = append(types, "Authenticator")
+	}
 	if o.RowFeatureBucket() != "" {
 		types = append(types, "Bucket")
 	}

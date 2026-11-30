@@ -486,8 +486,13 @@ type TypeScriptAPI struct {
 	// authenticates with the identity runtime over the user model (D50),
 	// empty otherwise, and IdentityField the identity config field the
 	// service's config is read from (ir.IdentityConfigField).
-	Identity      string
-	IdentityField string
+	// WrapAuthenticate is the wrapper function passed to
+	// RouterOptions.wrapAuthenticate (and applied around
+	// identityAuthenticator for wired runtime routes) when an identity API
+	// also wires grants, teams, or provider caller keys (#605, #702).
+	Identity         string
+	IdentityField    string
+	WrapAuthenticate string
 
 	// Callers is its callers field, which serviceAuthenticator reads, when
 	// an operation has a service clause (D37), and Loopback the variable of
@@ -841,7 +846,7 @@ var tsReserved = []string{
 	// A database on Hyperdrive's, and drain.ts's, a worker's on Workers (D92).
 	"hyperdrivePool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
 	"drainSeconds", "workerDrainSeconds",
-	"Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
+	"Authenticator", "Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
 	// A deriver's of tables (D146).
 	"derivers", "deriver", "runDeriver", "inProcess", "DerivationAnswer", "DerivationItem", "answer", "item",
 	"deriving", "DerivedTable", "table",
@@ -1319,6 +1324,9 @@ func (a *TypeScriptAPI) RouterOptions() []string {
 	if a.Identity != "" {
 		out = append(out, "identity: "+a.Identity)
 	}
+	if a.WrapAuthenticate != "" {
+		out = append(out, "wrapAuthenticate: "+a.WrapAuthenticate)
+	}
 	switch {
 	case a.Callers != "" && a.Loopback != "":
 		out = append(out, "authenticateService: serviceAuthenticator("+a.Loopback+".accept("+a.Config+"."+a.Callers+"))")
@@ -1466,6 +1474,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if request, _ := s.routesAuthenticate(); request {
 		// The runtime's routes authenticate as the router does (D153).
 		out = append(out, "requestAuthenticator")
+	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.WrapAuthenticate != "" }) {
+		out = append(out, "type Authenticator")
 	}
 	return out
 }

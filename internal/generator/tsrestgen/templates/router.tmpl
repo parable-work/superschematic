@@ -169,6 +169,9 @@ import { {{ if .Identity }}MCP_PATH, {{ end }}createRouterMcpBridge, mountMcp, t
 {{- if .Identity }}
 import {
   IdentityService,
+{{- if .Identity.Routes }}
+  identityAuthenticator,
+{{- end }}
   identityCorsRoutes,
 {{- if .Identity.Routes }}
   identityHandler,
@@ -399,6 +402,13 @@ export interface RouterOptions<E extends Env = Env> extends Omit<RouterRuntimeOp
   identity: IdentityService;
   /** Refused: the identity service authenticates every route. */
   authenticate?: never;
+  /**
+   * Wraps identityAuthenticator(identity) with additional authentication
+   * layers (such as grants, teams, or provider caller keys), keeping the
+   * identity service as the inner authenticator for end users. Identity
+   * routes still require an identity user principal.
+   */
+  wrapAuthenticate?: (inner: Authenticator) => Authenticator;
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
 {{- else -}}
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
@@ -602,6 +612,12 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 {{ $runtime = "runtime" -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
   const runtime = identityRouterOptions(options);
+{{- if .Identity.Routes }}
+  // Identity routes always require an identity user principal, even when
+  // options.wrapAuthenticate adds grants, teams, or provider caller keys
+  // around non-identity routes.
+  const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
+{{- end }}
 {{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
 {{- else -}}
@@ -665,7 +681,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
 {{- range .Endpoints }}
 {{- if .IdentityOperation }}
-  mountManualOperation(router, operationSpecs.{{ .Key }}, identityHandler(runtime.identity, {{ tsString .IdentityOperation }}), runtime, {
+  mountManualOperation(router, operationSpecs.{{ .Key }}, identityHandler(runtime.identity, {{ tsString .IdentityOperation }}), identityRuntime, {
     bodyLimitBytes: bodyLimits.{{ .Key }},
     rateLimitPerMinute: rateLimits.{{ .Key }},
     timeoutSeconds: timeouts.{{ .Key }},
