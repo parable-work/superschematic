@@ -1378,8 +1378,8 @@ impl RouteGate for AgentRouteGate {
         route: RouteAutonomy,
         arguments: &Map<String, Value>,
     ) -> Result<Option<Value>, BoxError> {
-        let Some(principal) = principal
-            .filter(|p| p.kind == PrincipalKind::Agent && p.claims.contains_key("run"))
+        let Some(principal) =
+            principal.filter(|p| p.kind == PrincipalKind::Agent && p.claims.contains_key("run"))
         else {
             return Ok(None);
         };

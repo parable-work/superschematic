@@ -188,12 +188,7 @@ fn time_col(name: &'static str, column: &'static str) -> ColSpec {
     }
 }
 
-fn table_json(
-    name: &str,
-    table: &str,
-    cols: &[ColSpec],
-    extra: Value,
-) -> Value {
+fn table_json(name: &str, table: &str, cols: &[ColSpec], extra: Value) -> Value {
     let quoted_cols = cols
         .iter()
         .map(|c| format!("\"{}\"", c.column))
@@ -665,7 +660,10 @@ fn setup_agents() -> (TempDir, Arc<Database>, Store, Agents, CaptureSandbox) {
     let sandboxed = sandbox.clone();
     let providers = providers_from(ProvidersOptions {
         slots: BTreeMap::from([("sandbox".to_owned(), "sandbox".to_owned())]),
-        config: BTreeMap::from([("sandbox".to_owned(), ConfigValue::Text("capture".to_owned()))]),
+        config: BTreeMap::from([(
+            "sandbox".to_owned(),
+            ConfigValue::Text("capture".to_owned()),
+        )]),
         definitions: vec![ProviderDefinition::new(
             "capture",
             RuntimeInterface::Sandbox,
@@ -674,9 +672,13 @@ fn setup_agents() -> (TempDir, Arc<Database>, Store, Agents, CaptureSandbox) {
         manifests: BTreeMap::new(),
     })
     .expect("build providers");
-    let agents = Agents::new(store.clone(), requests_queue_def(), "http://127.0.0.1/api/agents")
-        .expect("create agents")
-        .with_providers(Arc::new(providers));
+    let agents = Agents::new(
+        store.clone(),
+        requests_queue_def(),
+        "http://127.0.0.1/api/agents",
+    )
+    .expect("create agents")
+    .with_providers(Arc::new(providers));
     (dir, db, store, agents, sandbox)
 }
 
@@ -921,7 +923,8 @@ async fn direct_route_autonomy_gating_and_single_gate_over_mcp() {
     // Clear inv-1/75 approval and reset run status before testing MCP.
     db.write(|conn| -> Result<(), OrmError> {
         conn.execute("DELETE FROM agent_approval", []).unwrap();
-        conn.execute("UPDATE agent_run SET status = 'running'", []).unwrap();
+        conn.execute("UPDATE agent_run SET status = 'running'", [])
+            .unwrap();
         Ok(())
     })
     .unwrap();
@@ -1097,7 +1100,10 @@ async fn inbound_table_key_message_and_channel_trust_narrowing() {
         .await
         .expect("principal_of low")
         .expect("principal present");
-    assert_eq!(p_low.claims.get("trust").and_then(Value::as_str), Some("entered"));
+    assert_eq!(
+        p_low.claims.get("trust").and_then(Value::as_str),
+        Some("entered")
+    );
     let outcome_low = agents
         .gate(
             &p_low,
@@ -1122,7 +1128,8 @@ async fn inbound_table_key_message_and_channel_trust_narrowing() {
         )
         .unwrap();
         conn.execute("DELETE FROM agent_approval", []).unwrap();
-        conn.execute("UPDATE agent_run SET status = 'running'", []).unwrap();
+        conn.execute("UPDATE agent_run SET status = 'running'", [])
+            .unwrap();
         Ok(())
     })
     .unwrap();
@@ -1132,7 +1139,10 @@ async fn inbound_table_key_message_and_channel_trust_narrowing() {
         .await
         .expect("principal_of standard")
         .expect("principal present");
-    assert_eq!(p_std.claims.get("trust").and_then(Value::as_str), Some("verified"));
+    assert_eq!(
+        p_std.claims.get("trust").and_then(Value::as_str),
+        Some("verified")
+    );
     let outcome_std = agents
         .gate(
             &p_std,
@@ -1143,7 +1153,10 @@ async fn inbound_table_key_message_and_channel_trust_narrowing() {
         )
         .await
         .expect("gate standard");
-    assert!(outcome_std.runs(), "standard channel trust should preserve verified trust");
+    assert!(
+        outcome_std.runs(),
+        "standard channel trust should preserve verified trust"
+    );
 
     // 3. With ChannelTrust row deleted: missing row degrades to "entered" and asks (428).
     db.write(|conn| -> Result<(), OrmError> {

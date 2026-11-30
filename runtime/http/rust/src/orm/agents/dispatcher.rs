@@ -2051,8 +2051,7 @@ impl Agents {
                     .to_owned()
                 });
         }
-        if base.starts_with("call ")
-            && base[5..].chars().next().is_some_and(|c| !c.is_whitespace())
+        if base.starts_with("call ") && base[5..].chars().next().is_some_and(|c| !c.is_whitespace())
         {
             return base;
         }
