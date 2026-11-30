@@ -1,7 +1,6 @@
 package stack_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/stack"
@@ -77,14 +76,12 @@ func TestATypeScriptAPIOnAnotherDialectThanItsFirstIsRefused(t *testing.T) {
 	_, errs := resolve(t, reg, s, services, "Staging")
 	mustFail(t, errs, stack.CodeUnrealizable, "server shop-api is a TypeScript server on shop-db, whose DB service lists sqlite first, and environment Staging places shop-db on shop-db, a postgres database; a TypeScript API's Deps.db is the client of its database's first dialect (D64)")
 
-	// Placed on the fake sqlite platform by a setting, it is not refused
-	// for the dialect, only for the connector the fake target lacks.
+	// Placed on the fake sqlite platform by a setting, it resolves on its
+	// first dialect through the fake target's SQLite server connector.
 	settingsFor(s.Environments[0], stacktest.Of(stacktest.ShopDB)).Platform = stacktest.LitePlatform
-	_, errs = resolve(t, reg, s, services, "Staging")
-	for _, err := range errs.Of(stack.CodeUnrealizable) {
-		if strings.Contains(err.Message, "server shop-api is a TypeScript server") {
-			t.Errorf("shop-api on its first dialect is refused: %s", err.Message)
-		}
+	env := mustResolve(t, reg, s, services, "Staging")
+	if db := env.Deployable("shop-db"); db == nil || db.Platform != stacktest.LitePlatform || db.Dialect != registry.SQLDialectSQLite {
+		t.Errorf("shop-db = %+v, want it on %s in sqlite", db, stacktest.LitePlatform)
 	}
 }
 

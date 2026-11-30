@@ -54,8 +54,8 @@ const (
 	// Run jobs with a scheduler for its schedule (D52).
 	JobPlatform = "fake.job"
 
-	// WorkerPlatform runs Go and TypeScript workers, as gcp runs a worker
-	// on a Cloud Run worker pool (D53).
+	// WorkerPlatform runs Go, TypeScript and Rust workers, as gcp runs a
+	// worker on a Cloud Run worker pool (D53).
 	WorkerPlatform = "fake.worker"
 
 	// DeriverPlatform runs TypeScript and Rust derivers as a pool of one
@@ -141,13 +141,14 @@ const (
 
 	// BundleD1Connector connects a server on BundlePlatform to a database on
 	// LitePlatform as a Worker reaches D1 (D64): through a binding named
-	// after the field, of the database's id. JobLiteConnector connects a job
-	// to one with a sqlite: URL, as the local target derives one for a
-	// SQLite file, and WorkerLiteConnector a worker, which claims its
-	// queue's messages on the file (D53, amended). CronD1Connector connects
-	// a job on CronPlatform as BundleD1Connector connects a server, as a
-	// job's Worker reaches D1.
+	// after the field, of the database's id. RunLiteConnector connects a
+	// server on RunPlatform to one with a sqlite: URL, as the local target
+	// derives one for a SQLite file, JobLiteConnector a job, and
+	// WorkerLiteConnector a worker, which claims its queue's messages on the
+	// file (D53, amended). CronD1Connector connects a job on CronPlatform as
+	// BundleD1Connector connects a server, as a job's Worker reaches D1.
 	BundleD1Connector   = "fake.bundle-lite"
+	RunLiteConnector    = "fake.run-lite"
 	JobLiteConnector    = "fake.job-lite"
 	WorkerLiteConnector = "fake.worker-lite"
 	CronD1Connector     = "fake.cron-lite"
@@ -406,7 +407,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 			Name:      WorkerPlatform,
 			Extension: Name,
 			Kind:      ir.DeployableWorker,
-			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript},
+			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
 			Settings:  json.RawMessage(workerSettings),
 			NameOf:    serverName,
 			AddressOf: func(registry.PlatformContext) any { return nil },
@@ -464,6 +465,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 		{Name: JobMemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: JobPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: WorkerMemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: WorkerPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: BundleD1Connector, Extension: Name, Edge: ir.EdgeSQL, From: BundlePlatform, To: LitePlatform, Connect: connectD1},
+		{Name: RunLiteConnector, Extension: Name, Edge: ir.EdgeSQL, From: RunPlatform, To: LitePlatform, Connect: connectLite},
 		{Name: JobLiteConnector, Extension: Name, Edge: ir.EdgeSQL, From: JobPlatform, To: LitePlatform, Connect: connectLite},
 		{Name: WorkerLiteConnector, Extension: Name, Edge: ir.EdgeSQL, From: WorkerPlatform, To: LitePlatform, Connect: connectLite},
 		{Name: CronD1Connector, Extension: Name, Edge: ir.EdgeSQL, From: CronPlatform, To: LitePlatform, Connect: connectD1},

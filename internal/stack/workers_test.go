@@ -405,17 +405,14 @@ func TestWorkerRefusals(t *testing.T) {
 	})
 	t.Run("a Go worker's queue on SQLite", func(t *testing.T) {
 		// A Go worker claims on its database's SQLite file (#717): its
-		// dialect refuses it nothing. (The fake target has no connector to
-		// its SQLite platform; TestAJobAndWorkerRunOnTheirDatabasesSQLiteFile
-		// resolves one on the local target.)
+		// dialect refuses it nothing, and the fake target connects both
+		// servers and workers to its SQLite platform.
 		s, services := workerShop()
 		service(services, "shop-db").Dialects = []string{registry.SQLDialectSQLite}
 		settingsFor(s.Environment("Staging"), stacktest.Of(stacktest.ShopDB)).Platform = stacktest.LitePlatform
-		_, errs := resolve(t, reg, s, services, "Staging")
-		for _, err := range errs.Of(stack.CodeUnrealizable) {
-			if strings.Contains(err.Message, "shop-orders-fulfil-orders") {
-				t.Errorf("the Go worker on SQLite is refused: %s", err.Message)
-			}
+		env := mustResolve(t, reg, s, services, "Staging")
+		if w := env.Deployable(stacktest.FulfilOrdersWorker); w == nil || w.Worker == nil || w.Worker.Database != "shop-db" {
+			t.Errorf("the Go worker on SQLite = %+v, want it claiming on shop-db", w)
 		}
 	})
 	t.Run("a queue on a platform where no worker claims", func(t *testing.T) {
