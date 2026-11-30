@@ -34,7 +34,7 @@ func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	for _, decl := range schema.MemoryStoreDeclarations {
 		names = append(names, decl.Name)
 	}
-	if got := strings.Join(names, ","); got != "rate-limit,receipt-sent,stock-changed,stock-samples,views" {
+	if got := strings.Join(names, ","); got != "mcp-confirmation,rate-limit,receipt-sent,stock-changed,stock-samples,views" {
 		t.Errorf("declarations = %s", got)
 	}
 	views := schema.MemoryStoreDeclaration("views")
@@ -64,6 +64,9 @@ func TestMemoryStoreDeclarationsLoad(t *testing.T) {
 	}
 	if !reflect.DeepEqual(schema.MemoryStoreDeclaration(ir.MemoryStoreRateLimit), ir.MemoryStoreRateLimitDeclaration()) {
 		t.Errorf("rate-limit = %+v", schema.MemoryStoreDeclaration(ir.MemoryStoreRateLimit))
+	}
+	if !reflect.DeepEqual(schema.MemoryStoreDeclaration(ir.MemoryStoreMCPConfirmation), ir.MemoryStoreMCPConfirmationDeclaration()) {
+		t.Errorf("mcp-confirmation = %+v", schema.MemoryStoreDeclaration(ir.MemoryStoreMCPConfirmation))
 	}
 }
 
@@ -205,6 +208,8 @@ export abstract class StockChanged { productId: Identity.UUID }
 export abstract class Other { productId: Identity.UUID }`, []string{"is named stock-changed, like class StockChanged"}},
 		{"the reserved name", `@key({ use: "counter", maxTtlSeconds: 120, name: "rate-limit" })
 export abstract class Limits { client: string }`, []string{"takes the name rate-limit, which the core declares"}},
+		{"the reserved confirmation name", `@key({ use: "claim", maxTtlSeconds: 120, name: "mcp-confirmation" })
+export abstract class Confirmations { service: string }`, []string{"takes the name mcp-confirmation, which the core declares"}},
 		{"a type", `export abstract class Loose { id: string }`, []string{"declares only channels and keys", "(type Loose)"}},
 		{"an enum", `export enum Mode { A = "a" }`, []string{"(enum Mode)"}},
 	} {
@@ -259,8 +264,8 @@ func TestMemoryStoreDataForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(schema.MemoryStoreDeclarations); got != 3 {
-		t.Fatalf("declarations = %d, want 3", got)
+	if got := len(schema.MemoryStoreDeclarations); got != 4 {
+		t.Fatalf("declarations = %d, want 4", got)
 	}
 	if d := schema.MemoryStoreDeclaration("stock-changed"); d.Parts[0].Format != ir.MemoryStorePartString || d.File != filepath.Join("src", "store.schema.yaml") {
 		t.Errorf("stock-changed = %+v", d)
@@ -274,7 +279,8 @@ func TestMemoryStoreDataForm(t *testing.T) {
 		{"unknown kind", "  - name: k\n    symbol: K\n    kind: list\n", "kind"},
 		{"key with a payload", "  - name: k\n    symbol: K\n    kind: claim\n    ttlSeconds: 5\n    payload: { name: StockLevel }\n", "a claim has a payload"},
 		{"reserved name", "  - name: rate-limit\n    symbol: RateLimit\n    kind: counter\n    maxTtlSeconds: 5\n", "takes the name rate-limit"},
-		{"reserved flag", "  - name: mine\n    symbol: Mine\n    kind: counter\n    maxTtlSeconds: 5\n    reserved: true\n", "only the core's rate-limit is"},
+		{"reserved confirmation name", "  - name: mcp-confirmation\n    symbol: MCPConfirmation\n    kind: claim\n    maxTtlSeconds: 5\n", "takes the name mcp-confirmation"},
+		{"reserved flag", "  - name: mine\n    symbol: Mine\n    kind: counter\n    maxTtlSeconds: 5\n    reserved: true\n", "only the core's rate-limit and mcp-confirmation are"},
 		{"payload not imported", "  - name: c\n    symbol: C\n    kind: channel\n    payload: { name: StockLevel }\n", "StockLevel is imported from no dependency"},
 		{"unknown part type", "  - name: c\n    symbol: C\n    kind: channel\n    parts:\n      - name: x\n        type: { name: Mystery }\n", "Mystery is not a scalar"},
 	} {

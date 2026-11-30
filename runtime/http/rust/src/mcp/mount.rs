@@ -596,24 +596,33 @@ impl ToolSet for RouterTools<'_> {
             .map(|entry| entry.tool.tool.clone()))
     }
 
-    // The call's request through its route's check (D98): the same request
-    // call makes, and every step of the route before the implementation but
-    // its rate limit.
+    // The call's request through its route's check (D98, #594): the same
+    // request call makes, and every step of the route before the
+    // implementation but its rate limit, peeking @idempotent stores read-only.
     async fn check(
         &self,
         name: &str,
         arguments: &Map<String, Value>,
-    ) -> Result<Option<Problem>, ToolError> {
+    ) -> Result<Option<CallOutcome>, ToolError> {
         let entry = self.entry(name)?;
         let request = match self.request_of(entry, arguments) {
             Ok(request) => request,
-            Err(problem) => return Ok(Some(problem)),
+            Err(problem) => return Ok(Some(CallOutcome::Problem(problem))),
         };
         let Some(checks) = &self.endpoint.checks else {
             return Ok(None);
         };
+        let path = request.uri().path().to_owned();
         let response = handle(checks, request).await;
-        Ok((response.status().as_u16() >= 400).then(|| problem_of(&response, self.request_id)))
+        if response
+            .headers()
+            .get(crate::idempotency::REPLAY_HEADER)
+            .is_some_and(|value| value == "true")
+        {
+            return Ok(Some(outcome_of(&response, self.request_id, &path)));
+        }
+        Ok((response.status().as_u16() >= 400)
+            .then(|| CallOutcome::Problem(problem_of(&response, self.request_id))))
     }
 }
 

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 )
 
 // The confirmation an MCP endpoint asks for before it runs a tool whose
@@ -52,7 +55,12 @@ const (
 	ConfirmationDeclined = "confirmation_declined"
 	// DefaultMaxConfirmationClaims bounds a MemoryConfirmationStore.
 	DefaultMaxConfirmationClaims = 100_000
+	// ConfirmationDeclaration is the reserved MemoryStore declaration for
+	// shared single-use MCP confirmation claims (#668).
+	ConfirmationDeclaration = ir.MemoryStoreMCPConfirmation
 )
+
+const confirmationMaxTTL = ir.MemoryStoreMaxTTLSeconds * time.Second
 
 // ConfirmationMode is how a confirmation comes back.
 type ConfirmationMode string
@@ -139,6 +147,42 @@ func (s *MemoryConfirmationStore) Claim(_ context.Context, id string, ttl time.D
 	}
 	s.claims[id] = now.Add(ttl)
 	return true, nil
+}
+
+// MemoryStoreConfirmationStore claims confirmation nonces in a shared
+// memorystore.Store under the reserved mcp-confirmation declaration (#668).
+// Unlike rate limiting, an unavailable or failing store fails closed: Claim
+// returns an error so the MCP endpoint refuses the call without weakening
+// single-use guarantees across replicas.
+type MemoryStoreConfirmationStore struct {
+	store   memorystore.Store
+	service string
+}
+
+// NewMemoryStoreConfirmationStore returns a ConfirmationStore for service
+// backed by store.
+func NewMemoryStoreConfirmationStore(store memorystore.Store, service string) *MemoryStoreConfirmationStore {
+	return &MemoryStoreConfirmationStore{store: store, service: service}
+}
+
+// Claim implements ConfirmationStore.
+func (s *MemoryStoreConfirmationStore) Claim(ctx context.Context, id string, ttl time.Duration, _ time.Time) (bool, error) {
+	if s.store == nil || !s.store.Available() {
+		return false, memorystore.ErrUnavailable
+	}
+	if ttl <= 0 {
+		return false, nil
+	}
+	if ttl < time.Millisecond {
+		ttl = time.Millisecond
+	} else if ttl > confirmationMaxTTL {
+		ttl = confirmationMaxTTL
+	}
+	name, err := memorystore.Name(ConfirmationDeclaration, s.service, id)
+	if err != nil {
+		return false, err
+	}
+	return s.store.Claim(ctx, memorystore.Ref{Declaration: ConfirmationDeclaration, Name: name}, ttl)
 }
 
 // ConfirmationOptions are what NewConfirmations takes.

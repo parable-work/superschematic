@@ -107,8 +107,9 @@ type MemoryStoreDeclaration struct {
 	File string `json:"file,omitempty" yaml:"file,omitempty"`
 
 	// Reserved marks a declaration the core makes in every MemoryStore
-	// schema: rate-limit (MemoryStoreRateLimit). A schema declares none
-	// of them, and the generators write no definition for one.
+	// schema: rate-limit (MemoryStoreRateLimit) and mcp-confirmation
+	// (MemoryStoreMCPConfirmation). A schema declares none of them, and
+	// the generators write no definition for one.
 	Reserved bool `json:"reserved,omitempty" yaml:"reserved,omitempty"`
 }
 
@@ -179,6 +180,35 @@ func MemoryStoreRateLimitDeclaration() *MemoryStoreDeclaration {
 	}
 }
 
+// MemoryStoreMCPConfirmation is the name of the reserved declaration the
+// core makes in every MemoryStore schema: the single-use claims of MCP
+// confirmation tokens, shared by an API's replicas (#668).
+const MemoryStoreMCPConfirmation = "mcp-confirmation"
+
+// MemoryStoreMCPConfirmationDeclaration returns the reserved
+// mcp-confirmation declaration: a claim whose parts are the API service
+// and the confirmation token's nonce, bounded by MemoryStoreMaxTTLSeconds.
+func MemoryStoreMCPConfirmationDeclaration() *MemoryStoreDeclaration {
+	return &MemoryStoreDeclaration{
+		Name:   MemoryStoreMCPConfirmation,
+		Symbol: "MCPConfirmation",
+		Kind:   MemoryStoreClaim,
+		Parts: []MemoryStorePart{
+			{Name: "service", Type: TypeRef{Name: "string"}, Format: MemoryStorePartString},
+			{Name: "nonce", Type: TypeRef{Name: "string"}, Format: MemoryStorePartString},
+		},
+		MaxTTLSeconds: MemoryStoreMaxTTLSeconds,
+		Doc:           "Single-use claims of MCP confirmation tokens for each API that shares confirmations in this store: one per service and nonce.",
+		Reserved:      true,
+	}
+}
+
+// IsReservedMemoryStoreDeclaration reports whether name is one of the
+// core's reserved MemoryStore declaration names.
+func IsReservedMemoryStoreDeclaration(name string) bool {
+	return name == MemoryStoreRateLimit || name == MemoryStoreMCPConfirmation
+}
+
 // MemoryStoreDeclaration returns the declaration named name, or nil.
 func (s *Schema) MemoryStoreDeclaration(name string) *MemoryStoreDeclaration {
 	for _, decl := range s.MemoryStoreDeclarations {
@@ -193,11 +223,22 @@ func (s *Schema) MemoryStoreDeclaration(name string) *MemoryStoreDeclaration {
 // to a MemoryStore schema that lacks them, keeping the declarations sorted
 // by name. A schema of another kind is left as it is.
 func (s *Schema) AddReservedMemoryStoreDeclarations() {
-	if s.Kind != SchemaKindMemoryStore || s.MemoryStoreDeclaration(MemoryStoreRateLimit) != nil {
+	if s.Kind != SchemaKindMemoryStore {
 		return
 	}
-	s.MemoryStoreDeclarations = append(s.MemoryStoreDeclarations, MemoryStoreRateLimitDeclaration())
-	SortMemoryStoreDeclarations(s.MemoryStoreDeclarations)
+	added := false
+	for _, decl := range []*MemoryStoreDeclaration{
+		MemoryStoreRateLimitDeclaration(),
+		MemoryStoreMCPConfirmationDeclaration(),
+	} {
+		if s.MemoryStoreDeclaration(decl.Name) == nil {
+			s.MemoryStoreDeclarations = append(s.MemoryStoreDeclarations, decl)
+			added = true
+		}
+	}
+	if added {
+		SortMemoryStoreDeclarations(s.MemoryStoreDeclarations)
+	}
 }
 
 // SortMemoryStoreDeclarations sorts declarations by name.

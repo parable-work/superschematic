@@ -16,8 +16,8 @@ func TestPagedToolParametersReturnsAndDescription(t *testing.T) {
 	query := []ToolQueryArg{{Name: "inStock", Type: "boolean"}}
 	scalars := map[string]apigen.ScalarJSONSchemaInfo{"boolean": {Type: "boolean"}}
 
-	unpaged := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil)
-	paged := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), page, nil)
+	unpaged := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil, nil)
+	paged := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), page, nil, nil)
 	if len(unpaged.Properties) != 1 || len(paged.Properties) != 3 || len(paged.Required) != 0 {
 		t.Fatalf("parameters: unpaged %v, paged %v (required %v)", unpaged.Properties, paged.Properties, paged.Required)
 	}
@@ -71,7 +71,7 @@ func TestSortedToolParametersAndDescription(t *testing.T) {
 
 	encode := func(keys apigen.ToolKeys) string {
 		t.Helper()
-		schema := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, keys, page, nil)
+		schema := BuildParametersSchema(nil, query, false, "", nil, nil, nil, nil, false, scalars, byName, keys, page, nil, nil)
 		if len(schema.Required) != 0 {
 			t.Fatalf("required = %v", schema.Required)
 		}

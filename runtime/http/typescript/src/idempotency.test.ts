@@ -158,6 +158,39 @@ describe('idempotency keys (D140)', () => {
       expect(kinds.filter(kind => kind === 'started').length).toBe(1);
       expect(kinds.filter(kind => kind === 'running').length).toBe(15);
     });
+
+    test(`peek is read-only and reports absent, running, replay, mismatch, and expired on ${dialect}`, async () => {
+      const store = await open();
+      const attempt = (overrides: Partial<Parameters<IdempotencyStore['peek']>[0]> = {}) => ({
+        lookup: 'a'.repeat(64),
+        operation: 'orders.placeOrder',
+        principal: 'ada',
+        key: 'k1',
+        requestHash: 'hash-1',
+        now: 1000,
+        expiresAt: 5000,
+        takeOverBefore: 500,
+        ...overrides,
+      });
+
+      // Absent returns none and does NOT insert a running row.
+      expect(await store.peek(attempt())).toEqual({ kind: 'none' });
+      expect(await store.begin(attempt())).toEqual({ kind: 'started' });
+
+      // Running row returns running; mismatch returns mismatch; stale running returns none without taking over.
+      expect(await store.peek(attempt({ now: 1200, takeOverBefore: 500 }))).toEqual({ kind: 'running', startedAt: 1000 });
+      expect(await store.peek(attempt({ now: 1200, requestHash: 'hash-other' }))).toEqual({ kind: 'mismatch' });
+      expect(await store.peek(attempt({ now: 2000, takeOverBefore: 1500 }))).toEqual({ kind: 'none' });
+      // Original running row was NOT taken over by peek: finish still succeeds for startedAt=1000.
+      await store.finish('a'.repeat(64), 1000, 201, '{"data":{"ok":true}}');
+
+      // Done row returns replay for same hash, mismatch for different hash, and none after expiry.
+      expect(await store.peek(attempt({ now: 2000 }))).toEqual({ kind: 'replay', status: 201, body: '{"data":{"ok":true}}' });
+      expect(await store.peek(attempt({ now: 2000, requestHash: 'hash-other' }))).toEqual({ kind: 'mismatch' });
+      expect(await store.peek(attempt({ now: 5000 }))).toEqual({ kind: 'none' });
+      // Still not replaced by peek: a fresh begin after expiry starts cleanly.
+      expect(await store.begin(attempt({ now: 5000, expiresAt: 9000 }))).toEqual({ kind: 'started' });
+    });
   }
 });
 

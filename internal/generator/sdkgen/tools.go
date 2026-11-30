@@ -23,32 +23,33 @@ type JSONSchemaReturn = toolsutil.JSONSchemaReturn
 type ToolDefinition struct {
 	toolsutil.ToolOperation // the operation as every SDK's tool documents write it
 
-	Name         string             // Namespaced name e.g., "auth.sendMagicLink"
-	OperationID  string             // OpenAPI operation id
-	APIID        string             // API identifier e.g., "orders-api"
-	MethodName   string             // SDK method name e.g., "sendMagicLink"
-	HTTPMethod   string             // HTTP method e.g., "GET", "POST"
-	HTTPPath     string             // HTTP path template e.g., "/api/auth/send-magic-link"
-	Description  string             // @docs description, else the comment with an auth note
-	RequiresAuth bool               // Whether authentication is required
-	Namespace    string             // Namespace for grouping e.g., "auth"
-	IsScopedNS   bool               // Whether the endpoint's namespace hoists a scope parameter
-	Parameters   JSONSchemaObject   // JSON Schema for parameters
-	ParamTypes   map[string]string  // TypeScript type of each parameter, keyed like Parameters.Properties
-	TypeImports  []string           // types-package types ParamTypes names, sorted
-	Returns      JSONSchemaReturn   // JSON Schema for return type
-	PathParams   []ToolPathParam    // Path parameters for invocation
-	HasInput     bool               // Whether endpoint has input type
-	InputType    string             // Input type name if HasInput
-	InputFields  []ToolInputField   // the input type's fields, in order, if HasInput
-	ScalarArgs   []ToolScalarArg    // Scalar arguments (not path params)
-	QueryArgs    []ToolQueryArg     // Query arguments, with shape and bounds
-	Page         *apigen.PageInfo   // @paginated (D60): cursor and limit join the query; nil otherwise
-	Filter       *apigen.FilterInfo // FilterBy (D106): the filter joins the query; nil otherwise
-	FilterParam  string             // the filter's parameter, the argument's name in camelCase; set with Filter
-	FilterType   string             // the SDK's type of the filter, which tools/index.ts types the parameter with; set with Filter
-	Encrypted    bool               // Whether endpoint payload must be encrypted
-	MCPBinding   MCPToolBinding     // Explicit MCP invocation binding metadata
+	Name                 string             // Namespaced name e.g., "auth.sendMagicLink"
+	OperationID          string             // OpenAPI operation id
+	APIID                string             // API identifier e.g., "orders-api"
+	MethodName           string             // SDK method name e.g., "sendMagicLink"
+	HTTPMethod           string             // HTTP method e.g., "GET", "POST"
+	HTTPPath             string             // HTTP path template e.g., "/api/auth/send-magic-link"
+	Description          string             // @docs description, else the comment with an auth note
+	RequiresAuth         bool               // Whether authentication is required
+	Namespace            string             // Namespace for grouping e.g., "auth"
+	IsScopedNS           bool               // Whether the endpoint's namespace hoists a scope parameter
+	Parameters           JSONSchemaObject   // JSON Schema for parameters
+	ParamTypes           map[string]string  // TypeScript type of each parameter, keyed like Parameters.Properties
+	TypeImports          []string           // types-package types ParamTypes names, sorted
+	Returns              JSONSchemaReturn   // JSON Schema for return type
+	PathParams           []ToolPathParam    // Path parameters for invocation
+	HasInput             bool               // Whether endpoint has input type
+	InputType            string             // Input type name if HasInput
+	InputFields          []ToolInputField   // the input type's fields, in order, if HasInput
+	ScalarArgs           []ToolScalarArg    // Scalar arguments (not path params)
+	QueryArgs            []ToolQueryArg     // Query arguments, with shape and bounds
+	Page                 *apigen.PageInfo   // @paginated (D60): cursor and limit join the query; nil otherwise
+	Filter               *apigen.FilterInfo // FilterBy (D106): the filter joins the query; nil otherwise
+	FilterParam          string             // the filter's parameter, the argument's name in camelCase; set with Filter
+	FilterType           string             // the SDK's type of the filter, which tools/index.ts types the parameter with; set with Filter
+	Encrypted            bool               // Whether endpoint payload must be encrypted
+	IdempotencyKeyOption bool               // Whether @idempotent adds an idempotencyKey option parameter (#594)
+	MCPBinding           MCPToolBinding     // Explicit MCP invocation binding metadata
 }
 
 // ToolInputField is one field of a tool's input type: its name in the types
@@ -252,6 +253,7 @@ func endpointToTool(
 		keys,
 		endpoint.Page,
 		endpoint.Filter,
+		endpoint.Idempotent,
 	)
 	paramTypes, typeImports := toolParamTSTypes(endpoint, parameters, inputTypeFields, scalars)
 
@@ -262,34 +264,44 @@ func endpointToTool(
 		}
 	}
 
+	binding := buildMCPToolBinding(apiID, toolName, endpoint, ns, inputTypeFields, parameters)
+	hasIdempotencyOption := false
+	for _, arg := range binding.Arguments {
+		if arg.Kind == "option" && arg.Target == "options.idempotencyKey" {
+			hasIdempotencyOption = true
+			break
+		}
+	}
+
 	return ToolDefinition{
-		ToolOperation: toolsutil.NewToolOperation(endpoint.Title, endpoint.Docs, endpoint.MCP, endpoint.RequiredPerms, endpoint.HasFileUpload, parameters, keys),
-		Name:          toolName,
-		OperationID:   endpoint.OperationID,
-		APIID:         apiID,
-		MethodName:    endpoint.MethodPath(),
-		HTTPMethod:    endpoint.Method,
-		HTTPPath:      endpoint.Path,
-		Description:   description,
-		RequiresAuth:  endpoint.RequiresAuth,
-		Namespace:     ns.Name,
-		IsScopedNS:    ns.IsScopedNS,
-		Parameters:    parameters,
-		ParamTypes:    paramTypes,
-		TypeImports:   typeImports,
-		Returns:       toolsutil.BuildEndpointReturnSchema(endpoint.OutputType, endpoint.OutputArrayDepth(), endpoint.Page, scalars),
-		PathParams:    pathParams,
-		HasInput:      endpoint.HasInput,
-		InputType:     endpoint.InputType,
-		InputFields:   inputFields,
-		ScalarArgs:    scalarArgs,
-		QueryArgs:     queryArgs,
-		Page:          endpoint.Page,
-		Filter:        endpoint.Filter,
-		FilterParam:   endpoint.FilterParam(),
-		FilterType:    endpoint.FilterType,
-		Encrypted:     endpoint.Encrypted,
-		MCPBinding:    buildMCPToolBinding(apiID, toolName, endpoint, ns, inputTypeFields, parameters),
+		ToolOperation:        toolsutil.NewToolOperation(endpoint.Title, endpoint.Docs, endpoint.MCP, endpoint.RequiredPerms, endpoint.HasFileUpload, parameters, keys),
+		Name:                 toolName,
+		OperationID:          endpoint.OperationID,
+		APIID:                apiID,
+		MethodName:           endpoint.MethodPath(),
+		HTTPMethod:           endpoint.Method,
+		HTTPPath:             endpoint.Path,
+		Description:          description,
+		RequiresAuth:         endpoint.RequiresAuth,
+		Namespace:            ns.Name,
+		IsScopedNS:           ns.IsScopedNS,
+		Parameters:           parameters,
+		ParamTypes:           paramTypes,
+		TypeImports:          typeImports,
+		Returns:              toolsutil.BuildEndpointReturnSchema(endpoint.OutputType, endpoint.OutputArrayDepth(), endpoint.Page, scalars),
+		PathParams:           pathParams,
+		HasInput:             endpoint.HasInput,
+		InputType:            endpoint.InputType,
+		InputFields:          inputFields,
+		ScalarArgs:           scalarArgs,
+		QueryArgs:            queryArgs,
+		Page:                 endpoint.Page,
+		Filter:               endpoint.Filter,
+		FilterParam:          endpoint.FilterParam(),
+		FilterType:           endpoint.FilterType,
+		Encrypted:            endpoint.Encrypted,
+		IdempotencyKeyOption: hasIdempotencyOption,
+		MCPBinding:           binding,
 	}
 }
 
@@ -516,7 +528,16 @@ func buildMCPToolBinding(
 		position++
 	}
 
-	if endpoint.Encrypted {
+	hasOwnIdempotencyKey := false
+	for _, arg := range arguments {
+		if arg.ToolParameter == toolsutil.IdempotencyKeyParam {
+			hasOwnIdempotencyKey = true
+			break
+		}
+	}
+	hasIdempotencyOption := endpoint.Idempotent != nil && !hasOwnIdempotencyKey
+
+	if endpoint.Encrypted || hasIdempotencyOption {
 		// Body arguments without an input type are one positional
 		// parameter each, and the options follow the query parameter
 		// after the last of them.
@@ -526,18 +547,32 @@ func buildMCPToolBinding(
 				position++
 			}
 		}
-		_, isRequired := required["publicEncryptionKey"]
-		arguments = append(arguments, MCPToolArgumentBinding{
-			ToolParameter: "publicEncryptionKey",
-			Required:      isRequired,
-			Kind:          "option",
-			Target:        "options.publicEncryptionKey",
-		})
+		var optionSources []string
+		if endpoint.Encrypted {
+			_, isRequired := required["publicEncryptionKey"]
+			arguments = append(arguments, MCPToolArgumentBinding{
+				ToolParameter: "publicEncryptionKey",
+				Required:      isRequired,
+				Kind:          "option",
+				Target:        "options.publicEncryptionKey",
+			})
+			optionSources = append(optionSources, "publicEncryptionKey")
+		}
+		if hasIdempotencyOption {
+			_, isRequired := required[toolsutil.IdempotencyKeyParam]
+			arguments = append(arguments, MCPToolArgumentBinding{
+				ToolParameter: toolsutil.IdempotencyKeyParam,
+				Required:      isRequired,
+				Kind:          "option",
+				Target:        "options.idempotencyKey",
+			})
+			optionSources = append(optionSources, toolsutil.IdempotencyKeyParam)
+		}
 		methodArgs = append(methodArgs, MCPMethodArgumentBinding{
 			Position: position,
 			Kind:     "option",
 			Target:   "options",
-			Sources:  []string{"publicEncryptionKey"},
+			Sources:  optionSources,
 		})
 	}
 

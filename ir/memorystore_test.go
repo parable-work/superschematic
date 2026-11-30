@@ -87,7 +87,7 @@ func TestMemoryStoreDerivedFields(t *testing.T) {
 }
 
 // TestReservedRateLimitDeclaration: every MemoryStore schema holds the
-// core's rate-limit declaration once, sorted among its own; a schema of
+// core's reserved declarations once, sorted among its own; a schema of
 // another kind gets none.
 func TestReservedRateLimitDeclaration(t *testing.T) {
 	s := NewSchema("shop-cache", SchemaKindMemoryStore)
@@ -98,11 +98,14 @@ func TestReservedRateLimitDeclaration(t *testing.T) {
 	for _, d := range s.MemoryStoreDeclarations {
 		names = append(names, d.Name)
 	}
-	if strings.Join(names, ",") != "claims,rate-limit,views" {
+	if strings.Join(names, ",") != "claims,mcp-confirmation,rate-limit,views" {
 		t.Errorf("declarations = %v", names)
 	}
 	if d := s.MemoryStoreDeclaration(MemoryStoreRateLimit); !d.Reserved || d.NamePattern() != "{store}:rate-limit:{service}:{operation}:{window}:{client}" || d.MaxTTLSeconds != 86405 {
 		t.Errorf("rate-limit = %+v", d)
+	}
+	if d := s.MemoryStoreDeclaration(MemoryStoreMCPConfirmation); !d.Reserved || d.Kind != MemoryStoreClaim || d.NamePattern() != "{store}:mcp-confirmation:{service}:{nonce}" || d.MaxTTLSeconds != MemoryStoreMaxTTLSeconds {
+		t.Errorf("mcp-confirmation = %+v", d)
 	}
 	api := NewSchema("shop-api", SchemaKindAPI)
 	api.AddReservedMemoryStoreDeclarations()

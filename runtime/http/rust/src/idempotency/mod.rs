@@ -159,6 +159,10 @@ pub trait Store: Send + Sync {
     /// holds its lookup.
     async fn begin(&self, attempt: &Attempt) -> Result<Begin, BoxError>;
 
+    /// Read-only check for an existing live row without inserting or taking
+    /// over a row (#594).
+    async fn peek(&self, attempt: &Attempt) -> Result<Peek, BoxError>;
+
     /// Stores the answer of the attempt that started at `started_at`, as
     /// done.
     async fn finish(
@@ -200,6 +204,19 @@ pub struct Columns {
     pub body: &'static str,
     pub started_at: &'static str,
     pub expires_at: &'static str,
+}
+
+/// What [`Store::peek`] decides without inserting or taking over a row (#594).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Peek {
+    /// No live row exists (absent, expired, or stale running).
+    None,
+    /// A done row with the same hash: its stored answer.
+    Replay { status: u16, body: String },
+    /// A live row with another hash.
+    Mismatch,
+    /// A running row with the same hash, too young to take over.
+    Running { started_at: i64 },
 }
 
 /// How a row a store found and a request under its lookup decide: an
@@ -256,6 +273,15 @@ impl Found<'_> {
         // An expired row, or a running one past the time limit, becomes
         // this request's, unless another request changed it first.
         Decision::TakeOver
+    }
+
+    fn peek(self, attempt: &Attempt) -> Peek {
+        match self.decide(attempt) {
+            Decision::Answer(Begin::Replay { status, body }) => Peek::Replay { status, body },
+            Decision::Answer(Begin::Mismatch) => Peek::Mismatch,
+            Decision::Answer(Begin::Running { started_at }) => Peek::Running { started_at },
+            Decision::Answer(Begin::Started) | Decision::TakeOver => Peek::None,
+        }
     }
 }
 
@@ -319,6 +345,22 @@ impl Store for MemoryStore {
         }
     }
 
+    async fn peek(&self, attempt: &Attempt) -> Result<Peek, BoxError> {
+        let rows = self.rows();
+        let Some(row) = rows.get(&attempt.lookup) else {
+            return Ok(Peek::None);
+        };
+        let found = Found {
+            request_hash: &row.request_hash,
+            state: row.state,
+            status: row.status.map(f64::from),
+            body: row.body.clone(),
+            started_at: number(row.started_at),
+            expires_at: number(row.expires_at),
+        };
+        Ok(found.peek(attempt))
+    }
+
     async fn finish(
         &self,
         lookup: &str,
@@ -374,6 +416,9 @@ pub(crate) struct Idempotent {
     pub(crate) ttl: Duration,
     /// Whether a request without the header is refused.
     pub(crate) required: bool,
+    /// When true, run read-only peek for route checks (D98, #594) without
+    /// inserting or taking over a row.
+    pub(crate) read_only: bool,
 }
 
 /// Milliseconds since the epoch.
@@ -471,6 +516,84 @@ fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
 }
 
 impl Idempotent {
+    /// Read-only idempotency check for route checks (D98, #594): validates the
+    /// key and peeks the store without inserting or taking over a row. Returns
+    /// cached replays (with `Idempotent-Replay: true`) or mismatch/in-flight/key
+    /// refusals directly, or passes the request on to `next` when no live row
+    /// exists.
+    pub(crate) async fn check(
+        self,
+        in_flight_limit: Duration,
+        body_limit: usize,
+        request: Request,
+        next: Next,
+    ) -> Response {
+        let operation = self.operation.as_ref();
+        let key = match key_of(&request) {
+            Sent::Key(key) => key,
+            Sent::None if self.required => {
+                return problem(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    CODE_REQUIRED,
+                    format!("{operation} needs an {KEY_HEADER} header"),
+                ));
+            }
+            Sent::None => return next.run(request).await,
+            Sent::Invalid => {
+                return problem(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    CODE_INVALID,
+                    format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
+                ));
+            }
+        };
+        let (parts, body) = request.into_parts();
+        let body = match axum::body::to_bytes(body, body_limit).await {
+            Ok(body) => body,
+            Err(err) if crate::controls::is_length_limit(&err) => {
+                return crate::controls::too_large();
+            }
+            Err(_) => {
+                return problem(ApiError::bad_request("The request body could not be read"));
+            }
+        };
+        let path_and_query = parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
+        let principal = caller_principal(&parts.extensions);
+        let lookup = lookup(operation, &principal, &key);
+        let started_at = now_millis();
+        let in_flight_ms = duration_millis(in_flight_limit);
+        let keep = duration_millis(self.ttl.max(in_flight_limit));
+        let attempt = Attempt {
+            lookup,
+            operation: operation.to_string(),
+            principal,
+            key,
+            request_hash: request_hash(parts.method.as_str(), &path_and_query, &body),
+            now: started_at,
+            expires_at: started_at.saturating_add(keep),
+            take_over_before: started_at.saturating_sub(in_flight_ms),
+        };
+        match self.store.peek(&attempt).await {
+            Ok(Peek::None) => next.run(Request::from_parts(parts, Body::from(body))).await,
+            Ok(Peek::Replay { status, body }) => replay(status, body),
+            Ok(Peek::Mismatch) => problem(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                CODE_REUSED,
+                format!("This {KEY_HEADER} was used for another request"),
+            )),
+            Ok(Peek::Running {
+                started_at: running,
+            }) => in_flight(running, in_flight_ms, started_at),
+            Err(err) => {
+                tracing::error!(error = %err, operation, "idempotency: peek");
+                internal_error()
+            }
+        }
+    }
+
     /// Runs the route under the request's key: `next` runs once per key,
     /// and a repeat is answered what the first request was. `in_flight` is
     /// the route's time limit, and `body_limit` the most of the body the

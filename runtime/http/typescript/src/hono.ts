@@ -25,7 +25,7 @@ import { MemoryRateLimitStore, clientIpOf, remoteAddressKey, type PrincipalRateL
 import { authorizeService, type ServiceAuthenticator } from './serviceauth.js';
 import { CLIENT_VERSION_HEADER, clientTooOld, clientTooOldProblem, type MinClientVersions } from './client-version.js';
 import { downloadResponse } from './download.js';
-import { runIdempotent, type IdempotencyStore } from './idempotency.js';
+import { IDEMPOTENT_REPLAY_HEADER, peekIdempotent, runIdempotent, type IdempotencyStore } from './idempotency.js';
 import { decodeUploads, uploadBodyLimitBytes, type UploadedFiles } from './upload.js';
 
 // What an operation runs within: its caller, whom an ORM opened with no
@@ -683,7 +683,7 @@ async function runRoute<E extends Env>(
   if (rateLimitPerMinute && perPrincipal && principalStore) {
     middleware.push(refusing(ctx => admitPrincipal(ctx, rateLimitPerMinute, principalStore)));
   }
-  const idempotent = steps.check ? undefined : spec.idempotent;
+  const idempotent = spec.idempotent;
   const idempotencyStore = options.idempotencyStore;
   try {
     return await through(c, middleware, async () => {
@@ -700,23 +700,24 @@ async function runRoute<E extends Env>(
       if (!idempotent || !idempotencyStore) return respond();
       // After the permission gate, so a key is read for a caller it let
       // in alone, and around the timeout, whose 504 stores nothing (D140).
+      // During a route check (D98, #594), peek read-only without inserting
+      // or taking over a row so replays short-circuit confirmation.
       try {
         const url = new URL(ctx.raw.url);
-        return await runIdempotent(
-          {
-            operation: `${spec.namespace}.${spec.name}`,
-            principal: ctx.principal?.subject ?? (ctx.serviceCaller ? `service:${ctx.serviceCaller.deployable}` : ''),
-            method: ctx.method,
-            pathAndQuery: url.pathname + url.search,
-            headers: ctx.headers,
-            body: async () => new Uint8Array(await ctx.raw.clone().arrayBuffer()),
-            requestId: ctx.requestId,
-            timeoutSeconds: steps.timeoutSeconds,
-          },
-          idempotent,
-          idempotencyStore,
-          respond
-        );
+        const idempotentRequest = {
+          operation: `${spec.namespace}.${spec.name}`,
+          principal: ctx.principal?.subject ?? (ctx.serviceCaller ? `service:${ctx.serviceCaller.deployable}` : ''),
+          method: ctx.method,
+          pathAndQuery: url.pathname + url.search,
+          headers: ctx.headers,
+          body: async () => new Uint8Array(await ctx.raw.clone().arrayBuffer()),
+          requestId: ctx.requestId,
+          timeoutSeconds: steps.timeoutSeconds,
+        };
+        if (steps.check) {
+          return await peekIdempotent(idempotentRequest, idempotent, idempotencyStore, respond);
+        }
+        return await runIdempotent(idempotentRequest, idempotent, idempotencyStore, respond);
       } catch (error) {
         return failureResponse(error, ctx, options);
       }
@@ -811,7 +812,7 @@ export async function checkRoute<E extends Env>(app: Hono<E>, request: Request, 
   const router = checkRouterOf(app);
   if (!router) return undefined;
   const response = await router.fetch(request, env);
-  return response.status >= 400 ? response : undefined;
+  return response.status >= 400 || response.headers.get(IDEMPOTENT_REPLAY_HEADER) === 'true' ? response : undefined;
 }
 
 /**

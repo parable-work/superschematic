@@ -261,11 +261,11 @@ async function build(): Promise<Handle> {
 {{- end }}
 {{- template "ts-runtime-routes" . }}
 {{- if .Router }}
-  const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }});
+  const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .WorkersRouterOptions }}, { {{ join .WorkersRouterOptions ", " }} }{{ end }});
   {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}) }{{ end }}));
   app.route('/', {{ .Router }});
 {{- else }}
-  app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }}));
+  app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .WorkersRouterOptions }}, { {{ join .WorkersRouterOptions ", " }} }{{ end }}));
 {{- end }}
 {{- end }}
   app.notFound(notFoundHandler());

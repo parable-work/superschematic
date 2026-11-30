@@ -616,7 +616,10 @@ type TypeScriptAPI struct {
 	// MCPConfirmationKey is the expression of its config that holds the key
 	// its MCP endpoint signs confirmations with, which its router is built
 	// with (D93); empty for an API whose endpoint serves no tool that asks.
-	MCPConfirmationKey string
+	// MCPConfirmationStore is the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCPConfirmationKey   string
+	MCPConfirmationStore *TypeScriptMemoryStore
 }
 
 // TypeScriptCall is a client in an API's Deps.
@@ -1245,6 +1248,13 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.RateLimitStore = h
 			}
 		}
+		if api.MCPConfirmationKey != "" && !background {
+			if api.RateLimitStore != nil {
+				api.MCPConfirmationStore = api.RateLimitStore
+			} else if len(api.MemoryStores) > 0 {
+				api.MCPConfirmationStore = api.MemoryStores[0].Store
+			}
+		}
 		s.APIs = append(s.APIs, api)
 	}
 	slices.Sort(s.CloudSQL)
@@ -1311,7 +1321,19 @@ func (s *TypeScriptServer) planLoopback(taken names) {
 // router with: its authenticator or its identity service, the service
 // authenticator over its callers field, and the handlers of its manually
 // registered operations, which the router mounts behind their auth gates.
+// RouterOptions returns the router options object properties for main.ts.
 func (a *TypeScriptAPI) RouterOptions() []string {
+	return a.routerOptions(true)
+}
+
+// WorkersRouterOptions returns the router options object properties for
+// fetch.ts: Workers memory stores are disabled, so MCP confirmations keep
+// their in-process fallback instead of wiring a fail-closed disabled store.
+func (a *TypeScriptAPI) WorkersRouterOptions() []string {
+	return a.routerOptions(false)
+}
+
+func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
 	var out []string
 	if a.Authenticate != "" {
 		out = append(out, "authenticate: "+a.Authenticate)
@@ -1337,6 +1359,10 @@ func (a *TypeScriptAPI) RouterOptions() []string {
 	if a.MCPConfirmationKey != "" {
 		// Its MCP endpoint signs confirmations with the secret (D93).
 		mcp = append(mcp, "confirmationKey: "+a.MCPConfirmationKey)
+		if includeConfirmationStore && a.MCPConfirmationStore != nil {
+			// Share single-use confirmation claims across replicas in the configured memory store (#668).
+			mcp = append(mcp, fmt.Sprintf("confirmationStore: memoryStoreConfirmationStore(%s, %s)", a.MCPConfirmationStore.Var, tsQuote(a.Service)))
+		}
 	}
 	if a.Agents && a.MCP {
 		// A call an agent run makes with its token is held to the run's
@@ -1451,6 +1477,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.RateLimitStore != nil }) {
 		out = append(out, "memoryStoreRateLimitStore")
 	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.MCPConfirmationStore != nil }) {
+		out = append(out, "memoryStoreConfirmationStore")
+	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool {
 		return slices.ContainsFunc(a.Buckets, func(b TypeScriptBucketUse) bool { return b.ContentAddressed })
 	}) {
@@ -1534,6 +1563,9 @@ func (s *TypeScriptServer) DrainSeconds() int { return ir.DefaultWorkerDrainSeco
 func (s *TypeScriptServer) WorkersRuntimeImports() []string {
 	var out []string
 	for _, name := range s.RuntimeImports() {
+		if name == "memoryStoreConfirmationStore" {
+			continue
+		}
 		if name == "type Database" {
 			name = "type DatabaseConnection"
 		}

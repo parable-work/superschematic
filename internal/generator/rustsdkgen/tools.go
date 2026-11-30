@@ -225,6 +225,7 @@ func endpointToTool(
 		keys,
 		endpoint.Page,
 		endpoint.Filter,
+		endpoint.Idempotent,
 	)
 
 	return ToolDefinition{

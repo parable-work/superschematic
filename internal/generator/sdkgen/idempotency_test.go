@@ -1,11 +1,13 @@
 package sdkgen
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -59,6 +61,51 @@ func TestIdempotentOperationsSendOneKeyACall(t *testing.T) {
 	}
 	if err := CompileSDK(sdkDir, typesDir); err != nil {
 		t.Fatalf("generated SDK does not type-check: %v", err)
+	}
+
+	// Verify tools/schema.json exposes idempotencyKey for @idempotent operations
+	// (optional when not required, required when required, absent otherwise) (#594).
+	schemaBytes, err := os.ReadFile(filepath.Join(sdkDir, "tools", "schema.json"))
+	if err != nil {
+		t.Fatalf("read tools/schema.json: %v", err)
+	}
+	var toolDoc struct {
+		Tools []struct {
+			Name       string `json:"name"`
+			Parameters struct {
+				Properties map[string]struct {
+					Type      string `json:"type"`
+					MinLength *int   `json:"minLength"`
+					MaxLength *int   `json:"maxLength"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"parameters"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(schemaBytes, &toolDoc); err != nil {
+		t.Fatalf("parse tools/schema.json: %v", err)
+	}
+	byName := map[string]int{}
+	for i, tool := range toolDoc.Tools {
+		byName[tool.Name] = i
+	}
+	place := toolDoc.Tools[byName["orders.placeOrder"]]
+	if prop, ok := place.Parameters.Properties["idempotencyKey"]; !ok || prop.Type != "string" || prop.MinLength == nil || *prop.MinLength != 1 || prop.MaxLength == nil || *prop.MaxLength != 255 {
+		t.Fatalf("orders.placeOrder idempotencyKey = %+v (present=%v)", prop, ok)
+	}
+	if slices.Contains(place.Parameters.Required, "idempotencyKey") {
+		t.Fatalf("orders.placeOrder idempotencyKey should be optional, required = %v", place.Parameters.Required)
+	}
+	cancel := toolDoc.Tools[byName["orders.cancelOrder"]]
+	if _, ok := cancel.Parameters.Properties["idempotencyKey"]; !ok {
+		t.Fatalf("orders.cancelOrder missing idempotencyKey property")
+	}
+	if !slices.Contains(cancel.Parameters.Required, "idempotencyKey") {
+		t.Fatalf("orders.cancelOrder idempotencyKey should be required, required = %v", cancel.Parameters.Required)
+	}
+	list := toolDoc.Tools[byName["orders.listOrders"]]
+	if _, ok := list.Parameters.Properties["idempotencyKey"]; ok {
+		t.Fatalf("orders.listOrders should not expose idempotencyKey")
 	}
 
 	_, currentFile, _, ok := runtime.Caller(0)

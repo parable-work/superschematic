@@ -522,6 +522,10 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		if a.RateLimitStore != nil {
 			return nil, fmt.Errorf("%s, and %s counts its rate limits in %s, a memory store, which the binary does not reach", where, a.Service, a.RateLimitStore.Service)
 		}
+		// Embedded runs in a single desktop process with disabled memory stores,
+		// so MCP confirmations keep their in-process store instead of a fail-closed
+		// disabled store.
+		a.MCPConfirmationStore = nil
 		// A server over a SQLite file builds its database's runtime parts
 		// (#725); the binary builds none of them yet, nor runs their
 		// queues' workers in the process.

@@ -144,9 +144,10 @@ type EndpointInfo struct {
 	// every other: the method resolves to a BinaryStreamResponse, the
 	// success body unread, not to OutputType.
 	BinaryStream *ir.HTTPBinaryStreamDef
-	// Idempotent marks an @idempotent operation (D140): the method sends
-	// an Idempotency-Key, its options' idempotencyKey or a UUID it makes.
-	Idempotent bool
+	// Idempotent is the endpoint's @idempotent config (D140, #594), nil for
+	// non-idempotent operations: the method sends an Idempotency-Key, its
+	// options' idempotencyKey or a UUID it makes.
+	Idempotent *ir.IdempotentConfig
 
 	// JSON parse configuration
 	HasOutputParser bool // True if the output type has a parseFromJSON function
@@ -632,7 +633,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		FileUploadFields: fileUploadFields,
 		FileDownload:     ep.FileDownload,
 		BinaryStream:     ep.BinaryStream,
-		Idempotent:       ep.Idempotent != nil,
+		Idempotent:       ep.Idempotent,
 		HasOutputParser:  hasOutputParser,
 
 		OutputIsArrayOfArrays: ep.OutputIsArrayOfArrays,
@@ -1197,7 +1198,7 @@ func buildInvocationArgs(tool ToolDefinition, ns ToolsNamespace) string {
 		// The parameters up to the options: every body argument, then
 		// the query object.
 		declared := required
-		if tool.Encrypted {
+		if tool.Encrypted || tool.IdempotencyKeyOption {
 			declared = len(tool.ScalarArgs)
 			if query != "" {
 				declared++
@@ -1210,9 +1211,20 @@ func buildInvocationArgs(tool ToolDefinition, ns ToolsNamespace) string {
 		args = append(args, query)
 	}
 
-	if tool.Encrypted {
+	switch {
+	case tool.Encrypted && tool.IdempotencyKeyOption:
+		args = append(args, fmt.Sprintf(
+			"(%s.publicEncryptionKey || %s.idempotencyKey !== undefined) ? { ...(%s.publicEncryptionKey ? { publicEncryptionKey: %s.publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : {}), ...(%s.idempotencyKey !== undefined ? { idempotencyKey: %s.idempotencyKey } : {}) } : undefined",
+			params, params, params, params, params, params,
+		))
+	case tool.Encrypted:
 		args = append(args, fmt.Sprintf(
 			"%s.publicEncryptionKey ? { publicEncryptionKey: %s.publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : undefined",
+			params, params,
+		))
+	case tool.IdempotencyKeyOption:
+		args = append(args, fmt.Sprintf(
+			"%s.idempotencyKey !== undefined ? { idempotencyKey: %s.idempotencyKey } : undefined",
 			params, params,
 		))
 	}

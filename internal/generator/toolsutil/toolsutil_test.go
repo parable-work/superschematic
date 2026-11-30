@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 func byName(name, _ string) string { return name }
@@ -56,6 +57,7 @@ func TestParametersSchemaPreservesNestedObjectsAndListBounds(t *testing.T) {
 			"Name":   {Type: "string", MinLength: &nameMin, MaxLength: &nameMax},
 		},
 		byName, apigen.DefaultToolKeys(),
+		nil,
 		nil,
 		nil,
 	)
@@ -117,6 +119,7 @@ func TestParametersSchemaIncludesRequiredAndArrayQueryArguments(t *testing.T) {
 		apigen.DefaultToolKeys(),
 		nil,
 		nil,
+		nil,
 	)
 	if len(schema.Required) != 1 || schema.Required[0] != "search" {
 		t.Fatalf("required query fields = %#v", schema.Required)
@@ -161,7 +164,7 @@ func TestArbitraryJSONScalarIsAnyJSONValueButNull(t *testing.T) {
 		},
 	}
 	schema := BuildParametersSchema(nil, []ToolQueryArg{{Name: "filter", Type: "Generic.JSON"}}, true, "Input", fields,
-		nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil)
+		nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil, nil)
 	encoded, err := json.Marshal(schema)
 	if err != nil {
 		t.Fatalf("marshal the schema: %v", err)
@@ -206,7 +209,7 @@ func TestToolSchemaCarriesScalarProvenanceAndClosesOnlyStructuralObjects(t *test
 			"Identity.UUID": {CanonicalName: "Identity.UUID", Type: "string"},
 			"Generic.JSON":  {CanonicalName: "Generic.JSON", Type: "any"},
 			"string":        {Type: "string"},
-		}, byName, apigen.DefaultToolKeys(), nil, nil)
+		}, byName, apigen.DefaultToolKeys(), nil, nil, nil)
 	if schema.AdditionalProperties || len(schema.Vendor) != 0 {
 		t.Fatalf("root is not a closed object without vendor keys: %#v", schema)
 	}
@@ -242,7 +245,7 @@ func TestToolKeysRenameAndAddVendorKeys(t *testing.T) {
 		Scalar:     "x-acme-scalar",
 		Parameters: []apigen.ToolKeyValue{{Key: "x-acme-version", Value: 2}, {Key: "x-acme-owner", Value: "shop"}},
 	}
-	schema := BuildParametersSchema(nil, nil, true, "Input", fields, nil, nil, nil, false, scalars, byName, keys, nil, nil)
+	schema := BuildParametersSchema(nil, nil, true, "Input", fields, nil, nil, nil, false, scalars, byName, keys, nil, nil, nil)
 	encoded, err := json.Marshal(schema)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +266,7 @@ func TestToolKeysRenameAndAddVendorKeys(t *testing.T) {
 		t.Fatalf("the core scalar key survived a rename: %s", encoded)
 	}
 
-	unkeyed := BuildParametersSchema(nil, nil, true, "Input", fields, nil, nil, nil, false, scalars, byName, apigen.ToolKeys{}, nil, nil)
+	unkeyed := BuildParametersSchema(nil, nil, true, "Input", fields, nil, nil, nil, false, scalars, byName, apigen.ToolKeys{}, nil, nil, nil)
 	if encoded, _ := json.Marshal(unkeyed); strings.Contains(string(encoded), `:"Identity.UUID"`) {
 		t.Fatalf("an empty scalar key still wrote the name: %s", encoded)
 	}
@@ -288,6 +291,7 @@ func TestParametersSchemaRendersTypedMapsAsObjects(t *testing.T) {
 			"Identity.Name": {Type: "string", CanonicalName: "Identity.Name"},
 		},
 		byName, apigen.DefaultToolKeys(),
+		nil,
 		nil,
 		nil,
 	)
@@ -350,7 +354,7 @@ func TestNullableBodyFieldsPreserveContainerAndUnionContracts(t *testing.T) {
 		nil,
 		[]ToolScalarArg{{Name: "reason", Type: "string"}}, false,
 		map[string]apigen.ScalarJSONSchemaInfo{"Identity.UUID": {Type: "string", CanonicalName: "Identity.UUID"}, "Generic.JSON": {Type: "any", CanonicalName: "Generic.JSON"}, "Count": {Type: "integer"}, "string": {Type: "string"}},
-		byName, apigen.DefaultToolKeys(), nil, nil)
+		byName, apigen.DefaultToolKeys(), nil, nil, nil)
 	document := make(map[string]any)
 	// The same property rendering every SDK generator uses.
 	for name, property := range schema.Properties {
@@ -408,7 +412,7 @@ func TestValidateReplayContract(t *testing.T) {
 			"Identity.UUID": {CanonicalName: "Identity.UUID", Type: "string"},
 			"string":        {Type: "string"},
 			"number":        {Type: "number"},
-		}, byName, apigen.DefaultToolKeys(), nil, nil)
+		}, byName, apigen.DefaultToolKeys(), nil, nil, nil)
 
 	for _, test := range []struct {
 		name      string
@@ -475,7 +479,7 @@ func TestToolKeysNameTheReferenceSearchAndSortKeys(t *testing.T) {
 
 	encode := func(keys apigen.ToolKeys) string {
 		t.Helper()
-		schema := BuildParametersSchema(pathParams, queryArgs, true, "Input", fields, nil, nil, nil, false, scalars, byName, keys, nil, nil)
+		schema := BuildParametersSchema(pathParams, queryArgs, true, "Input", fields, nil, nil, nil, false, scalars, byName, keys, nil, nil, nil)
 		encoded, err := json.Marshal(schema)
 		if err != nil {
 			t.Fatal(err)
@@ -547,7 +551,7 @@ func TestBuildParametersSchemaPropagatesFieldAndArgumentDescriptions(t *testing.
 		[]ToolScalarArg{
 			{Name: "dryRun", Type: "boolean", Description: "Validate without writing."},
 		},
-		false, scalars, byName, apigen.DefaultToolKeys(), nil, nil,
+		false, scalars, byName, apigen.DefaultToolKeys(), nil, nil, nil,
 	)
 
 	if got := schema.Properties["accountId"].Description; got != "Account receiving the entry." {
@@ -582,5 +586,40 @@ func TestBuildParametersSchemaPropagatesFieldAndArgumentDescriptions(t *testing.
 	}
 	if got := schema.Properties["dryRun"].Description; got != "Validate without writing." {
 		t.Errorf("dryRun description = %q", got)
+	}
+}
+
+func TestBuildParametersSchemaIdempotencyKey(t *testing.T) {
+	scalars := map[string]apigen.ScalarJSONSchemaInfo{"string": {Type: "string"}}
+	opt := BuildParametersSchema(nil, nil, false, "", nil, nil, nil,
+		[]ToolScalarArg{{Name: "sku", Type: "string", Required: true}},
+		false, scalars, byName, apigen.DefaultToolKeys(), nil, nil,
+		&ir.IdempotentConfig{TTLSeconds: 3600, Required: false},
+	)
+	prop, ok := opt.Properties[IdempotencyKeyParam]
+	if !ok || prop.Type != "string" || prop.MinLength == nil || *prop.MinLength != 1 || prop.MaxLength == nil || *prop.MaxLength != 255 {
+		t.Fatalf("optional idempotencyKey prop = %+v (present=%v)", prop, ok)
+	}
+	if len(opt.Required) != 1 || opt.Required[0] != "sku" {
+		t.Fatalf("optional required = %v, want [sku]", opt.Required)
+	}
+
+	req := BuildParametersSchema(nil, nil, false, "", nil, nil, nil,
+		[]ToolScalarArg{{Name: "sku", Type: "string", Required: true}},
+		false, scalars, byName, apigen.DefaultToolKeys(), nil, nil,
+		&ir.IdempotentConfig{TTLSeconds: 3600, Required: true},
+	)
+	if len(req.Required) != 2 || req.Required[0] != IdempotencyKeyParam || req.Required[1] != "sku" {
+		t.Fatalf("required = %v, want [idempotencyKey sku]", req.Required)
+	}
+
+	// An operation with its own idempotencyKey argument keeps its own schema.
+	own := BuildParametersSchema(nil, nil, false, "", nil, nil, nil,
+		[]ToolScalarArg{{Name: "idempotencyKey", Type: "string", Required: true, Description: "Custom key"}},
+		false, scalars, byName, apigen.DefaultToolKeys(), nil, nil,
+		&ir.IdempotentConfig{TTLSeconds: 3600, Required: true},
+	)
+	if own.Properties[IdempotencyKeyParam].Description != "Custom key" {
+		t.Fatalf("own idempotencyKey overwritten: %+v", own.Properties[IdempotencyKeyParam])
 	}
 }

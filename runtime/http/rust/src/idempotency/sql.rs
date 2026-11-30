@@ -99,7 +99,7 @@ impl Statements {
 mod postgres {
     use async_trait::async_trait;
 
-    use super::super::{number, Attempt, Begin, Decision, Found, Store, Table};
+    use super::super::{number, Attempt, Begin, Decision, Found, Peek, Store, Table};
     use super::Statements;
     use crate::postgres::Pool;
     use crate::BoxError;
@@ -203,6 +203,27 @@ mod postgres {
             Ok(Begin::Running { started_at: a.now })
         }
 
+        async fn peek(&self, a: &Attempt) -> Result<Peek, BoxError> {
+            let client = self.pool.get().await.map_err(|err| failed("peek", err))?;
+            let Some(row) = client
+                .query_opt(self.sql.select.as_str(), &[&a.lookup])
+                .await
+                .map_err(|err| failed("peek", err))?
+            else {
+                return Ok(Peek::None);
+            };
+            let (hash, state): (String, String) = (row.get(0), row.get(1));
+            let found = Found {
+                request_hash: &hash,
+                state: &state,
+                status: row.get(2),
+                body: row.get(3),
+                started_at: row.get(4),
+                expires_at: row.get(5),
+            };
+            Ok(found.peek(a))
+        }
+
         async fn finish(
             &self,
             lookup: &str,
@@ -255,7 +276,7 @@ mod sqlite {
     use async_trait::async_trait;
     use rusqlite::OptionalExtension as _;
 
-    use super::super::{number, Attempt, Begin, Decision, Found, Store, Table};
+    use super::super::{number, Attempt, Begin, Decision, Found, Peek, Store, Table};
     use super::Statements;
     use crate::orm::sqlite::Database;
     use crate::BoxError;
@@ -310,6 +331,18 @@ mod sqlite {
     }
 
     impl SqliteStore {
+        async fn read<T: Send + 'static>(
+            &self,
+            operation: &'static str,
+            work: impl FnOnce(&rusqlite::Connection, &Statements) -> Result<T, Failed> + Send + 'static,
+        ) -> Result<T, BoxError> {
+            let sql = Arc::clone(&self.sql);
+            self.db
+                .read_async(move |connection| work(connection, &sql))
+                .await
+                .map_err(|err| format!("idempotency: {operation}: {err}").into())
+        }
+
         async fn write<T: Send + 'static>(
             &self,
             operation: &'static str,
@@ -377,6 +410,37 @@ mod sqlite {
                     rusqlite::params![a.request_hash, now, expires_at, a.lookup, started_at, state],
                 )?;
                 Ok(Begin::Started)
+            })
+            .await
+        }
+
+        async fn peek(&self, attempt: &Attempt) -> Result<Peek, BoxError> {
+            let a = attempt.clone();
+            self.read("peek", move |connection, sql| {
+                let row = connection
+                    .query_row(&sql.select, [&a.lookup], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<f64>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, f64>(4)?,
+                            row.get::<_, f64>(5)?,
+                        ))
+                    })
+                    .optional()?;
+                let Some((hash, state, status, body, started_at, expires)) = row else {
+                    return Ok(Peek::None);
+                };
+                let found = Found {
+                    request_hash: &hash,
+                    state: &state,
+                    status,
+                    body,
+                    started_at,
+                    expires_at: expires,
+                };
+                Ok(found.peek(&a))
             })
             .await
         }

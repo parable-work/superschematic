@@ -18,8 +18,8 @@ use axum::routing::post;
 use axum::Router;
 use serde_json::{json, Value};
 use superschematic_http_runtime::idempotency::{
-    MemoryStore, Store, CODE_INVALID, CODE_IN_FLIGHT, CODE_REQUIRED, CODE_REUSED, KEY_HEADER,
-    REPLAY_HEADER,
+    Attempt, Begin, MemoryStore, Peek, Store, CODE_INVALID, CODE_IN_FLIGHT, CODE_REQUIRED,
+    CODE_REUSED, KEY_HEADER, REPLAY_HEADER,
 };
 use superschematic_http_runtime::{
     bearer_token, request_ids, ApiError, Authenticator, Principal, RouteControls,
@@ -240,4 +240,73 @@ async fn a_refusal_under_500_is_kept_and_replayed_as_a_problem() {
     assert!(first.body["requestId"].is_string(), "{}", first.body);
     assert_eq!(again.body["requestId"], first.body["requestId"]);
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn peek_is_read_only_and_matches_store_state() {
+    let store = MemoryStore::new();
+    let lookup = "a".repeat(64);
+    let make = |hash: &str, now: i64, expires: i64, take_over: i64| Attempt {
+        lookup: lookup.clone(),
+        operation: "orders.placeOrder".into(),
+        principal: "ana".into(),
+        key: "k1".into(),
+        request_hash: hash.into(),
+        now,
+        expires_at: expires,
+        take_over_before: take_over,
+    };
+
+    assert_eq!(
+        store.peek(&make("hash-1", 1000, 5000, 500)).await.unwrap(),
+        Peek::None
+    );
+    assert_eq!(
+        store.begin(&make("hash-1", 1000, 5000, 500)).await.unwrap(),
+        Begin::Started
+    );
+    assert_eq!(
+        store.peek(&make("hash-1", 1200, 5000, 500)).await.unwrap(),
+        Peek::Running { started_at: 1000 }
+    );
+    assert_eq!(
+        store
+            .peek(&make("hash-other", 1200, 5000, 500))
+            .await
+            .unwrap(),
+        Peek::Mismatch
+    );
+    assert_eq!(
+        store.peek(&make("hash-1", 2000, 5000, 1500)).await.unwrap(),
+        Peek::None
+    );
+    store
+        .finish(&lookup, 1000, 201, r#"{"data":{"ok":true}}"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.peek(&make("hash-1", 2000, 5000, 1500)).await.unwrap(),
+        Peek::Replay {
+            status: 201,
+            body: r#"{"data":{"ok":true}}"#.into(),
+        }
+    );
+    assert_eq!(
+        store
+            .peek(&make("hash-other", 2000, 5000, 1500))
+            .await
+            .unwrap(),
+        Peek::Mismatch
+    );
+    assert_eq!(
+        store.peek(&make("hash-1", 5000, 9000, 4500)).await.unwrap(),
+        Peek::None
+    );
+    assert_eq!(
+        store
+            .begin(&make("hash-1", 5000, 9000, 4500))
+            .await
+            .unwrap(),
+        Begin::Started
+    );
 }

@@ -156,11 +156,11 @@ type ToolSet interface {
 	// set has not got. The endpoint confirms the call before it calls
 	// Call, which never sees the confirmationToken argument.
 	Confirms(ctx context.Context, name string) (*Tool, error)
-	// Check is the refusal a call of the tool name with args would meet
-	// before its implementation runs, its problem document; nil for a call
-	// that would reach it (D98). An *UnknownToolError for a tool the set
-	// has not got.
-	Check(ctx context.Context, name string, args map[string]any) (json.RawMessage, error)
+	// Check checks a call of tool name with args before its implementation
+	// runs (D98, #594): returns a refusal or cached idempotent replay outcome,
+	// or nil when the call would reach the implementation and needs
+	// confirmation. An *UnknownToolError for a tool the set has not got.
+	Check(ctx context.Context, name string, args map[string]any) (*CallOutcome, error)
 }
 
 // isUnknown reports whether err is a tool the set has not got.

@@ -27,7 +27,7 @@ func TestDigestJSONWritesTheInternalAnyTypeWhenAsked(t *testing.T) {
 		},
 	}
 	schema := BuildParametersSchema(nil, nil, true, "Input", fields,
-		nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil)
+		nil, nil, nil, false, scalars, byName, apigen.DefaultToolKeys(), nil, nil, nil)
 
 	written, err := schema.DigestJSON(false)
 	if err != nil {

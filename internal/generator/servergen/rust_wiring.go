@@ -141,7 +141,8 @@ func (a *RustAPI) WiredRoutesLet() string {
 }
 
 // McpOptions is the router options' mcp field's value: the endpoint's
-// options with the confirmation key (D93), the dispatcher's call gate
+// options with the confirmation key (D93), shared confirmation store when
+// a memory store is configured (#668), the dispatcher's call gate
 // (D183, #622) and the calendar's and the search's tools (#617), as
 // rustfmt lays the chain out from indent.
 func (a *RustAPI) McpOptions(indent string) string {
@@ -150,6 +151,19 @@ func (a *RustAPI) McpOptions(indent string) string {
 	if a.MCPConfirmationKey != "" {
 		calls = append(calls, ".with_confirmation_key("+a.MCPConfirmationKey+".as_str())")
 	}
+	if a.MCPConfirmationStore != nil {
+		service := rustString(a.Service)
+		store := "Arc::clone(&" + a.MCPConfirmationStore.Var + ")"
+		oneLine := ".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(" + service + ", " + store + ")))"
+		if len(indent)+4+len(oneLine) <= rustWidth {
+			calls = append(calls, oneLine)
+		} else {
+			calls = append(calls, ".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(\n"+
+				indent+"        "+service+",\n"+
+				indent+"        "+store+",\n"+
+				indent+"    )))")
+		}
+	}
 	if a.Wiring != nil && a.Wiring.Gate {
 		calls = append(calls, ".with_call_gate("+a.Wiring.Wired+".mcp_gate())")
 	}
@@ -157,7 +171,7 @@ func (a *RustAPI) McpOptions(indent string) string {
 		calls = append(calls, ".with_tools("+a.Wiring.Wired+".mcp_tools())")
 	}
 	field := indent + "mcp: " + root + strings.Join(calls, "") + ","
-	if len(calls) == 1 && len(field) <= rustWidth {
+	if len(calls) == 1 && !strings.Contains(calls[0], "\n") && len(field) <= rustWidth {
 		return field
 	}
 	return indent + "mcp: " + root + "\n" + indent + "    " + strings.Join(calls, "\n"+indent+"    ") + ","

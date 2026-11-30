@@ -156,7 +156,7 @@ func TestFilterToolParameterUnderItsArgumentsName(t *testing.T) {
 		return head + strings.ToUpper(tail[:1]) + tail[1:]
 	}
 	build := func(keys apigen.ToolKeys) toolsutil.JSONSchemaObject {
-		return toolsutil.BuildParametersSchema(nil, nil, false, "", nil, nil, output.TypeEnums, nil, false, output.Scalars, camel, keys, nil, &filter)
+		return toolsutil.BuildParametersSchema(nil, nil, false, "", nil, nil, output.TypeEnums, nil, false, output.Scalars, camel, keys, nil, &filter, nil)
 	}
 	schema := build(apigen.ToolKeys{Scalar: "x-vendor-scalar"})
 	property, ok := schema.Properties["onlyWhere"]

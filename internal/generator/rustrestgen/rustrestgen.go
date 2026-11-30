@@ -358,6 +358,10 @@ func (e EndpointInfo) IdempotencyOperation() string {
 // Arc<dyn Authenticator> and the Arc<dyn ServiceAuthenticator> the checks
 // use.
 func (e EndpointInfo) ControlCalls(limits, authenticator, serviceAuthenticator string) []string {
+	return e.controlCalls(limits, authenticator, serviceAuthenticator, false)
+}
+
+func (e EndpointInfo) controlCalls(limits, authenticator, serviceAuthenticator string, check bool) []string {
 	var calls []string
 	if e.RateLimit > 0 && !e.PrincipalRateLimit {
 		if limits == "" {
@@ -386,7 +390,11 @@ func (e EndpointInfo) ControlCalls(limits, authenticator, serviceAuthenticator s
 		calls = append(calls, fmt.Sprintf(".principal_rate_limit(%s, %s, %d)", principalStore(serviceAuthenticator), rustString(e.RateLimitBucket), e.RateLimit))
 	}
 	if e.Idempotent != nil {
-		calls = append(calls, fmt.Sprintf(".idempotent(%s, %s, %d, %t)", idempotencyStore(serviceAuthenticator), rustString(e.IdempotencyOperation()), e.Idempotent.TTL(), e.Idempotent.Required))
+		method := ".idempotent"
+		if check {
+			method = ".idempotent_check"
+		}
+		calls = append(calls, fmt.Sprintf("%s(%s, %s, %d, %t)", method, idempotencyStore(serviceAuthenticator), rustString(e.IdempotencyOperation()), e.Idempotent.TTL(), e.Idempotent.Required))
 	}
 	if e.Timeout > 0 {
 		calls = append(calls, fmt.Sprintf(".timeout_seconds(%d)", e.Timeout))

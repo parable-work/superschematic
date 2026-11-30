@@ -27,8 +27,11 @@ use std::task::{Context, Poll, Waker};
 use superschematic_http_runtime::mcp::{
     caller_of, canonical_json, check_route_tools, outcome_of, problem_of, serve, tool_request,
     CallOutcome, ConfirmationBinding, ConfirmationMode, ConfirmationRefusal, ConfirmationStore,
-    Confirmations, ConfirmationsError, MemoryConfirmationStore, Options, Problem, RouteTool,
-    ServerInfo, Tool, ToolError, ToolSet, CONFIRMATION_ARGUMENT,
+    Confirmations, ConfirmationsError, MemoryConfirmationStore, MemoryStoreConfirmationStore,
+    Options, Problem, RouteTool, ServerInfo, Tool, ToolError, ToolSet, CONFIRMATION_ARGUMENT,
+};
+use superschematic_http_runtime::memorystore::{
+    DisabledMemoryStore, InProcessMemoryStore, MemoryStore, MemoryStoreError, MAX_TTL,
 };
 use superschematic_http_runtime::{problem_body, ApiError, BoxError, PROBLEM_CONTENT_TYPE};
 
@@ -661,13 +664,14 @@ impl ToolSet for RouterTools<'_> {
         &self,
         name: &str,
         arguments: &Map<String, Value>,
-    ) -> Result<Option<Problem>, ToolError> {
+    ) -> Result<Option<CallOutcome>, ToolError> {
         let tool = self.offered(name)?;
         Ok(match self.request(tool, arguments) {
-            Err(problem) => Some(problem),
+            Err(problem) => Some(CallOutcome::Problem(problem)),
             Ok((request, _)) => {
                 let checked = self.items.answer(&request, false);
-                (checked.status().as_u16() >= 400).then(|| problem_of(&checked, self.request_id))
+                (checked.status().as_u16() >= 400)
+                    .then(|| CallOutcome::Problem(problem_of(&checked, self.request_id)))
             }
         })
     }
@@ -1355,7 +1359,7 @@ impl ToolSet for Asking {
         &self,
         _name: &str,
         arguments: &Map<String, Value>,
-    ) -> Result<Option<Problem>, ToolError> {
+    ) -> Result<Option<CallOutcome>, ToolError> {
         if !self.checks {
             return Ok(None);
         }
@@ -1363,8 +1367,12 @@ impl ToolSet for Asking {
             .lock()
             .expect("the checks")
             .push(Value::Object(arguments.clone()));
-        Ok((arguments.get("newName") == Some(&json!("")))
-            .then(|| problem_body(&ApiError::bad_request("newName is empty"), Some("req-1"))))
+        Ok((arguments.get("newName") == Some(&json!(""))).then(|| {
+            CallOutcome::Problem(problem_body(
+                &ApiError::bad_request("newName is empty"),
+                Some("req-1"),
+            ))
+        }))
     }
 
     async fn call(
@@ -1535,6 +1543,70 @@ fn a_store_that_cannot_be_asked_fails_the_call_and_runs_nothing() {
     let confirmations = Arc::new(confirmations(KEY, "").with_store(Arc::new(Down)));
     let token = token_of(&post(&tools, Some(&confirmations), rename(desk()))["result"]);
     let failed = post(&tools, Some(&confirmations), confirmed(desk(), &token));
+    assert_eq!(
+        failed["error"],
+        json!({"code": -32603, "message": "Internal error"})
+    );
+    assert!(tools.runs().is_empty());
+}
+
+#[test]
+fn memory_store_confirmation_store_shares_claims_and_fails_closed() {
+    let now_ms = 1_800_000_000_000u64;
+    let shared: Arc<dyn MemoryStore> =
+        Arc::new(InProcessMemoryStore::with_clock("shop-cache", move || {
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(now_ms)
+        }));
+    let replica_a = confirmations(KEY, "items-api")
+        .with_clock(Arc::new(move || now_ms))
+        .with_store(Arc::new(MemoryStoreConfirmationStore::new(
+            "items-api",
+            Arc::clone(&shared),
+        )));
+    let replica_b = confirmations(KEY, "items-api")
+        .with_clock(Arc::new(move || now_ms))
+        .with_store(Arc::new(MemoryStoreConfirmationStore::new(
+            "items-api",
+            Arc::clone(&shared),
+        )));
+
+    let args = desk();
+    let binding = ConfirmationBinding {
+        tool: "rename_item",
+        caller: "[\"ada\",null]",
+        arguments: args.as_object().unwrap(),
+    };
+    let minted = replica_a.mint(ConfirmationMode::Token, &binding).unwrap();
+    let minted_value = Value::String(minted.token);
+    assert_eq!(
+        block_on(replica_b.redeem(&minted_value, ConfirmationMode::Token, &binding)).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on(replica_a.redeem(&minted_value, ConfirmationMode::Token, &binding)).unwrap(),
+        Some(ConfirmationRefusal::Used)
+    );
+
+    // TTL above MAX_TTL is clamped; zero TTL returns false.
+    let store = MemoryStoreConfirmationStore::new("items-api", Arc::clone(&shared));
+    let over_max = MAX_TTL.as_millis() as u64 + 60_000;
+    assert!(block_on(store.claim("long-ttl", over_max, now_ms)).unwrap());
+    assert!(!block_on(store.claim("long-ttl", over_max, now_ms)).unwrap());
+    assert!(!block_on(store.claim("zero-ttl", 0, now_ms)).unwrap());
+
+    // Outage fails closed directly and through serve.
+    let disabled: Arc<dyn MemoryStore> = Arc::new(DisabledMemoryStore::new("shop-cache"));
+    let disabled_store = MemoryStoreConfirmationStore::new("items-api", disabled);
+    let err = block_on(disabled_store.claim("n1", 60_000, now_ms)).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<MemoryStoreError>(),
+        Some(&MemoryStoreError::Unavailable)
+    );
+
+    let tools = Asking::default();
+    let outage = Arc::new(confirmations(KEY, "items-api").with_store(Arc::new(disabled_store)));
+    let token = token_of(&post(&tools, Some(&outage), rename(desk()))["result"]);
+    let failed = post(&tools, Some(&outage), confirmed(desk(), &token));
     assert_eq!(
         failed["error"],
         json!({"code": -32603, "message": "Internal error"})

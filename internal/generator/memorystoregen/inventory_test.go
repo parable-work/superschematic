@@ -24,7 +24,7 @@ func TestNewInventoryMarksSignalsAndPayloads(t *testing.T) {
 	for _, d := range inv.Declarations {
 		byName[d.Name] = d
 	}
-	if len(inv.Declarations) != 4 || inv.Declarations[0].Name != "rate-limit" {
+	if len(inv.Declarations) != 5 || inv.Declarations[0].Name != "mcp-confirmation" || inv.Declarations[1].Name != "rate-limit" {
 		t.Fatalf("declarations = %+v", inv.Declarations)
 	}
 	if d := byName["stock-changed"]; !d.Signal || d.Payload != nil || d.NamePattern != "{store}:stock-changed:{productId}" || d.File != "src/a.schema.ts" {
@@ -35,6 +35,9 @@ func TestNewInventoryMarksSignalsAndPayloads(t *testing.T) {
 	}
 	if d := byName["receipt-sent"]; d.Signal || d.Payload != nil || d.TTLSeconds != 600 || d.NamePattern != "{store}:receipt-sent" {
 		t.Errorf("receipt-sent = %+v", d)
+	}
+	if d := byName["mcp-confirmation"]; !d.Reserved || d.Kind != ir.MemoryStoreClaim || d.MaxTTLSeconds != ir.MemoryStoreMaxTTLSeconds || d.NamePattern != "{store}:mcp-confirmation:{service}:{nonce}" {
+		t.Errorf("mcp-confirmation = %+v", d)
 	}
 	if d := byName["rate-limit"]; !d.Reserved || d.MaxTTLSeconds != ir.MemoryStoreRateLimitMaxTTLSeconds || d.NamePattern != "{store}:rate-limit:{service}:{operation}:{window}:{client}" {
 		t.Errorf("rate-limit = %+v", d)

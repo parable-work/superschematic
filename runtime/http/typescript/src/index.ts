@@ -96,6 +96,11 @@ export {
   rateLimitWindow,
 } from './memorystore-ratelimit.js';
 export type { MemoryStoreRateLimitOptions, RateLimitWindowDecision } from './memorystore-ratelimit.js';
+export {
+  MCP_CONFIRMATION_DECLARATION,
+  MemoryStoreMcpConfirmationStore,
+  memoryStoreConfirmationStore,
+} from './mcpconfirm.js';
 export { OperationResult, envelope, envelopeResponse, requestIdOf } from './envelope.js';
 export type { Envelope, EnvelopeMeta } from './envelope.js';
 export { decodeJsonParam, decodeListOfLists, decodeMap, decodeParam, decodeParams } from './params.js';
@@ -244,6 +249,7 @@ export {
   idempotencyRequestHash,
   isIdempotencyKey,
   memoryIdempotencyStore,
+  peekIdempotent,
   postgresIdempotencyStore,
   runIdempotent,
   sqlIdempotencyStore,
@@ -252,6 +258,7 @@ export {
 export type {
   IdempotencyAttempt,
   IdempotencyBegin,
+  IdempotencyPeek,
   IdempotencyPgQueryable,
   IdempotencySql,
   IdempotencyStore,

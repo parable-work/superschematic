@@ -94,14 +94,13 @@ func (e EndpointInfo) OperationKey() string {
 }
 
 // CheckControlCalls are the RouteControls builder calls of the route's
-// check (D98): ControlCalls but the rate limit, which counts the runs
+// check (D98, #594): ControlCalls but the rate limit, which counts the runs
 // alone, so a call that is checked, confirmed and run takes one token, as a
-// request does, and but the idempotency step, whose key is the run's: a
-// check that kept it would answer the run what the check answered (D140).
+// request does, and with read-only idempotent_check in place of idempotent so
+// cached replays short-circuit confirmation without inserting a running row.
 func (e EndpointInfo) CheckControlCalls(authenticator, serviceAuthenticator string) []string {
 	e.RateLimit = 0
-	e.Idempotent = nil
-	return e.ControlCalls("", authenticator, serviceAuthenticator)
+	return e.controlCalls("", authenticator, serviceAuthenticator, true)
 }
 
 // IdentityCheckControlCalls are CheckControlCalls of a user model's route,
@@ -115,7 +114,7 @@ func (e EndpointInfo) IdentityCheckControlCalls(authenticator, serviceAuthentica
 // HasCheckControls reports whether the route's check has a control: any of
 // the route's but its rate limit.
 func (e EndpointInfo) HasCheckControls() bool {
-	return e.RequiresAuth || e.ServiceStep || e.BodyLimit > 0 || e.Timeout > 0
+	return e.RequiresAuth || e.ServiceStep || e.BodyLimit > 0 || e.Idempotent != nil || e.Timeout > 0
 }
 
 // mcpInfo builds the MCP endpoint of output from the tool documents the

@@ -243,10 +243,6 @@ func autonomyOf(api *apigen.APIOutput, operationID string) *ir.OperationAutonomy
 
 // RouteTool is tool as a router serves it, through route.
 func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
-	parameters, err := json.Marshal(tool.Parameters)
-	if err != nil {
-		return Tool{}, err
-	}
 	meta := maps.Clone(tool.MCP.Meta)
 	if meta == nil {
 		meta = map[string]any{}
@@ -256,13 +252,20 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 		Name:        tool.MCP.Handle,
 		Title:       tool.MCP.Name,
 		Description: tool.MCP.Description,
-		InputSchema: parameters,
 		Annotations: annotationsOf(tool),
 		Meta:        meta,
 		Operation:   route.Key,
 		Arguments:   []ToolArgument{},
 	}
+	idempotencyOption := ""
 	for _, argument := range tool.MCPBinding.Arguments {
+		if argument.Kind == "option" && argument.Target == "options.idempotencyKey" {
+			// Handled at runtime by the MCP endpoint's @idempotent header
+			// forwarding and listed schema; do not duplicate in route arguments
+			// or InputSchema (#594).
+			idempotencyOption = argument.ToolParameter
+			continue
+		}
 		place, name, ok := strings.Cut(argument.Target, ".")
 		if !ok {
 			return out, fmt.Errorf("argument %s has target %q", argument.ToolParameter, argument.Target)
@@ -289,12 +292,30 @@ func RouteTool(tool sdkgen.ToolDefinition, route Route) (Tool, error) {
 		}
 		out.Arguments = append(out.Arguments, ToolArgument{Key: argument.ToolParameter, In: in, Name: name})
 	}
+	schema := tool.Parameters
+	if idempotencyOption != "" {
+		props := maps.Clone(schema.Properties)
+		delete(props, idempotencyOption)
+		var req []string
+		for _, r := range schema.Required {
+			if r != idempotencyOption {
+				req = append(req, r)
+			}
+		}
+		schema.Properties = props
+		schema.Required = req
+	}
+	parameters, err := json.Marshal(schema)
+	if err != nil {
+		return Tool{}, err
+	}
+	out.InputSchema = parameters
 	// Every argument the schema lists reaches the route, and no other.
 	keys := make([]string, 0, len(out.Arguments))
 	for _, argument := range out.Arguments {
 		keys = append(keys, argument.Key)
 	}
-	for _, property := range slices.Sorted(maps.Keys(tool.Parameters.Properties)) {
+	for _, property := range slices.Sorted(maps.Keys(schema.Properties)) {
 		if !slices.Contains(keys, property) {
 			return out, fmt.Errorf("its argument %s reaches no parameter of %s %s", property, strings.ToUpper(route.Method), route.Path)
 		}

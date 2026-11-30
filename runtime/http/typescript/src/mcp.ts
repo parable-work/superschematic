@@ -2,7 +2,7 @@ import type { Context, Env, Hono } from 'hono';
 import { authorize } from './auth.js';
 import { withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
-import { IDEMPOTENCY_KEY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
+import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
 import {
   MCP_CONFIRMATION_ARGUMENT,
   MCP_CONFIRMATION_DECLINED,
@@ -23,13 +23,16 @@ import type { Revealable } from './secret.js';
 export {
   DEFAULT_MCP_CONFIRMATION_TTL_SECONDS,
   MCP_CONFIRMATION_ARGUMENT,
+  MCP_CONFIRMATION_DECLARATION,
   MCP_CONFIRMATION_DECLINED,
   MCP_CONFIRMATION_INPUT,
   MCP_CONFIRMATION_REQUIRED,
   MIN_MCP_CONFIRMATION_KEY_BYTES,
   McpConfirmations,
   MemoryMcpConfirmationStore,
+  MemoryStoreMcpConfirmationStore,
   canonicalJson,
+  memoryStoreConfirmationStore,
 } from './mcpconfirm.js';
 export type {
   McpConfirmationBinding,
@@ -203,17 +206,16 @@ export interface McpToolSet {
    */
   confirms?(name: string): McpTool | undefined | Promise<McpTool | undefined>;
   /**
-   * The refusal a call of the tool name with args would meet before its
-   * implementation runs, its problem document; undefined for a call that
-   * would reach the implementation (D98). The endpoint checks a call of a
-   * tool confirms names with the arguments the confirmation binds, the
-   * confirmationToken's taken out, before it asks the person or redeems a
-   * confirmation, and answers a refusal at once, so a call that cannot run
-   * asks no one and spends nothing. Throws McpUnknownToolError for a tool
-   * the set has not got, as call does. Without it every such call is
-   * confirmed, and refused, if at all, once it runs.
+   * Checks a call of tool name with args before its implementation runs (D98,
+   * #594): returns the refusal (ProblemBody or McpCallOutcome) or a cached
+   * idempotent replay outcome, or undefined when the call would reach the
+   * implementation and needs confirmation. Throws McpUnknownToolError for a
+   * tool the set has not got, as call does.
    */
-  check?(name: string, args: Readonly<Record<string, unknown>>): ProblemBody | undefined | Promise<ProblemBody | undefined>;
+  check?(
+    name: string,
+    args: Readonly<Record<string, unknown>>
+  ): McpCallOutcome | ProblemBody | undefined | Promise<McpCallOutcome | ProblemBody | undefined>;
 }
 
 // A JSON-RPC error: its code, message and data.
@@ -456,19 +458,14 @@ class Server {
       if (error instanceof McpUnknownToolError) throw rpcError(INVALID_PARAMS, error.message);
       throw failure(error);
     }
-    if ('problem' in outcome) return toolError(outcome.problem);
-    if ('content' in outcome) return { content: outcome.content };
-    const result = outcome.result ?? null;
-    return isObject(result)
-      ? { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
-      : { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    return outcomeResult(outcome);
   }
 
   // confirm is the confirmation of a call of tool, which asks the person
   // first (D93): the arguments it runs with, the token's taken out, once
   // the call carries a confirmation that redeems, else what the call
-  // answers instead, the refusal its check met, a confirmation to ask for
-  // or the person's refusal.
+  // answers instead, the refusal or idempotent replay its check met (#594),
+  // a confirmation to ask for or the person's refusal.
   async confirm(
     tool: McpTool,
     args: Readonly<Record<string, unknown>>,
@@ -476,11 +473,12 @@ class Server {
     modern: boolean
   ): Promise<{ readonly args: Readonly<Record<string, unknown>> } | { readonly result: Record<string, unknown> }> {
     const { [MCP_CONFIRMATION_ARGUMENT]: token, ...rest } = args;
-    // A call that would not reach the implementation is refused before
-    // anyone is asked, and mints and claims nothing (D98). It is checked
-    // with the arguments the binding covers and the call runs with.
-    const refusal = await this.tools.check?.(tool.name, rest);
-    if (refusal) return { result: toolError(refusal) };
+    // A call that would not reach the implementation (or already has a cached
+    // idempotent replay) is answered before anyone is asked, and mints and
+    // claims nothing (D98, #594). It is checked with the arguments the binding
+    // covers and the call runs with.
+    const checked = await this.tools.check?.(tool.name, rest);
+    if (checked) return { result: isCallOutcome(checked) ? outcomeResult(checked) : toolError(checked) };
     const confirmations = this.options.confirmations;
     if (!confirmations) {
       const problem = new HttpProblem(500, `${tool.name} runs only once the person confirms it, and this endpoint has no confirmation key`, {
@@ -550,6 +548,19 @@ const REFUSALS: Readonly<Record<McpConfirmationRefusal, string>> = {
   mismatch: 'The confirmation sent is for another call.',
   used: 'The confirmation sent was used already.',
 };
+
+function isCallOutcome(value: McpCallOutcome | ProblemBody): value is McpCallOutcome {
+  return 'problem' in value || 'content' in value || 'result' in value;
+}
+
+function outcomeResult(outcome: McpCallOutcome): Record<string, unknown> {
+  if ('problem' in outcome) return toolError(outcome.problem);
+  if ('content' in outcome) return { content: outcome.content };
+  const result = outcome.result ?? null;
+  return isObject(result)
+    ? { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
+    : { content: [{ type: 'text', text: JSON.stringify(result) }] };
+}
 
 // The longest arguments' text a confirmation's summary shows.
 const SUMMARY_ARGUMENTS = 2000;
@@ -1100,7 +1111,9 @@ function withIdempotencyArgument(inputSchema: unknown, required: boolean): unkno
           'A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.',
       },
     },
-    ...(required ? { required: [...listed, MCP_IDEMPOTENCY_ARGUMENT] } : {}),
+    ...(required
+      ? { required: listed.includes(MCP_IDEMPOTENCY_ARGUMENT) ? listed : [...listed, MCP_IDEMPOTENCY_ARGUMENT] }
+      : {}),
   };
 }
 
@@ -1177,16 +1190,20 @@ function buildRouterToolSet<E extends Env>(
       const entry = byName.get(name);
       return entry?.tool.confirm && offered(entry.spec) ? entry.tool : undefined;
     },
-    // The call's request through its route's check (D98): the same
+    // The call's request through its route's check (D98, #594): the same
     // request call makes, and every step of the route before the
-    // implementation but its rate limit.
+    // implementation but its rate limit, peeking @idempotent stores read-only.
     check: async (name, args) => {
       const entry = byName.get(name);
       if (!entry || !offered(entry.spec)) throw new McpUnknownToolError(`${mount.api} has no tool ${JSON.stringify(name)}`);
       const request = toolRequest(entry.tool, entry.spec, args, rawRequest, ctx);
-      if (request instanceof HttpProblem) return problemBody(request, ctx.requestId);
-      const refused = await dispatch(() => checkRoute(app, request, env));
-      return refused ? problemOf(refused, ctx.requestId) : undefined;
+      if (request instanceof HttpProblem) return { problem: problemBody(request, ctx.requestId) };
+      const checked = await dispatch(() => checkRoute(app, request, env));
+      if (!checked) return undefined;
+      if (checked.headers.get(IDEMPOTENT_REPLAY_HEADER) === 'true') {
+        return outcomeOf(checked, ctx.requestId, new URL(request.url).pathname);
+      }
+      return { problem: await problemOf(checked, ctx.requestId) };
     },
     call: async (name, args) => {
       const entry = byName.get(name);

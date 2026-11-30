@@ -21,9 +21,12 @@ use http::request::Parts;
 use http::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use superschematic_http_runtime::idempotency::{
+    MemoryStore as IdempotencyMemoryStore, Store as IdempotencyStore,
+};
 use superschematic_http_runtime::mcp::{
     reached, CallOutcome, ConfirmationStore, EndpointOptions, EndpointTool,
-    MemoryConfirmationStore, Mount, ServerInfo, Tool, ToolError, MCP_PATH,
+    MemoryConfirmationStore, Mount, ServerInfo, Tool, ToolError, CONFIRMATION_ARGUMENT, MCP_PATH,
 };
 use superschematic_http_runtime::{
     block_on, error_response, handle, request_ids, ApiError, Authenticator, OperationInfo,
@@ -917,4 +920,204 @@ fn an_endpoint_tool_is_listed_beside_the_routes_and_runs_as_the_caller() {
         .router(&clashing)
         .expect_err("a refusal");
     assert!(refused.contains("get_item"), "{refused}");
+}
+
+#[test]
+fn confirming_idempotent_tool_short_circuits_confirmation_on_replay() {
+    let store: Arc<dyn IdempotencyStore> = Arc::new(IdempotencyMemoryStore::new());
+    let ran = Ran::default();
+    let place_ran = Arc::clone(&ran);
+    let cancel_ran = Arc::clone(&ran);
+
+    let place_op = OperationInfo {
+        namespace: "orders",
+        name: "placeOrder",
+        method: "POST",
+        path: "/api/orders",
+        requires_auth: true,
+        permissions: &[],
+        require_ownership: false,
+        manual: false,
+        rate_limit: None,
+        service: None,
+    };
+    let cancel_op = OperationInfo {
+        namespace: "orders",
+        name: "cancelOrder",
+        method: "DELETE",
+        path: "/api/orders/{number}",
+        requires_auth: true,
+        permissions: &[],
+        require_ownership: false,
+        manual: false,
+        rate_limit: None,
+        service: None,
+    };
+    let ops: &'static [OperationInfo] = Box::leak(Box::new([place_op, cancel_op]));
+
+    let decode_sku = |body: &Bytes| -> Result<String, ApiError> {
+        let value: Value = serde_json::from_slice(body)
+            .map_err(|_| ApiError::bad_request("Request body is required"))?;
+        match value.get("sku").and_then(Value::as_str) {
+            Some(sku) if !sku.is_empty() => Ok(sku.to_owned()),
+            _ => Err(ApiError::bad_request("sku must be a non-empty string")),
+        }
+    };
+
+    let place_route = RouteControls::under(false)
+        .authorize(Arc::new(Bearer), &[])
+        .idempotent(Arc::clone(&store), "orders.placeOrder", 3600, false)
+        .apply(post(move |body: Bytes| {
+            let ran = Arc::clone(&place_ran);
+            async move {
+                let sku = match decode_sku(&body) {
+                    Ok(sku) => sku,
+                    Err(err) => return error_response(err).into_response(),
+                };
+                let mut log = ran.lock().expect("log");
+                log.push(format!("place {sku}"));
+                let number = log.len();
+                Json(json!({"data": {"number": number, "sku": sku}, "meta": {}})).into_response()
+            }
+        }));
+    let cancel_route = RouteControls::under(false)
+        .authorize(Arc::new(Bearer), &[])
+        .idempotent(Arc::clone(&store), "orders.cancelOrder", 3600, true)
+        .apply(delete(move |Path(number): Path<String>| {
+            let ran = Arc::clone(&cancel_ran);
+            async move {
+                ran.lock().expect("log").push(format!("cancel {number}"));
+                Json(json!({"data": {"number": number, "cancelled": true}, "meta": {}}))
+                    .into_response()
+            }
+        }));
+    let routes = Router::new()
+        .route("/api/orders", place_route)
+        .route("/api/orders/{number}", cancel_route)
+        .layer(axum::middleware::from_fn(request_ids));
+
+    let place_check = RouteControls::under(false)
+        .authorize(Arc::new(Bearer), &[])
+        .idempotent_check(Arc::clone(&store), "orders.placeOrder", 3600, false)
+        .apply(post(move |body: Bytes| async move {
+            match decode_sku(&body) {
+                Ok(_) => reached(),
+                Err(err) => error_response(err).into_response(),
+            }
+        }));
+    let cancel_check = RouteControls::under(false)
+        .authorize(Arc::new(Bearer), &[])
+        .idempotent_check(Arc::clone(&store), "orders.cancelOrder", 3600, true)
+        .apply(delete(
+            |Path(_number): Path<String>| async move { reached() },
+        ));
+    let checks = Router::new()
+        .route("/api/orders", place_check)
+        .route("/api/orders/{number}", cancel_check)
+        .layer(axum::middleware::from_fn(request_ids));
+
+    let raw_tools = json!([
+        {
+            "name": "place_order",
+            "title": "Place an order",
+            "inputSchema": {"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"]},
+            "operation": "orders.placeOrder",
+            "arguments": [{"key": "sku", "in": "body", "name": "sku"}],
+            "confirm": true,
+            "idempotent": {"required": false}
+        },
+        {
+            "name": "cancel_order",
+            "title": "Cancel an order",
+            "inputSchema": {"type": "object", "properties": {"number": {"type": "string"}}, "required": ["number"]},
+            "operation": "orders.cancelOrder",
+            "arguments": [{"key": "number", "in": "path", "name": "number"}],
+            "confirm": true,
+            "idempotent": {"required": true}
+        }
+    ])
+    .to_string();
+
+    let mounted = Mount {
+        api: "orders-api",
+        version: "1.0.0",
+        requires_auth: true,
+        tools: &raw_tools,
+        operations: ops,
+        routes,
+        checks: Some(checks),
+        manual_routes: false,
+        authenticator: Some(Arc::new(Bearer)),
+        service_authenticator: None,
+        transport: false,
+    }
+    .router(&keyed())
+    .expect("mount");
+
+    let ada = Client::bearer("ada");
+
+    // Missing required idempotencyKey returns 400 before asking for confirmation.
+    let missing = ada.call(&mounted, "cancel_order", json!({"number": "7"}));
+    assert_eq!(missing["isError"], true);
+    assert_eq!(missing["structuredContent"]["status"], 400);
+    assert_eq!(
+        missing["structuredContent"]["code"],
+        "idempotency_key_required"
+    );
+    assert!(ran.lock().expect("log").is_empty());
+
+    // First call asks for confirmation and inserts no idempotency row.
+    let asked = ada.call(
+        &mounted,
+        "place_order",
+        json!({"sku": "tea", "idempotencyKey": "confirm-1"}),
+    );
+    assert_eq!(asked["isError"], true);
+    assert_eq!(asked["structuredContent"]["status"], 428);
+    assert_eq!(asked["structuredContent"]["code"], "confirmation_required");
+    let token = asked["structuredContent"]["details"][CONFIRMATION_ARGUMENT]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    assert!(ran.lock().expect("log").is_empty());
+
+    // Confirmed call executes once and stores the answer.
+    let confirmed = ada.call(
+        &mounted,
+        "place_order",
+        json!({"sku": "tea", "idempotencyKey": "confirm-1", CONFIRMATION_ARGUMENT: token}),
+    );
+    assert!(confirmed.get("isError").is_none(), "{confirmed}");
+    assert_eq!(
+        confirmed["structuredContent"],
+        json!({"number": 1, "sku": "tea"})
+    );
+    assert_eq!(*ran.lock().expect("log"), vec!["place tea"]);
+
+    // Repeated call with same idempotencyKey and NO confirmationToken returns cached answer immediately!
+    let replayed = ada.call(
+        &mounted,
+        "place_order",
+        json!({"sku": "tea", "idempotencyKey": "confirm-1"}),
+    );
+    assert!(replayed.get("isError").is_none(), "{replayed}");
+    assert_eq!(
+        replayed["structuredContent"],
+        json!({"number": 1, "sku": "tea"})
+    );
+    assert_eq!(*ran.lock().expect("log"), vec!["place tea"]);
+
+    // Mismatched payload with same idempotencyKey returns 422 before asking for confirmation!
+    let mismatch = ada.call(
+        &mounted,
+        "place_order",
+        json!({"sku": "coffee", "idempotencyKey": "confirm-1"}),
+    );
+    assert_eq!(mismatch["isError"], true);
+    assert_eq!(mismatch["structuredContent"]["status"], 422);
+    assert_eq!(
+        mismatch["structuredContent"]["code"],
+        "idempotency_key_reused"
+    );
+    assert_eq!(*ran.lock().expect("log"), vec!["place tea"]);
 }

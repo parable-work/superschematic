@@ -32,6 +32,7 @@
 //! caller or mode), or used.
 
 use super::json::canonical_object;
+use crate::memorystore::{self, MemoryStore, MemoryStoreError};
 use crate::BoxError;
 use async_trait::async_trait;
 use base64::alphabet;
@@ -44,7 +45,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The `tools/call` argument a confirmation token comes back in, from a
 /// client that does not elicit.
@@ -71,6 +72,10 @@ pub const CONFIRMATION_DECLINED: &str = "confirmation_declined";
 /// The most claims a [`MemoryConfirmationStore`] holds unless it is built
 /// with another bound.
 pub const DEFAULT_MAX_CONFIRMATION_CLAIMS: usize = 100_000;
+
+/// The reserved MemoryStore declaration for shared single-use MCP
+/// confirmation claims (#668).
+pub const CONFIRMATION_DECLARATION: &str = memorystore::MCP_CONFIRMATION_DECLARATION;
 
 const MAC_DOMAIN: &str = "superschematic mcp confirmation v1\0";
 const BINDING_DOMAIN: &str = "superschematic mcp confirmation binding v1\0";
@@ -234,6 +239,54 @@ impl Default for MemoryConfirmationStore {
 impl ConfirmationStore for MemoryConfirmationStore {
     async fn claim(&self, id: &str, ttl_ms: u64, now_ms: u64) -> Result<bool, BoxError> {
         Ok(self.claim_now(id, ttl_ms, now_ms))
+    }
+}
+
+/// Single-use confirmation claims backed by a shared [`MemoryStore`] (#668).
+///
+/// Each nonce is claimed under the reserved `mcp-confirmation:<service>:<nonce>`
+/// key so a token minted by one instance redeems at most once across all
+/// instances. Unlike rate limiting, an outage fails closed: when the store is
+/// unavailable or returns an error, [`ConfirmationStore::claim`] returns `Err`
+/// so the endpoint fails the call without weakening single-use security.
+#[derive(Clone)]
+pub struct MemoryStoreConfirmationStore {
+    service: String,
+    store: Arc<dyn MemoryStore>,
+}
+
+impl MemoryStoreConfirmationStore {
+    /// A confirmation store for `service` backed by `store`.
+    pub fn new(service: impl Into<String>, store: Arc<dyn MemoryStore>) -> Self {
+        Self {
+            service: service.into(),
+            store,
+        }
+    }
+}
+
+impl fmt::Debug for MemoryStoreConfirmationStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryStoreConfirmationStore")
+            .field("service", &self.service)
+            .field("store", &self.store.name())
+            .finish()
+    }
+}
+
+#[async_trait]
+impl ConfirmationStore for MemoryStoreConfirmationStore {
+    async fn claim(&self, id: &str, ttl_ms: u64, _now_ms: u64) -> Result<bool, BoxError> {
+        if !self.store.available() {
+            return Err(Box::new(MemoryStoreError::Unavailable));
+        }
+        if ttl_ms == 0 {
+            return Ok(false);
+        }
+        let ttl = Duration::from_millis(ttl_ms).min(memorystore::MAX_TTL);
+        let full = memorystore::name(CONFIRMATION_DECLARATION, &[&self.service, id])?;
+        let reference = memorystore::Ref::new(CONFIRMATION_DECLARATION, full);
+        self.store.claim(&reference, ttl).await.map_err(Into::into)
     }
 }
 

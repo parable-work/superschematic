@@ -487,11 +487,11 @@ export class {{.ClassName}} {
       {{- if gt (len .ScalarArgs) 1}}
       {{- $secondArg := index .ScalarArgs 1}}
       requestParams = {{joinCamelCase $secondArg.Name}};
-      requestSignal = params;
+      requestSignal = params{{if or .Idempotent (has_encrypted_body .Method .Encrypted)}} ?? {{if has_encrypted_body .Method .Encrypted}}options?.signal{{else}}signal{{end}}{{end}};
       {{- end}}
       {{- else if gt (len .ScalarArgs) 1}}
       {{- $secondArg := index .ScalarArgs 1}}
-      requestSignal = {{joinCamelCase $secondArg.Name}};
+      requestSignal = {{joinCamelCase $secondArg.Name}}{{if or .Idempotent (has_encrypted_body .Method .Encrypted)}} ?? {{if has_encrypted_body .Method .Encrypted}}options?.signal{{else}}signal{{end}}{{end}};
       {{- end}}
     }
     {{- end}}

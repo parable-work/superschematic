@@ -596,10 +596,13 @@ type API struct {
 	Wiring *apigen.DepsWiring
 
 	// MCP is true for a server's API that serves its MCP endpoint (D81,
-	// #660), and MCPConfirmationKey the expression of its config that
-	// holds the key the endpoint signs confirmations with (go_mcp.go).
-	MCP                bool
-	MCPConfirmationKey string
+	// #660), MCPConfirmationKey the expression of its config that holds the
+	// key the endpoint signs confirmations with (go_mcp.go), and
+	// MCPConfirmationStore the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCP                  bool
+	MCPConfirmationKey   string
+	MCPConfirmationStore *MemoryStore
 }
 
 // Call is a client in an API's Deps.
@@ -797,7 +800,7 @@ var reserved = []string{
 	"cloudSQLProxy", "cloudSQLDialerOf", "runtimemiddleware", "identity", "serviceauth", "streams", "filepath", "slog",
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
-	"isConnectionError", "redis", "maintnotifications", "memorystore", "tls", "strconv",
+	"isConnectionError", "redis", "maintnotifications", "memorystore", "runtimemcp", "tls", "strconv",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -1594,6 +1597,9 @@ func templateFuncs() template.FuncMap {
 		},
 		"anyIdempotent": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Idempotent })
+		},
+		"anyMCPConfirmationStore": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPConfirmationStore != nil })
 		},
 		"anyQueues": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.Queues })

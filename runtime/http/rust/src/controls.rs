@@ -285,6 +285,34 @@ impl RouteControls {
             operation: operation.into(),
             ttl,
             required,
+            read_only: false,
+        });
+        self
+    }
+
+    /// Read-only `@idempotent` check for route checks (D98, #594): validates
+    /// the key and peeks `store` without inserting or taking over a row,
+    /// returning cached replays with `Idempotent-Replay: true` or refusing
+    /// mismatched/in-flight/missing keys before confirmation.
+    #[must_use]
+    pub fn idempotent_check(
+        mut self,
+        store: Arc<dyn idempotency::Store>,
+        operation: &str,
+        ttl_seconds: u64,
+        required: bool,
+    ) -> Self {
+        let ttl = if ttl_seconds == 0 {
+            idempotency::DEFAULT_TTL
+        } else {
+            Duration::from_secs(ttl_seconds)
+        };
+        self.idempotent = Some(Idempotent {
+            store,
+            operation: operation.into(),
+            ttl,
+            required,
+            read_only: true,
         });
         self
     }
@@ -320,7 +348,14 @@ impl RouteControls {
                 (false, limit) => limit.unwrap_or(DEFAULT_BODY_LIMIT),
             };
             route = route.route_layer(from_fn(move |request: Request, next: Next| {
-                idempotent.clone().run(in_flight, body_limit, request, next)
+                let step = idempotent.clone();
+                async move {
+                    if step.read_only {
+                        step.check(in_flight, body_limit, request, next).await
+                    } else {
+                        step.run(in_flight, body_limit, request, next).await
+                    }
+                }
             }));
         }
         if let Some(limit) = self.principal_limit {

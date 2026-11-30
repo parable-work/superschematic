@@ -573,7 +573,10 @@ type RustAPI struct {
 	// MCPConfirmationKey is the expression of its config that holds the key
 	// its MCP endpoint signs confirmations with, which its router options
 	// carry (D93, D116); empty for an API whose endpoint confirms no tool.
-	MCPConfirmationKey string
+	// MCPConfirmationStore is the memory store it claims confirmation nonces
+	// in across replicas (#668), nil for the in-process fallback.
+	MCPConfirmationKey   string
+	MCPConfirmationStore *RustMemoryStore
 
 	// Wiring is how main.rs builds the runtime parts of the API's database
 	// (#620, #622, #617, #610), nil for an API whose database has none.
@@ -1194,6 +1197,11 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose MCP endpoint runs %s only once the person confirms the call, and whose config holds no confirmation key; set outputs.api.mcpConfirmationKey (D93)", in.Stack, in.Server, o.SchemaName, tools)
 			}
 			api.MCPConfirmationKey = api.Config + "." + envgen.RustFieldName(o.MCP.ConfirmationKey)
+			if api.RateLimitStore != nil {
+				api.MCPConfirmationStore = api.RateLimitStore
+			} else if len(api.MemoryStores) > 0 {
+				api.MCPConfirmationStore = api.MemoryStores[0].Store
+			}
 			if api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
@@ -1804,7 +1812,11 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationKey != "" || a.WiresMcp() }) {
-		uses = append(uses, rustutil.UseLine(runtime+"::mcp", []string{"EndpointOptions"}))
+		mcpUses := []string{"EndpointOptions"}
+		if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationStore != nil }) {
+			mcpUses = append(mcpUses, "MemoryStoreConfirmationStore")
+		}
+		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
 	}
 	uses = append(uses, s.memoryStoreUses(runtime)...)
 	if len(s.Files) > 0 {
