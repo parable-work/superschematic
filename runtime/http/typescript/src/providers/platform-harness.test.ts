@@ -23,11 +23,13 @@ import {
   type AgentRunRequest,
 } from '../agents.js';
 import type { Principal } from '../auth.js';
+import { currentAccess } from '../caller.js';
 import { mountOperation, type RouterRuntimeOptions } from '../hono.js';
 import { createInbound } from '../inbound.js';
 import { createRouterMcpBridge, type McpRouteTool } from '../mcp.js';
 import { createNotifier } from '../notify.js';
 import type { OperationSpec } from '../operation.js';
+import type { TableDefinition } from '../orm.js';
 import { enqueue, type QueueDefinition } from '../queue-orm.js';
 import type { ChannelAdapter, OutboundMessage } from './channel.js';
 import { InjectionError } from './credentials.js';
@@ -1789,6 +1791,347 @@ describe('platform harness: generated MCP CRUD delegation, lazy discovery, live 
     expect((await actionStore.get('act-exp-1'))?.state).toBe('expired');
     const queued = (orm.__queueMessages.agent_requests ?? []) as Array<{ step?: string; run?: string }>;
     expect(queued.some(m => m.step === 'start' && m.run === String(run.id))).toBe(true);
+  });
+
+  test('live verification fixes: TableDefinition.agents accepts actions, MCP bridge propagates Principal past IdentityService without opening external /api/*, and POST /credential-fill powers remote non-bash browser.fill_secret', async () => {
+    // 1. Compile-time & runtime check: TableDefinition.agents includes 'actions'.
+    const actionTableDef: Pick<TableDefinition, 'name' | 'agents'> = {
+      name: 'AgentAction',
+      agents: 'actions',
+    };
+    expect(actionTableDef.agents).toBe('actions');
+
+    // 2. Generated MCP CRUD bridge + IdentityService (rejects Bearer grant_... on external HTTP).
+    const orm = createMockOrm();
+    const requestsQueue = makeQueueDef<AgentRunRequest>('agent_requests');
+    let identityCalls = 0;
+    const identityLikeAuth = Object.assign(
+      async (ctx: { headers: Headers }): Promise<Principal | null> => {
+        identityCalls++;
+        const auth = ctx.headers.get('authorization') ?? '';
+        // Mimics IdentityService: rejects agent grant_... tokens and only accepts user sessions.
+        if (auth === 'Bearer session_human_1') {
+          return { subject: 'human-1', kind: 'user', permissions: ['tasks.read'] };
+        }
+        return null;
+      },
+      { readsAuthorization: true }
+    );
+    const routerRuntime: RouterRuntimeOptions = { authenticate: identityLikeAuth };
+    const app = new Hono();
+    const listTasksSpec: OperationSpec = {
+      name: 'list_tasks',
+      namespace: 'tasks',
+      method: 'GET',
+      path: '/tasks',
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: ['tasks.read'] },
+    };
+    const deleteTaskSpec: OperationSpec = {
+      name: 'delete_task',
+      namespace: 'tasks',
+      method: 'DELETE',
+      path: '/tasks/:id',
+      pathParams: ['id'],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: ['tasks.delete'] },
+    };
+    const internalOnlySpec: OperationSpec = {
+      name: 'internal_probe',
+      namespace: 'tasks',
+      method: 'GET',
+      path: '/internal-probe',
+      pathParams: [],
+      queryParams: [],
+      bodyParams: [],
+      auth: { public: false, required: true, permissions: ['tasks.read'] },
+    };
+
+    let observedCallerSubject: string | undefined;
+    let observedCallerKind: string | undefined;
+    let nestedUnauthStatus = 0;
+    mountOperation(
+      app,
+      listTasksSpec,
+      async ctx => {
+        observedCallerSubject = ctx.principal?.subject;
+        observedCallerKind = currentAccess()?.kind;
+        // Nested unauthenticated in-process fetch MUST NOT inherit the outer bridged principal.
+        const nested = await app.fetch(new Request('http://api.test/internal-probe'));
+        nestedUnauthStatus = nested.status;
+        return { tasks: [{ id: 't1', title: 'Buy movie tickets' }] };
+      },
+      routerRuntime
+    );
+    mountOperation(app, deleteTaskSpec, async () => ({ deleted: true }), routerRuntime);
+    mountOperation(app, internalOnlySpec, async () => ({ ok: true }), routerRuntime);
+
+    const mcpToolsSpec: McpRouteTool[] = [
+      { name: 'list_tasks', operation: 'tasks.list_tasks', description: 'List tasks', inputSchema: { type: 'object', properties: {} }, arguments: [] },
+      { name: 'delete_task', operation: 'tasks.delete_task', description: 'Delete task', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, arguments: [{ key: 'id', in: 'path', name: 'id' }] },
+    ];
+    const bridge = createRouterMcpBridge({
+      app,
+      operations: { 'tasks.list_tasks': listTasksSpec, 'tasks.delete_task': deleteTaskSpec },
+      tools: mcpToolsSpec,
+      runtime: routerRuntime,
+      mount: { api: 'finances-api', version: '1', requiresAuth: true },
+    });
+
+    let capturedBrowserToken = '';
+    let capturedCodingToken = '';
+    const sandbox: SandboxProvider = {
+      async start(spec) {
+        const tok = (spec.secrets.AGENT_RUN_TOKEN as { reveal(): string }).reveal();
+        if (spec.env.AGENT_NAME === 'browser-agent') capturedBrowserToken = tok;
+        else capturedCodingToken = tok;
+        return { id: `inst_${spec.runId}`, startedAt: new Date() };
+      },
+      async poll() {
+        return { state: 'running' };
+      },
+      async stop() {
+        return { cost: { wallSeconds: 1 } };
+      },
+      async logs() {
+        return '';
+      },
+    };
+    let turnStep = 0;
+    let ephemeralRefToFill = '';
+    const model: ModelProvider = {
+      async complete() {
+        turnStep++;
+        if (turnStep === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc_nav', name: 'browser', input: { action: 'navigate', url: 'https://tickets.example.com/checkout' } }],
+            usage: { inputTokens: 10, outputTokens: 10 },
+            stop: 'tool_use',
+          };
+        }
+        if (turnStep === 2) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc_fill', name: 'browser', input: { action: 'fill_secret', selector: '#card-number', ref: ephemeralRefToFill } }],
+            usage: { inputTokens: 10, outputTokens: 10 },
+            stop: 'tool_use',
+          };
+        }
+        return { content: 'Card filled cleanly without local credential provider', toolCalls: [], usage: { inputTokens: 5, outputTokens: 5 }, stop: 'end' };
+      },
+    };
+
+    let activePageUrl = '';
+    const filledInputs: { selector: string; value: string }[] = [];
+    const mockDriver: BrowserDriver = {
+      async goto(url) {
+        activePageUrl = url;
+        return { url, title: 'Checkout' };
+      },
+      currentUrl() {
+        return activePageUrl;
+      },
+      async click() {},
+      async fill(selector, value) {
+        filledInputs.push({ selector, value });
+      },
+      async textContent() {
+        return 'Checkout';
+      },
+      async close() {},
+    };
+    const browserPack = createBrowserTool({ driver: mockDriver });
+
+    const actionStore = new MemoryActionStore();
+    const secretStore = new MemoryEphemeralSecretStore();
+    const agents = createAgents({
+      orm,
+      requests: requestsQueue,
+      endpoint: 'http://agent.test/api/agent-endpoint',
+      providers: createProviders({ model: { default: () => model }, sandbox: { default: () => sandbox } }),
+      sandboxTools: [...browserPack.definitions],
+      actions: { store: actionStore, secrets: secretStore, baseUrl: 'https://app.example.com' },
+    });
+    agents.attachMcp(ctx => bridge({ principal: ctx.principal, ...(ctx.request ? { request: ctx.request } : {}) }));
+
+    await orm.roles.createOne({ id: 'r-tasks', name: 'r-tasks', permissions: ['tasks.read'], reaches: [] });
+    await orm.tasks.createOne({ id: 't1', title: 'Buy movie tickets' });
+    const browserDef = await orm.agentDefinitions.createOne({
+      id: 'def-browser-remote',
+      name: 'browser-agent',
+      role: 'r-tasks',
+      tools: ['list_tasks', 'delete_task', 'browser'],
+      limits: { capabilityProfile: 'browser', enableInternet: true },
+    });
+    const codingDef = await orm.agentDefinitions.createOne({
+      id: 'def-coding-remote',
+      name: 'coding-agent',
+      role: 'r-tasks',
+      tools: ['bash', 'browser'],
+      limits: { capabilityProfile: 'coding', enableInternet: true },
+    });
+
+    await agents.handle({ agent: browserDef.name, trigger: 'principal', targets: [{ table: 'Task', key: 't1' }] });
+    await agents.handle({ agent: codingDef.name, trigger: 'principal', targets: [{ table: 'Task', key: 't1' }] });
+    expect(capturedBrowserToken).toMatch(/^grant_/u);
+    expect(capturedCodingToken).toMatch(/^grant_/u);
+
+    // Direct external HTTP to /tasks with Bearer grant_... STILL fails with 401!
+    const externalAttempt = await app.fetch(
+      new Request('http://api.test/tasks', { headers: { authorization: `Bearer ${capturedBrowserToken}` } })
+    );
+    expect(externalAttempt.status).toBe(401);
+
+    // Bridged MCP call to list_tasks SUCCEEDS with the verified agent Principal (even though rawRequest carries Bearer grant_...)!
+    const routeHandler = agents.routes({
+      authenticate: async () => ({ subject: 'human-1', kind: 'user', permissions: ['agents.approve', 'tasks.read'] }),
+    });
+    const mcpCallRes = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${capturedBrowserToken}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tasks', arguments: {} } }),
+      })
+    );
+    expect(mcpCallRes?.status).toBe(200);
+    const mcpRaw = await mcpCallRes!.text();
+    expect(mcpRaw).toContain('Buy movie tickets');
+    expect(observedCallerSubject).toBeTruthy();
+    expect(observedCallerKind).toBe('agent');
+    expect(nestedUnauthStatus).toBe(401);
+
+    // delete_task (permission tasks.delete not held by role) is NOT offered / refused.
+    const deleteAttempt = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${capturedBrowserToken}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'delete_task', arguments: { id: 't1' } } }),
+      })
+    );
+    const deleteText = await deleteAttempt!.text();
+    expect(deleteText).toContain('no tool delete_task');
+
+    // 3. Out-of-process browser.fill_secret via POST /credential-fill from an isolated Pi container (NO local options.credentials).
+    const allRuns = (await orm.agentRuns.findMany()).rows;
+    const browserRun = allRuns.find((r: any) => r.agentName === 'browser-agent')!;
+    const codingRun = allRuns.find((r: any) => r.agentName === 'coding-agent')!;
+
+    const sealedCard = await secretStore.seal({
+      actionId: 'act-remote-fill',
+      blockId: 'card',
+      runId: String(browserRun.id),
+      kind: 'card',
+      value: '4111-1111-1111-4242',
+      site: 'https://tickets.example.com',
+      selector: '#card-number',
+      expiresAt: new Date(Date.now() + 300_000),
+    });
+    ephemeralRefToFill = sealedCard.ref;
+
+    // Also seal one for the coding (bash-capable) run to prove bash_secret_wall refuses it without consuming!
+    const codingSecret = await secretStore.seal({
+      actionId: 'act-coding-fill',
+      blockId: 'card',
+      runId: String(codingRun.id),
+      kind: 'card',
+      value: '4222-2222-2222-4242',
+      site: 'https://tickets.example.com',
+      selector: '#card-number',
+      expiresAt: new Date(Date.now() + 300_000),
+    });
+
+    // Bash-capable coding agent calling POST /credential-fill MUST get 403 bash_secret_wall.
+    const codingFillRes = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/credential-fill', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${capturedCodingToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ref: codingSecret.ref, site: 'https://tickets.example.com', selector: '#card-number' }),
+      })
+    );
+    expect(codingFillRes?.status).toBe(403);
+    expect(await codingFillRes!.json()).toMatchObject({ code: 'bash_secret_wall' });
+    // Secret was NOT consumed by the refused call.
+    expect(await secretStore.hasActiveForRun(String(codingRun.id), new Date())).toBe(true);
+
+    // Wrong site or wrong selector on browser run returns 403 without consuming the secret.
+    const wrongSiteRes = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/credential-fill', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${capturedBrowserToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ref: sealedCard.ref, site: 'https://evil.example.com', selector: '#card-number' }),
+      })
+    );
+    expect(wrongSiteRes?.status).toBe(403);
+    expect(await wrongSiteRes!.json()).toMatchObject({ code: 'site_mismatch' });
+
+    const wrongSelectorRes = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/credential-fill', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${capturedBrowserToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ref: sealedCard.ref, site: 'https://tickets.example.com', selector: '#wrong-field' }),
+      })
+    );
+    expect(wrongSelectorRes?.status).toBe(403);
+    expect(await wrongSelectorRes!.json()).toMatchObject({ code: 'selector_mismatch' });
+
+    // Run isolated Pi runner with NO options.credentials and real browser tool pack against routeHandler!
+    const observedCacheControl: string[] = [];
+    const remoteFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const res = await routeHandler(req);
+      if (!res) return new Response('not found', { status: 404 });
+      if (new URL(req.url).pathname.endsWith('/credential-fill')) {
+        observedCacheControl.push(res.headers.get('cache-control') ?? '');
+      }
+      return res;
+    };
+
+    const tmpCwd = mkdtempSync(join(tmpdir(), 'pi-remote-fill-'));
+    try {
+      const piResult = await runPiAgentInstance({
+        env: {
+          AGENT_ENDPOINT: 'http://agent.test/api/agent-endpoint',
+          AGENT_RUN_TOKEN: capturedBrowserToken,
+        },
+        cwd: tmpCwd,
+        fetch: remoteFetch,
+        // Crucially NO `credentials` provider passed — simulates external isolated browser container!
+        tools: { ...browserPack.handlers },
+        toolSchemas: { ...browserPack.schemas },
+      });
+      expect(piResult).toMatchObject({ outcome: 'done' });
+    } finally {
+      rmSync(tmpCwd, { recursive: true, force: true });
+    }
+
+    // Card was filled directly into Playwright driver, response was no-store, secret never entered transcript, and second fill returns 410 Gone!
+    expect(filledInputs).toEqual([{ selector: '#card-number', value: '4111-1111-1111-4242' }]);
+    expect(observedCacheControl).toEqual(['no-store']);
+
+    const transcriptText = JSON.stringify(await agents.transcript(String(browserRun.id)));
+    expect(transcriptText).not.toContain('4111-1111-1111-4242');
+
+    const replayRes = await routeHandler(
+      new Request('http://agent.test/api/agent-endpoint/credential-fill', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${capturedBrowserToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ref: sealedCard.ref, site: 'https://tickets.example.com', selector: '#card-number' }),
+      })
+    );
+    expect(replayRes?.status).toBe(410);
+    expect(await replayRes!.json()).toMatchObject({ code: 'ephemeral_credential_gone' });
   });
 
   test('Plane 1 dispatcher strips platform.* permissions and refuses builder tools; Plane 2 strips Production secrets from Builder sandbox', async () => {

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { ActingFor, GrantReach, PrincipalKind } from './auth.js';
+import type { ActingFor, GrantReach, Principal, PrincipalKind } from './auth.js';
 
 /*
 The caller of the operation being run (D87). A generated router runs each
@@ -46,6 +46,7 @@ export interface AccessCaller {
 }
 
 const callers = new AsyncLocalStorage<AccessCaller>();
+const bridgedPrincipals = new AsyncLocalStorage<Principal | undefined>();
 
 /** The anonymous caller: an operation with no principal. */
 const ANONYMOUS: AccessCaller = Object.freeze({ kind: 'user' });
@@ -80,4 +81,19 @@ export function currentCaller(): string | undefined {
 /** The caller of the operation being run as the reads hold it (D156), or undefined outside any operation. */
 export function currentAccess(): AccessCaller | undefined {
   return callers.getStore();
+}
+
+/**
+ * Binds an already-verified Principal to an in-process router dispatch (such as
+ * `createRouterMcpBridge` calling Hono `app.fetch` on behalf of an authenticated
+ * agent run). Never populated on external HTTP requests, and cleared by `runRoute`
+ * before executing operation handlers so nested fetches never inherit it.
+ */
+export function withBridgedPrincipal<T>(principal: Principal | null | undefined, fn: () => T): T {
+  return bridgedPrincipals.run(principal ?? undefined, fn);
+}
+
+/** Returns the in-process bridged Principal for the active dispatch, if any. */
+export function currentBridgedPrincipal(): Principal | undefined {
+  return bridgedPrincipals.getStore();
 }

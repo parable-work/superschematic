@@ -4,7 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { authorize, type Authenticator, type PermissionMatcher } from './auth.js';
 import { callEntry, type AccessLog } from './access.js';
-import { withCaller } from './caller.js';
+import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { decodeJsonParam, decodeParams } from './params.js';
@@ -427,7 +427,8 @@ async function establishServiceCaller(ctx: RequestContext, options: RouterRuntim
 async function establishCaller(ctx: RequestContext, options: RouterRuntimeOptions): Promise<void> {
   const { auth } = ctx.operation;
   if (auth.public || !auth.required) return;
-  ctx.principal = options.authenticate ? await options.authenticate(ctx) : null;
+  const bridged = currentBridgedPrincipal();
+  ctx.principal = bridged ?? (options.authenticate ? await options.authenticate(ctx) : null);
   const entry = options.accessLog ? callEntry(ctx.principal, ctx.operation.name, ctx.method) : undefined;
   if (entry) await options.accessLog!.record(entry);
   authorize(ctx.principal, auth, options.permissionMatcher);
@@ -665,10 +666,12 @@ async function runRoute<E extends Env>(
   }
   if (!spec.auth.public && spec.auth.required) {
     // An authenticator that reads Authorization itself gets the header as
-    // the client sent it.
+    // the client sent it. In-process bridged dispatches (createRouterMcpBridge)
+    // carry an already-verified Principal via AsyncLocalStorage and skip Bearer
+    // extraction while still running accessLog and authorize().
     if (!options.authenticate?.readsAuthorization) {
       const bearer = bearerMiddleware(contextOf);
-      middleware.push(async (current, next) => (standsIn ? next() : bearer(current, next)));
+      middleware.push(async (current, next) => (standsIn || currentBridgedPrincipal() ? next() : bearer(current, next)));
     }
     middleware.push(
       refusing(async ctx => {
@@ -687,7 +690,9 @@ async function runRoute<E extends Env>(
       const ctx = contextOf();
       const respond = async (): Promise<Response> => {
         try {
-          return await withTimeout(steps.timeoutSeconds, deadline, () => work(ctx));
+          // Clear any outer bridged Principal before executing user handler code
+          // so nested in-process fetches never inherit the caller implicitly.
+          return await withTimeout(steps.timeoutSeconds, deadline, () => withBridgedPrincipal(undefined, () => work(ctx)));
         } catch (error) {
           return failureResponse(error, ctx, options);
         }

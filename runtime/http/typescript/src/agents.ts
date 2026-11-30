@@ -485,7 +485,7 @@ export interface Agents {
   authenticator(inner?: Authenticator): Authenticator;
   /** The principal a request's run token resolves to, or null. */
   principalOf(request: Request): Promise<Principal | null>;
-  /** The agent routes: POST <endpoint>/turn, /mcp, /gate, /suspend, /credential, /credential-fetch, /finish, GET /task, /steer, and with authenticate, /approvals/<id>/approve|deny, /runs/<id>/steer, and /actions/<id>. */
+  /** The agent routes: POST <endpoint>/turn, /mcp, /gate, /suspend, /credential, /credential-fetch, /credential-fill, /finish, GET /task, /steer, and with authenticate, /approvals/<id>/approve|deny, /runs/<id>/steer, and /actions/<id>. */
   routes(options?: { readonly authenticate?: (request: Request) => Promise<Principal | null> }): (request: Request) => Promise<Response | null>;
   /**
    * Ephemeral mobile-friendly secure UI link routes (`GET /a/:id`, `POST /a/:id/submit`, `POST /a/:id/cancel`).
@@ -3128,6 +3128,151 @@ export function createAgents(options: AgentsOptions): Agents {
     });
   };
 
+  /**
+   * Resolves a single site- and selector-pinned credential (e.g. an `ephemeral://` one-shot card/OTP
+   * or authorized vault ref) for `browser.fill_secret` running inside an external **non-bash** browser
+   * sandbox container. Bash-capable agents are unconditionally refused (`403 bash_secret_wall`), one-shot
+   * ephemeral secrets are hard-wiped immediately on first consume, and responses carry `Cache-Control: no-store`.
+   */
+  const brokerCredentialFill = async (principal: Principal, body: Values): Promise<Response> => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
+    const agent = String(run.agent);
+    const stand = await standing(orm, agent);
+    if (stand.paused) {
+      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
+      return refusal(409, 'agent_paused', 'the agent is paused');
+    }
+    if (stand.agentCapped) {
+      await setPaused(agent, true, 'budget', 'budget');
+      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
+    }
+    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
+    const rawSite = typeof body.site === 'string' ? body.site.trim() : '';
+    const selector = typeof body.selector === 'string' ? body.selector.trim() : '';
+    if (hasBashCapability(definition)) {
+      await recordCall(runId, 'credential_fill', { ref, site: rawSite, selector }, 'bash_secret_wall', {});
+      return refusal(
+        403,
+        'bash_secret_wall',
+        'credential-fill is forbidden for bash-capable agents; use a non-bash browser profile or an out-of-process browser sidecar'
+      );
+    }
+    if (!ref || !rawSite || !selector) {
+      return refusal(400, 'invalid_request', 'credential-fill requires ref, site, and selector');
+    }
+    let parsedSite: URL;
+    try {
+      parsedSite = new URL(rawSite);
+    } catch {
+      return refusal(400, 'invalid_url', 'site must be a valid absolute HTTP(S) URL or origin');
+    }
+    if (parsedSite.protocol !== 'http:' && parsedSite.protocol !== 'https:') {
+      return refusal(400, 'invalid_url', 'credential-fill permits only http and https sites');
+    }
+
+    const runInput = (run.input as Values | null) ?? {};
+    const defEntries = ((definition.credentials as unknown[] | null) ?? []).map(c =>
+      typeof c === 'string'
+        ? ({ ref: c } as { ref: string; site?: string; selector?: string })
+        : (c as { ref: string; site?: string; selector?: string })
+    );
+    const authEntries = (Array.isArray(runInput._authorizedCredentials) ? (runInput._authorizedCredentials as unknown[]) : []).map(c =>
+      typeof c === 'string'
+        ? ({ ref: c } as { ref: string; site?: string; selector?: string })
+        : (c as { ref: string; site?: string; selector?: string })
+    );
+    const activeEphemeral = await ephemeralSecrets.listForRun(runId, now());
+    const credEntries = [
+      ...defEntries,
+      ...authEntries,
+      ...activeEphemeral.map(e => ({ ref: e.ref, ...(e.site ? { site: e.site } : {}), ...(e.selector ? { selector: e.selector } : {}) })),
+    ];
+    const credSpec = credEntries.find(c => c.ref === ref);
+    if (!credSpec) {
+      if (isEphemeralCredentialRef(ref)) {
+        await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'ephemeral_credential_gone', {});
+        return refusal(410, 'ephemeral_credential_gone', `ephemeral credential ${ref} is expired or already consumed`);
+      }
+      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'forbidden', {});
+      return refusal(403, 'forbidden', `the run holds no credential ${ref}`);
+    }
+    if (credSpec.site && !urlMatchesSite(parsedSite, credSpec.site)) {
+      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'site_mismatch', {});
+      return refusal(403, 'site_mismatch', `credential ${ref} is restricted to site ${credSpec.site}`);
+    }
+    if (credSpec.selector && credSpec.selector !== selector) {
+      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'selector_mismatch', {});
+      return refusal(403, 'selector_mismatch', `credential ${ref} is restricted to selector ${credSpec.selector}`);
+    }
+    const broker = await resolveBroker(runId);
+    if (!broker) {
+      return refusal(501, 'broker_not_configured', 'no credential broker is configured for this credential');
+    }
+    if (!enableInternetOf(definition) && !broker.allowSite?.(parsedSite.origin, ref)) {
+      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'internet_disabled', {});
+      return refusal(403, 'internet_disabled', 'outbound internet egress is disabled for this agent');
+    }
+    if (broker.allowSite && !broker.allowSite(parsedSite.origin, ref)) {
+      await recordCall(runId, 'credential_fill', { ref, site: parsedSite.origin, selector }, 'forbidden', {});
+      return refusal(403, 'forbidden', `site ${parsedSite.origin} is not allowed by credential broker policy`);
+    }
+
+    const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
+    const gateArgs = { ref, site: parsedSite.origin, selector };
+    const gated = await gate(principal, 'credential_fill', gateArgs, { class: 'internalWrite' });
+    if (!gated.run) {
+      await recordCall(runId, 'credential_fill', gateArgs, gated.code, {}, gated.approval);
+      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+    }
+    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fill' }));
+
+    let filledValue: string | undefined;
+    const providerLabel = isEphemeralCredentialRef(ref) ? 'ephemeral' : broker.name;
+    try {
+      await useCredential({
+        provider: broker.provider,
+        providerName: providerLabel,
+        ref,
+        target: { kind: 'fill', site: parsedSite.origin, selector },
+        runner: {
+          fill(_sel, value) {
+            filledValue = value;
+          },
+          setHeader() {},
+        },
+        now,
+        record: async use => {
+          const rec = { ref: use.ref, provider: use.provider, target: redact(use.target), usedAt: use.usedAt.toISOString() };
+          await orm.transaction(async (tx: any) => {
+            const current = (await runs(tx).findOne({ id: { eq: runId } }))!;
+            await runs(tx).updateOne(runId, { credentialUses: [...((current.credentialUses as unknown[] | null) ?? []), rec] });
+          });
+          await append(orm, runId, [{ kind: 'credential', ref: use.ref, content: `used ${use.ref} on ${JSON.stringify(rec.target)} (fill)` }]);
+        },
+      });
+    } catch (err) {
+      const msg = redactText(err instanceof Error ? err.message : String(err), filledValue ? [filledValue] : []);
+      if (isEphemeralCredentialRef(ref)) {
+        await recordCall(runId, 'credential_fill', gateArgs, 'ephemeral_credential_gone', {});
+        return refusal(410, 'ephemeral_credential_gone', msg);
+      }
+      await recordCall(runId, 'credential_fill', gateArgs, 'failed', {});
+      return refusal(502, 'credential_failed', msg);
+    }
+    if (filledValue === undefined) {
+      await recordCall(runId, 'credential_fill', gateArgs, 'failed', {});
+      return refusal(502, 'credential_failed', 'credential provider returned no fill value');
+    }
+    await recordCall(runId, 'credential_fill', gateArgs, 'done', { writes: 1, untrusted: 1 }, toolCallId, toolCallId);
+    return new Response(JSON.stringify({ ref, provider: providerLabel, value: filledValue }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    });
+  };
+
   // ---- ephemeral dynamic secure UI action routes (/a/:id) ----
 
   const canViewActionTarget = async (who: Principal, action: AgentAction, run: Values): Promise<boolean> => {
@@ -3615,7 +3760,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ],
       });
     }
-    if (!['turn', 'mcp', 'gate', 'suspend', 'credential', 'credential-fetch', 'finish'].includes(rest)) return null;
+    if (!['turn', 'mcp', 'gate', 'suspend', 'credential', 'credential-fetch', 'credential-fill', 'finish'].includes(rest)) return null;
     if (req.method !== 'POST') return refusal(405, 'method_not_allowed', `${rest} is a POST`);
     const principal = await principalOf(req);
     if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
@@ -3624,6 +3769,7 @@ export function createAgents(options: AgentsOptions): Agents {
     if (rest === 'gate') return gateLocal(principal, body);
     if (rest === 'suspend') return suspendRun(principal, body);
     if (rest === 'credential-fetch') return brokerCredentialFetch(principal, body);
+    if (rest === 'credential-fill') return brokerCredentialFill(principal, body);
     if (rest === 'turn') return turn(principal, body, wantsStream(req, body), req);
     const run = await runOf(principal);
     if (rest === 'credential') {
