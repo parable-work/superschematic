@@ -262,7 +262,9 @@ In Go, the naming file's
 [`go.limit_constants = "on"`](/superschematic/reference/naming/#golimit_constants)
 also writes each bound as a constant beside its type,
 `<Type><Field>MaxLength` and the like, at the bound `Validate` checks, so
-a form or a truncation reads it from the type.
+a form or a truncation reads it from the type. It writes the bounds of
+operation arguments too, `<Namespace><Operation><Argument>Max` and the
+like in `argument_limits.go`, so a caller pages at the router's maximum.
 
 A field, list element or map value whose object type another service
 declares is checked by that service's own generated validator, in every

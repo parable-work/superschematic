@@ -638,7 +638,7 @@ func checkBehaviorOperationNames(schema *ir.Schema, planned []plannedSet, r *Res
 }
 
 // setNamespace is the namespace the generators put a set's operations in,
-// as apigen names it (extractNamespace): its name without a Queries,
+// as apigen names it (codegen.OperationNamespace): its name without a Queries,
 // Mutations, Operations or Actions suffix, in kebab case; root for Query
 // and Mutation.
 func setNamespace(set string) string {

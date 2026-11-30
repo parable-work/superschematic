@@ -393,6 +393,11 @@ type ModuleOutput struct {
 	// when the naming file's [go.projection_capture] table is off or
 	// selects no view.
 	ProjectionCapture *ProjectionCaptureInfo
+
+	// ArgumentLimits are the limit constants of the schema's own operation
+	// arguments, which argument_limits.go writes with go.limit_constants =
+	// "on" (D160). Nil with the option off.
+	ArgumentLimits []ArgumentLimitInfo
 }
 
 // DescriptorFile is one descriptor document written beside the types.
@@ -551,6 +556,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if opts.Naming.Go.WritesLimitConstants() {
 		setLimitConsts(output.Types[:len(objectTypes)], objectTypes)
 		setLimitConsts(output.Types[len(objectTypes):], inputTypes)
+		output.ArgumentLimits = argumentLimitInfos(codegen.ExtractArgumentLimits(schema))
 		if err := checkLimitConstNames(output); err != nil {
 			return nil, err
 		}
