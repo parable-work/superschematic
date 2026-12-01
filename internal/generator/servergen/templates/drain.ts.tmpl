@@ -259,9 +259,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
         fail: (id, token, cause) => queue.fail(id, token, cause),
         release: (id, token) => queue.release(id, token),
         prune: {{ if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
-{{- if not $db.SQLite }}
         nextDue: () => queue.nextDue(),
-{{- end }}
       },
     ],
     { windowMs: drainSeconds * 1000, concurrency, graceMs: GRACE_MS, logger, ...(on.wake === undefined ? {} : { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }) }

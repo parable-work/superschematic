@@ -106,6 +106,7 @@ export type * from './search-tables.js';
 // claims over a SqlDatabase.
 export { claimsOver, enqueue, workerQueueOf } from './queue-orm.js';
 export type { QueueQueryable, QueueSource } from './queue-orm.js';
+export type { SqliteQueue } from './queue-core.js';
 export type { WorkerMessage, WorkerQueue } from './worker.js';
 // Events, notifications and channels (D153): the notifier that raises a
 // table's events in the caller's transaction, routes them by rows, holds

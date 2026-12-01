@@ -111,8 +111,8 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
       prune: {{ if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
 {{- if not $db.SQLite }}
       slot: slots => queue.slot(slots),
-      nextDue: () => queue.nextDue(),
 {{- end }}
+      nextDue: () => queue.nextDue(),
     },
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );

@@ -66,6 +66,7 @@ RETURNING state`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(${NOW})) * 86400.0 FROM ${table} WHERE state = 'ready' AND due_at > ${NOW}`,
     due: `SELECT 1 FROM ${table}
 WHERE (state = 'ready' AND due_at <= ${NOW}) OR (state = 'claimed' AND claim_expires_at <= ${NOW})
 LIMIT 1`,
@@ -672,5 +673,26 @@ describe('the enqueue in an ORM transaction and the claims over a SqlDatabase (D
     await worker.complete(message!.id, message!.token);
     expect(handled).toEqual([{ sentAt: new Date('2026-11-26T10:00:00Z') }]);
     expect(worker.slot).toBeUndefined();
+    expect(worker.nextDue).toBeDefined();
+    expect(await worker.nextDue!()).toBeUndefined();
+    await enqueueSqlite(db, ping, {}, { delaySeconds: 45 });
+    const due = await worker.nextDue!();
+    expect(due).toBeGreaterThan(35);
+    expect(due).toBeLessThanOrEqual(45);
+  });
+
+  test('nextDue reads the seconds until the first ready message that waits falls due, and undefined when none waits (D145)', async () => {
+    const [db] = database();
+    const queue = sqliteQueue(db, orderPlaced);
+    expect(await queue.nextDue()).toBeUndefined();
+    await enqueueSqlite(db, orderPlaced, MESSAGE);
+    expect(await queue.nextDue()).toBeUndefined();
+    await enqueueSqlite(db, orderPlaced, { ...MESSAGE, orderId: '0c7a0e14-6a43-4f0e-8f1b-5d6c7e8f9a0b' }, { delaySeconds: 90 });
+    await enqueueSqlite(db, orderPlaced, { ...MESSAGE, orderId: '1d8b1f25-7b54-4a1f-9a2c-6e7d8f9a0b1c' }, { delaySeconds: 40 });
+    const seconds = await queue.nextDue();
+    expect(seconds).toBeGreaterThan(30);
+    expect(seconds).toBeLessThanOrEqual(41);
+    const { nextDue: _, ...legacy } = orderPlaced.sqliteStatements!;
+    expect(await sqliteQueue(db, { ...orderPlaced, sqliteStatements: legacy }).nextDue()).toBeUndefined();
   });
 });

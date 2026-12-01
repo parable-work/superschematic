@@ -494,6 +494,10 @@ impl<M: DeserializeOwned + Send + 'static> WorkerQueue for SqliteQueue<M> {
     async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
         SqliteQueue::prune(self, limit).await
     }
+
+    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
+        SqliteQueue::next_due(self).await
+    }
 }
 
 /// A claimed message as a handler that completes it itself takes it (D103):

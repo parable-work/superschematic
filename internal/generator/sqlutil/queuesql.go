@@ -116,13 +116,13 @@ type QueueStatements struct {
 	// gives the slot back. SQLite has none: a worker there takes no slot.
 	Slot string
 
-	// NextDue, on Postgres alone, reads how many seconds remain, by the
-	// database's clock, until the first ready message that is not due yet
-	// falls due, or NULL when no ready message waits for a later time
-	// (D145). A worker in drain mode that found its queue idle reads it
+	// NextDue reads how many seconds remain, by the database's clock (or ?1
+	// for SQLiteQueueStatementsAt), until the first ready message that is
+	// not due yet falls due, or NULL when no ready message waits for a later
+	// time (D145). A worker in drain mode that found its queue idle reads it
 	// before it exits, and waits for a message due within its horizon
 	// instead: a delayed message (D80) or a retry after its backoff, which
-	// would otherwise wait for the next tick. SQLite has none.
+	// would otherwise wait for the next tick.
 	NextDue string
 
 	// Due, on SQLite alone, reads whether a message is due or claimed past
@@ -444,8 +444,8 @@ func SQLiteQueueStatements(spec QueueSpec) QueueStatements {
 // takes, not the database's clock (D116): what a worker's drain runs, at
 // the time its host gave it. Each statement but Insert and Conflict, which
 // an enqueue runs, takes the time as its last parameter, numbered after
-// its own (Due's ?1, Expire's ?2, Claim's, Complete's, Release's and
-// Prune's ?3, Extend's ?4, Fail's ?7), as RFC 3339 text in UTC.
+// its own (NextDue's and Due's ?1, Expire's ?2, Claim's, Complete's,
+// Release's and Prune's ?3, Extend's ?4, Fail's ?7), as RFC 3339 text in UTC.
 func SQLiteQueueStatementsAt(spec QueueSpec) QueueStatements {
 	return sqliteQueueStatements(spec, sqliteClock{given: true})
 }
@@ -540,6 +540,8 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 			"  LIMIT ?2",
 			")",
 		),
+		NextDue: fmt.Sprintf("SELECT (julianday(min(due_at)) - julianday(%s)) * 86400.0 FROM %s WHERE state = '%s' AND due_at > %s",
+			c.now(1), table, ir.QueueStateReady, c.now(1)),
 		Due: lines(
 			"SELECT 1 FROM "+table,
 			fmt.Sprintf("WHERE (state = '%s' AND due_at <= %s) OR (state = '%s' AND claim_expires_at <= %s)", ir.QueueStateReady, c.now(1), ir.QueueStateClaimed, c.now(1)),

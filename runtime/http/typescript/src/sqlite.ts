@@ -5,7 +5,7 @@ import { configureSqlite, sqliteDatabaseOf, type OpenSqliteOptions, type SqliteD
 // file a sqlite-first database is under stack dev, and the statement that
 // enqueues a message in a batch.
 export { ClaimLostError } from './queue-core.js';
-export type { EnqueueOptions, Queue, QueueClaim, QueueDefinition, QueueField, QueueStatements } from './queue-core.js';
+export type { EnqueueOptions, Queue, QueueClaim, QueueDefinition, QueueField, QueueStatements, SqliteQueue } from './queue-core.js';
 export { enqueueSqlite, enqueueStatement, sqliteQueue } from './queue-sqlite.js';
 // The enqueue in an ORM's transaction in its dialect, and a worker's claims
 // over what it is given, which the notifier, the inbound path and the agent

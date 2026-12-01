@@ -84,6 +84,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
       fail: (id, token, cause) => queue.fail(id, token, cause),
       release: (id, token) => queue.release(id, token),
       prune: limit => queue.prune(limit),
+      nextDue: () => queue.nextDue(),
     },
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );

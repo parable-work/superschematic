@@ -209,11 +209,11 @@ pub struct QueueStatements {
     /// SQLite, and in a descriptor written before.
     #[serde(default)]
     pub slot: String,
-    /// On Postgres alone: the seconds until the first ready message that
-    /// is not due yet falls due, by the database's clock, or NULL when
-    /// none waits (D145), which a worker in drain mode that found its
-    /// queue idle reads before it stops ([`PostgresQueue::next_due`]).
-    /// Empty on SQLite, and in a descriptor written before.
+    /// The seconds until the first ready message that is not due yet falls
+    /// due, by the database's clock (or `?1` for `sqliteAtStatements`), or
+    /// NULL when none waits (D145), which a worker in drain mode that found
+    /// its queue idle reads before it stops. Empty in descriptors written
+    /// before the statement existed.
     #[serde(default, rename = "nextDue")]
     pub next_due: String,
     /// On SQLite alone: whether a message is due, which a claim reads

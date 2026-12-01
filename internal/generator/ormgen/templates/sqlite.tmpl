@@ -382,7 +382,7 @@ type sqliteColumn struct {
 	// key a to-one relation's column holds, under member.
 	name, quoted, member, relationKey string
 	// How the column, or each element of a list, holds its value.
-	uuid, timestamp, boolean, interval, numeric, json, list bool
+	uuid, timestamp, boolean, interval, numeric, json, jsonNull, list bool
 	// key is the primary key, written only when set; auto a column the
 	// database fills on a create; zeroUnset one a create leaves to its
 	// default when it holds its zero value; enumDefault the schema
@@ -604,6 +604,9 @@ func sqliteDurationListJSON(durations []time.Duration) string {
 // sqliteCellOf is the value a member's JSON, raw, writes to its column c.
 func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 	if sqliteIsNull(raw) {
+		if c.jsonNull {
+			return "null", nil
+		}
 		return nil, nil
 	}
 	switch {
@@ -1840,6 +1843,280 @@ func sqliteAssigned(sets []string, args []any) ([]string, []any) {
 	}
 	return columns, values
 }
+
+{{- if .HasSQLiteVersionedRepositories }}
+
+// historyRecord decodes the JSON object a @versioned table's history row
+// holds in data (sqlmigrate's sqliteHistoryImage) into its row's members,
+// mapping each column through sqliteTable.columns and sqliteMemberOf.
+func (t *sqliteTable) historyRecord(raw []byte) (sqliteRecord, error) {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, fmt.Errorf("failed to decode %s history data: %w", t.typeName, err)
+	}
+	record := sqliteRecord{}
+	for i := range t.columns {
+		c := &t.columns[i]
+		rawVal, ok := values[c.name]
+		if !ok || len(rawVal) == 0 {
+			continue
+		}
+		if sqliteIsNull(rawVal) {
+			if c.jsonNull {
+				record[c.member] = json.RawMessage("null")
+			}
+			continue
+		}
+		var cell any
+		if c.json || c.list {
+			cell = string(rawVal)
+		} else {
+			dec := json.NewDecoder(bytes.NewReader(rawVal))
+			dec.UseNumber()
+			var v any
+			if err := dec.Decode(&v); err != nil {
+				return nil, fmt.Errorf("%s.%s: %w", t.typeName, c.member, err)
+			}
+			if n, ok := v.(json.Number); ok {
+				if c.numeric {
+					cell = n.String()
+				} else if iv, err := n.Int64(); err == nil {
+					cell = iv
+				} else {
+					fv, err := n.Float64()
+					if err != nil {
+						return nil, fmt.Errorf("%s.%s: %w", t.typeName, c.member, err)
+					}
+					cell = fv
+				}
+			} else {
+				cell = v
+			}
+		}
+		member, err := sqliteMemberOf(cell, c)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%s: %w", t.typeName, c.member, err)
+		}
+		if member == nil {
+			continue
+		}
+		if c.relationKey != "" {
+			nested, err := json.Marshal(map[string]json.RawMessage{c.relationKey: member})
+			if err != nil {
+				return nil, err
+			}
+			member = nested
+		}
+		record[c.member] = member
+	}
+	return record, nil
+}
+
+// sqliteKeepOnlyMember zeroes every field except those in keep on the
+// nested struct or pointer-to-struct member of row whose JSON tag matches
+// member. This keeps unhydrated relation stubs in history images to their
+// stored key alone even if the target type has schema defaults.
+func sqliteKeepOnlyMember(row any, member string, keep map[string]bool) {
+	v := reflect.ValueOf(row).Elem()
+	if v.Kind() != reflect.Struct {
+		return
+	}
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != member {
+			continue
+		}
+		f := v.Field(i)
+		switch f.Kind() {
+		case reflect.Pointer:
+			if !f.IsNil() && f.Elem().Kind() == reflect.Struct {
+				sqliteKeepOnly(f.Interface(), keep)
+			}
+		case reflect.Struct:
+			if f.CanAddr() {
+				sqliteKeepOnly(f.Addr().Interface(), keep)
+			}
+		}
+		return
+	}
+}
+
+// sqliteDecodeHistory decodes a history row's JSON image data on table t
+// into a *T, keeping only the members in keep when keep is non-nil. Fields
+// absent or null in the image stay at their zero value rather than taking
+// schema defaults from UnmarshalJSON.
+func sqliteDecodeHistory[T any](t *sqliteTable, raw []byte, keep map[string]bool) (*T, error) {
+	record, err := t.historyRecord(raw)
+	if err != nil {
+		return nil, err
+	}
+	if keep != nil {
+		for member := range record {
+			if !keep[member] {
+				delete(record, member)
+			}
+		}
+	}
+	present := make(map[string]bool, len(record))
+	for member := range record {
+		present[member] = true
+	}
+	rows, err := sqliteDecodeAll[T]([]sqliteRecord{record}, present)
+	if err != nil {
+		return nil, fmt.Errorf("read %s history: %w", t.typeName, err)
+	}
+	for i := range t.columns {
+		c := &t.columns[i]
+		if c.relationKey == "" || !present[c.member] {
+			continue
+		}
+		sqliteKeepOnlyMember(rows[0], c.member, map[string]bool{c.relationKey: true})
+	}
+	return rows[0], nil
+}
+
+// sqliteHistoryOne runs a query that returns one history image column and
+// decodes it into *T, returning ErrNotFound when no row matches.
+func sqliteHistoryOne[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, query string, args ...any) (*T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, sqliteFailure(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, sqliteFailure(err)
+		}
+		return nil, ErrNotFound
+	}
+	var data string
+	if err := rows.Scan(&data); err != nil {
+		return nil, fmt.Errorf("failed to scan %s history version: %w", t.typeName, sqliteFailure(err))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqliteFailure(err)
+	}
+	return sqliteDecodeHistory[T](t, []byte(data), nil)
+}
+
+// sqliteVersionKey is a bound primary key and version for a batch history
+// read on SQLite.
+type sqliteVersionKey struct {
+	key     any
+	version int64
+}
+
+// sqliteReadVersions reads the historical rows of keys from historyTable
+// (quoted) matching primaryKey (quoted) and _version, skipping DELETE
+// tombstones, and fills entry i for each key i. Queries are chunked to
+// stay under SQLite's parameter limit (3 parameters per key in the VALUES
+// CTE). When keep is non-nil, only the selected members are decoded.
+func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, historyTable, primaryKey, opCol, dataCol string, keys []sqliteVersionKey, keep map[string]bool) ([]*T, error) {
+	values := make([]*T, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	const batch = {{ sqliteMaxParameters }} / 3
+	for start := 0; start < len(keys); start += batch {
+		chunk := keys[start:min(start+batch, len(keys))]
+		tuples := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)*3)
+		for i, k := range chunk {
+			base := len(args)
+			args = append(args, k.key, k.version, start+i+1)
+			tuples[i] = fmt.Sprintf("(?%d, ?%d, ?%d)", base+1, base+2, base+3)
+		}
+		query := "WITH k(key_value, key_version, position) AS (VALUES " + strings.Join(tuples, ", ") +
+			") SELECT k.position, h." + dataCol + " FROM k JOIN " + historyTable + " h ON h." + primaryKey +
+			" = k.key_value AND h._version = k.key_version WHERE h." + opCol + " <> 'DELETE'"
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query %s history versions: %w", t.typeName, sqliteFailure(err))
+		}
+		for rows.Next() {
+			var position int64
+			var data string
+			if err := rows.Scan(&position, &data); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("failed to scan %s history version: %w", t.typeName, sqliteFailure(err))
+			}
+			value, err := sqliteDecodeHistory[T](t, []byte(data), keep)
+			if err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			values[position-1] = value
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("error iterating %s history versions: %w", t.typeName, sqliteFailure(err))
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("error closing %s history versions: %w", t.typeName, sqliteFailure(err))
+		}
+	}
+	return values, nil
+}
+
+// sqliteParseTime reads a SQLite timestamp cell (RFC 3339 text, []byte, or
+// time.Time) as a UTC time.Time.
+func sqliteParseTime(cell any) (time.Time, error) {
+	switch v := cell.(type) {
+	case time.Time:
+		return v.UTC(), nil
+	case []byte:
+		cell = string(v)
+	}
+	text, ok := cell.(string)
+	if !ok {
+		return time.Time{}, fmt.Errorf("expected timestamp text, got %T", cell)
+	}
+	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return at.UTC(), nil
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+		if at, err := time.Parse(layout, text); err == nil {
+			return at.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("%q is no timestamp", text)
+}
+
+// sqliteHistoryRecords runs a query returning (_version, operation,
+// recorded_at, data) rows and decodes them into HistoryRecord[*T] values.
+func sqliteHistoryRecords[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, query string, args ...any) ([]types.HistoryRecord[*T], error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query %s history versions: %w", t.typeName, sqliteFailure(err))
+	}
+	defer func() { _ = rows.Close() }()
+	records := []types.HistoryRecord[*T]{}
+	for rows.Next() {
+		var record types.HistoryRecord[*T]
+		var recordedAt any
+		var data string
+		if err := rows.Scan(&record.Version, &record.Operation, &recordedAt, &data); err != nil {
+			return nil, fmt.Errorf("failed to scan %s history version: %w", t.typeName, sqliteFailure(err))
+		}
+		at, err := sqliteParseTime(recordedAt)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse %s history recorded_at: %w", t.typeName, err)
+		}
+		record.RecordedAt = at
+		value, err := sqliteDecodeHistory[T](t, []byte(data), nil)
+		if err != nil {
+			return nil, err
+		}
+		record.Value = value
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating %s history versions: %w", t.typeName, sqliteFailure(err))
+	}
+	return records, nil
+}
+{{- end }}
 
 // sqliteRefused is the error of a table that SQLite does not hold.
 func sqliteRefused(typeName, reason string) error {

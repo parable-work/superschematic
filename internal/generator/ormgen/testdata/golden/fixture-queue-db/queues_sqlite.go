@@ -247,6 +247,26 @@ func (t sqliteQueueTable) prune(ctx context.Context, db *sql.DB, limit int) (int
 	return int(n), nil
 }
 
+// nextDue reads how long until the first ready message that is not due
+// yet falls due, by the database's clock, and reports false when none
+// waits (D145).
+func (t sqliteQueueTable) nextDue(ctx context.Context, db *sql.DB) (time.Duration, bool, error) {
+	if t.statements.nextDue == "" {
+		return 0, false, nil
+	}
+	var seconds sql.NullFloat64
+	if err := db.QueryRowContext(ctx, t.statements.nextDue).Scan(&seconds); err != nil {
+		return 0, false, fmt.Errorf("read when the next message of %s is due: %w", t.name, err)
+	}
+	if !seconds.Valid {
+		return 0, false, nil
+	}
+	if seconds.Float64 <= 0 {
+		return 0, true, nil
+	}
+	return time.Duration(seconds.Float64 * float64(time.Second)), true, nil
+}
+
 // update runs statement, which changes the message id while token claims
 // it.
 func (t sqliteQueueTable) update(ctx context.Context, db *sql.DB, what, statement, id, token string, args ...any) error {
@@ -483,6 +503,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_changed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM order_changed_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM order_changed_queue AS o WHERE o.order_id = m.order_id AND o.id <> m.id
@@ -566,6 +587,14 @@ func (q *OrderChangedSQLiteQueue) Prune(ctx context.Context, limit int) (int, er
 	return orderChangedSQLiteQueue.prune(ctx, q.db, limit)
 }
 
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *OrderChangedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return orderChangedSQLiteQueue.nextDue(ctx, q.db)
+}
+
 // orderPlacedSQLiteQueue is the table of the queue OrderPlaced on SQLite.
 var orderPlacedSQLiteQueue = sqliteQueueTable{
 	name:       `order_placed_queue`,
@@ -615,6 +644,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_placed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM order_placed_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -696,6 +726,14 @@ func (q *OrderPlacedSQLiteQueue) Prune(ctx context.Context, limit int) (int, err
 	return orderPlacedSQLiteQueue.prune(ctx, q.db, limit)
 }
 
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *OrderPlacedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return orderPlacedSQLiteQueue.nextDue(ctx, q.db)
+}
+
 // pingSQLiteQueue is the table of the queue Ping on SQLite.
 var pingSQLiteQueue = sqliteQueueTable{
 	name:       `ping_queue`,
@@ -739,6 +777,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM ping_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -821,6 +860,14 @@ func (q *PingSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
 	return pingSQLiteQueue.prune(ctx, q.db, limit)
 }
 
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *PingSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return pingSQLiteQueue.nextDue(ctx, q.db)
+}
+
 // stockCheckedSQLiteQueue is the table of the queue StockChecked on SQLite.
 var stockCheckedSQLiteQueue = sqliteQueueTable{
 	name:       `stock_checked_queue`,
@@ -867,6 +914,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_checked_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM stock_checked_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -948,6 +996,14 @@ func (q *StockCheckedSQLiteQueue) Prune(ctx context.Context, limit int) (int, er
 	return stockCheckedSQLiteQueue.prune(ctx, q.db, limit)
 }
 
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *StockCheckedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return stockCheckedSQLiteQueue.nextDue(ctx, q.db)
+}
+
 // stockMovedSQLiteQueue is the table of the queue StockMoved on SQLite.
 var stockMovedSQLiteQueue = sqliteQueueTable{
 	name:       `stock_moved_queue`,
@@ -997,6 +1053,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_moved_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM stock_moved_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM stock_moved_queue AS o WHERE o.warehouse = m.warehouse AND o.sku = m.sku AND o.id <> m.id
@@ -1080,6 +1137,14 @@ func (q *StockMovedSQLiteQueue) Prune(ctx context.Context, limit int) (int, erro
 	return stockMovedSQLiteQueue.prune(ctx, q.db, limit)
 }
 
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *StockMovedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return stockMovedSQLiteQueue.nextDue(ctx, q.db)
+}
+
 // syncRequestedSQLiteQueue is the table of the queue SyncRequested on SQLite.
 var syncRequestedSQLiteQueue = sqliteQueueTable{
 	name:       `sync_requested_queue`,
@@ -1126,6 +1191,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM sync_requested_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM sync_requested_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM sync_requested_queue AS o WHERE o.account_id = m.account_id AND o.id <> m.id
@@ -1207,4 +1273,12 @@ func (q *SyncRequestedSQLiteQueue) Release(ctx context.Context, id, token string
 // deletes a dead message.
 func (q *SyncRequestedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
 	return syncRequestedSQLiteQueue.prune(ctx, q.db, limit)
+}
+
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *SyncRequestedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return syncRequestedSQLiteQueue.nextDue(ctx, q.db)
 }

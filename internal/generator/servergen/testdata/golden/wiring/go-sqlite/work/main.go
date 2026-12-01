@@ -157,7 +157,8 @@ func run(logger *zap.Logger) error {
 		Fail:     queue.Fail,
 		Release:  queue.Release,
 		Prune:    queue.Prune,
-		// SQLite holds no advisory locks and keeps no next due time: in
-		// drain mode the worker takes no slot and stops once idle (D145).
+		// SQLite holds no advisory locks: in drain mode the worker takes no
+		// slot, and waits for a message due within its horizon (D145).
+		NextDue: queue.NextDue,
 	}, worker.Options{Concurrency: concurrency, Grace: 8 * time.Second, Logger: logger, Drain: drain})
 }

@@ -69,6 +69,7 @@ pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
     "extend": "UPDATE attachment_released_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE attachment_released_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM attachment_released_queue WHERE id IN (\n  SELECT id FROM attachment_released_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM attachment_released_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "due": "SELECT 1 FROM attachment_released_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))\nLIMIT 1"
   },
   "sqliteAtStatements": {
@@ -81,6 +82,7 @@ pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
     "extend": "UPDATE attachment_released_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE attachment_released_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?3)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM attachment_released_queue WHERE id IN (\n  SELECT id FROM attachment_released_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?3, '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', ?1))) * 86400.0 FROM attachment_released_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)",
     "due": "SELECT 1 FROM attachment_released_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1)) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1))\nLIMIT 1"
   }
 }"#;
@@ -153,6 +155,7 @@ pub const NOTICE_WORK_QUEUE: &str = r#"{
     "extend": "UPDATE notice_work_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE notice_work_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM notice_work_queue WHERE id IN (\n  SELECT id FROM notice_work_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM notice_work_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "due": "SELECT 1 FROM notice_work_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))\nLIMIT 1"
   },
   "sqliteAtStatements": {
@@ -165,6 +168,7 @@ pub const NOTICE_WORK_QUEUE: &str = r#"{
     "extend": "UPDATE notice_work_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE notice_work_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?3)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM notice_work_queue WHERE id IN (\n  SELECT id FROM notice_work_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?3, '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', ?1))) * 86400.0 FROM notice_work_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)",
     "due": "SELECT 1 FROM notice_work_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1)) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1))\nLIMIT 1"
   }
 }"#;
@@ -230,6 +234,7 @@ pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
     "extend": "UPDATE reference_cleared_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE reference_cleared_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM reference_cleared_queue WHERE id IN (\n  SELECT id FROM reference_cleared_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM reference_cleared_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "due": "SELECT 1 FROM reference_cleared_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))\nLIMIT 1"
   },
   "sqliteAtStatements": {
@@ -242,6 +247,7 @@ pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
     "extend": "UPDATE reference_cleared_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE reference_cleared_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?3)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM reference_cleared_queue WHERE id IN (\n  SELECT id FROM reference_cleared_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?3, '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', ?1))) * 86400.0 FROM reference_cleared_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)",
     "due": "SELECT 1 FROM reference_cleared_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1)) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1))\nLIMIT 1"
   }
 }"#;
@@ -306,6 +312,7 @@ pub const RUN_REQUEST_QUEUE: &str = r#"{
     "extend": "UPDATE run_request_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE run_request_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM run_request_queue WHERE id IN (\n  SELECT id FROM run_request_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM run_request_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
     "due": "SELECT 1 FROM run_request_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))\nLIMIT 1"
   },
   "sqliteAtStatements": {
@@ -318,6 +325,7 @@ pub const RUN_REQUEST_QUEUE: &str = r#"{
     "extend": "UPDATE run_request_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4, '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?4)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "release": "UPDATE run_request_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?3)\nWHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'",
     "prune": "DELETE FROM run_request_queue WHERE id IN (\n  SELECT id FROM run_request_queue\n  WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?3, '-' || (?1) || ' seconds')\n  ORDER BY updated_at\n  LIMIT ?2\n)",
+    "nextDue": "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', ?1))) * 86400.0 FROM run_request_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)",
     "due": "SELECT 1 FROM run_request_queue\nWHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1)) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1))\nLIMIT 1"
   }
 }"#;

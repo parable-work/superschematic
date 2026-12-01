@@ -17,6 +17,7 @@ import {
   type QueueDefinition,
   type QueueField,
   type QueueStatements,
+  type SqliteQueue,
 } from './queue-core.js';
 
 /*
@@ -141,7 +142,7 @@ export async function enqueueSqlite<M>(
 }
 
 /** The claims of queue over db, for a worker, as postgresQueue's over a pool. */
-export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): Queue<M> {
+export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): SqliteQueue<M> {
   const statements = sqliteStatementsOf(queue);
   const update = async (what: string, statement: string, id: string, token: string, extra: SqlValue[] = []): Promise<void> => {
     let changes: number;
@@ -157,7 +158,7 @@ export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): Queu
     }
     if (!changes) throw new ClaimLostError(`${what} message ${id} on ${queue.table}: ${new ClaimLostError().message}`);
   };
-  const claims: Queue<M> = {
+  const claims: SqliteQueue<M> = {
     name: queue.name,
     leaseSeconds: queue.leaseSeconds,
     async claim(n, leaseSeconds = queue.leaseSeconds) {
@@ -206,6 +207,21 @@ export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): Queu
         return meta.changes;
       } catch (error) {
         throw new Error(`prune ${queue.table}: ${errorMessage(error)}`, { cause: error });
+      }
+    },
+    async nextDue() {
+      // A definition written before the statement reads no due time, so a
+      // worker in drain mode stops once idle, as it did.
+      const statement = statements.nextDue;
+      if (statement === undefined || statement.trim() === '') return undefined;
+      try {
+        const rows = await db.prepare(statement).raw();
+        const seconds = (rows[0] as unknown[] | undefined)?.[0];
+        if (seconds === null || seconds === undefined) return undefined;
+        const n = Number(seconds);
+        return Number.isFinite(n) ? Math.max(0, n) : undefined;
+      } catch (error) {
+        throw new Error(`read when the next message of ${queue.table} is due: ${errorMessage(error)}`, { cause: error });
       }
     },
   };

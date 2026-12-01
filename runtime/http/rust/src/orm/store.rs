@@ -1177,12 +1177,7 @@ impl<M: serde::de::DeserializeOwned + Send + 'static> crate::worker::WorkerQueue
     }
 
     async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        match self {
-            #[cfg(feature = "postgres")]
-            PartQueue::Postgres(queue) => queue.next_due().await,
-            #[cfg(feature = "sqlite")]
-            PartQueue::Sqlite(_) => Ok(None),
-        }
+        on_queue!(self, |q| q.next_due().await)
     }
 }
 

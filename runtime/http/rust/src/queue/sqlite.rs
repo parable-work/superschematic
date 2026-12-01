@@ -366,6 +366,18 @@ impl<M: DeserializeOwned + Send + 'static> SqliteQueue<M> {
         })
         .await
     }
+
+    /// How long until the first ready message that is not due yet falls
+    /// due, by the database's clock, or `None` when none waits (D145): a
+    /// worker in drain mode that found the queue idle waits for one due
+    /// within its horizon instead of stopping. A descriptor written before
+    /// the statement existed reads none.
+    pub async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
+        self.with("next_due", |connection, definition| {
+            next_due_in(connection, definition, Clock::Database)
+        })
+        .await
+    }
 }
 
 /// Opens a worker's connection to the SQLite file at `path`: foreign keys
@@ -550,6 +562,31 @@ pub(crate) fn update_on(
         return Err(QueueError::ClaimLost(format!("{context}: {CLAIM_LOST}")));
     }
     Ok(())
+}
+
+/// How long until the first ready message that is not due yet falls due,
+/// by `clock`, using the descriptor's `nextDue` statement (D145), or `None`
+/// when none waits or the descriptor carries no `nextDue` statement.
+pub(crate) fn next_due_in(
+    connection: &Connection,
+    definition: &QueueDefinition,
+    clock: Clock,
+) -> Result<Option<Duration>, QueueError> {
+    let (statements, at) = statements_by(definition, clock)?;
+    let sql = &statements.next_due;
+    if sql.trim().is_empty() {
+        return Ok(None);
+    }
+    let context = format!("read when the next message of {} is due", definition.table);
+    let seconds: Option<f64> = connection
+        .prepare_cached(sql)
+        .and_then(|mut s| {
+            let count = s.parameter_count();
+            s.query_row(bound(count, at), |row| row.get(0))
+        })
+        .map_err(|err| failed(&context, &err))?;
+    Ok(seconds
+        .map(|seconds| Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX)))
 }
 
 /// When the next message of the queue falls due, in epoch milliseconds, by

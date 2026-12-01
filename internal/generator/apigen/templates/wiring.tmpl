@@ -788,8 +788,9 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 		Release:  queue.Release,
 		Prune:    queue.Prune,
 {{- if $w.SQLite }}
-		// SQLite holds no advisory locks and keeps no next due time: a
-		// worker in drain mode takes no slot and stops once idle (D145).
+		// SQLite holds no advisory locks: a worker in drain mode takes no
+		// slot, and waits for a message due within its horizon (D145).
+		NextDue:  queue.NextDue,
 {{- else }}
 		Slot:     queue.Slot,
 		NextDue:  queue.NextDue,

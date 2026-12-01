@@ -157,7 +157,7 @@ type QueueStatements struct {
 	// it runs (D145), on Postgres alone.
 	Slot string `json:"slot,omitempty"`
 	// NextDue reads the seconds until the first ready message that waits
-	// falls due (D145), on Postgres alone.
+	// falls due (D145), on both Postgres and SQLite.
 	NextDue string `json:"nextDue,omitempty"`
 	// Due is SQLite's read of whether a message is due, which a claim
 	// runs before it takes the write lock; Postgres has none.

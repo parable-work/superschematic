@@ -34,7 +34,7 @@ var behaviorTimersSQLiteGoCases = []string{
 // Ticket's deadline and change queues on its file. In the generated API
 // module, over a file the build's SQLite DDL creates, the queues run a
 // due deadline through the behaviors' core and spend its message, and in
-// drain mode stop once idle, with no slot and no next due time. It then
+// drain mode stop once idle, with no slot and with NextDue wired. It then
 // plans the behavior worker's entrypoint, which opens the SQLite file, and
 // vets it. It skips in -short mode.
 func TestTimersGoWorkerOnSQLite(t *testing.T) {

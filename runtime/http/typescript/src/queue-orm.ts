@@ -11,6 +11,7 @@ import {
   type Queue,
   type QueueDefinition,
   type QueueField,
+  type SqliteQueue,
 } from './queue-core.js';
 import { sqliteEnqueueOf, sqliteQueue } from './queue-sqlite.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -195,6 +196,8 @@ function isSqlDatabase(source: QueueSource): source is SqlDatabase {
  * SqlDatabase, source itself when it is a queue's claims, and
  * postgresQueue's over a pg pool, which needs ./postgres loaded.
  */
+export function claimsOver<M>(source: SqlDatabase, queue: QueueDefinition<M>): SqliteQueue<M>;
+export function claimsOver<M>(source: QueueSource, queue: QueueDefinition<M>): Queue<M>;
 export function claimsOver<M>(source: QueueSource, queue: QueueDefinition<M>): Queue<M> {
   if (isQueue(source)) return source as Queue<M>;
   if (isSqlDatabase(source)) return inTurns(source, sqliteQueue(source, queue));
@@ -209,7 +212,7 @@ export function claimsOver<M>(source: QueueSource, queue: QueueDefinition<M>): Q
  * (inSqliteTurn): a SqlDatabase is one connection, and a claim made while a
  * handler's transaction is open on it would otherwise run inside it.
  */
-function inTurns<M>(db: SqlDatabase, claims: Queue<M>): Queue<M> {
+function inTurns<M>(db: SqlDatabase, claims: SqliteQueue<M>): SqliteQueue<M> {
   return {
     name: claims.name,
     leaseSeconds: claims.leaseSeconds,
@@ -219,6 +222,7 @@ function inTurns<M>(db: SqlDatabase, claims: Queue<M>): Queue<M> {
     extend: (id, token, leaseSeconds) => inSqliteTurn(db, () => claims.extend(id, token, leaseSeconds)),
     release: (id, token) => inSqliteTurn(db, () => claims.release(id, token)),
     prune: limit => inSqliteTurn(db, () => claims.prune(limit)),
+    nextDue: () => inSqliteTurn(db, () => claims.nextDue()),
   };
 }
 
@@ -226,7 +230,7 @@ function inTurns<M>(db: SqlDatabase, claims: Queue<M>): Queue<M> {
  * A worker's queue of claims, each claimed message handed to handle, and
  * prune, when given, run beside the queue's own (a feature's retention of
  * its rows, the dispatch queue's deliveries). A queue on SQLite has no
- * slots and no next due time (D145), so neither has the worker's queue.
+ * slots (D145), so the worker's queue has none there.
  */
 export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
   return {

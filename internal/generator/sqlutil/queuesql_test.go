@@ -292,22 +292,31 @@ func TestQueueDueIn(t *testing.T) {
 	}
 }
 
-// TestQueueNextDue (D145): on Postgres a queue reads how long, by the
-// database's clock, until its first ready message that waits for a later
-// time falls due, which a worker in drain mode waits for within its
-// horizon before it exits; a message due already, or none, reads NULL.
-// SQLite has no such statement, since no target drains a SQLite queue.
+// TestQueueNextDue (D145): on both Postgres and SQLite a queue reads how
+// long, by the database's clock (or ?1 for SQLiteQueueStatementsAt), until
+// its first ready message that waits for a later time falls due, which a
+// worker in drain mode waits for within its horizon before it exits; a
+// message due already, or none, reads NULL.
 func TestQueueNextDue(t *testing.T) {
 	spec := QueueSpec{Table: "ping_queue", Columns: []string{"sent_at"}, KeepDone: true}
-	want := "SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM ping_queue WHERE state = 'ready' AND due_at > clock_timestamp()"
-	if got := PostgresQueueStatements(spec).NextDue; got != want {
-		t.Errorf("postgres nextDue =\n%s\nwant\n%s", got, want)
+	wantPG := "SELECT EXTRACT(EPOCH FROM min(due_at) - clock_timestamp())::float8 FROM ping_queue WHERE state = 'ready' AND due_at > clock_timestamp()"
+	if got := PostgresQueueStatements(spec).NextDue; got != wantPG {
+		t.Errorf("postgres nextDue =\n%s\nwant\n%s", got, wantPG)
 	}
-	if got := SQLiteQueueStatements(spec).NextDue; got != "" {
-		t.Errorf("sqlite nextDue = %s, want none", got)
+	wantSQLite := "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+	if got := SQLiteQueueStatements(spec).NextDue; got != wantSQLite {
+		t.Errorf("sqlite nextDue =\n%s\nwant\n%s", got, wantSQLite)
+	}
+	wantSQLiteAt := "SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', ?1))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)"
+	if got := SQLiteQueueStatementsAt(spec).NextDue; got != wantSQLiteAt {
+		t.Errorf("sqlite at nextDue =\n%s\nwant\n%s", got, wantSQLiteAt)
 	}
 	all := PostgresQueueStatements(spec).All()
-	if last := all[len(all)-1]; last.Name != "nextDue" || last.SQL != want {
-		t.Errorf("All ends %v, want nextDue", last)
+	if last := all[len(all)-1]; last.Name != "nextDue" || last.SQL != wantPG {
+		t.Errorf("Postgres All ends %v, want nextDue", last)
+	}
+	sqliteAll := SQLiteQueueStatements(spec).All()
+	if n := len(sqliteAll); n < 2 || sqliteAll[n-2].Name != "nextDue" || sqliteAll[n-2].SQL != wantSQLite || sqliteAll[n-1].Name != "due" {
+		t.Errorf("SQLite All ends %v, want nextDue then due", sqliteAll[max(0, len(sqliteAll)-2):])
 	}
 }

@@ -68,8 +68,11 @@ func TestTimersOnSQLite(t *testing.T) {
 			t.Fatalf("the worker's queues are %d, want TicketDeadline and TicketChange", len(queues))
 		}
 		for _, q := range queues {
-			if q.Slot != nil || q.NextDue != nil {
-				t.Errorf("queue %s on SQLite takes a slot or reads a next due time", q.Name)
+			if q.Slot != nil {
+				t.Errorf("queue %s on SQLite takes a slot", q.Name)
+			}
+			if q.NextDue == nil {
+				t.Errorf("queue %s on SQLite does not expose NextDue", q.Name)
 			}
 		}
 		if live(t) != 1 {

@@ -324,12 +324,13 @@ func TestTypeScriptCronRefusals(t *testing.T) {
 		"await drain({ cron: controller.cron });",
 		"function d1Database(field: string, db: DatabaseConnection): SqlDatabase {",
 		"installQueueWakes(env);",
+		"nextDue: () => queue.nextDue(),",
 	} {
 		if !strings.Contains(drain, want) {
 			t.Errorf("drain.ts over D1 does not hold %q:\n%s", want, drain)
 		}
 	}
-	for _, refused := range []string{"hyperdrive", "postgresQueue", "from 'pg'", "nextDue"} {
+	for _, refused := range []string{"hyperdrive", "postgresQueue", "from 'pg'"} {
 		if strings.Contains(drain, refused) {
 			t.Errorf("drain.ts over D1 holds %q:\n%s", refused, drain)
 		}

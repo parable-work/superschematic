@@ -692,3 +692,47 @@ async fn duration_lists_round_trip_on_sqlite_and_fail_invalid_rows_alone() {
     assert_eq!((state.as_str(), attempts), ("ready", 1));
     assert!(error.starts_with(&format!("{UNREADABLE}: ")), "{error}");
 }
+
+#[tokio::test]
+async fn the_next_due_time_on_sqlite_is_that_of_the_first_ready_message_that_waits() {
+    let db = Db::open("next-due");
+    let def = order_placed();
+    let queue = db.queue(def.clone());
+
+    // Empty queue -> None.
+    assert_eq!(queue.next_due().await.unwrap(), None);
+
+    // Ready message due immediately -> None.
+    db.enqueue(&def, &an_order(1));
+    assert_eq!(queue.next_due().await.unwrap(), None);
+
+    // Two delayed messages: next_due picks the earlier one.
+    enqueue_sqlite_in(
+        &db.connection(),
+        &def,
+        &an_order(2),
+        Duration::from_secs(90),
+    )
+    .unwrap();
+    enqueue_sqlite_in(
+        &db.connection(),
+        &def,
+        &an_order(3),
+        Duration::from_secs(40),
+    )
+    .unwrap();
+    let due = queue
+        .next_due()
+        .await
+        .unwrap()
+        .expect("a delayed message waits");
+    assert!(
+        due > Duration::from_secs(30) && due <= Duration::from_secs(41),
+        "next_due = {due:?}, want between 30s and 41s"
+    );
+
+    // A descriptor without nextDue reads None.
+    let mut legacy = def;
+    legacy.sqlite_statements.as_mut().unwrap().next_due.clear();
+    assert_eq!(db.queue(legacy).next_due().await.unwrap(), None);
+}

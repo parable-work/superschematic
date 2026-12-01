@@ -247,6 +247,26 @@ func (t sqliteQueueTable) prune(ctx context.Context, db *sql.DB, limit int) (int
 	return int(n), nil
 }
 
+// nextDue reads how long until the first ready message that is not due
+// yet falls due, by the database's clock, and reports false when none
+// waits (D145).
+func (t sqliteQueueTable) nextDue(ctx context.Context, db *sql.DB) (time.Duration, bool, error) {
+	if t.statements.nextDue == "" {
+		return 0, false, nil
+	}
+	var seconds sql.NullFloat64
+	if err := db.QueryRowContext(ctx, t.statements.nextDue).Scan(&seconds); err != nil {
+		return 0, false, fmt.Errorf("read when the next message of %s is due: %w", t.name, err)
+	}
+	if !seconds.Valid {
+		return 0, false, nil
+	}
+	if seconds.Float64 <= 0 {
+		return 0, true, nil
+	}
+	return time.Duration(seconds.Float64 * float64(time.Second)), true, nil
+}
+
 // update runs statement, which changes the message id while token claims
 // it.
 func (t sqliteQueueTable) update(ctx context.Context, db *sql.DB, what, statement, id, token string, args ...any) error {
@@ -478,6 +498,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM entry_posted_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
 		due: `SELECT 1 FROM entry_posted_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -557,4 +578,12 @@ func (q *EntryPostedSQLiteQueue) Release(ctx context.Context, id, token string) 
 // deletes a dead message.
 func (q *EntryPostedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
 	return entryPostedSQLiteQueue.prune(ctx, q.db, limit)
+}
+
+// NextDue reports how long until the first ready message that is not due
+// yet falls due, by the database's clock, or false when none waits: a
+// worker in drain mode that found the queue idle waits for one due within
+// its horizon instead of exiting (D145).
+func (q *EntryPostedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return entryPostedSQLiteQueue.nextDue(ctx, q.db)
 }

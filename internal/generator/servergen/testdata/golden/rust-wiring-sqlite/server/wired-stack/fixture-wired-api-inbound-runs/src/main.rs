@@ -23,8 +23,8 @@
 //! OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`), it exports a span per
 //! message (D67). When the platform runs it in drain mode (WORKER_MODE is
 //! drain, D145), it exits 0 once no message was ready or held for
-//! WORKER_IDLE_SECONDS: on fixture-agent-runs-db's SQLite file (D116, #725) its queue
-//! takes no slot and reads no next due time.
+//! WORKER_IDLE_SECONDS and none falls due within five minutes: on
+//! fixture-agent-runs-db's SQLite file (D116, #725) its queue takes no slot.
 //!
 //! The API's implementation is the crate at the naming file's
 //! `[implementation_paths] rust` template, which each build copies into the
