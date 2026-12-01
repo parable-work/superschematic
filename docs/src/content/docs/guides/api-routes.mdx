@@ -158,6 +158,9 @@ The naming file's [`[go_api]`](/superschematic/reference/naming/#go_api)
 table changes how the Go router reads an input body and words these
 refusals, for clients that expect another router's answers. Its defaults
 are the answers above, and the TypeScript and Rust routers do not read it.
+The Rust router reads
+[`[rust_api]`](/superschematic/reference/naming/#rust_api), which can keep
+an open input type's undeclared keys.
 
 ## Responses and views
 

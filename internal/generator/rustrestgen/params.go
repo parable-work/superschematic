@@ -44,6 +44,10 @@ type InputInfo struct {
 	// without validators, which has no rules to check.
 	Prepare  string
 	Required bool
+	// KeepsUndeclaredKeys reports whether the route parses the input with
+	// the keys its type does not declare allowed, as the naming file's
+	// [rust_api] table says (keepsUndeclaredKeys).
+	KeepsUndeclaredKeys bool
 }
 
 // PatternStatic is a compiled pattern the router's parameter specs share.
@@ -196,10 +200,14 @@ func (b *builder) params(ep apigen.EndpointInfo, info *EndpointInfo) error {
 	}
 
 	if ep.HasInput {
-		input, err := b.input(ep.InputType, ep.InputRequired, ep.InputAllowsUnknownFields)
+		keeps := keepsUndeclaredKeys(b.naming.RustAPI, ep)
+		input, err := b.input(ep.InputType, ep.InputRequired, ep.InputAllowsUnknownFields || keeps)
 		if err != nil {
 			return fmt.Errorf("rustrestgen: operation %s.%s: %w", ep.Namespace, ep.Name, err)
 		}
+		// A type its crate emits without validators is only decoded: it
+		// has no check of undeclared keys to leave out.
+		input.KeepsUndeclaredKeys = keeps && input.Prepare != ""
 		info.Input = input
 	}
 	if ep.Page != nil {
@@ -431,8 +439,17 @@ func (b *builder) scalarConstraints(scalar *ir.ScalarDef, name, kind string) str
 	return "ScalarConstraints::new(" + rustString(name) + ")" + strings.Join(calls, "")
 }
 
+// keepsUndeclaredKeys reports whether the route of endpoint parses its
+// input with the keys its type does not declare allowed: the naming file
+// says so (rust_api.undeclared_input_keys) and the type is open, not a
+// closed contract and not one whose keys every router drops.
+func keepsUndeclaredKeys(router naming.RustAPIConfig, endpoint apigen.EndpointInfo) bool {
+	return router.KeepsUndeclaredInputKeys() && !endpoint.InputClosed && !endpoint.InputAllowsUnknownFields
+}
+
 // input resolves an operation's input type and its parse function. An
-// input that allows unknown fields (D87) is parsed with them allowed:
+// input that allows unknown fields (D87), or whose undeclared keys the
+// naming file keeps (keepsUndeclaredKeys), is parsed with them allowed:
 // serde drops a key the type does not declare, and a type that is
 // @allowUnknownFields drops it in its prepare_<type> whatever it is asked.
 func (b *builder) input(typeName string, required, allowsUnknownFields bool) (*InputInfo, error) {

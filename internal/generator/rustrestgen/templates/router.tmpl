@@ -442,6 +442,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of {{ .Namespace }}.{{ .Name }} in the order the TypeScript
 /// router reads them: {{ .DecodeSteps }}.
+{{- if and .Input .Input.KeepsUndeclaredKeys }}
+/// As the naming file's `[rust_api]` table says, a key the input's type
+/// does not declare goes on to its decoder, which ignores it.
+{{- end }}
 fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName }}, ApiError> {
     Ok({{ .ArgsName }} {
 {{- range .PathArgs }}

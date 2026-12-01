@@ -399,6 +399,13 @@ servers refuse it:
  "errors": {"lines[0]": {"quantity": [{"validator": "min", "message": "must be at least 1"}]}}}
 ```
 
+The naming file's [`[rust_api]`](/superschematic/reference/naming/#rust_api)
+table changes how the Rust router reads an input body, for clients that
+expect another router's answers: `undeclared_input_keys = "keep"` passes
+an open input type's undeclared keys on to its decoder, which ignores
+them. Its default is the answer above, and the Go and TypeScript routers
+do not read it.
+
 The router has no step that decrypts a body. The build refuses
 an encrypted operation
 ([Encrypted payloads](/superschematic/guides/api-routes/#encrypted-payloads))

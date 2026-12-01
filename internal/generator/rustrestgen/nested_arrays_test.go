@@ -179,6 +179,13 @@ type cargoOptions struct {
 	// deps is what the crate's Deps holds, so it writes src/deps.rs and
 	// Implementations::new; nil writes none.
 	deps *DepsInfo
+	// naming is the naming file the API crate is generated with; the zero
+	// value is the core's.
+	naming naming.Naming
+	// targetDir is the cargo target directory of the build, which two
+	// builds of one test share so the second compiles only its own crates;
+	// empty builds in a directory of its own.
+	targetDir string
 }
 
 // cargoTestAPICrateWith is cargoTestAPICrate with options.
@@ -213,6 +220,7 @@ func cargoTestAPICrateWith(t *testing.T, service string, schema *ir.Schema, test
 		TypesCrate: naming.Default().RustTypesCrate(service),
 		TypesDir:   typesDir,
 		OutputDir:  apiDir,
+		Naming:     options.naming,
 		Clock:      nestedArraysClock,
 		MCP:        options.mcp,
 	})
@@ -258,6 +266,9 @@ tower = { version = "0.5", features = ["util"] }
 	}
 
 	targetDir := os.Getenv("CARGO_TARGET_DIR")
+	if targetDir == "" {
+		targetDir = options.targetDir
+	}
 	if targetDir == "" {
 		targetDir = filepath.Join(t.TempDir(), "target")
 	}

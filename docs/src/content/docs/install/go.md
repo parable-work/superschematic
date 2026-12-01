@@ -414,7 +414,8 @@ it can keep an open input type's undeclared keys, read only a body's first
 JSON value, read an optional input's empty body as `{}`, read body
 arguments as one struct, and rename the validation code, the path
 parameter text and the validators. Every key defaults to the answers
-above, and the TypeScript and Rust routers do not read the table.
+above, and the TypeScript and Rust routers do not read the table. The Rust
+router reads [`[rust_api]`](/superschematic/reference/naming/#rust_api).
 
 A `@rateLimit` with no key counts each client in the replica's memory
 unless the API's config names a `rateLimitStore` or the router's

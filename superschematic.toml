@@ -234,6 +234,11 @@ body_arguments = "values"
 query_param_list_empty_item = ""
 file_upload_type = ""
 
+# How the generated Rust API routers read a request's input. Each key left
+# out keeps the core's router. A project whose clients know the answers of
+# another router sets them.
+[rust_api]
+undeclared_input_keys = "refuse"
 # Shapes of the generated TypeScript packages beyond the core's. A project
 # whose TypeScript code another compiler's output shaped sets them, so that
 # code compiles: limit_constants writes each type's Validate<> limits as

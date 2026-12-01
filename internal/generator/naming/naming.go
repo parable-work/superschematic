@@ -242,6 +242,9 @@ type Naming struct {
 	// GoAPI is the [go_api] table: how the generated Go API routers answer
 	// a request they refuse, and the symbols they write beside the routes.
 	GoAPI GoAPIConfig `toml:"go_api"`
+	// RustAPI is the [rust_api] table: how the generated Rust API routers
+	// read a request's input.
+	RustAPI RustAPIConfig `toml:"rust_api"`
 	// TypeScript is the [typescript] table: shapes of the generated
 	// TypeScript types package that a project whose TypeScript code
 	// another compiler's output shaped can set.
@@ -1503,6 +1506,9 @@ func Parse(data []byte, name string) (Naming, error) {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.GoAPI.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.RustAPI.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.TypeScript.check(); err != nil {

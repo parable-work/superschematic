@@ -13,7 +13,7 @@ import (
 // A project whose clients and hand-written handlers know the answers of
 // another router sets these keys, so that the generated router answers
 // each request as that router did. The TypeScript and Rust routers do not
-// read the table.
+// read the table; the Rust router reads [rust_api].
 type GoAPIConfig struct {
 	// ValidationErrorCode is the code of the validation problem the
 	// router sends for a path, query or filter value that breaks a rule.

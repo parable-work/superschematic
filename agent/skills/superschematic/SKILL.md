@@ -1194,6 +1194,9 @@ Also:
   permissions entry) sets the naming file's `[sql]`, `[go]`, `[rust]`,
   `[go_api]` and `[typescript]` tables (`reference/naming/`), not edits to
   generated files.
+- A Rust API server that must read an input body as another compiler's
+  router did sets the naming file's `[rust_api]` table
+  (`reference/naming/`).
 
 A binary older than the `catalog` command answers `unknown command
 "catalog"`; read the docs site's capability map, scalar and decorator

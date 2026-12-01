@@ -1303,8 +1303,9 @@ symbols they write beside the routes. Every key defaults to the core's
 router. A project whose clients and hand-written handlers know the answers
 of another router sets these keys, so that the generated router answers
 each request as that router did. The TypeScript and Rust routers do not
-read the table. A text value that holds a line break, a NUL, a quote or a
-backslash fails the load.
+read the table; the Rust router reads [`[rust_api]`](#rust_api). A text
+value that holds a line break, a NUL, a quote or a backslash fails the
+load.
 
 ### `go_api.validation_error_code`
 
@@ -1447,6 +1448,27 @@ fields `FileUploadData` has (`Filename`, `ContentType`, `Size`, `Data`,
 `ResetReader`). Empty, the API defines `FileUploadData` itself. A value
 that is not an exported Go identifier fails the load.
 
+## `[rust_api]`
+
+How the generated Rust API routers read a request's input. Every key
+defaults to the core's router. A project whose clients and hand-written
+handlers know the answers of another router sets these keys, so that the
+generated router answers each request as that router did. The Go router
+reads [`[go_api]`](#go_api), and the TypeScript router reads neither
+table.
+
+### `rust_api.undeclared_input_keys`
+
+Default: `refuse`
+
+`refuse` refuses an input body with a top-level key its type does not
+declare, as every generated server does. `keep` parses the input with such
+keys allowed and passes them on to the type's decoder, serde's, which
+ignores them: the implementation receives the declared fields, checked by
+the type's rules as under `refuse`. A closed type, `@strictJSON` or
+`@denyUnknownFields`, is refused under either value, and an
+`@allowUnknownFields` type, or a webhook's input, takes such keys under
+either value. Any other value fails the load.
 ## `[typescript]`
 
 Shapes of the generated TypeScript packages. The defaults are the core's
