@@ -209,6 +209,195 @@ func TestBuildAllCommand_UnownedPackageFails(t *testing.T) {
 	assert.NoFileExists(t, schemadeps.DepsPath(outDir))
 }
 
+// TestBuildAllCommand_PrunesDroppedOutputsAndClearsStaleAPILanguage pins
+// issue #810: changing an API service from Go + TypeScript outputs to a
+// TypeScript server alone prunes the dropped Go types and SDK directories and
+// clears stale Go files from api/<service> while keeping node_modules and
+// target, on build-all (cached and uncached) and on build, without wiping
+// api/<service> on a same-language rebuild.
+func TestBuildAllCommand_PrunesDroppedOutputsAndClearsStaleAPILanguage(t *testing.T) {
+	tsOnlyConfig := func(name string) string {
+		return fmt.Sprintf(`import { defineConfig, SchemaKind, TargetLanguage } from "@superschematic/schema-config";
+
+export default defineConfig({
+  name: %q,
+  kind: SchemaKind.API,
+  outputs: {
+    types: {
+      [TargetLanguage.TypeScript]: { enabled: true }
+    },
+    api: { enabled: true, language: "TYPESCRIPT" },
+    sdk: {
+      [TargetLanguage.TypeScript]: { enabled: true }
+    }
+  }
+});
+`, name)
+	}
+
+	assertNoGoFiles := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		for _, entry := range entries {
+			assert.NotEqual(t, "go.mod", entry.Name(), "stale go.mod left in %s", dir)
+			assert.NotEqual(t, "go.sum", entry.Name(), "stale go.sum left in %s", dir)
+			assert.False(t, strings.HasSuffix(entry.Name(), ".go"), "stale Go file %s left in %s", entry.Name(), dir)
+		}
+	}
+
+	t.Run("build-all without cache after new service", func(t *testing.T) {
+		project := initTestProject(t)
+		servicesRoot := filepath.Join(project, "schemas", "services")
+		dist := filepath.Join(project, "schemas", "dist")
+
+		out, err := runCoreCmd(t, "new", "service", "shop-api", "--kind", "API")
+		require.NoError(t, err, out)
+
+		apiDir := filepath.Join(dist, "api", "shop-api")
+		assert.FileExists(t, filepath.Join(apiDir, "go.mod"))
+		assert.FileExists(t, filepath.Join(apiDir, "routes.go"))
+		assert.DirExists(t, filepath.Join(dist, "types", "go", "shop-api"))
+		assert.DirExists(t, filepath.Join(dist, "sdk", "go", "shop-api"))
+
+		// Preserve dependency/build caches across a server language switch.
+		nodeDep := filepath.Join(apiDir, "node_modules", "pkg", "index.js")
+		targetBin := filepath.Join(apiDir, "target", "debug", "artifact")
+		require.NoError(t, os.MkdirAll(filepath.Dir(nodeDep), 0o755))
+		require.NoError(t, os.WriteFile(nodeDep, []byte("module.exports = 1;\n"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Dir(targetBin), 0o755))
+		require.NoError(t, os.WriteFile(targetBin, []byte("bin\n"), 0o644))
+
+		cfgPath := filepath.Join(servicesRoot, "shop-api", "schema.config.ts")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(tsOnlyConfig("shop-api")), 0o644))
+
+		out, err = runCoreCmd(t, "build-all", servicesRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "pruned stale output sdk/go/shop-api")
+		assert.Contains(t, out, "pruned stale output types/go/shop-api")
+		assert.Contains(t, out, "cleared stale GO files")
+		assert.NoDirExists(t, filepath.Join(dist, "types", "go", "shop-api"))
+		assert.NoDirExists(t, filepath.Join(dist, "sdk", "go", "shop-api"))
+		assertNoGoFiles(t, apiDir)
+		assert.FileExists(t, filepath.Join(apiDir, "package.json"))
+		assert.FileExists(t, filepath.Join(apiDir, "router.ts"))
+		assert.FileExists(t, nodeDep)
+		assert.FileExists(t, targetBin)
+		assert.DirExists(t, filepath.Join(dist, "types", "typescript", "shop-api"))
+		assert.DirExists(t, filepath.Join(dist, "sdk", "typescript", "shop-api"))
+
+		graph, err := schemadeps.Read(schemadeps.DepsPath(dist))
+		require.NoError(t, err)
+		for _, pkg := range graph.Packages {
+			assert.Equal(t, "typescript", pkg.Language, "unexpected non-typescript package %s/%s at %s", pkg.Language, pkg.ID, pkg.Path)
+		}
+
+		// Rebuilding the same language does not wipe api/<service>.
+		sentinelFile := filepath.Join(apiDir, "keep-same-lang.txt")
+		require.NoError(t, os.WriteFile(sentinelFile, []byte("keep\n"), 0o644))
+		out, err = runCoreCmd(t, "build-all", servicesRoot)
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "cleared stale")
+		assert.FileExists(t, sentinelFile)
+		assert.FileExists(t, nodeDep)
+		assert.FileExists(t, targetBin)
+	})
+
+	t.Run("single build command", func(t *testing.T) {
+		project := initTestProject(t)
+		serviceDir := filepath.Join(project, "schemas", "services", "shop-api")
+		outDir := t.TempDir()
+
+		out, err := runCoreCmd(t, "new", "service", "shop-api", "--kind", "API")
+		require.NoError(t, err, out)
+
+		out, err = runCoreCmd(t, "build", serviceDir, "--out", outDir)
+		require.NoError(t, err, out)
+		apiDir := filepath.Join(outDir, "api", "shop-api")
+		assert.FileExists(t, filepath.Join(apiDir, "go.mod"))
+		assert.DirExists(t, filepath.Join(outDir, "types", "go", "shop-api"))
+		assert.DirExists(t, filepath.Join(outDir, "sdk", "go", "shop-api"))
+
+		nodeDep := filepath.Join(apiDir, "node_modules", "pkg", "index.js")
+		targetBin := filepath.Join(apiDir, "target", "debug", "artifact")
+		require.NoError(t, os.MkdirAll(filepath.Dir(nodeDep), 0o755))
+		require.NoError(t, os.WriteFile(nodeDep, []byte("module.exports = 1;\n"), 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Dir(targetBin), 0o755))
+		require.NoError(t, os.WriteFile(targetBin, []byte("bin\n"), 0o644))
+
+		cfgPath := filepath.Join(serviceDir, "schema.config.ts")
+		require.NoError(t, os.WriteFile(cfgPath, []byte(tsOnlyConfig("shop-api")), 0o644))
+
+		out, err = runCoreCmd(t, "build", serviceDir, "--out", outDir)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "pruned stale output sdk/go/shop-api")
+		assert.Contains(t, out, "pruned stale output types/go/shop-api")
+		assert.NoDirExists(t, filepath.Join(outDir, "types", "go", "shop-api"))
+		assert.NoDirExists(t, filepath.Join(outDir, "sdk", "go", "shop-api"))
+		assertNoGoFiles(t, apiDir)
+		assert.FileExists(t, filepath.Join(apiDir, "package.json"))
+		assert.FileExists(t, filepath.Join(apiDir, "router.ts"))
+		assert.FileExists(t, nodeDep)
+		assert.FileExists(t, targetBin)
+
+		// Same-language rebuild via build does not wipe api/<service>.
+		sentinelFile := filepath.Join(apiDir, "keep-same-lang.txt")
+		require.NoError(t, os.WriteFile(sentinelFile, []byte("keep\n"), 0o644))
+		out, err = runCoreCmd(t, "build", serviceDir, "--out", outDir)
+		require.NoError(t, err, out)
+		assert.FileExists(t, sentinelFile)
+	})
+
+	t.Run("build-all with cache across config switch and cache hit", func(t *testing.T) {
+		project := initTestProject(t)
+		servicesRoot := filepath.Join(project, "schemas", "services")
+		dist := filepath.Join(project, "schemas", "dist")
+		cacheRoot := t.TempDir()
+
+		out, err := runCoreCmd(t, "new", "service", "shop-api", "--kind", "API")
+		require.NoError(t, err, out)
+		cfgPath := filepath.Join(servicesRoot, "shop-api", "schema.config.ts")
+		goAndTSConfig, err := os.ReadFile(cfgPath)
+		require.NoError(t, err)
+
+		// Populate cache with the Go + TypeScript build.
+		out, err = runCoreCmd(t, "build-all", servicesRoot, "--cache", "--cache-root", cacheRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "OK: shop-api (built, cached)")
+
+		// Switch to TypeScript-only: cache miss builds TS-only and prunes Go outputs.
+		require.NoError(t, os.WriteFile(cfgPath, []byte(tsOnlyConfig("shop-api")), 0o644))
+		out, err = runCoreCmd(t, "build-all", servicesRoot, "--cache", "--cache-root", cacheRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "OK: shop-api (built, cached)")
+		assert.NoDirExists(t, filepath.Join(dist, "types", "go", "shop-api"))
+		assert.NoDirExists(t, filepath.Join(dist, "sdk", "go", "shop-api"))
+		assertNoGoFiles(t, filepath.Join(dist, "api", "shop-api"))
+		assert.FileExists(t, filepath.Join(dist, "api", "shop-api", "package.json"))
+
+		// Switch back to Go + TypeScript: restored from cache.
+		require.NoError(t, os.WriteFile(cfgPath, goAndTSConfig, 0o644))
+		out, err = runCoreCmd(t, "build-all", servicesRoot, "--cache", "--cache-root", cacheRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "OK: shop-api (restored from cache)")
+		assert.DirExists(t, filepath.Join(dist, "types", "go", "shop-api"))
+		assert.DirExists(t, filepath.Join(dist, "sdk", "go", "shop-api"))
+		assert.FileExists(t, filepath.Join(dist, "api", "shop-api", "go.mod"))
+
+		// Switch to TypeScript-only again: restored from cache AND prunes Go outputs.
+		require.NoError(t, os.WriteFile(cfgPath, []byte(tsOnlyConfig("shop-api")), 0o644))
+		out, err = runCoreCmd(t, "build-all", servicesRoot, "--cache", "--cache-root", cacheRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "OK: shop-api (restored from cache)")
+		assert.Contains(t, out, "pruned stale output sdk/go/shop-api")
+		assert.Contains(t, out, "pruned stale output types/go/shop-api")
+		assert.NoDirExists(t, filepath.Join(dist, "types", "go", "shop-api"))
+		assert.NoDirExists(t, filepath.Join(dist, "sdk", "go", "shop-api"))
+		assertNoGoFiles(t, filepath.Join(dist, "api", "shop-api"))
+		assert.FileExists(t, filepath.Join(dist, "api", "shop-api", "package.json"))
+	})
+}
+
 func TestBuildAllCommand_UncachedBuildWritesStamps(t *testing.T) {
 	servicesRoot := prepareJSONServicesRoot(t)
 	schemasRoot := filepath.Dir(servicesRoot)

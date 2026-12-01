@@ -653,6 +653,9 @@ func (r run) generateTypeScriptAPI() error {
 		return err
 	}
 	dir := APIDir(r.Options.OutputRoot, r.Config.Name)
+	if err := r.cleanForeignAPIDir(dir, APILanguageTypeScript); err != nil {
+		return fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
+	}
 	if output != nil {
 		if err := r.measure("output.api.write", func() error {
 			if err := tsrestgen.WriteAPI(output, dir); err != nil {
@@ -1188,6 +1191,9 @@ func (r run) generateGoAPI() error {
 		apigen.SetReleasePins(output, r.releasePins())
 		return apigen.SetReplacePaths(output, r.Options.Paths, dir)
 	}); err != nil {
+		return fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
+	}
+	if err := r.cleanForeignAPIDir(dir, APILanguageGo); err != nil {
 		return fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
 	}
 	if err := r.measure("output.api.write", func() error {
@@ -1986,6 +1992,9 @@ func (r run) generateRustAPI() error {
 	if err := rustrestgen.SetReplacePaths(output, r.Options.Paths, dir); err != nil {
 		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
 	}
+	if err := r.cleanForeignAPIDir(dir, APILanguageRust); err != nil {
+		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
+	}
 	if err := rustrestgen.WriteAPI(output, dir); err != nil {
 		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
 	}
@@ -2056,6 +2065,16 @@ func (r run) generateEnvConfig(lang string) error {
 	}
 
 	dir := APIDir(r.Options.OutputRoot, r.Config.Name)
+	targetLang := ""
+	switch lang {
+	case LangGo:
+		targetLang = APILanguageGo
+	case LangRust:
+		targetLang = APILanguageRust
+	}
+	if err := r.cleanForeignAPIDir(dir, targetLang); err != nil {
+		return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+	}
 	switch lang {
 	case LangGo:
 		if output.IndirectModules, err = r.goTypesClosure(r.Schema); err != nil {

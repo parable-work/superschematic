@@ -214,6 +214,12 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 			}
 			ok, action, postTree := resolveBuildAllTask(task, hasher, cacheRoot, repoRoot, cmd.ErrOrStderr())
 			if ok {
+				if err := pruneServiceOutputs(outputRoot, task.service.Name, task.service.OutputDirs, cmd.OutOrStdout()); err != nil {
+					return err
+				}
+				if err := buildcache.WriteServiceOutputs(outputRoot, task.service.Name, task.service.OutputDirs); err != nil {
+					return fmt.Errorf("recording outputs for %s: %w", task.service.Name, err)
+				}
 				resolved[task.service.Name] = true
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  OK: %s (%s)\n", task.service.Name, action)
 			}

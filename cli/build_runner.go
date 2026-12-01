@@ -178,6 +178,22 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 		repositoryRoot = filepath.Dir(opts.SchemasRoot)
 	}
 
+	// Prune output directories that this service's previous build produced
+	// under absOutputRoot and its config no longer lists (once per service,
+	// on the base or whole stage, since ExpectedOutputDirs covers every
+	// stage). Unowned directories with no record stay untouched so
+	// schemadeps still refuses them.
+	var expectedDirs []string
+	if opts.Stage != registry.StageServer {
+		expectedDirs, err = generator.ExpectedOutputDirs(absOutputRoot, cfg, opts.ServicePath, opts.Registry)
+		if err != nil {
+			return nil, err
+		}
+		if err := pruneServiceOutputs(absOutputRoot, cfg.Name, expectedDirs, opts.Log); err != nil {
+			return nil, err
+		}
+	}
+
 	var result *generator.Result
 	if err := prof.Measure("build.generate", func() error {
 		var err error
@@ -227,6 +243,11 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 	}); err != nil {
 		return nil, err
 	}
+	if err := prof.Measure("build.service-outputs", func() error {
+		return buildcache.WriteServiceOutputs(absOutputRoot, cfg.Name, expectedDirs)
+	}); err != nil {
+		return nil, err
+	}
 
 	label := "Build"
 	if opts.Stage == registry.StageBase {
@@ -235,4 +256,20 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 	_, _ = fmt.Fprintf(opts.Log, "%s complete: %d outputs generated, %d skipped\n",
 		label, len(result.Outputs), len(result.Skipped))
 	return &buildServiceResult{Schema: schema, Config: cfg, GeneratorResult: result}, nil
+}
+
+// pruneServiceOutputs removes output directories recorded by service's last
+// build under outputRoot that expectedDirs no longer lists, logging each
+// directory removed.
+func pruneServiceOutputs(outputRoot, service string, expectedDirs []string, log io.Writer) error {
+	pruned, err := buildcache.PruneStaleOutputs(outputRoot, service, expectedDirs)
+	if err != nil {
+		return fmt.Errorf("pruning stale outputs for %s: %w", service, err)
+	}
+	if log != nil {
+		for _, rel := range pruned {
+			_, _ = fmt.Fprintf(log, "  - pruned stale output %s\n", rel)
+		}
+	}
+	return nil
 }
