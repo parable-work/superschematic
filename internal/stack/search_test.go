@@ -32,8 +32,15 @@ func searchStack() (*ir.Stack, []stack.Service) {
 	for _, name := range []string{"east", "west"} {
 		db := ref(name+"-db", ir.SchemaKindDB)
 		services = append(services,
-			stack.Service{Name: db.Name, Kind: ir.SchemaKindDB, Searchable: true, SearchEnvironment: true},
-			stack.Service{Name: name, Kind: ir.SchemaKindAPI, Language: registry.APILanguageTypeScript, Dependencies: []ir.ServiceRef{db}, Operations: []stack.Operation{{Name: "Records.search"}}},
+			stack.Service{Name: db.Name, Kind: ir.SchemaKindDB, Searchable: true, SearchEnvironment: true, Queues: []string{"SearchIndexWork"}},
+			stack.Service{
+				Name:         name,
+				Kind:         ir.SchemaKindAPI,
+				Language:     registry.APILanguageTypeScript,
+				Dependencies: []ir.ServiceRef{db},
+				Operations:   []stack.Operation{{Name: "Records.search"}},
+				Workers:      []ir.Worker{{Name: "IndexSearch", Queue: "SearchIndexWork"}},
+			},
 		)
 	}
 	return s, services
@@ -41,7 +48,9 @@ func searchStack() (*ir.Stack, []stack.Service) {
 
 // TestAStackNamesItsSearchDatabase: the search database joins the stack,
 // as a database of its own, and the resolved environment names it as the
-// database that holds its search index.
+// database that holds its search index, with a sql edge from each server
+// and worker whose API database copies into it, deduplicated when the
+// search database is already the API's database.
 func TestAStackNamesItsSearchDatabase(t *testing.T) {
 	reg := assemble(t)
 	s, services := searchStack()
@@ -57,15 +66,81 @@ func TestAStackNamesItsSearchDatabase(t *testing.T) {
 			t.Errorf("the stack has no %s", name)
 		}
 	}
+	// Each server and worker whose API database sets SearchEnvironment gets a
+	// derived sql edge and binding to search-db.
+	hasEdge := func(env *ir.ResolvedEnvironment, from, service string) int {
+		count := 0
+		for _, e := range env.Edges {
+			if e.Kind == ir.EdgeSQL && e.From == from && e.Service.Name == service {
+				count++
+			}
+		}
+		return count
+	}
+	hasBinding := func(env *ir.ResolvedEnvironment, from, field string) bool {
+		d := env.Deployable(from)
+		if d == nil {
+			return false
+		}
+		for _, b := range d.Bindings {
+			if b.Source == ir.BindingDerived && b.Field == field {
+				return true
+			}
+		}
+		return false
+	}
+	for _, from := range []string{"east", "west", "east-index-search", "west-index-search"} {
+		if got := hasEdge(env, from, "search-db"); got != 1 {
+			t.Errorf("%s -> search-db sql edges = %d, want 1", from, got)
+		}
+		if !hasBinding(env, from, "SEARCH_DB_DATABASE") {
+			t.Errorf("%s has no derived binding for SEARCH_DB_DATABASE", from)
+		}
+	}
 
-	// A stack that names none keeps each database's own index.
+	// When the search database is already the API's own database, no duplicate
+	// sql edge is added.
+	ref := func(name string, kind ir.SchemaKind) ir.ServiceRef { return ir.ServiceRef{Name: name, Kind: kind} }
+	sharedSearch := ref("shared-db", ir.SchemaKindDB)
+	sharedStack := &ir.Stack{
+		Name:         "shared-search-stack",
+		Deploy:       []ir.ServiceRef{ref("shared", ir.SchemaKindAPI)},
+		Search:       &sharedSearch,
+		Environments: []*ir.Environment{{Name: "Dev", Target: "local"}},
+	}
+	sharedServices := []stack.Service{
+		{Name: "shared-db", Kind: ir.SchemaKindDB, Searchable: true, SearchEnvironment: true, EnvironmentIndex: true, Queues: []string{"SearchIndexWork"}},
+		{
+			Name:         "shared",
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageTypeScript,
+			Dependencies: []ir.ServiceRef{sharedSearch},
+			Operations:   []stack.Operation{{Name: "Records.search"}},
+			Workers:      []ir.Worker{{Name: "IndexSearch", Queue: "SearchIndexWork"}},
+		},
+	}
+	sharedEnv := mustResolve(t, reg, sharedStack, sharedServices, "Dev")
+	for _, from := range []string{"shared", "shared-index-search"} {
+		if got := hasEdge(sharedEnv, from, "shared-db"); got != 1 {
+			t.Errorf("%s -> shared-db sql edges = %d, want 1 (deduplicated)", from, got)
+		}
+	}
+
+	// A stack that names none keeps each database's own index and derives no
+	// search-db edge.
 	s, services = searchStack()
 	s.Search = nil
 	for i := range services {
 		services[i].SearchEnvironment = false
 	}
-	if env := mustResolve(t, reg, s, services, "Dev"); env.Search != "" {
+	env = mustResolve(t, reg, s, services, "Dev")
+	if env.Search != "" {
 		t.Errorf("a stack with no search database names %q", env.Search)
+	}
+	for _, from := range []string{"east", "west", "east-index-search", "west-index-search"} {
+		if got := hasEdge(env, from, "search-db"); got != 0 {
+			t.Errorf("%s has %d edges to search-db without @stack search", from, got)
+		}
 	}
 }
 

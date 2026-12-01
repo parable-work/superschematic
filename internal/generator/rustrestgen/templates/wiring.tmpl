@@ -49,6 +49,9 @@
 {{- end }}
 {{- end }}
 
+{{ if $w.SearchEnvironment -}}
+use std::collections::BTreeMap;
+{{ end -}}
 use std::sync::Arc;
 
 use axum::Router;
@@ -127,6 +130,17 @@ use crate::runtime::orm::search_tables::{SearchIndexing, SearchOptions};
 {{ else if and $w.SQLite $w.Search -}}
 use crate::runtime::orm::search_tables::sqlite::{search_routes, SearchRoutes, SearchTool};
 use crate::runtime::orm::search_tables::SearchOptions;
+{{ else if and $w.SearchEnvironment (.RunsRuntime "search") -}}
+use crate::runtime::orm::search_tables::{
+    environment_search_routes, index_environment_search, index_search, search_routes,
+    EnvironmentCopy, EnvironmentIndex, EnvironmentSearchOptions, EnvironmentSearchRoutes,
+    EnvironmentSearchTool, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
+};
+{{ else if $w.SearchEnvironment -}}
+use crate::runtime::orm::search_tables::{
+    environment_search_routes, search_routes, EnvironmentSearchOptions, EnvironmentSearchRoutes,
+    EnvironmentSearchTool, SearchOptions, SearchRoutes, SearchTool,
+};
 {{ else if .RunsRuntime "search" -}}
 use crate::runtime::orm::search_tables::{
     index_search, search_routes, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
@@ -140,8 +154,12 @@ use crate::runtime::orm::sqlite::{Database, Tables};
 {{ with .WiringStoreUse -}}
 {{ . }}
 {{ end -}}
-{{ if .RunsRuntime "audience" -}}
+{{ if and (.RunsRuntime "audience") $w.SearchEnvironment -}}
+use crate::runtime::orm::{resolve_audience, AudienceResolving, Definition};
+{{ else if .RunsRuntime "audience" -}}
 use crate::runtime::orm::{resolve_audience, AudienceResolving};
+{{ else if $w.SearchEnvironment -}}
+use crate::runtime::orm::Definition;
 {{ end -}}
 {{ if not $w.SQLite -}}
 use crate::runtime::postgres::Pool;
@@ -279,6 +297,19 @@ pub fn default_agent_endpoint() -> String {
 }
 {{- end }}
 
+{{- if $w.SearchEnvironment }}
+
+/// Stack-level environment search wiring (#740): the search database's tables,
+/// this source database's name in the stack, and every source database's static
+/// ORM definition searched across the environment.
+#[derive(Clone)]
+pub struct EnvironmentSearchWiring {
+    pub database: String,
+    pub index: Tables,
+    pub sources: BTreeMap<String, &'static Definition>,
+}
+{{- end }}
+
 /// The runtime parts of the API's database, as the implementation's `Wire`
 /// shaped them.
 #[derive(Clone)]
@@ -296,6 +327,9 @@ pub struct Wired {
 {{- end }}
 {{- if $w.Search }}
     pub search: SearchOptions,
+{{- end }}
+{{- if $w.SearchEnvironment }}
+    pub environment_search: Option<EnvironmentSearchWiring>,
 {{- end }}
 {{- if $w.Calendar }}
     pub calendar: CalendarOptions,
@@ -380,6 +414,9 @@ impl Wired {
 {{- if $w.Search }}
             search: wire.search(),
 {{- end }}
+{{- if $w.SearchEnvironment }}
+            environment_search: None,
+{{- end }}
 {{- if $w.Calendar }}
             calendar: wire.calendar(),
 {{- end }}
@@ -389,6 +426,16 @@ impl Wired {
         })
 {{- end }}
     }
+{{- if $w.SearchEnvironment }}
+
+    /// Configures environment-wide search (#740) over the stack's search
+    /// database so search routes, MCP search and `@searchable` workers use it.
+    #[must_use]
+    pub fn with_environment_search(mut self, environment_search: EnvironmentSearchWiring) -> Self {
+        self.environment_search = Some(environment_search);
+        self
+    }
+{{- end }}
 {{- if .WiringAuthenticates }}
 
     /// `inner` wrapped as `Wire::authenticator` answers: by default inside
@@ -478,7 +525,35 @@ impl Wired {
             None => router,
         };
 {{- end }}
-{{- if $w.Search }}
+{{- if $w.SearchEnvironment }}
+        // The search, with a caller (environment-wide when configured, #740).
+        let router = match (&authenticator, &self.environment_search) {
+            (Some(authenticator), Some(env)) => {
+                let mut options = EnvironmentSearchOptions {
+                    embeddings: self.search.embeddings.clone(),
+                    ..EnvironmentSearchOptions::default()
+                };
+                if !self.search.permissions.is_empty() {
+                    options
+                        .permissions
+                        .insert(env.database.clone(), self.search.permissions.clone());
+                }
+                router.merge(environment_search_routes(EnvironmentSearchRoutes {
+                    options,
+                    ..EnvironmentSearchRoutes::new(
+                        env.index.clone(),
+                        env.sources.clone(),
+                        Arc::clone(authenticator),
+                    )
+                }))
+            }
+            (Some(authenticator), None) => router.merge(search_routes(SearchRoutes {
+                options: self.search.clone(),
+                ..SearchRoutes::new(self.tables.clone(), Arc::clone(authenticator))
+            })),
+            (None, _) => router,
+        };
+{{- else if $w.Search }}
         // The search, with a caller.
         let router = match &authenticator {
             Some(authenticator) => router.merge(search_routes(SearchRoutes {
@@ -504,7 +579,41 @@ impl Wired {
     /// The tools of the API's MCP endpoint beside its routes' (#617):
     /// {{ if $w.Calendar }}`calendar`{{ if $w.Search }} and {{ end }}{{ end }}{{ if $w.Search }}`search`{{ end }}, each run as the endpoint's caller.
     pub fn mcp_tools(&self) -> Vec<Arc<dyn EndpointTool>> {
-{{- if and $w.Calendar $w.Search }}
+{{- if $w.SearchEnvironment }}
+        let search_tool: Arc<dyn EndpointTool> = match &self.environment_search {
+            Some(env) => {
+                let mut options = EnvironmentSearchOptions {
+                    embeddings: self.search.embeddings.clone(),
+                    ..EnvironmentSearchOptions::default()
+                };
+                if !self.search.permissions.is_empty() {
+                    options
+                        .permissions
+                        .insert(env.database.clone(), self.search.permissions.clone());
+                }
+                Arc::new(EnvironmentSearchTool {
+                    index: env.index.clone(),
+                    sources: env.sources.clone(),
+                    options,
+                })
+            }
+            None => Arc::new(SearchTool {
+                tables: self.tables.clone(),
+                options: self.search.clone(),
+            }),
+        };
+{{- if $w.Calendar }}
+        vec![
+            Arc::new(CalendarTool {
+                tables: self.tables.clone(),
+                options: self.calendar.clone(),
+            }),
+            search_tool,
+        ]
+{{- else }}
+        vec![search_tool]
+{{- end }}
+{{- else if and $w.Calendar $w.Search }}
         vec![
             Arc::new(CalendarTool {
                 tables: self.tables.clone(),
@@ -644,6 +753,34 @@ impl Wired {
     ) -> Result<(), QueueError> {
         let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
         let queue = PostgresQueue::<SearchIndexing>::new(self.tables.pool().clone(), definition);
+{{- if $w.SearchEnvironment }}
+        let (tables, search, environment_search) = (
+            self.tables.clone(),
+            self.search.clone(),
+            self.environment_search.clone(),
+        );
+        let handle = move |message: SearchIndexing| {
+            let (tables, search, environment_search) =
+                (tables.clone(), search.clone(), environment_search.clone());
+            async move {
+                let definition = tables.definition()?;
+                let mut client = tables.pool().get().await?;
+                if let Some(env) = environment_search {
+                    let index_definition = env.index.definition()?;
+                    let index_client = env.index.pool().get().await?;
+                    let copy = EnvironmentCopy {
+                        database: &env.database,
+                        index: EnvironmentIndex::new(&index_client, index_definition),
+                    };
+                    index_environment_search(&mut client, definition, &copy, &message, &search)
+                        .await?;
+                } else {
+                    index_search(&mut client, definition, &message, &search).await?;
+                }
+                Ok::<(), BoxError>(())
+            }
+        };
+{{- else }}
         let (tables, search) = (self.tables.clone(), self.search.clone());
         let handle = move |message: SearchIndexing| {
             let (tables, search) = (tables.clone(), search.clone());
@@ -654,6 +791,7 @@ impl Wired {
                 Ok::<(), BoxError>(())
             }
         };
+{{- end }}
         run_worker(queue, handle, options, shutdown).await
     }
 {{- end }}

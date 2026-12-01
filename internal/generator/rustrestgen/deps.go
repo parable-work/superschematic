@@ -436,7 +436,7 @@ func (o *APIOutput) DepsExports() string {
 // table operations, graph operations and, on a database whose rows keep
 // to a caller, behavior operations read through (D106, D138, D181).
 func (o *APIOutput) HasDatabaseTypes() bool {
-	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring())
+	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring())
 }
 
 // DatabaseTypesDependency is the Cargo.toml dependency on the database's
@@ -465,7 +465,7 @@ func (o *APIOutput) DatabaseTypesDependency() *DependencyCrate {
 // the repositories (BehaviorsHeld, D181), or that builds its database's
 // runtime parts (HasWiring); empty for any other crate.
 func (o *APIOutput) DependencyFeatures(name string) string {
-	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring()) {
+	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring()) {
 		return ""
 	}
 	return `, features = ["` + o.DatabaseDialect() + `"]`
@@ -531,6 +531,10 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 		return err
 	}
 	if err := o.checkAccessGrantsDeps(); err != nil {
+		o.Deps = nil
+		return err
+	}
+	if err := o.checkTriageDeps(); err != nil {
 		o.Deps = nil
 		return err
 	}
@@ -686,6 +690,9 @@ func (o *APIOutput) NewSignature() string {
 	if o.RowFeatureBucket() != "" {
 		params = append(params, "attachments: Arc<dyn Bucket>")
 	}
+	if o.HasTriageOperations() {
+		params = append(params, "inbound: Inbound")
+	}
 	return rustFn("    ", "pub fn new", params, "Self")
 }
 
@@ -770,32 +777,35 @@ func rustSignature(indent, name string, params []string, result, end string) str
 // identity for the user model (D50); postgres, Deps.db's pool, for an API
 // with a database, and identity-postgres beside both, so the identity store
 // runs over the same pool; and http-client for an API that calls another,
-// whose credential may be a Google ID token (D57).
+// whose credential may be a Google ID token (D57), or whose OAuth server
+// fetches Client ID Metadata Documents (#695).
 func (o *APIOutput) RuntimeFeatures() []string {
 	var features []string
 	if o.Identity != nil {
 		features = append(features, "identity")
 	}
-	if o.Deps == nil {
-		return features
-	}
-	// Deps.db's pool is the one the behavior operations run on (D103), so
-	// a crate with them has a database.
-	switch {
-	case o.Deps.Database != "" && o.Deps.SQLite:
-		features = append(features, "sqlite")
-		// The identity store runs on a connection of its own to the file
-		// (D116).
-		if o.Identity != nil {
-			features = append(features, "identity-sqlite")
+	if o.Deps != nil {
+		// Deps.db's pool is the one the behavior operations run on (D103), so
+		// a crate with them has a database.
+		switch {
+		case o.Deps.Database != "" && o.Deps.SQLite:
+			features = append(features, "sqlite")
+			// The identity store runs on a connection of its own to the file
+			// (D116).
+			if o.Identity != nil {
+				features = append(features, "identity-sqlite")
+			}
+		case o.Deps.Database != "":
+			features = append(features, "postgres")
+			if o.Identity != nil {
+				features = append(features, "identity-postgres")
+			}
 		}
-	case o.Deps.Database != "":
-		features = append(features, "postgres")
-		if o.Identity != nil {
-			features = append(features, "identity-postgres")
+		if len(o.Deps.Calls) > 0 {
+			features = append(features, "http-client")
 		}
 	}
-	if len(o.Deps.Calls) > 0 {
+	if o.Identity != nil && o.Identity.OAuth != nil && o.Identity.OAuth.MetadataDocuments && !slices.Contains(features, "http-client") {
 		features = append(features, "http-client")
 	}
 	return features

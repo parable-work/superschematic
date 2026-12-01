@@ -56,8 +56,7 @@ pub struct Config {
     pub trusted_origins: Vec<String>,
     pub password: PasswordConfig,
     /// The deployment's part of the OAuth authorization server of an API
-    /// with `@userSessions({ oauth })` (#695). The Rust server serves no
-    /// OAuth yet; it reads the member so a config that has it parses.
+    /// with `@userSessions({ oauth })` (#695).
     pub oauth: OAuthConfig,
 }
 

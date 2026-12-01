@@ -36,7 +36,7 @@ use http::Method;
 use crate::auth::{Authenticator, CredentialKind, Principal, PrincipalKind};
 use crate::ApiError;
 
-/// What an access-log entry records (D156).
+/// What an access-log entry records (D156, #695).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessLogKind {
     /// A reveal of an `Encrypted<T>` field.
@@ -47,6 +47,12 @@ pub enum AccessLogKind {
     KeyCall,
     /// A call made with a grant's token.
     GrantCall,
+    /// A call made with an OAuth access token (#695).
+    OAuthCall,
+    /// An OAuth grant approved by a user (#695).
+    OAuthGrant,
+    /// An OAuth grant revoked (#695).
+    OAuthRevoke,
 }
 
 impl AccessLogKind {
@@ -57,6 +63,9 @@ impl AccessLogKind {
             AccessLogKind::AgentRead => "agentRead",
             AccessLogKind::KeyCall => "keyCall",
             AccessLogKind::GrantCall => "grantCall",
+            AccessLogKind::OAuthCall => "oauthCall",
+            AccessLogKind::OAuthGrant => "oauthGrant",
+            AccessLogKind::OAuthRevoke => "oauthRevoke",
         }
     }
 }
@@ -110,6 +119,7 @@ pub fn call_entry(
         match credential?.kind {
             CredentialKind::ApiKey => AccessLogKind::KeyCall,
             CredentialKind::Grant => AccessLogKind::GrantCall,
+            CredentialKind::OAuth => AccessLogKind::OAuthCall,
         }
     };
     Some(AccessLogEntry {
@@ -908,6 +918,17 @@ mod tests {
         assert_eq!(entry.kind, AccessLogKind::KeyCall);
         assert_eq!(entry.credential.as_deref(), Some("k1"));
         assert_eq!(entry.principal_kind, Some(PrincipalKind::User));
+        let oauth = user.clone().with_credential(Credential {
+            kind: CredentialKind::OAuth,
+            id: "og1".to_owned(),
+        });
+        let oauth_entry = call_entry(Some(&oauth), "listThings", &Method::GET).unwrap();
+        assert_eq!(oauth_entry.kind, AccessLogKind::OAuthCall);
+        assert_eq!(oauth_entry.credential.as_deref(), Some("og1"));
+        assert_eq!(oauth_entry.principal_kind, Some(PrincipalKind::User));
+        assert_eq!(AccessLogKind::OAuthCall.as_str(), "oauthCall");
+        assert_eq!(AccessLogKind::OAuthGrant.as_str(), "oauthGrant");
+        assert_eq!(AccessLogKind::OAuthRevoke.as_str(), "oauthRevoke");
         let run = Principal::new("r", Vec::<String>::new())
             .of_kind(PrincipalKind::Agent)
             .acting_for(ActingFor::user("u"));

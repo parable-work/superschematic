@@ -75,9 +75,11 @@ type ORMInfo struct {
 	// Calendar and Searchable are whether a table of the database is a
 	// calendar source (D152) or @searchable (D155), which the runtime's
 	// orm::calendar and orm::search_tables read on Postgres (D188) and on
-	// SQLite (#615).
-	Calendar   bool
-	Searchable bool
+	// SQLite (#615). EnvironmentSearch is whether the database holds the
+	// environment's search index (#740), on Postgres alone.
+	Calendar          bool
+	Searchable        bool
+	EnvironmentSearch bool
 
 	// Notifications is whether a table of the database declares an @event
 	// or is one of the notifier's (D153), which the runtime's notify module
@@ -217,6 +219,9 @@ type ormDefinition struct {
 	// (D154), in each dialect (#611).
 	References  *rustRowReferences `json:"references,omitempty"`
 	Attachments *rustAttachments   `json:"attachments,omitempty"`
+	// EnvironmentSearch is the environment's search index held by a search
+	// database (#740); Postgres alone, omitted on SQLite.
+	EnvironmentSearch *rustEnvironmentSearch `json:"environmentSearch,omitempty"`
 }
 
 type ormActor struct {
@@ -807,7 +812,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 		}
 		info.Tables = append(info.Tables, typed)
 	}
-	if len(info.Tables) == 0 {
+	if postgres.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
+		return nil, err
+	}
+	info.EnvironmentSearch = postgres.EnvironmentSearch != nil
+	if len(info.Tables) == 0 && postgres.EnvironmentSearch == nil {
 		return nil, nil
 	}
 	repository := map[string]bool{}

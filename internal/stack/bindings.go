@@ -87,6 +87,12 @@ func (r *resolver) deriveEdges() {
 				if r.services[db] != nil && r.services[db].Rules {
 					d.res.Rules = true
 				}
+				// A server or worker whose API connects to a source database
+				// reads or writes the stack's search database (#740); addEdge
+				// deduplicates when the search database is already db.
+				if r.stack.Search != nil && (d.res.Kind == ir.DeployableServer || d.res.Kind == ir.DeployableWorker) && r.services[db] != nil && r.services[db].SearchEnvironment {
+					r.addEdge(ir.EdgeSQL, d, r.stack.Search.Name)
+				}
 			}
 		}
 		for _, callee := range d.res.Calls {

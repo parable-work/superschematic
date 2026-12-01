@@ -174,6 +174,12 @@ type DepsRoutes struct {
 	// searchRoutes, the search MCP tool, and SearchQueues' handler.
 	Search bool
 
+	// SearchEnvironment is set for a Postgres @searchable database whose
+	// config sets outputs.sql.search.environment (#740): runtimeRoutes,
+	// runtimeMcpTools and indexSearchMessage accept environment search
+	// wiring pointing at the stack's search database.
+	SearchEnvironment bool
+
 	// SearchQueues are the @searchable declarations' indexing queues, in
 	// order: a @worker of one hands each message to indexSearch.
 	SearchQueues []string
@@ -218,6 +224,12 @@ func (o *APIOutput) HasCalendar() bool { return o.Deps.Routes.Calendar }
 
 // HasSearch reports whether the server serves search across tables (D155).
 func (o *APIOutput) HasSearch() bool { return o.Deps.Routes.Search }
+
+// HasSearchEnvironment reports whether the server's database copies its
+// @searchable index rows into the stack's search database (#740).
+func (o *APIOutput) HasSearchEnvironment() bool {
+	return o.Deps.Routes.SearchEnvironment && !o.DepsSQLite()
+}
 
 // HasAudienceQueues reports whether the API package writes audience.ts:
 // the database's @audience declarations name a queue (#734).
@@ -278,6 +290,9 @@ func (o *APIOutput) RuntimeImports() []string {
 	}
 	if o.HasSearch() {
 		out = append(out, "callSearchTool", "indexSearch", "searchMcpTool", "searchRoutes", "type SearchIndexing")
+	}
+	if o.HasSearchEnvironment() {
+		out = append(out, "callEnvironmentSearchTool", "environmentSearchMcpTool", "environmentSearchRoutes", "indexEnvironmentSearch", "type EnvironmentCopy", "type EnvironmentIndex", "type EnvironmentSearchOptions")
 	}
 	if o.HasInbound() {
 		out = append(out, "createInbound")

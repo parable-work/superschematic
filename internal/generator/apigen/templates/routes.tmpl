@@ -61,6 +61,9 @@ import (
 {{- if .Auth.Identity }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/identity"
 {{- end }}
+{{- if .HasTriageEndpoints }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/inbound"
+{{- end }}
 {{- if .RoutesNeedPaging }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
 {{- end }}
@@ -160,6 +163,12 @@ type Config struct {
 	// Graphs are the facades of the version graphs the graph operations
 	// run through (D138): GraphsOf(db) builds them from the ORM.
 	Graphs Graphs
+{{- end }}
+{{- if .HasTriageEndpoints }}
+
+	// Inbound is the inbound path of {{ .Deps.Database }} (#746): the triage
+	// operations run through it as the request's caller.
+	Inbound *inbound.Inbound
 {{- end }}
 
 	// Logger is the base logger for request-scoped logging
@@ -319,6 +328,11 @@ func (c *Config) Validate() error {
 {{- if .RowFeatureBucket }}
 	if c.Attachments == nil {
 		return fmt.Errorf("Config.Attachments is required: the file uploads and downloads of {{ .SchemaName }} sign their URLs of it (#723)")
+	}
+{{- end }}
+{{- if .HasTriageEndpoints }}
+	if c.Inbound == nil {
+		return fmt.Errorf("Config.Inbound is required: the triage operations of {{ .SchemaName }} run through it (#746)")
 	}
 {{- end }}
 	if c.Logger == nil {
@@ -610,6 +624,7 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 {{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.DB, graph: cfg.Graphs.{{ .GraphMember }}})
 {{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}})
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB})
+{{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound})
 {{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }})
 {{- end }}
 {{- end }}
@@ -814,6 +829,11 @@ func manualHandler(handler gohttp.Handler, operation string) gohttp.Handler {
 // It lists the active grants of {{ .Database }} the caller may see (#735), through the
 // method of accessgrants.go that serves it: no implementation method serves it.
 {{- end }}
+{{- with .TriageOperation }}
+//
+// It runs {{ .Operation }} of the inbound path's triage of {{ .Database }} (#746), through the
+// method of triage.go that serves it: no implementation method serves it.
+{{- end }}
 {{- if or .BehaviorOperation .ServedTable }}
 func create{{ .HandlerName }}(db orm.DatabaseInterface) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
@@ -822,6 +842,8 @@ func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}) gohttp.HandlerFunc {
 func create{{ .HandlerName }}(impl *{{ .RowFeatureRoutes }}) gohttp.HandlerFunc {
 {{- else if .AccessGrantsOperation }}
 func create{{ .HandlerName }}(impl *accessGrantRoutes) gohttp.HandlerFunc {
+{{- else if .TriageOperation }}
+func create{{ .HandlerName }}(impl *triageRoutes) gohttp.HandlerFunc {
 {{- else }}
 func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) gohttp.HandlerFunc {
 {{- end }}

@@ -108,7 +108,12 @@ fn open_bucket(
 
     // One pool per database, which connects when it is first used.
 {{- range .Databases }}
+{{- if .LoadFromEnv }}
+{{ rustLetCall (printf "%s_config" .Var) "configure" "?" (rustString .Service) (printf "stackconfig::load_database(%s)" (rustString .Field)) }}
+{{ rustLetCall .Var "connect" "?" (rustString .Service) (rustString .Field) (printf "&%s_config" .Var) }}
+{{- else }}
 {{ rustLetCall .Var "connect" "?" (rustString .Service) (rustString .Field) (printf "&%s" .From) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Files }}

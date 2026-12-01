@@ -144,7 +144,41 @@ func MCPTools(host crosstable.Host, wiring Wiring) []runtimemcp.ServedTool {
 			},
 		},
 {{- end }}
-{{- if $w.Search }}
+{{- if $w.SearchEnvironment }}
+		func() runtimemcp.ServedTool {
+			if wiring.EnvironmentSearch.Index.Host != nil {
+				opts := wiring.EnvironmentSearch.EnvironmentSearchOptions
+				if opts.Embeddings == nil {
+					opts.Embeddings = wiring.Search.Embeddings
+				}
+				if opts.Permissions == nil && len(wiring.Search.Permissions) > 0 {
+					opts.Permissions = map[string]map[string]string{ {{- printf "%q" .Deps.Database }}: wiring.Search.Permissions}
+				}
+				return runtimemcp.ServedTool{
+					Tool: runtimemcp.ToolOf(crosstable.EnvironmentSearchMCPTool()),
+					Call: func(ctx context.Context, args map[string]any) (any, *runtimemcp.ServedProblem, error) {
+						caller, refused := mcpCaller(ctx)
+						if refused != nil {
+							return nil, refused, nil
+						}
+						found, problem, err := crosstable.CallEnvironmentSearchTool(ctx, wiring.EnvironmentSearch.Index, wiring.EnvironmentSearch.Sources, caller, args, opts)
+						return mcpServed(found, problem, err)
+					},
+				}
+			}
+			return runtimemcp.ServedTool{
+				Tool: runtimemcp.ToolOf(crosstable.SearchMCPTool()),
+				Call: func(ctx context.Context, args map[string]any) (any, *runtimemcp.ServedProblem, error) {
+					caller, refused := mcpCaller(ctx)
+					if refused != nil {
+						return nil, refused, nil
+					}
+					found, problem, err := crosstable.CallSearchTool(ctx, host, caller, args, wiring.Search.SearchOptions)
+					return mcpServed(found, problem, err)
+				},
+			}
+		}(),
+{{- else if $w.Search }}
 		{
 			Tool: runtimemcp.ToolOf(crosstable.SearchMCPTool()),
 			Call: func(ctx context.Context, args map[string]any) (any, *runtimemcp.ServedProblem, error) {

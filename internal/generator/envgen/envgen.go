@@ -292,6 +292,11 @@ type Options struct {
 	// sqlite-first database's TypeScript field is a DatabaseConnection,
 	// which a Worker reads as a D1 binding (D64). Empty is postgres.
 	DatabaseDialect string
+
+	// SearchDatabase is the stack's search database (@stack({ search }),
+	// #740) when Derived is true: derivedFields adds its EdgeSQL config
+	// field (Postgres) when it is not already the API's own database.
+	SearchDatabase string
 }
 
 // Generate generates configuration code from an IR schema with @envVars directive.
@@ -320,11 +325,11 @@ func GenerateWithOptions(schema *ir.Schema, opts Options) (*ConfigOutput, error)
 	}
 	var derived []DerivedField
 	if opts.Derived {
-		if derived, err = derivedFields(schema, envVarsType, names); err != nil {
+		if derived, err = derivedFields(schema, envVarsType, names, opts.SearchDatabase); err != nil {
 			return nil, err
 		}
 		for i := range derived {
-			if derived[i].Kind == ir.EdgeSQL {
+			if derived[i].Kind == ir.EdgeSQL && derived[i].From != "search" {
 				derived[i].Dialect = opts.DatabaseDialect
 			}
 		}
@@ -483,10 +488,31 @@ func GenerateWithOptions(schema *ir.Schema, opts Options) (*ConfigOutput, error)
 // derivedFields lists the config fields an API's edges derive, named by
 // the naming file's [derived_fields], and refuses an @envVars field that
 // collides with one: its name, or one of its variables'. The loader
-// refuses the collision first; this guards a schema built as IR.
-func derivedFields(schema *ir.Schema, envVarsType *ir.TypeDef, names naming.Naming) ([]DerivedField, error) {
+// refuses the collision first; this guards a schema built as IR. When
+// searchDatabase names the stack's search database (#740) and no SQL edge
+// already reaches it, its derived SQL field is appended too.
+func derivedFields(schema *ir.Schema, envVarsType *ir.TypeDef, names naming.Naming, searchDatabase string) ([]DerivedField, error) {
 	var out []DerivedField
-	for _, f := range schema.DerivedConfigFields(names.DerivedFields.FieldNames()) {
+	fieldNames := names.DerivedFields.FieldNames()
+	fields := schema.DerivedConfigFields(fieldNames)
+	if searchDatabase != "" && schema.Kind == ir.SchemaKindAPI {
+		present := false
+		for _, f := range fields {
+			if f.Kind == ir.EdgeSQL && f.Service == searchDatabase {
+				present = true
+				break
+			}
+		}
+		if !present {
+			fields = append(fields, ir.DerivedConfigField{
+				Name:    fieldNames.Field(ir.EdgeSQL, searchDatabase),
+				Kind:    ir.EdgeSQL,
+				Service: searchDatabase,
+				From:    "search",
+			})
+		}
+	}
+	for _, f := range fields {
 		field := DerivedField{
 			Key:     f.Name,
 			GoName:  toEnvGoName(f.Name),

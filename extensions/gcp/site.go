@@ -233,6 +233,15 @@ func lowerSite(ctx registry.PlatformContext) (registry.Lowered, error) {
 // origin serves an API under (D91), as `stack dev`'s proxy sets it (D82).
 const originPrefixHeader = "X-Forwarded-Prefix"
 
+// wellKnownOAuthPaths lists the origin-root OAuth 2.1 and OpenID Connect
+// discovery paths (#695) that a site's load balancer forwards to an OAuth
+// origin API with the path intact and X-Forwarded-Prefix set to the API's path.
+var wellKnownOAuthPaths = []string{
+	"/.well-known/oauth-protected-resource",
+	"/.well-known/oauth-authorization-server",
+	"/.well-known/openid-configuration",
+}
+
 // lowerOrigin returns the nodes and route rules of the APIs a site serves
 // on its origin (D91), the rules' priorities from first, before the rule
 // that serves the site's files for every other path. For each API:
@@ -245,7 +254,11 @@ const originPrefixHeader = "X-Forwarded-Prefix"
 //     kept, and X-Forwarded-Prefix the path, as `stack dev`'s proxy
 //     forwards it. The load balancer passes the browser's Host and sets
 //     X-Forwarded-Proto, so the identity runtime's cross-origin check sees
-//     the page's origin.
+//     the page's origin;
+//   - when the API has OAuth enabled (#695), rules without urlRewrite that
+//     forward the path-suffixed /.well-known discovery paths for the API
+//     (and bare /.well-known discovery paths for the first OAuth API) with
+//     the path intact and X-Forwarded-Prefix set to the API's path.
 //
 // An API whose server is on another provider, which the generic connector
 // reaches at its public address (ir.SiteEndpoint.Upstream), is refused: a
@@ -253,6 +266,21 @@ const originPrefixHeader = "X-Forwarded-Prefix"
 func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) ([]*ir.Resource, []any, error) {
 	var nodes []*ir.Resource
 	var rules []any
+	type oauthBackend struct {
+		backend any
+		path    string
+	}
+	var firstOAuth *oauthBackend
+	wellKnownRule := func(priority int, backend any, apiPath string, matches []any) map[string]any {
+		return map[string]any{
+			"priority":   priority,
+			"matchRules": matches,
+			"service":    backend,
+			"headerAction": map[string]any{"requestHeadersToAdds": []any{map[string]any{
+				"headerName": originPrefixHeader, "headerValue": apiPath, "replace": true,
+			}}},
+		}
+	}
 	for _, api := range d.Site.Origin {
 		for _, b := range d.Bindings {
 			if value, _ := b.Value.(map[string]any); b.Field == api.Service && value["upstream"] != nil {
@@ -287,11 +315,12 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 		}))
 		group.Phase, backend.Phase = ir.PhaseRollout, ir.PhaseRollout
 		nodes = append(nodes, group, backend)
+		backendID := lb.out(part+"backend", "id")
 		route := func(priority int, match map[string]any) map[string]any {
 			return map[string]any{
 				"priority":    priority,
 				"matchRules":  []any{match},
-				"service":     lb.out(part+"backend", "id"),
+				"service":     backendID,
 				"routeAction": map[string]any{"urlRewrite": map[string]any{"pathPrefixRewrite": "/"}},
 				"headerAction": map[string]any{"requestHeadersToAdds": []any{map[string]any{
 					"headerName": originPrefixHeader, "headerValue": api.Path, "replace": true,
@@ -300,6 +329,26 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 		}
 		rules = append(rules, route(first, map[string]any{"fullPathMatch": api.Path}), route(first+1, map[string]any{"prefixMatch": api.Path + "/"}))
 		first += 2
+		if api.OAuth {
+			for _, doc := range wellKnownOAuthPaths {
+				rules = append(rules, wellKnownRule(first, backendID, api.Path, []any{
+					map[string]any{"fullPathMatch": doc + api.Path},
+					map[string]any{"prefixMatch": doc + api.Path + "/"},
+				}))
+				first++
+			}
+			if firstOAuth == nil {
+				firstOAuth = &oauthBackend{backend: backendID, path: api.Path}
+			}
+		}
+	}
+	if firstOAuth != nil {
+		for _, doc := range wellKnownOAuthPaths {
+			rules = append(rules, wellKnownRule(first, firstOAuth.backend, firstOAuth.path, []any{
+				map[string]any{"fullPathMatch": doc},
+			}))
+			first++
+		}
 	}
 	return nodes, rules, nil
 }

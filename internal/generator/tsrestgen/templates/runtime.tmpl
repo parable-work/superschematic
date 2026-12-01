@@ -126,6 +126,14 @@ export function withRuntime(base: DepsBase, options: RuntimeOptions{{ if .HasAge
 /** What runtimeRoutes authenticates a route's caller with: the API's authenticator, from the request. */
 export interface RuntimeRoutesOptions {
   readonly authenticate: (request: Request) => Promise<Principal | null>;
+{{- if .HasSearchEnvironment }}
+  /** Stack-level environment search wiring (#740): when set, search routes and MCP search rank the stack's search database across sources. */
+  readonly environmentSearch?: {
+    readonly index: EnvironmentIndex;
+    readonly sources: Readonly<Record<string, object>>;
+    readonly permissions?: EnvironmentSearchOptions['permissions'];
+  };
+{{- end }}
 }
 
 /**
@@ -160,7 +168,17 @@ export function runtimeRoutes(deps: Deps, options: RuntimeOptions, routes: Runti
 {{- if .HasCalendar }}
     calendarRoutes({ ...options.calendar, orm: deps.orm, authenticate: routes.authenticate }),
 {{- end }}
-{{- if .HasSearch }}
+{{- if .HasSearchEnvironment }}
+    routes.environmentSearch
+      ? environmentSearchRoutes({
+          index: routes.environmentSearch.index,
+          sources: routes.environmentSearch.sources,
+          authenticate: routes.authenticate,
+          embeddings: options.search?.embeddings,
+          permissions: routes.environmentSearch.permissions ?? (options.search?.permissions ? { [{{ tsString .Deps.Database }}]: options.search.permissions } : undefined),
+        })
+      : searchRoutes({ ...options.search, orm: deps.orm, authenticate: routes.authenticate }),
+{{- else if .HasSearch }}
     searchRoutes({ ...options.search, orm: deps.orm, authenticate: routes.authenticate }),
 {{- end }}
   ];
@@ -179,12 +197,23 @@ export function runtimeRoutes(deps: Deps, options: RuntimeOptions, routes: Runti
  * (RouterOptions.mcp.tools), each called as the caller's principal:
 {{- if .HasCalendar }} the calendar (D152){{ end }}{{ if and .HasCalendar .HasSearch }} and{{ end }}{{ if .HasSearch }} search across tables (D155){{ end }}.
  */
-export function runtimeMcpTools(deps: Deps, options: RuntimeOptions): readonly McpServedTool[] {
+export function runtimeMcpTools(deps: Deps, options: RuntimeOptions{{ if .HasSearchEnvironment }}, environmentSearch?: RuntimeRoutesOptions['environmentSearch']{{ end }}): readonly McpServedTool[] {
   return [
 {{- if .HasCalendar }}
     { tool: calendarMcpTool, call: (principal, args) => callCalendarTool(deps.orm, principal, args, options.calendar) },
 {{- end }}
-{{- if .HasSearch }}
+{{- if .HasSearchEnvironment }}
+    environmentSearch
+      ? {
+          tool: environmentSearchMcpTool,
+          call: (principal, args) =>
+            callEnvironmentSearchTool(environmentSearch.index, environmentSearch.sources, principal, args, {
+              embeddings: options.search?.embeddings,
+              permissions: environmentSearch.permissions ?? (options.search?.permissions ? { [{{ tsString .Deps.Database }}]: options.search.permissions } : undefined),
+            }),
+        }
+      : { tool: searchMcpTool, call: (principal, args) => callSearchTool(deps.orm, principal, args, options.search) },
+{{- else if .HasSearch }}
     { tool: searchMcpTool, call: (principal, args) => callSearchTool(deps.orm, principal, args, options.search) },
 {{- end }}
   ];
@@ -235,7 +264,13 @@ export function processPendingFiles(deps: Deps, options: RuntimeOptions, run: { 
 {{- if .HasSearch }}
 
 /** Rebuilds the index row of the row a message of {{ join .Deps.Routes.SearchQueues " or " }} names: what a worker of it runs. */
-export async function indexSearchMessage(deps: Deps, message: unknown, options: RuntimeOptions = {}): Promise<void> {
+export async function indexSearchMessage(deps: Deps, message: unknown, options: RuntimeOptions = {}{{ if .HasSearchEnvironment }}, copy?: EnvironmentCopy{{ end }}): Promise<void> {
+{{- if .HasSearchEnvironment }}
+  if (copy) {
+    await indexEnvironmentSearch(deps.orm, copy, message as SearchIndexing, options.search);
+    return;
+  }
+{{- end }}
   await indexSearch(deps.orm, message as SearchIndexing, options.search);
 }
 {{- end }}

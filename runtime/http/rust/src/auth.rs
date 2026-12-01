@@ -242,7 +242,7 @@ pub struct Credential {
     pub id: String,
 }
 
-/// What a credential is (D156).
+/// What a credential is (D156, #695).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CredentialKind {
@@ -250,6 +250,9 @@ pub enum CredentialKind {
     ApiKey,
     /// A grant's token (D156).
     Grant,
+    /// An OAuth 2.1 access token (#695).
+    #[serde(rename = "oauth")]
+    OAuth,
 }
 
 /// Establishes the caller of a request to a route that needs one: a route

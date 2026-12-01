@@ -466,6 +466,9 @@ export { MAX_QUERY_TERMS, ftsQuery, postgresQuery, searchPlan, type SearchPlan, 
 export {
   ENVIRONMENT_OBJECT_ROW,
   SEARCH_ENVIRONMENT_SEQUENCE,
+  callEnvironmentSearchTool,
+  environmentSearchMcpTool,
+  environmentSearchRoutes,
   indexEnvironmentSearch,
   reindexEnvironmentSearch,
   searchEnvironment,
@@ -476,6 +479,7 @@ export {
   type EnvironmentSearchOptions,
   type EnvironmentSearchRequest,
   type EnvironmentSearchResult,
+  type EnvironmentSearchRoutesOptions,
 } from './search-environment.js';
 // Events, notifications and channels (D153): the notifier that raises a
 // table's events in the caller's transaction, routes them by rows, holds

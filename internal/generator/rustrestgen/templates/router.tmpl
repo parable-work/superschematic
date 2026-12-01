@@ -371,6 +371,9 @@ fn mount(
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, {{ rustString .SchemaName }}, &options))
 {{- if .Identity }}
         .layer(identity_service.cors())
+{{- if .Identity.OAuth }}
+        .merge(identity_service.oauth_router(&options))
+{{- end }}
 {{- end }}
 }
 {{- if .WebhookProviders }}
@@ -725,6 +728,15 @@ async fn handle_{{ .SnakeName }}(
     // may see, read through the database's repositories.
     let result = crate::accessgrants::{{ .SnakeName }}(
         &state.implementations.access_grants,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+{{- else if .Triage }}
+    // {{ .Namespace }}.{{ .Name }} (#746): run through the inbound path of
+    // {{ .Triage.Database }}, as the request's caller.
+    let result = crate::triage::{{ .SnakeName }}(
+        &state.implementations.inbound,
         ctx.principal.clone(),
         args,
     )

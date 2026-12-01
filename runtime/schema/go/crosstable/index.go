@@ -15,11 +15,13 @@ import (
 // Indexed is what IndexSearch did with a message's row.
 type Indexed string
 
-// What IndexSearch did: wrote the row's index row, removed it (the row is
-// gone or soft deleted), or nothing, for a table that is not @searchable.
+// What IndexSearch or IndexEnvironmentSearch did: wrote the row's index row,
+// removed it (the row is gone or soft deleted), copied a grant's reach, or
+// nothing, for a table that is not @searchable.
 const (
 	IndexedRow     Indexed = "indexed"
 	IndexedRemoved Indexed = "removed"
+	IndexedGrant   Indexed = "grant"
 	IndexedUnknown Indexed = "unknown"
 )
 

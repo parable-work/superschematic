@@ -188,6 +188,13 @@ type Options struct {
 	// run request on the queue of (D158, D192); such a route is logged and
 	// reaches no one without it.
 	Agents Agents
+	// InterpretAgent names the agent whose runs interpret replies that no
+	// keyword reads (#602, D158): a reply from a user's verified identity
+	// about a notice of a record goes to a run of this agent through Agents,
+	// acting for its sender; the run answers it through agents.ReplyTool.
+	// Keywords alone when empty. The replies' interpreter column names it,
+	// agent:<name>.
+	InterpretAgent string
 	// Expand is the core's expansion of a recurrence rule (D152), which
 	// digests and briefs are dated by: the instants it falls due at.
 	Expand func(ExpandInput) ([]time.Time, error)
@@ -222,6 +229,9 @@ type Notifier struct {
 
 	healthMu sync.Mutex
 	health   map[string]healthEntry
+
+	agentsMu sync.RWMutex
+	agents   Agents
 }
 
 type channel struct {
@@ -270,7 +280,26 @@ func New(host notifications.Host, opts Options) (*Notifier, error) {
 	n.inbox, n.deliveries, n.routes = *part("inbox"), *part("deliveries"), *part("routes")
 	n.preferences, n.subscriptions, n.trust, n.reply = part("preferences"), part("subscriptions"), part("channelTrust"), part("replies")
 	n.identities = part("channelIdentities")
+	n.agents = opts.Agents
 	return n, nil
+}
+
+// SetAgents attaches the agent dispatcher to a notifier built before it
+// (e.g. so the notifier's ReplyTool can be passed to agents.New first).
+func (n *Notifier) SetAgents(a Agents) {
+	n.agentsMu.Lock()
+	n.agents = a
+	n.agentsMu.Unlock()
+}
+
+func (n *Notifier) agentsOf() Agents {
+	n.agentsMu.RLock()
+	a := n.agents
+	n.agentsMu.RUnlock()
+	if a != nil {
+		return a
+	}
+	return n.opts.Agents
 }
 
 func (n *Notifier) now() time.Time {

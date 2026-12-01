@@ -44,6 +44,10 @@ type RustWiring struct {
 	Gate      bool
 	RouteGate bool
 	Tools     bool
+
+	// EnvironmentSearch holds stack-level environment search wiring when the
+	// stack names a search database (@stack({ search }), #740).
+	EnvironmentSearch *RustEnvironmentSearch
 }
 
 // planRustWiring plans the runtime parts of a's API, o, when its crate
@@ -115,6 +119,59 @@ func (a *RustAPI) WiringLets() string {
 	b.WriteString(indent + "};\n")
 	b.WriteString(rustLet(w.Wire, a.ImplAlias+"::"+rustrestgen.WiringFunc+"(&"+w.Deps+")", ".await", "map_err(|err| format!(\"wiring of "+a.Service+": {err}\"))?") + "\n")
 	b.WriteString(rustLet(w.Wired, a.Alias+"::Wired::new(&"+w.Deps+", "+w.Wire+")", "map_err(|err| format!(\"runtime parts of "+a.Service+": {err}\"))?"))
+	if w.EnvironmentSearch != nil {
+		b.WriteString("\n" + a.environmentSearchLet())
+	}
+	return b.String()
+}
+
+// environmentSearchLet attaches stack-level environment search wiring (#740)
+// to Wired, formatted to match rustfmt.
+func (a *RustAPI) environmentSearchLet() string {
+	w := a.Wiring
+	env := w.EnvironmentSearch
+	const indent = "    "
+	var b strings.Builder
+	call := w.Wired + ".with_environment_search(" + a.Alias + "::EnvironmentSearchWiring {"
+	head := indent + "let " + w.Wired + " = " + call
+	inner := indent + indent
+	closeLine := indent + "});"
+	if len(head) > rustWidth {
+		rhs := indent + indent + call
+		if len(rhs) <= rustWidth {
+			head = indent + "let " + w.Wired + " =\n" + rhs
+			inner = indent + indent + indent
+			closeLine = indent + indent + "});"
+		} else {
+			head = indent + "let " + w.Wired + " = " + w.Wired + ".with_environment_search(\n" +
+				indent + indent + a.Alias + "::EnvironmentSearchWiring {"
+			inner = indent + indent + indent
+			closeLine = indent + indent + "},\n" + indent + ");"
+		}
+	}
+	b.WriteString(head + "\n")
+	b.WriteString(inner + "database: " + rustString(a.Database.Service) + ".to_owned(),\n")
+	indexLine := inner + "index: " + env.IndexAlias + "::orm::postgres::tables(" + env.Database.Var + ".clone()),"
+	if len(indexLine) <= rustWidth {
+		b.WriteString(indexLine + "\n")
+	} else {
+		b.WriteString(inner + "index: " + env.IndexAlias + "::orm::postgres::tables(\n" + inner + indent + env.Database.Var + ".clone(),\n" + inner + "),\n")
+	}
+	if len(env.Sources) == 0 {
+		b.WriteString(inner + "sources: std::collections::BTreeMap::new(),\n")
+	} else {
+		b.WriteString(inner + "sources: std::collections::BTreeMap::from([\n")
+		for _, src := range env.Sources {
+			tuple := "(" + rustString(src.Service) + ".to_owned(), " + src.Alias + "::orm::postgres_definition()?),"
+			if len(tuple) <= 60 && len(inner+indent+tuple) <= rustWidth {
+				b.WriteString(inner + indent + tuple + "\n")
+			} else {
+				b.WriteString(inner + indent + "(\n" + inner + indent + indent + rustString(src.Service) + ".to_owned(),\n" + inner + indent + indent + src.Alias + "::orm::postgres_definition()?,\n" + inner + indent + "),\n")
+			}
+		}
+		b.WriteString(inner + "]),\n")
+	}
+	b.WriteString(closeLine)
 	return b.String()
 }
 

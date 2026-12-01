@@ -16,7 +16,13 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
+	"net/http"
+	"net/http/httptest"
+	"slices"
+
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
 // fixtureDir holds fixture-user-model-db's identity descriptor and DDL
@@ -680,5 +686,290 @@ func TestStoreNameIsLogin(t *testing.T) {
 	mustSession(t, s, u, hashOf(1))
 	if rec := findSession(t, s, hashOf(1)); rec.User.Name != "alice@example.com" {
 		t.Errorf("a session's user is named %q", rec.User.Name)
+	}
+}
+
+// TestOAuthAccessTokenResolution verifies Go oat_ token resolution against
+// SQLite (and Postgres when configured): lookup, role narrowing, resource and
+// audience checks, revoked/expired tokens and grants, disabled/pending users,
+// refresh token refusal, lastUsedAt touch intervals, sessionOnly refusal,
+// access log credential wiring, and disabling a user revoking their grants.
+func TestOAuthAccessTokenResolution(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, db testDB, s *identity.SQLStore) {
+		ctx := context.Background()
+		if !s.HasOAuth() {
+			t.Fatal("the fixture has OAuth tables")
+		}
+		alice := mustCreateUser(t, s, "alice@example.com", "Alice")
+		role, err := s.CreateRole(ctx, "editor", []string{"notes.read", "notes.write", "notes.delete"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.GrantRole(ctx, alice.ID, role.ID, at(0)); err != nil {
+			t.Fatal(err)
+		}
+		aliceDB := databaseKey(t, alice.ID)
+		ts := func(t time.Time) any {
+			if db.dialect == identity.SQLite {
+				return t.UTC().Format(identity.SQLiteTimeLayout)
+			}
+			return t.UTC()
+		}
+		var clientDB string
+		redirectsExpr := "?"
+		if db.dialect == identity.Postgres {
+			redirectsExpr = "ARRAY(SELECT e FROM json_array_elements_text(CAST(? AS json)) WITH ORDINALITY AS p(e, n) ORDER BY n)"
+		}
+		if err := db.db.QueryRow(db.placeholders(
+			`INSERT INTO "oauth_client" ("client_id", "kind", "name", "redirect_uris", "created_at") VALUES (?, 'registered', 'Claude', `+redirectsExpr+`, ?) RETURNING "id"`),
+			"dcr_test_client", `["https://claude.ai/callback"]`, ts(at(0)),
+		).Scan(&clientDB); err != nil {
+			t.Fatalf("insert oauth_client: %v", err)
+		}
+
+		insertGrant := func(userDB string, perms []string, resource string, expires time.Time, revoked *time.Time) string {
+			t.Helper()
+			var permsSQL string
+			args := []any{userDB, clientDB}
+			if perms == nil {
+				permsSQL = "NULL"
+			} else {
+				raw, _ := json.Marshal(perms)
+				if db.dialect == identity.Postgres {
+					permsSQL = "ARRAY(SELECT e FROM json_array_elements_text(CAST(? AS json)) WITH ORDINALITY AS p(e, n) ORDER BY n)"
+				} else {
+					permsSQL = "?"
+				}
+				args = append(args, string(raw))
+			}
+			var rev any
+			if revoked != nil {
+				rev = ts(*revoked)
+			}
+			args = append(args, resource, ts(at(0)), ts(expires), rev)
+			var id string
+			err := db.db.QueryRow(db.placeholders(
+				`INSERT INTO "oauth_grant" ("user_id", "client_id", "permissions", "resource", "created_at", "expires_at", "revoked_at") VALUES (?, ?, `+permsSQL+`, ?, ?, ?, ?) RETURNING "id"`),
+				args...,
+			).Scan(&id)
+			if err != nil {
+				t.Fatalf("insert oauth_grant: %v", err)
+			}
+			return id
+		}
+		insertToken := func(grantDB, kind, rawToken string, expires time.Time, revoked *time.Time) {
+			t.Helper()
+			var rev any
+			if revoked != nil {
+				rev = ts(*revoked)
+			}
+			_, err := db.db.Exec(db.placeholders(
+				`INSERT INTO "oauth_token" ("grant_id", "kind", "token_hash", "created_at", "expires_at", "revoked_at") VALUES (?, ?, ?, ?, ?, ?)`),
+				grantDB, kind, identity.HashToken(rawToken), ts(at(0)), ts(expires), rev,
+			)
+			if err != nil {
+				t.Fatalf("insert oauth_token: %v", err)
+			}
+		}
+
+		now := at(time.Minute)
+		cfg, err := identity.ParseConfig([]byte(`{"touchIntervalSeconds": 60, "oauth": {"publicBaseUrl": "https://app.example.com/api/notes"}, "password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := identity.New(s, cfg, identity.WithClock(func() time.Time { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const resource = "https://app.example.com/api/notes/api/mcp"
+		grantDB := insertGrant(aliceDB, []string{"notes.read", "billing.read"}, resource, at(2*time.Hour), nil)
+		accessTok, err := identity.NewOAuthAccessToken(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insertToken(grantDB, "access", accessTok, at(time.Hour), nil)
+
+		reqWith := func(token, host, prefix string) *http.Request {
+			r := httptest.NewRequest(http.MethodGet, "https://"+host+"/api/mcp", nil)
+			r.Host = host
+			r.Header.Set("Authorization", "Bearer "+token)
+			if prefix != "" {
+				r.Header.Set("X-Forwarded-Prefix", prefix)
+			}
+			return r
+		}
+
+		// Valid oat_ token resolves with narrowed roles, OAuthGrantID, and updates lastUsedAt.
+		p, err := svc.Authenticate(reqWith(accessTok, "app.example.com", "/api/notes"))
+		if err != nil {
+			t.Fatalf("Authenticate(valid oat_): %v", err)
+		}
+		if p.ID != alice.ID || p.SessionID != "" || p.APIKeyID != "" || p.OAuthGrantID == "" || p.Transport != identity.TransportBearer {
+			t.Fatalf("principal = %+v", p)
+		}
+		// Role narrowing drops billing.read (not held by user) and keeps only notes.read.
+		if !slices.Equal(p.Permissions, []string{"notes.read"}) {
+			t.Fatalf("narrowed permissions = %v, want [notes.read]", p.Permissions)
+		}
+		// WithPrincipal exposes CredentialOAuth on session.Caller so access.CallEntry emits oauthCall.
+		caller := session.GetCaller(identity.WithPrincipal(ctx, p))
+		entry, ok := access.CallEntry(caller, "ListNotes", http.MethodGet)
+		if !ok || entry.Kind != access.LogOAuthCall || entry.Credential != p.OAuthGrantID {
+			t.Fatalf("access.CallEntry = %+v, ok=%v; want kind=%s credential=%s", entry, ok, access.LogOAuthCall, p.OAuthGrantID)
+		}
+		// sessionOnly refuses OAuth principals on Logout and ChangePassword.
+		if err := svc.Logout(ctx, p); err == nil {
+			t.Error("Logout accepted OAuth principal")
+		}
+		if err := svc.ChangePassword(ctx, p, identity.ChangePasswordInput{Current: "password123", Password: "newpassword123"}); err == nil {
+			t.Error("ChangePassword accepted OAuth principal")
+		}
+
+		// lastUsedAt was written on first request, stays unchanged within touch interval, and updates after.
+		rec, err := s.FindOAuthToken(ctx, identity.HashToken(accessTok))
+		if err != nil || rec.Grant.LastUsedAt == nil || !rec.Grant.LastUsedAt.Equal(at(time.Minute)) {
+			t.Fatalf("after first auth lastUsedAt = %v, err=%v", rec.Grant.LastUsedAt, err)
+		}
+		now = at(90 * time.Second)
+		if _, err := svc.Authenticate(reqWith(accessTok, "app.example.com", "/api/notes")); err != nil {
+			t.Fatalf("second auth: %v", err)
+		}
+		rec, _ = s.FindOAuthToken(ctx, identity.HashToken(accessTok))
+		if !rec.Grant.LastUsedAt.Equal(at(time.Minute)) {
+			t.Errorf("auth within touch interval moved lastUsedAt to %v", rec.Grant.LastUsedAt)
+		}
+		now = at(3 * time.Minute)
+		if _, err := svc.Authenticate(reqWith(accessTok, "app.example.com", "/api/notes")); err != nil {
+			t.Fatalf("third auth: %v", err)
+		}
+		rec, _ = s.FindOAuthToken(ctx, identity.HashToken(accessTok))
+		if !rec.Grant.LastUsedAt.Equal(at(3 * time.Minute)) {
+			t.Errorf("auth after touch interval left lastUsedAt at %v", rec.Grant.LastUsedAt)
+		}
+
+		// Grant with null permissions holds all of the user's roles.
+		allGrantDB := insertGrant(aliceDB, nil, resource, at(2*time.Hour), nil)
+		allTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(allGrantDB, "access", allTok, at(time.Hour), nil)
+		if pAll, err := svc.Authenticate(reqWith(allTok, "app.example.com", "/api/notes")); err != nil || !slices.Equal(pAll.Permissions, []string{"notes.read", "notes.write", "notes.delete"}) {
+			t.Fatalf("all-permissions grant = %+v, %v", pAll.Permissions, err)
+		}
+
+		// Audience mismatch refused (configured publicBaseUrl vs other API's resource).
+		otherGrantDB := insertGrant(aliceDB, nil, "https://app.example.com/api/other/api/mcp", at(2*time.Hour), nil)
+		otherTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(otherGrantDB, "access", otherTok, at(time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(otherTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted token for another resource")
+		}
+
+		// Unconfigured publicBaseUrl falls back to Host + X-Forwarded-Prefix, ignoring scheme.
+		cfgNoBase, _ := identity.ParseConfig([]byte(`{"password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}`))
+		svcNoBase, _ := identity.New(s, cfgNoBase, identity.WithClock(func() time.Time { return now }))
+		if _, err := svcNoBase.Authenticate(reqWith(otherTok, "app.example.com", "/api/other")); err != nil {
+			t.Errorf("Authenticate without configured publicBaseUrl failed for matching Host+prefix: %v", err)
+		}
+		if _, err := svcNoBase.Authenticate(reqWith(otherTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate without configured publicBaseUrl accepted mismatched prefix")
+		}
+
+		// Refresh token (ort_) is refused as a bearer credential, and a DB row with kind='refresh' is refused too.
+		refreshTok, _ := identity.NewOAuthRefreshToken(nil)
+		insertToken(grantDB, "refresh", refreshTok, at(2*time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(refreshTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted ort_ refresh token")
+		}
+		wrongKindTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(grantDB, "refresh", wrongKindTok, at(2*time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(wrongKindTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted token row with kind=refresh")
+		}
+
+		// Revoked token refused.
+		revAt := at(time.Second)
+		revTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(grantDB, "access", revTok, at(time.Hour), &revAt)
+		if _, err := svc.Authenticate(reqWith(revTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted revoked token")
+		}
+
+		// Expired token refused.
+		expTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(grantDB, "access", expTok, at(2*time.Minute), nil)
+		if _, err := svc.Authenticate(reqWith(expTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted expired token")
+		}
+
+		// Revoked grant refused.
+		revGrantDB := insertGrant(aliceDB, nil, resource, at(2*time.Hour), &revAt)
+		revGrantTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(revGrantDB, "access", revGrantTok, at(time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(revGrantTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted token of revoked grant")
+		}
+
+		// Expired grant refused even if token has later expiry.
+		expGrantDB := insertGrant(aliceDB, nil, resource, at(2*time.Minute), nil)
+		expGrantTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(expGrantDB, "access", expGrantTok, at(time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(expGrantTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted token of expired grant")
+		}
+
+		// Pending user refused until approved.
+		pendingUser, err := s.CreateUser(ctx, identity.NewUser{Login: "pending@example.com", PasswordHash: "x", At: at(0), Pending: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pendGrantDB := insertGrant(databaseKey(t, pendingUser.ID), nil, resource, at(2*time.Hour), nil)
+		pendTok, _ := identity.NewOAuthAccessToken(nil)
+		insertToken(pendGrantDB, "access", pendTok, at(time.Hour), nil)
+		if _, err := svc.Authenticate(reqWith(pendTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted pending user's OAuth token")
+		}
+
+		// Disabling user revokes their OAuth grants and tokens; enabling does not restore them.
+		if err := s.SetDisabled(ctx, alice.ID, true, at(5*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Authenticate(reqWith(accessTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted disabled user's OAuth token")
+		}
+		if err := s.SetDisabled(ctx, alice.ID, false, at(6*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Authenticate(reqWith(accessTok, "app.example.com", "/api/notes")); err == nil {
+			t.Error("Authenticate accepted OAuth token revoked when user was disabled")
+		}
+	})
+}
+
+// TestStoreWithoutOAuth verifies a descriptor without oauth answers ErrNotFound
+// on FindOAuthToken and ErrNoOAuth on TouchOAuthGrant without reading OAuth tables.
+func TestStoreWithoutOAuth(t *testing.T) {
+	db := openSQLite(t)
+	for _, tbl := range []string{"oauth_token", "oauth_code", "oauth_grant", "oauth_client"} {
+		if _, err := db.Exec(`DROP TABLE "` + tbl + `"`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := identity.NewSQLStore(db, identity.SQLite, descriptorJSON(t, func(d map[string]any) { delete(d, "oauth") }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if s.HasOAuth() {
+		t.Fatal("HasOAuth true without oauth descriptor")
+	}
+	if _, err := s.FindOAuthToken(ctx, hashOf(1)); !errors.Is(err, identity.ErrNotFound) {
+		t.Errorf("FindOAuthToken = %v, want ErrNotFound", err)
+	}
+	if err := s.TouchOAuthGrant(ctx, missingKey, at(0), at(0)); !errors.Is(err, identity.ErrNoOAuth) {
+		t.Errorf("TouchOAuthGrant = %v, want ErrNoOAuth", err)
+	}
+	alice := mustCreateUser(t, s, "alice@example.com", "Alice")
+	if err := s.SetDisabled(ctx, alice.ID, true, at(time.Minute)); err != nil {
+		t.Errorf("SetDisabled without OAuth tables: %v", err)
 	}
 }

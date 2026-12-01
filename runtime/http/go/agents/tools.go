@@ -10,11 +10,59 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/runtime/http/go/inbound"
+	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/schema/go/crosstable"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
+
+// ReplyTool is the tool an interpreting agent run answers its reply with
+// (notify.Options.InterpretAgent, #602): pass it in Options.Tools as
+// "reply": agents.ReplyTool(notifier) and list "reply" in the interpreter
+// agent's definition.
+func ReplyTool(n *notify.Notifier) Tool {
+	return Tool{
+		Description: "Answers the reply this run interprets with one verb its notice takes: ack, or one of the verbs the task lists. It runs on that notice alone, as the reply's sender, and is repeated back on the reply's channel with its undo. A reply is answered once.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"verb"},
+			"properties": map[string]any{
+				"verb": map[string]any{"type": "string", "description": "ack, or a verb the notice takes."},
+				"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The words the verb takes after it."},
+			},
+		},
+		Class: InternalWrite,
+		Run: func(tc ToolContext) (any, error) {
+			if n == nil {
+				return nil, refuse(400, "invalid_argument", "the reply tool has no notifier")
+			}
+			input := tc.Run.Object("input")
+			replyID, _ := input["reply"].(string)
+			verb := orchestration.TextOf(tc.Args["verb"])
+			var args []string
+			switch raw := tc.Args["args"].(type) {
+			case []any:
+				args = make([]string, len(raw))
+				for i, item := range raw {
+					args[i] = orchestration.TextOf(item)
+				}
+			case []string:
+				args = append([]string{}, raw...)
+			}
+			return n.ExecuteReplyTool(notify.ReplyToolInput{
+				Ctx:         tc.Ctx,
+				Tx:          tc.Tx,
+				Host:        tc.Host,
+				Principal:   tc.Principal.Principal.Principal,
+				Permissions: tc.Principal.Permissions,
+				ReplyID:     replyID,
+				Verb:        verb,
+				Args:        args,
+			})
+		},
+	}
+}
 
 // MCPTool is a tool as tools/list answers it.
 type MCPTool struct {

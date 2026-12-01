@@ -91,13 +91,15 @@ import (
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
-// The triggers of a run (D158).
+// The triggers of a run (D158): TriggerReply is a reply the notifier hands
+// its interpreter (#602), acting for its sender.
 const (
 	TriggerRoute     = "route"
 	TriggerAssigned  = "assigned"
 	TriggerSchedule  = "schedule"
 	TriggerPrincipal = "principal"
 	TriggerInbound   = "inbound"
+	TriggerReply     = "reply"
 )
 
 // The permissions of administering agents (D158).
@@ -1126,11 +1128,34 @@ func (a *Agents) finish(ctx context.Context, runID, outcome, detail string) erro
 		return err
 	}
 	if outcome != "done" && run.Str("trigger") == TriggerAssigned && run.Str("triggerTable") != "" && run.Str("triggerKey") != "" && a.opts.OnReturn != nil {
-		return a.inTransaction(ctx, func(h orchestration.Host) error {
+		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
 			return a.opts.OnReturn(ctx, h, run, rowrefs.RowRef{Table: run.Str("triggerTable"), Key: run.Str("triggerKey")})
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	a.replyEnded(ctx, run, outcome, detail)
 	return nil
+}
+
+// replyEnded tells the notifier that a run interpreting a reply (#602)
+// ended: a reply it did not act on ends refused, and its sender is told.
+func (a *Agents) replyEnded(ctx context.Context, run orchestration.Row, outcome, detail string) {
+	if run.Str("trigger") != TriggerReply {
+		return
+	}
+	replyID, _ := run.Object("input")["reply"].(string)
+	a.replyEndedID(ctx, run.Str("id"), replyID, outcome, detail)
+}
+
+func (a *Agents) replyEndedID(ctx context.Context, runID, replyID, outcome, detail string) {
+	notifier := a.notifierOf()
+	if notifier == nil || replyID == "" {
+		return
+	}
+	if err := notifier.ReplyRunEnded(ctx, replyID, outcome, detail); err != nil {
+		a.log.Warn("a reply run's end was not told", zap.String("run", runID), zap.Error(err))
+	}
 }
 
 func nullable(s string) any {
@@ -1371,6 +1396,9 @@ func (a *Agents) scopeOf(ctx context.Context, request Request) ([]rowrefs.RowRef
 func (a *Agents) refuseRun(ctx context.Context, request Request, definition orchestration.Row, outcome, detail string) error {
 	if definition == nil {
 		a.log.Warn("a run request names no agent", zap.String("agent", request.Agent), zap.String("trigger", request.Trigger))
+		if request.Trigger == TriggerReply && request.Input != nil {
+			a.replyEndedID(ctx, "", orchestration.TextOf(request.Input["reply"]), outcome, detail)
+		}
 		return nil
 	}
 	refused, err := a.create(a.self(ctx), a.host, a.runs, a.runFields(request, definition, nil))
@@ -1380,6 +1408,7 @@ func (a *Agents) refuseRun(ctx context.Context, request Request, definition orch
 	if err := a.moveRun(ctx, refused.Str("id"), "cancelled", map[string]any{"outcome": outcome, "detail": detail, "endedAt": a.now()}); err != nil {
 		return err
 	}
+	a.replyEnded(ctx, refused, outcome, detail)
 	if request.Trigger == TriggerAssigned && request.SubjectTable != "" && request.SubjectKey != "" && a.opts.OnReturn != nil {
 		row := rowrefs.RowRef{Table: request.SubjectTable, Key: request.SubjectKey}
 		return a.inTransaction(ctx, func(h orchestration.Host) error {
@@ -2213,6 +2242,34 @@ func (a *Agents) RouteRequest(ctx context.Context, h notifications.Host, request
 	}
 	if request.Task != "" {
 		input.Input = map[string]any{"task": request.Task}
+	}
+	return a.RequestRun(ctx, host, input, 0)
+}
+
+// ReplyRequest is a reply interpreter's run request (notify.Agents, #602):
+// trigger reply, about the notice's record, acting for the reply's sender,
+// its task the reply's text and its input naming the reply's row, in the
+// reply's transaction.
+func (a *Agents) ReplyRequest(ctx context.Context, h notifications.Host, request notify.ReplyAgentRequest) error {
+	host, err := orchestration.Of(h)
+	if err != nil {
+		return err
+	}
+	sender := &PrincipalRef{Kind: request.SenderKind, Subject: request.SenderID}
+	input := Request{
+		Trigger:      TriggerReply,
+		Agent:        request.Agent,
+		SubjectTable: request.SubjectTable,
+		SubjectKey:   request.SubjectKey,
+		RequestedBy:  sender,
+		ActingFor:    sender,
+		Input: map[string]any{
+			"task":      request.Task,
+			"reply":     request.Reply,
+			"notice":    request.Notice,
+			"reference": request.Reference,
+			"channel":   request.Channel,
+		},
 	}
 	return a.RequestRun(ctx, host, input, 0)
 }

@@ -67,10 +67,13 @@ type DepsWiring struct {
 
 	// Calendar and Search report whether the database has a calendar
 	// source or a @searchable table (Database.CrossTables()); SearchQueues
-	// are the @searchable declarations' queues, sorted.
-	Calendar     bool
-	Search       bool
-	SearchQueues []string
+	// are the @searchable declarations' queues, sorted. SearchEnvironment
+	// is set when a Postgres @searchable database copies its index rows
+	// into the stack's search database (#740).
+	Calendar          bool
+	Search            bool
+	SearchEnvironment bool
+	SearchQueues      []string
 
 	// AudienceQueues are the @audience declarations' queues (#734),
 	// sorted: a @worker of one resolves each message's rows through the
@@ -137,6 +140,7 @@ func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	sort.Strings(w.SearchQueues)
+	w.SearchEnvironment = w.Search && !sqlite && db.SearchesEnvironment()
 	for _, td := range db.AudienceTables() {
 		if q := td.Audience.Queue; q != "" && !slices.Contains(w.AudienceQueues, q) {
 			w.AudienceQueues = append(w.AudienceQueues, q)

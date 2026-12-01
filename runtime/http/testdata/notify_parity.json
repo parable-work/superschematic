@@ -1,5 +1,5 @@
 {
-  "comment": "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, and Rust's quiet_delay_seconds of the wall time); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
+  "comment": "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
   "addresses": [
     {
       "kind": "email",
@@ -251,6 +251,80 @@
         "undo": false,
         "code": false
       }
+    }
+  ],
+  "referenceInText": [
+    {
+      "text": "the pump on #142 is fixed",
+      "want": 142
+    },
+    {
+      "text": "#7, all done",
+      "want": 7
+    },
+    {
+      "text": "close #142.",
+      "want": 142
+    },
+    {
+      "text": "about #142: close it",
+      "want": 142
+    },
+    {
+      "text": "done #42;",
+      "want": 42
+    },
+    {
+      "text": "is #9 done?",
+      "want": 9
+    },
+    {
+      "text": "yes #5!",
+      "want": 5
+    },
+    {
+      "text": "first #12 then #34",
+      "want": 12
+    },
+    {
+      "text": "see a#142",
+      "want": null
+    },
+    {
+      "text": "see a#142 and #99",
+      "want": 99
+    },
+    {
+      "text": "yes (#142)",
+      "want": null
+    },
+    {
+      "text": "#142x",
+      "want": null
+    },
+    {
+      "text": "#142x #7!",
+      "want": 7
+    },
+    {
+      "text": "fixed it.",
+      "want": null
+    },
+    {
+      "text": "room 142 is fixed",
+      "want": null
+    },
+    {
+      "text": "done #",
+      "want": null
+    },
+    {
+      "text": "  #007  ",
+      "want": 7
+    },
+    {
+      "text": "",
+      "want": null
     }
   ],
   "quietHours": [

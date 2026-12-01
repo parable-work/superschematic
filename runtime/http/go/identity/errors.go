@@ -78,6 +78,9 @@ const (
 	// a route that acts on its own account: the key routes of the session
 	// set, logout and changePassword.
 	sessionOnlyMessage = "An API key does not act on its own account: sign in with a session"
+	// oauthTokenNotHeldMessage is the 403 of a caller an OAuth access token
+	// authenticated on a route that acts on its own account (#695).
+	oauthTokenNotHeldMessage = "An API key or an OAuth token does not act on its own account: sign in with a session"
 	// apiKeyNotHeldMessage is the 403 of a createApiKey naming a permission
 	// the caller does not hold.
 	apiKeyNotHeldMessage = "An API key names only permissions its user holds"

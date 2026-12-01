@@ -21,13 +21,31 @@ type AgentRequest struct {
 	Route        string
 }
 
-// Agents is the agent dispatcher a route's { agent } recipient reaches
-// (D158, D192): the HTTP runtime's agents package, whose Request puts the
-// run request on its queue in h, the routing transaction, so the run is
-// asked for once the routing commits or not at all. A notifier without
-// one logs the route and reaches no one.
+// ReplyAgentRequest is the run request an interpreting reply makes (#602,
+// D158): the agent by name, the notice's record, the reply's sender whom
+// the run acts for, and the reply's row and text.
+type ReplyAgentRequest struct {
+	Agent        string
+	SubjectTable string
+	SubjectKey   string
+	SenderKind   string
+	SenderID     string
+	Task         string
+	Reply        string
+	Notice       string
+	Reference    int64
+	Channel      string
+}
+
+// Agents is the agent dispatcher a route's { agent } recipient or an
+// interpreting reply reaches (D158, D192, #602): the HTTP runtime's agents
+// package, whose methods put the run request on its queue in h, the
+// caller's transaction, so the run is asked for once the transaction
+// commits or not at all. A notifier without one logs route agent
+// recipients and does not interpret free-text replies.
 type Agents interface {
 	RouteRequest(ctx context.Context, h notifications.Host, request AgentRequest) error
+	ReplyRequest(ctx context.Context, h notifications.Host, request ReplyAgentRequest) error
 }
 
 // lapsed reports whether identity, a row of the channel identities read
@@ -48,15 +66,16 @@ func (n *Notifier) lapsed(ctx context.Context, h notifications.Host, identity Ch
 // requestAgents puts the run request of each { agent } recipient of a
 // route on the dispatcher's queue in h (D158).
 func (n *Notifier) requestAgents(ctx context.Context, h notifications.Host, event raisedEvent, route string, specs []recipientSpec) error {
+	agents := n.agentsOf()
 	for _, spec := range specs {
 		if spec.Agent == nil {
 			continue
 		}
-		if n.opts.Agents == nil {
+		if agents == nil {
 			n.log.Warn("a route names an agent, and the notifier has no agent dispatcher")
 			continue
 		}
-		if err := n.opts.Agents.RouteRequest(ctx, h, AgentRequest{
+		if err := agents.RouteRequest(ctx, h, AgentRequest{
 			Agent:        *spec.Agent,
 			Task:         spec.Task,
 			SubjectTable: event.Table,

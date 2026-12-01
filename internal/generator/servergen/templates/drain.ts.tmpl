@@ -169,7 +169,7 @@ export class {{ .QueueWakeClass }} extends WorkflowEntrypoint<unknown, WakeParam
  * idle a while.
  */
 async function drain(on: { readonly cron?: string; readonly wake?: string }): Promise<void> {
-{{- if $api.Config }}
+{{- if or $api.Config .LoadsDatabaseFromEnv }}
 {{- if .SecretBindings }}
   // The string bindings, and the value of each Secrets Store secret the
   // config names, awaited once per isolate.
@@ -178,7 +178,9 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // The string bindings.
   const values = stackEnvOf(env);
 {{- end }}
+{{- if $api.Config }}
   const {{ $api.Config }} = configure({{ tsQuote $api.Service }}, () => {{ $api.Module }}.{{ $api.ConfigLoader }}(values));
+{{- end }}
 {{- end }}
 {{- if .Clients }}
 
@@ -201,7 +203,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // The API's database, over the hyperdrive binding its connection names
   // (D92), which connects within the firing alone.
 {{- range .PostgresDatabases }}
-  const {{ .Var }} = hyperdriveDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = hyperdriveDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }}, values)){{ else }}{{ .From }}{{ end }});
 {{- end }}
 {{- end }}
 {{- if .SQLiteDatabases }}
@@ -229,6 +231,14 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // health on its schedule, and the deliveries past their retention.
   const upkeep = {{ $api.Module }}.notifierUpkeepOf({{ $api.Deps }});
 {{- end }}
+{{- if .Worker.EnvironmentCopy }}
+  // Environment-wide search indexing (#740): copy indexed rows into the
+  // stack's search database.
+  const {{ .Worker.EnvironmentCopy.Var }} = {
+    database: {{ tsQuote .Worker.EnvironmentCopy.Database }},
+    index: { orm: {{ .Worker.EnvironmentCopy.Index.ORM }}({{ .Worker.EnvironmentCopy.Index.Var }}), definition: {{ .Worker.EnvironmentCopy.Index.EnvironmentSearch }} },
+  };
+{{- end }}
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queue: queue.name, concurrency, drainSeconds, ...on });
   // The window's end stops the claims, as SIGTERM stops main.ts's; a wake's
   // run stops sooner, once the queue was idle a while.
@@ -242,7 +252,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
             id: claim.id,
             token: claim.token,
             attempt: claim.attempt,
-            handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
+            handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
           })),
         extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
         complete: (id, token) => queue.complete(id, token),

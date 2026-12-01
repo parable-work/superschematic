@@ -400,6 +400,92 @@ func TestParityVectors(t *testing.T) {
 	})
 }
 
+const oauthParityPath = "../../testdata/oauth_parity.json"
+
+// TestOAuthParityVectors checks the Go identity runtime against the OAuth
+// parity corpus's tokens, credentials, and config vectors (#695).
+func TestOAuthParityVectors(t *testing.T) {
+	data, err := os.ReadFile(filepath.FromSlash(oauthParityPath))
+	if err != nil {
+		t.Fatalf("read %s: %v", oauthParityPath, err)
+	}
+	var file struct {
+		Tokens []struct {
+			Bytes       string `json:"bytes"`
+			Access      string `json:"access"`
+			AccessHash  string `json:"accessHash"`
+			Refresh     string `json:"refresh"`
+			RefreshHash string `json:"refreshHash"`
+		} `json:"tokens"`
+		Credentials []struct {
+			Name    string         `json:"name"`
+			Headers [][2]string    `json:"headers"`
+			Want    credentialWant `json:"want"`
+		} `json:"credentials"`
+		Config []struct {
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+			Want  *struct {
+				PublicBaseURL string `json:"publicBaseUrl"`
+			} `json:"want"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("parse %s: %v", oauthParityPath, err)
+	}
+
+	t.Run("tokens", func(t *testing.T) {
+		for _, c := range file.Tokens {
+			b, err := hex.DecodeString(c.Bytes)
+			if err != nil {
+				t.Fatalf("bytes %s: %v", c.Bytes, err)
+			}
+			access, err := identity.NewOAuthAccessToken(bytes.NewReader(b))
+			if err != nil {
+				t.Fatalf("NewOAuthAccessToken: %v", err)
+			}
+			refresh, err := identity.NewOAuthRefreshToken(bytes.NewReader(b))
+			if err != nil {
+				t.Fatalf("NewOAuthRefreshToken: %v", err)
+			}
+			if !identity.IsOAuthAccessToken(access) || identity.IsOAuthRefreshToken(access) {
+				t.Errorf("access token %q shape predicates failed", access)
+			}
+			if !identity.IsOAuthRefreshToken(refresh) || identity.IsOAuthAccessToken(refresh) {
+				t.Errorf("refresh token %q shape predicates failed", refresh)
+			}
+			check(t, c.Bytes, [4]string{access, identity.HashToken(access), refresh, identity.HashToken(refresh)},
+				[4]string{c.Access, c.AccessHash, c.Refresh, c.RefreshHash})
+		}
+	})
+
+	t.Run("credentials", func(t *testing.T) {
+		for _, c := range file.Credentials {
+			got := credential(credentialCase{Name: c.Name, CookieName: "session", Headers: c.Headers})
+			check(t, c.Name, got, c.Want)
+		}
+	})
+
+	t.Run("config", func(t *testing.T) {
+		for _, c := range file.Config {
+			cfg, err := identity.ParseConfig(c.Input)
+			if c.Want == nil {
+				if err == nil {
+					t.Errorf("%s: ParseConfig accepted %s", c.Name, c.Input)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: ParseConfig error %v", c.Name, err)
+				continue
+			}
+			if got := cfg.WithDefaults().OAuth.PublicBaseURL; got != c.Want.PublicBaseURL {
+				t.Errorf("%s: publicBaseUrl = %q, want %q", c.Name, got, c.Want.PublicBaseURL)
+			}
+		}
+	})
+}
+
 // unique fails when two cases share a name, and returns the cases.
 func unique[C any](t *testing.T, cases []C, name func(C) string) []C {
 	t.Helper()

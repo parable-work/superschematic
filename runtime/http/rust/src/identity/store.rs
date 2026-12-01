@@ -23,6 +23,8 @@ pub enum StoreError {
     NoApiKeys,
     /// The descriptor names no role proposal table (#625).
     NoRoleProposals,
+    /// The descriptor names no OAuth tables (#695).
+    NoOAuth,
     /// `approve_user` found the user not waiting for approval (D81), or
     /// `approve_role_proposal`/`deny_role_proposal` found a proposal already
     /// decided (#625).
@@ -56,6 +58,7 @@ impl fmt::Display for StoreError {
             StoreError::NoRoleProposals => {
                 f.write_str("identity: the schema has no role proposals")
             }
+            StoreError::NoOAuth => f.write_str("identity: the schema has no OAuth tables"),
             StoreError::NotPending => f.write_str("identity: not pending"),
             StoreError::SelfApproval => {
                 f.write_str("identity: the proposer cannot approve their own role proposal")
@@ -437,5 +440,11 @@ pub trait Store: Send + Sync + 'static {
         _at: SystemTime,
     ) -> Result<RoleProposal, StoreError> {
         Err(StoreError::NoRoleProposals)
+    }
+
+    /// The OAuth 2.1 authorization server store over this database's OAuth
+    /// tables (#695), or `None` when the descriptor names none.
+    fn oauth(&self) -> Option<&dyn super::oauth_store::OAuthStore> {
+        None
     }
 }

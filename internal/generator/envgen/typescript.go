@@ -249,6 +249,13 @@ func WriteTypeScriptEnvConfig(output *ConfigOutput, apiDir string) error {
 		derived := typeScriptDerivedField{Key: field.Key, KeyLiteral: jsString(field.Key)}
 		switch field.Kind {
 		case ir.EdgeSQL:
+			if field.From == "search" {
+				derived.Reader, derived.Type = "loadDatabase", "Database"
+				derived.Doc = fmt.Sprintf("The connection to %s, the stack's search database (#740). It is read from %s_*.", field.Service, field.Key)
+				view.HasDatabaseType = true
+				view.HasDatabase = true
+				break
+			}
 			from := "its one DB-kind dependency"
 			if field.From == "authDb" {
 				from = "its authDb"

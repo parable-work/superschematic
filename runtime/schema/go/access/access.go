@@ -61,10 +61,11 @@ type GrantReach struct {
 }
 
 // The kinds of credential a call comes with, for the access log (D114,
-// D156).
+// D156, #695).
 const (
 	CredentialAPIKey = "apiKey"
 	CredentialGrant  = "grant"
+	CredentialOAuth  = "oauth"
 )
 
 // Credential is the credential a call came with: an API key's or a
@@ -250,12 +251,13 @@ type GrantAuthority interface {
 	AuthenticateGrant(ctx context.Context, token string, now time.Time) (GrantAuthentication, error)
 }
 
-// The kinds of access-log entry (D114, D156).
+// The kinds of access-log entry (D114, D156, #695).
 const (
 	LogReveal    = "reveal"
 	LogAgentRead = "agentRead"
 	LogKeyCall   = "keyCall"
 	LogGrantCall = "grantCall"
+	LogOAuthCall = "oauthCall"
 )
 
 // LogEntry is one entry of the access log: a reveal of an Encrypted<T>
@@ -300,6 +302,8 @@ func CallEntry(p Principal, operation, method string) (LogEntry, bool) {
 		entry.Kind = LogKeyCall
 	case p.Credential != nil && p.Credential.Kind == CredentialGrant:
 		entry.Kind = LogGrantCall
+	case p.Credential != nil && p.Credential.Kind == CredentialOAuth:
+		entry.Kind = LogOAuthCall
 	default:
 		return LogEntry{}, false
 	}

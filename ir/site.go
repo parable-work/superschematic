@@ -299,6 +299,12 @@ type SiteOriginAPI struct {
 	// the path and every path under it reach the server with Path taken
 	// off, the query kept.
 	Path string `json:"path"`
+
+	// OAuth reports that the API's @userSessions declares oauth (#695):
+	// the site's platform forwards root /.well-known OAuth and OpenID
+	// Connect discovery paths to the server with the path intact and
+	// X-Forwarded-Prefix set to Path.
+	OAuth bool `json:"oauth,omitempty"`
 }
 
 // OriginAPI returns the API service named service of the site's origin, or

@@ -65,6 +65,8 @@
 //! [`Notifier::raise_sqlite`].
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod interpreter;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod notifier;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod replies;
@@ -220,6 +222,41 @@ pub fn looks_like_code(text: &str) -> bool {
     (4..=12).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// Whether `c` is whitespace as JavaScript's `\s` reads it: Unicode
+/// whitespace and U+FEFF, excluding U+0085.
+fn js_space(c: char) -> bool {
+    c != '\u{85}' && (c.is_whitespace() || c == '\u{feff}')
+}
+
+/// The `#<digits>` reference a free-text reply names anywhere in its words,
+/// at start or whitespace boundaries and followed by whitespace, punctuation
+/// (`. , ; : ! ?`), or end of string (#602, #607).
+pub fn reference_in_text(text: &str) -> Option<i64> {
+    let mut prev_space = true;
+    for (idx, ch) in text.char_indices() {
+        if ch == '#' && prev_space {
+            let after_hash = &text[idx + ch.len_utf8()..];
+            let digit_len = after_hash.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len > 0 {
+                let tail = &after_hash[digit_len..];
+                let ok_end = match tail.chars().next() {
+                    None => true,
+                    Some(next) => {
+                        js_space(next) || matches!(next, '.' | ',' | ';' | ':' | '!' | '?')
+                    }
+                };
+                if ok_end {
+                    if let Ok(n) = after_hash[..digit_len].parse::<i64>() {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        prev_space = js_space(ch);
+    }
+    None
+}
+
 /// The minutes of the day of a time of day: `HH:MM`, or the `HH:MM:SS` a
 /// `Temporal.Time` is stored as, its seconds dropped.
 fn minutes_of(text: &str) -> Option<u32> {
@@ -256,8 +293,9 @@ fn minutes_of(text: &str) -> Option<u32> {
 /// How many seconds from a wall time (its minutes of the day and its
 /// second) until the quiet hours `[start, end)` end, or 0 when it is
 /// outside them. A window that crosses midnight (22:00 to 07:00) is read as
-/// one. The notifier reads the wall time of an instant in a zone from
-/// Postgres, which holds the zone database.
+/// one. It counts wall minutes, which a night the clocks change inside the
+/// window gets wrong by the change: the notifier holds a notice with
+/// `quiet_delay_at` (#602), from the UTC instant in the zone.
 pub fn quiet_delay_seconds(
     wall_minutes: u32,
     second: u32,
@@ -281,6 +319,94 @@ pub fn quiet_delay_seconds(
     }
     let minutes = (u64::from(to) + 1440 - u64::from(now)) % 1440;
     (minutes * 60).saturating_sub(u64::from(second))
+}
+
+/// The first UTC instant whose wall time in `tz` reaches `date` at
+/// `minutes` past midnight: the instant the clock shows it, the earlier of
+/// two when the clocks go back over it, and the instant of the jump when
+/// they go forward past it (D153, #602).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn instant_of_wall(
+    date: jiff::civil::Date,
+    minutes: u32,
+    tz: &jiff::tz::TimeZone,
+) -> Result<jiff::Timestamp, super::Error> {
+    let extra_days = i64::from(minutes / 1440);
+    let rem = minutes % 1440;
+    let target_date = if extra_days == 0 {
+        date
+    } else {
+        date.checked_add(jiff::Span::new().days(extra_days))
+            .map_err(|err| super::Error::Invalid(format!("the quiet hours date: {err}")))?
+    };
+    let time = jiff::civil::Time::new((rem / 60) as i8, (rem % 60) as i8, 0, 0)
+        .map_err(|err| super::Error::Invalid(format!("the quiet hours time: {err}")))?;
+    let dt = target_date.to_datetime(time);
+    let amb = tz.to_ambiguous_timestamp(dt);
+    match amb.offset() {
+        jiff::tz::AmbiguousOffset::Unambiguous { offset } => offset
+            .to_timestamp(dt)
+            .map_err(|err| super::Error::Invalid(format!("the quiet hours instant: {err}"))),
+        jiff::tz::AmbiguousOffset::Fold { before, .. } => before
+            .to_timestamp(dt)
+            .map_err(|err| super::Error::Invalid(format!("the quiet hours instant: {err}"))),
+        jiff::tz::AmbiguousOffset::Gap { before, after } => {
+            // A wall time the clocks skip: the instant of the jump, the
+            // first whose wall time passes dt.
+            let probe = after
+                .to_timestamp(dt)
+                .map_err(|err| super::Error::Invalid(format!("the quiet hours instant: {err}")))?;
+            if let Some(transition) = tz.following(probe).next() {
+                Ok(transition.timestamp())
+            } else {
+                before
+                    .to_timestamp(dt)
+                    .map_err(|err| super::Error::Invalid(format!("the quiet hours instant: {err}")))
+            }
+        }
+    }
+}
+
+/// How many seconds from `at` until the quiet hours `[start, end)` of
+/// `zone` end, or 0 when `at` is outside them: the window of the day
+/// before `at`'s and of `at`'s own day, each from the instant its start is
+/// reached to the instant its end is (D153, #602).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub fn quiet_delay_at(
+    at: std::time::SystemTime,
+    zone: &str,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<u64, super::Error> {
+    let (Some(from), Some(to)) = (start.and_then(minutes_of), end.and_then(minutes_of)) else {
+        return Ok(0);
+    };
+    if from == to {
+        return Ok(0);
+    }
+    let timestamp = jiff::Timestamp::try_from(at)
+        .map_err(|err| super::Error::Invalid(format!("the time {at:?}: {err}")))?;
+    let tz = jiff::tz::TimeZone::get(zone)
+        .map_err(|err| super::Error::Invalid(format!("the time zone {zone}: {err}")))?;
+    let ms = timestamp.as_nanosecond().div_euclid(1_000_000);
+    let today = timestamp.to_zoned(tz.clone()).date();
+    let yesterday = today
+        .yesterday()
+        .map_err(|err| super::Error::Invalid(format!("the quiet hours date: {err}")))?;
+    let next_day = if from > to { 1440 } else { 0 };
+    for day in [yesterday, today] {
+        let opens = instant_of_wall(day, from, &tz)?
+            .as_nanosecond()
+            .div_euclid(1_000_000);
+        let closes = instant_of_wall(day, next_day + to, &tz)?
+            .as_nanosecond()
+            .div_euclid(1_000_000);
+        if ms >= opens && ms < closes {
+            let remaining = u128::try_from(closes - ms).unwrap_or(0);
+            return Ok(u64::try_from(remaining.div_ceil(1000)).unwrap_or(u64::MAX));
+        }
+    }
+    Ok(0)
 }
 
 /// Whether `held`, a principal's permissions, may use `need` within `cap`,
@@ -375,6 +501,14 @@ mod tests {
                 "reply {case}"
             );
         }
+        for case in vectors["referenceInText"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(
+                reference_in_text(text),
+                case["want"].as_i64(),
+                "referenceInText {case}"
+            );
+        }
         for case in vectors["quietHours"].as_array().unwrap() {
             let wall = case["wall"].as_str().unwrap();
             let parts: Vec<u32> = wall.split(':').map(|p| p.parse().unwrap()).collect();
@@ -385,6 +519,48 @@ mod tests {
                 case["end"].as_str(),
             );
             assert_eq!(got, case["want"].as_u64().unwrap(), "quiet hours {case}");
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            {
+                let at: std::time::SystemTime = case["at"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<jiff::Timestamp>()
+                    .unwrap()
+                    .into();
+                let got_at = quiet_delay_at(
+                    at,
+                    case["zone"].as_str().unwrap(),
+                    case["start"].as_str(),
+                    case["end"].as_str(),
+                )
+                .unwrap();
+                assert_eq!(
+                    got_at,
+                    case["want"].as_u64().unwrap(),
+                    "quiet hours at {case}"
+                );
+            }
+        }
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        for case in vectors["quietHoursAcrossChanges"].as_array().unwrap() {
+            let at: std::time::SystemTime = case["at"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .into();
+            let got = quiet_delay_at(
+                at,
+                case["zone"].as_str().unwrap(),
+                case["start"].as_str(),
+                case["end"].as_str(),
+            )
+            .unwrap();
+            assert_eq!(
+                got,
+                case["want"].as_u64().unwrap(),
+                "quiet hours across changes {case}"
+            );
         }
         for case in vectors["trust"].as_array().unwrap() {
             let held = strings(&case["held"]);
@@ -415,5 +591,40 @@ mod tests {
                 "id {case}"
             );
         }
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[test]
+    fn quiet_delay_at_rounds_subsecond_up_and_validates_zone() {
+        // Spring-forward night 2027-03-14: 01:00 to 02:30 ends at jump 07:00:00Z.
+        let at_exact: std::time::SystemTime = "2027-03-14T06:59:59Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .into();
+        let at_frac: std::time::SystemTime = "2027-03-14T06:59:59.500Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .into();
+        let at_jump: std::time::SystemTime = "2027-03-14T07:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .into();
+        assert_eq!(
+            quiet_delay_at(at_exact, "America/New_York", Some("01:00"), Some("02:30")).unwrap(),
+            1
+        );
+        assert_eq!(
+            quiet_delay_at(at_frac, "America/New_York", Some("01:00"), Some("02:30")).unwrap(),
+            1
+        );
+        assert_eq!(
+            quiet_delay_at(at_jump, "America/New_York", Some("01:00"), Some("02:30")).unwrap(),
+            0
+        );
+        assert_eq!(
+            quiet_delay_at(at_exact, "Nowhere/Else", None, None).unwrap(),
+            0
+        );
+        assert!(quiet_delay_at(at_exact, "Nowhere/Else", Some("22:00"), Some("07:00")).is_err());
     }
 }

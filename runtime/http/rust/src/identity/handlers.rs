@@ -32,6 +32,8 @@ use crate::{
 
 use super::cross_origin::first;
 use super::errors::unauthenticated;
+use super::oauth::{ApproveOAuthRequestInput, DenyOAuthRequestInput};
+use super::oauth_axum::oauth_base_of;
 use super::service::{
     ChangePasswordInput, CreateApiKeyInput, CreateUserInput, IdentityPrincipal, Input,
     IssuedSession, LoginInput, RegisterInput, Registered, RoleInput, Service, SetPasswordInput,
@@ -81,6 +83,15 @@ pub const OP_REVOKE_USER_API_KEY: &str = "revokeUserApiKey";
 pub const OP_LIST_ROLE_PROPOSALS: &str = "listRoleProposals";
 pub const OP_APPROVE_ROLE_PROPOSAL: &str = "approveRoleProposal";
 pub const OP_DENY_ROLE_PROPOSAL: &str = "denyRoleProposal";
+/// The OAuth consent and connected-app operations of `@userSessions` (#695).
+pub const OP_GET_OAUTH_REQUEST: &str = "getOAuthRequest";
+pub const OP_APPROVE_OAUTH_REQUEST: &str = "approveOAuthRequest";
+pub const OP_DENY_OAUTH_REQUEST: &str = "denyOAuthRequest";
+pub const OP_LIST_OAUTH_GRANTS: &str = "listOAuthGrants";
+pub const OP_REVOKE_OAUTH_GRANT: &str = "revokeOAuthGrant";
+/// The OAuth grant administration operations of `@userAdministration` (#695).
+pub const OP_LIST_USER_OAUTH_GRANTS: &str = "listUserOAuthGrants";
+pub const OP_REVOKE_USER_OAUTH_GRANT: &str = "revokeUserOAuthGrant";
 
 /// The default route prefixes of the two sets.
 pub const DEFAULT_USER_SESSIONS_PATH: &str = "auth";
@@ -88,7 +99,7 @@ pub const DEFAULT_USER_ADMINISTRATION_PATH: &str = "auth/admin";
 
 /// One of the user model's routes: its operation's name, the set it belongs
 /// to, its method and its path under the set's path, with `{id}`,
-/// `{roleId}` and `{keyId}` for its path parameters.
+/// `{roleId}`, `{keyId}` and `{grantId}` for its path parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Operation {
     pub name: &'static str,
@@ -102,6 +113,10 @@ pub struct Operation {
     /// which the administration set has only when [`Service::with_role_review`]
     /// is set.
     pub role_review: bool,
+    /// The route is one of the OAuth operations (#695), which its set has
+    /// only when OAuth is turned on for it ([`Service::with_oauth`],
+    /// [`Service::with_oauth_administration`]).
+    pub oauth: bool,
     pub method: &'static str,
     pub path: &'static str,
 }
@@ -117,6 +132,7 @@ const fn op(
         administration,
         api_keys: false,
         role_review: false,
+        oauth: false,
         method,
         path,
     }
@@ -134,6 +150,7 @@ const fn key_op(
         administration,
         api_keys: true,
         role_review: false,
+        oauth: false,
         method,
         path,
     }
@@ -146,13 +163,32 @@ const fn review_op(name: &'static str, method: &'static str, path: &'static str)
         administration: true,
         api_keys: false,
         role_review: true,
+        oauth: false,
+        method,
+        path,
+    }
+}
+
+/// An OAuth operation.
+const fn oauth_op(
+    name: &'static str,
+    administration: bool,
+    method: &'static str,
+    path: &'static str,
+) -> Operation {
+    Operation {
+        name,
+        administration,
+        api_keys: false,
+        role_review: false,
+        oauth: true,
         method,
         path,
     }
 }
 
 /// Every route of the user model, in `ir/identity_routes.go`'s order, each
-/// set's API key operations after its others.
+/// set's API key and OAuth operations after its others.
 pub const OPERATIONS: &[Operation] = &[
     op(OP_LOGIN, false, "POST", "login"),
     op(OP_LOGOUT, false, "POST", "logout"),
@@ -190,6 +226,33 @@ pub const OPERATIONS: &[Operation] = &[
         "role-proposals/{id}/approve",
     ),
     review_op(OP_DENY_ROLE_PROPOSAL, "POST", "role-proposals/{id}/deny"),
+    oauth_op(OP_GET_OAUTH_REQUEST, false, "GET", "oauth/requests/{id}"),
+    oauth_op(
+        OP_APPROVE_OAUTH_REQUEST,
+        false,
+        "POST",
+        "oauth/requests/{id}/approve",
+    ),
+    oauth_op(
+        OP_DENY_OAUTH_REQUEST,
+        false,
+        "POST",
+        "oauth/requests/{id}/deny",
+    ),
+    oauth_op(OP_LIST_OAUTH_GRANTS, false, "GET", "oauth/grants"),
+    oauth_op(OP_REVOKE_OAUTH_GRANT, false, "DELETE", "oauth/grants/{id}"),
+    oauth_op(
+        OP_LIST_USER_OAUTH_GRANTS,
+        true,
+        "GET",
+        "users/{id}/oauth/grants",
+    ),
+    oauth_op(
+        OP_REVOKE_USER_OAUTH_GRANT,
+        true,
+        "DELETE",
+        "users/{id}/oauth/grants/{grantId}",
+    ),
 ];
 
 /// `@userSessions` on an operation set, as `ir.UserSessionsConfig` holds it.
@@ -350,6 +413,12 @@ impl Service {
                 match administration {
                     Some(_) if operation.api_keys && !self.api_key_administration() => continue,
                     Some(_) if operation.role_review && self.role_review().is_none() => continue,
+                    Some(_)
+                        if operation.oauth
+                            && !(self.oauth().is_some() && self.oauth_administration()) =>
+                    {
+                        continue
+                    }
                     Some(set) if set.path.is_empty() => DEFAULT_USER_ADMINISTRATION_PATH,
                     Some(set) => set.path.as_str(),
                     None => continue,
@@ -367,6 +436,7 @@ impl Service {
                     }
                     Some(set) if !set.register && operation.name == OP_REGISTER => continue,
                     Some(_) if operation.api_keys && !self.api_keys() => continue,
+                    Some(_) if operation.oauth && self.oauth().is_none() => continue,
                     Some(set) if set.path.is_empty() => DEFAULT_USER_SESSIONS_PATH,
                     Some(set) => set.path.as_str(),
                     None => continue,
@@ -476,6 +546,15 @@ impl Service {
             | OP_REVOKE_USER_API_KEY => {
                 self.serve_api_keys(op, &caller, parts, body, request_id)
                     .await
+            }
+            OP_GET_OAUTH_REQUEST
+            | OP_APPROVE_OAUTH_REQUEST
+            | OP_DENY_OAUTH_REQUEST
+            | OP_LIST_OAUTH_GRANTS
+            | OP_REVOKE_OAUTH_GRANT
+            | OP_LIST_USER_OAUTH_GRANTS
+            | OP_REVOKE_USER_OAUTH_GRANT => {
+                self.serve_oauth(op, &caller, parts, body, request_id).await
             }
             OP_CREATE_USER | OP_LIST_USERS | OP_GET_USER | OP_DISABLE_USER | OP_ENABLE_USER
             | OP_APPROVE_USER | OP_SET_USER_PASSWORD => {
@@ -635,6 +714,56 @@ impl Service {
                         self.revoke_user_api_key(caller, &id, &key_id).await?;
                     }
                 }
+                Ok(done(request_id))
+            }
+        }
+    }
+
+    /// The OAuth consent and connected-app routes of both sets (#695).
+    async fn serve_oauth(
+        &self,
+        op: &str,
+        caller: &IdentityPrincipal,
+        parts: &mut Parts,
+        body: Body,
+        request_id: Option<&str>,
+    ) -> Result<Response, ApiError> {
+        let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
+        match op {
+            OP_LIST_OAUTH_GRANTS => Ok(ok(&self.list_oauth_grants(caller).await?)),
+            OP_GET_OAUTH_REQUEST => {
+                let id = path_param(parts, "id").await?;
+                Ok(ok(&self.get_oauth_request(caller, &id).await?))
+            }
+            OP_APPROVE_OAUTH_REQUEST => {
+                let id = path_param(parts, "id").await?;
+                let input: ApproveOAuthRequestInput = decode(body).await?;
+                let base = oauth_base_of(self, parts);
+                Ok(ok(&self
+                    .approve_oauth_request(caller, &id, &input, &base)
+                    .await?))
+            }
+            OP_DENY_OAUTH_REQUEST => {
+                let id = path_param(parts, "id").await?;
+                let input: DenyOAuthRequestInput = decode(body).await?;
+                let base = oauth_base_of(self, parts);
+                Ok(ok(&self
+                    .deny_oauth_request(caller, &id, &input, &base)
+                    .await?))
+            }
+            OP_REVOKE_OAUTH_GRANT => {
+                let id = path_param(parts, "id").await?;
+                self.revoke_oauth_grant(caller, &id).await?;
+                Ok(done(request_id))
+            }
+            OP_LIST_USER_OAUTH_GRANTS => {
+                let id = path_param(parts, "id").await?;
+                Ok(ok(&self.list_user_oauth_grants(caller, &id).await?))
+            }
+            _ => {
+                let id = path_param(parts, "id").await?;
+                let grant_id = path_param(parts, "grantId").await?;
+                self.revoke_user_oauth_grant(caller, &id, &grant_id).await?;
                 Ok(done(request_id))
             }
         }

@@ -139,6 +139,11 @@ type EndpointInfo struct {
 	// it.
 	AccessGrants *AccessGrantsInfo
 
+	// Triage is the triage operation the endpoint is (#746), nil for every
+	// other: the router's handler runs it through Implementations.inbound
+	// (src/triage.rs), and its namespace's trait has no method for it.
+	Triage *TriageInfo
+
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
@@ -722,6 +727,23 @@ type IdentityInfo struct {
 	Registration *ir.UserSessionsConfig
 	// RoleReview is the API's reviewed role-edits policy (#625); nil otherwise.
 	RoleReview *ir.RoleReviewConfig
+	// OAuth is the schema's OAuth 2.1 authorization server configuration
+	// (#695), when the API's @userSessions declares oauth; nil otherwise.
+	OAuth *IdentityOAuthInfo
+	// OAuthAdministration reports whether @userAdministration declares oauth: true.
+	OAuthAdministration bool
+}
+
+// IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
+// Cargo.toml need of @userSessions({ oauth }) (#695).
+type IdentityOAuthInfo struct {
+	AccessTokenTTL    int64
+	RefreshTokenTTL   int64
+	GrantMaxTTL       int64
+	MetadataDocuments bool
+	Registration      bool
+	ConsentPath       string
+	SessionsPath      string
 }
 
 // Specs are the ParamSpec statics of every mounted operation's arguments,
@@ -1082,6 +1104,13 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				return nil, err
 			}
 		}
+		// The triage operations' handlers run through the inbound path
+		// (#746): their namespace has no method for them either.
+		if info.Behavior == nil && info.Table == nil && info.Graph == nil && info.RowFeature == nil && info.AccessGrants == nil {
+			if info.Triage, err = triageInfo(endpoint, info); err != nil {
+				return nil, err
+			}
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1096,7 +1125,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		output.IdentityEndpoints = append(output.IdentityEndpoints, info)
 	}
 
-	if output.Identity, err = identityOf(opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
+	if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
 		return nil, err
 	}
 	if len(output.IdentityEndpoints) > 0 && output.Identity == nil {
@@ -1192,7 +1221,7 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 // identityOf is the crate's user model wiring (D50): nil unless the authDb
 // has a User table and an operation needs a caller, since otherwise no
 // route reads a session.
-func identityOf(opts Options, hasAuth bool, registration *ir.UserSessionsConfig, roleReview *ir.RoleReviewConfig) (*IdentityInfo, error) {
+func identityOf(schema *ir.Schema, opts Options, hasAuth bool, registration *ir.UserSessionsConfig, roleReview *ir.RoleReviewConfig) (*IdentityInfo, error) {
 	if opts.AuthDB == nil || !hasAuth {
 		return nil, nil
 	}
@@ -1208,7 +1237,7 @@ func identityOf(opts Options, hasAuth bool, registration *ir.UserSessionsConfig,
 		return nil, fmt.Errorf("rustrestgen: the identity descriptor of %s: %w", opts.AuthDB.Name, err)
 	}
 	names := opts.Naming.OrDefault()
-	return &IdentityInfo{
+	info := &IdentityInfo{
 		AuthDB:           opts.AuthDB.Name,
 		Descriptor:       rustutil.RawString(strings.TrimSuffix(string(text), "\n")),
 		PermissionPrefix: names.IdentityPermissionPrefix,
@@ -1216,7 +1245,21 @@ func identityOf(opts Options, hasAuth bool, registration *ir.UserSessionsConfig,
 		ScalarRegistry:   names.ScalarRustRegistryExpr(),
 		Registration:     registration,
 		RoleReview:       roleReview,
-	}, nil
+	}
+	if cfg := apigen.IdentityOAuth(schema); cfg != nil {
+		o := cfg.OAuth
+		info.OAuth = &IdentityOAuthInfo{
+			AccessTokenTTL:    o.AccessTokenTTL(),
+			RefreshTokenTTL:   o.RefreshTokenTTL(),
+			GrantMaxTTL:       o.GrantMaxTTL(),
+			MetadataDocuments: o.MetadataDocuments(),
+			Registration:      o.Registration(),
+			ConsentPath:       o.ConsentPath,
+			SessionsPath:      cfg.UserSessionsPath(),
+		}
+		info.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)
+	}
+	return info, nil
 }
 
 // positive is the value of a directive, or 0 without one or for a value
@@ -1280,6 +1323,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
+		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
 		{"files.tmpl", FilesFile, output.HasFileProcessing()},
 		{"providers.tmpl", ProvidersFile, output.Providers != nil},
 		{"wiring.tmpl", WiringFile, output.HasWiring()},

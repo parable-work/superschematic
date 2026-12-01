@@ -22,9 +22,7 @@ pub struct Descriptor {
     /// (D114): its store has no API keys.
     #[serde(default, rename = "apiKey")]
     pub api_key: Option<DescriptorApiKey>,
-    /// Absent in a descriptor written before the OAuth tables (#695). The
-    /// Rust server serves no OAuth yet; it reads the member so a
-    /// descriptor that has it parses.
+    /// Absent in a descriptor written before the OAuth tables (#695).
     #[serde(default)]
     pub oauth: Option<DescriptorOAuth>,
     /// Absent when the schema has no `UserRole` table, and `role_grant`

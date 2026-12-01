@@ -168,6 +168,15 @@ type RustInput struct {
 	// APIs call, by service.
 	SDKDirs map[string]string
 
+	// DatabaseTypesDirs maps each database service name needed for
+	// environment-wide search (#740) to its generated Rust types crate
+	// directory.
+	DatabaseTypesDirs map[string]string
+
+	// EnvironmentSearch, when set, names the stack's search database and
+	// source databases for environment-wide search (@stack({ search }), #740).
+	EnvironmentSearch *EnvironmentSearchInput
+
 	// Paths are the naming file's [paths]: the crate depends on the HTTP
 	// runtime's checkout by path, and the image builds the checkouts every
 	// generated crate depends on.
@@ -268,6 +277,10 @@ type RustServer struct {
 	// NoDocker says why.
 	Docker   *RustDocker
 	NoDocker string
+
+	// EnvironmentSearch holds the stack-level environment search wiring when
+	// the entrypoint serves or indexes environment-wide search (#740).
+	EnvironmentSearch *RustEnvironmentSearch
 }
 
 // CargoDependency is a Cargo.toml dependency line: the crate's name and
@@ -553,6 +566,10 @@ type RustAPI struct {
 	// repositories the router's handler reads them.
 	AccessGrants bool
 
+	// Triage is true when the API serves the inbound path's triage (#746):
+	// Implementations::new then takes a clone of Wired.inbound.
+	Triage bool
+
 	// Idempotency is true when the API has @idempotent operations (D140):
 	// Implementations::new then takes Database's pool too, over which it
 	// builds the store of their keys.
@@ -726,8 +743,12 @@ type RustDatabase struct {
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
-	Field string
-	From  string
+	// LoadFromEnv is true when the entrypoint reads Field directly via
+	// stackconfig::load_database(Field) rather than from an API's EnvConfig
+	// (#740).
+	Field       string
+	From        string
+	LoadFromEnv bool
 
 	// SQLite is a database on a SQLite file (D116), which the entrypoint
 	// opens in a pool's place.
@@ -1095,6 +1116,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.AccessGrants = true
 		}
+		if o.HasTriageOperations() && !background {
+			if o.Wiring() == nil || !o.Wiring().Inbound {
+				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose triage operations run through Wired.inbound (#746), and wires no inbound path for %s", in.Stack, s.Kind, in.Server, o.SchemaName, o.TriageDatabase())
+			}
+			api.Triage = true
+		}
 		if o.HasIdempotent() && !background {
 			if api.Database == nil {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @idempotent operations keep their keys in its database (D140), and opens no pool on it", in.Stack, in.Server, o.SchemaName)
@@ -1254,6 +1281,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			return nil, fmt.Errorf("stack %s: deriver %s of %s fills the Derived fields of %s through the repositories of its database, and %s connects to none (D146)", in.Stack, in.Server, s.APIs[0].Service, strings.Join(s.Deriver.Schemas, ", "), s.APIs[0].Service)
 		}
 		s.Deriver.Database = s.APIs[0].Database
+	}
+	if err := s.planRustEnvironmentSearch(in, databases, taken); err != nil {
+		return nil, err
 	}
 	s.planLoopback(taken)
 	for _, a := range in.APIs {
@@ -1478,6 +1508,17 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		}
 		if local[c.Crate], err = pathDep(sdk); err != nil {
 			return err
+		}
+	}
+	if s.EnvironmentSearch != nil {
+		for _, c := range s.EnvironmentSearch.Crates {
+			dir, ok := in.DatabaseTypesDirs[c.Service]
+			if !ok {
+				return fmt.Errorf("stack %s: %s %s: no directory for the Rust types crate of %s", in.Stack, s.Kind, in.Server, c.Service)
+			}
+			if local[c.Crate], err = pathDep(dir); err != nil {
+				return err
+			}
 		}
 	}
 	s.Dependencies = registry
@@ -2002,7 +2043,8 @@ func (s *RustServer) memoryStoreUses(runtime string) []string {
 // bucket's connection, Service for a client, and Database for a pool.
 func (s *RustServer) stackconfigUses() []string {
 	var items []string
-	if len(s.Clients) > 0 || len(s.Buckets) > 0 {
+	loadsDB := slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.LoadFromEnv })
+	if len(s.Clients) > 0 || len(s.Buckets) > 0 || loadsDB {
 		items = append(items, "self")
 	}
 	if len(s.Clients) > 0 {
@@ -2028,6 +2070,11 @@ func (s *RustServer) CrateUses() []string {
 	}
 	for _, c := range s.Clients {
 		uses = append(uses, "use "+crateIdent(c.Crate)+" as "+c.Alias+";")
+	}
+	if s.EnvironmentSearch != nil {
+		for _, c := range s.EnvironmentSearch.Crates {
+			uses = append(uses, "use "+crateIdent(c.Crate)+" as "+c.Alias+";")
+		}
 	}
 	if s.App != nil {
 		uses = append(uses, "use "+s.App.Lib+" as "+s.App.Alias+";")
@@ -2060,6 +2107,9 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	}
 	if a.RowFeatures && a.AttachmentsBucket != nil {
 		args = append(args, "Arc::clone(&"+a.AttachmentsBucket.Var+")")
+	}
+	if a.Triage && a.Wiring != nil {
+		args = append(args, a.Wiring.Wired+".inbound.clone()")
 	}
 	return args
 }

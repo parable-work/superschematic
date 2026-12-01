@@ -225,6 +225,10 @@ type Input struct {
 	// Deriver, when set, plans the entrypoint of a deriver of tables of the
 	// one API in APIs (D146): Server is then the deriver's deployable.
 	Deriver *DeriverInput
+
+	// EnvironmentSearch, when set, names the stack's search database and
+	// source databases for environment-wide search (@stack({ search }), #740).
+	EnvironmentSearch *EnvironmentSearchInput
 }
 
 // JobInput is the job a job's entrypoint runs.
@@ -347,8 +351,12 @@ type Server struct {
 
 	// Docker is the Dockerfile's plan, nil when none is written, and
 	// NoDocker says why.
-	Docker   *Docker
-	NoDocker string
+	Docker *Docker
+
+	// EnvironmentSearch holds the stack-level environment search wiring when
+	// the entrypoint serves or indexes environment-wide search (#740).
+	EnvironmentSearch *GoEnvironmentSearch
+	NoDocker          string
 }
 
 // Pinned reports whether a replace takes a module of the release from the
@@ -547,6 +555,9 @@ type API struct {
 	// AccessGrants is true when the API lists the active grants, which
 	// are read through the ORM of its database (#735).
 	AccessGrants bool
+	// Triage is true when the API serves the inbound path's triage, which
+	// runs through Deps.Inbound (#746).
+	Triage bool
 
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
@@ -594,6 +605,11 @@ type API struct {
 	// Wiring is the runtime the entrypoint wires over the API's database
 	// (D190, D192, D187, D180), nil for none (go_wiring.go).
 	Wiring *apigen.DepsWiring
+
+	// EnvironmentSearch and EnvironmentCopy hold the stack-level environment
+	// search options wired into this API's Wiring (#740).
+	EnvironmentSearch *GoEnvironmentSearch
+	EnvironmentCopy   *GoEnvironmentCopy
 
 	// MCP is true for a server's API that serves its MCP endpoint (D81,
 	// #660), MCPConfirmationKey the expression of its config that holds the
@@ -696,6 +712,11 @@ type Database struct {
 	// entrypoint opens its SQLite file in a pool's place, and the ORM's
 	// repositories, the identity store and the idempotency keys run on it.
 	SQLite bool
+
+	// LoadFromEnv is true when the entrypoint reads this database's
+	// stackconfig.Database directly via stackconfig.LoadDatabase(Field) rather
+	// than from an API's EnvConfig (used for the stack's search database, #740).
+	LoadFromEnv bool
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -801,7 +822,7 @@ var reserved = []string{
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
 	"isConnectionError", "redis", "maintnotifications", "memorystore", "runtimemcp", "tls", "strconv",
-	"wiredIdentityCORS",
+	"wiredIdentityCORS", "crosstable",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -955,6 +976,7 @@ func Plan(in Input) (*Server, error) {
 			apis[i].Graphs = o.HasGraphEndpoints()
 			apis[i].RowFeatures = o.HasRowFeatureEndpoints()
 			apis[i].AccessGrants = o.HasAccessGrantEndpoints()
+			apis[i].Triage = o.HasTriageEndpoints()
 			apis[i].Attachments = o.RowFeatureBucket() != ""
 			// A provider that calls the app with its key runs as itself on
 			// the API's routes (#744), whether the API authenticates with
@@ -1126,6 +1148,9 @@ func Plan(in Input) (*Server, error) {
 	s.APIs = apis
 	s.planWiring(in)
 	for _, a := range s.APIs {
+		if a.Triage && (a.Wiring == nil || !a.Wiring.Inbound) {
+			return nil, fmt.Errorf("stack %s: server %s serves %s, whose triage operations run through Deps.Inbound (#746), and it wires no inbound path", in.Stack, in.Server, a.Service)
+		}
 		if a.CORS && a.Wiring != nil {
 			a.CORSMethods = mergeMethods(a.CORSMethods, wiredCORSMethods(a.Wiring))
 		}
@@ -1136,6 +1161,7 @@ func Plan(in Input) (*Server, error) {
 	if s.Deriver != nil {
 		s.Deriver.Database = apis[0].Database
 	}
+	s.planGoEnvironmentSearch(in, databases, taken)
 	s.planLoopback(taken)
 	slices.Sort(s.CloudSQL)
 	dir, err := filepath.Abs(in.Dir)
@@ -1200,7 +1226,16 @@ func (s *Server) planModule(in Input, dir string) error {
 	}
 	var indirect []Require
 	for _, m := range in.Modules {
+		if s.EnvironmentSearch != nil && m.Path == s.Naming.SchemaRuntimeGoModule {
+			m.Direct = true
+		}
 		if seen[m.Path] {
+			if m.Direct {
+				if idx := slices.IndexFunc(indirect, func(r Require) bool { return r.Path == m.Path }); idx >= 0 {
+					direct = append(direct, indirect[idx])
+					indirect = slices.Delete(indirect, idx, idx+1)
+				}
+			}
 			continue
 		}
 		seen[m.Path] = true

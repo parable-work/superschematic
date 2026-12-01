@@ -60,7 +60,21 @@ APIs.
   // callbacks and the inbox (D153); the calendar (D152); search (D155):
   // each that its database declares, its caller authenticated as the
   // router's are.
+{{- if .EnvironmentSearch }}
+  // Environment-wide search (#740): rank the stack's search database across
+  // every source database in the environment.
+  const {{ .EnvironmentSearch.Var }} = {
+    index: { orm: {{ .EnvironmentSearch.Database.ORM }}({{ .EnvironmentSearch.Database.Var }}), definition: {{ .EnvironmentSearch.Database.EnvironmentSearch }} },
+    sources: {
+{{- range .EnvironmentSearch.Sources }}
+      {{ tsQuote .Service }}: {{ .Var }},
+{{- end }}
+    },
+  };
+  const {{ .RuntimeRoutes }} = {{ .Module }}.runtimeRoutes({{ .Deps }}, {{ .RuntimeOptions }}, { authenticate: {{ .RouteAuthenticator }}, environmentSearch: {{ .EnvironmentSearch.Var }} });
+{{- else }}
   const {{ .RuntimeRoutes }} = {{ .Module }}.runtimeRoutes({{ .Deps }}, {{ .RuntimeOptions }}, { authenticate: {{ .RouteAuthenticator }} });
+{{- end }}
   app.use('*', async (c, next) => {
     const answered = await {{ .RuntimeRoutes }}(c.req.raw);
     if (answered) return answered;
@@ -72,7 +86,12 @@ APIs.
 {{- define "ts-orm-imports" -}}
 {{- range .Databases }}
 {{- if .ORM }}
-import { createOrm as {{ .ORM }} } from '{{ .ORMModule }}';
+import { createOrm as {{ .ORM }}{{ if .EnvironmentSearch }}, environmentSearch as {{ .EnvironmentSearch }}{{ end }} } from '{{ .ORMModule }}';
+{{- end }}
+{{- end }}
+{{- if .EnvironmentSearch }}
+{{- range .EnvironmentSearch.Sources }}
+import { {{ .Const }}{{ if ne .Const .Var }} as {{ .Var }}{{ end }} } from '{{ .Module }}';
 {{- end }}
 {{- end }}
 {{- range .Databases }}
@@ -328,7 +347,7 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
   const {{ .Var }} = openDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
   pools.push({ end: async () => {{ .Var }}.close() });
 {{- else }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
   pools.push({{ .Var }});
 {{- end }}
 {{- end }}
@@ -336,7 +355,7 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 
   // One pool per database, which connects when it is first used.
 {{- range .Databases }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
   pools.push({{ .Var }});
 {{- end }}
 {{- end }}

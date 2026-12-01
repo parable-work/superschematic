@@ -2,30 +2,39 @@
 fixture-triage-api's triage end to end (#746, #606), run by
 TestGeneratedTriageEndToEnd with API_DIR set to the materialized package,
 CREATE_SQL to fixture-parties-db's Postgres create.sql and
-SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL to the database. The generated
-router serves the API over the inbound path the runtime builds over
-fixture-parties-db's generated repositories (createInbound, as the
-generated runtime.ts builds Deps.inbound), in a schema of the test's own,
-with an authenticator that reads
+SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL to the database.
+
+TestGeneratedTriageEndToEndOnSQLite runs the same cases with ORM_DIALECT
+sqlite, CREATE_SQL fixture-parties-db's sqlite/create.sql and SQLITE_FILE
+a file of its own: the router serves the API over the repositories of the
+./orm/sqlite entry on openSqlite's connection to the file, with the inbound
+path and notifier from @superschematic/http-runtime/d1.
+
+The generated router serves the API over the inbound path the runtime builds
+over fixture-parties-db's generated repositories (createInbound, as the
+generated runtime.ts builds Deps.inbound), with an authenticator that reads
 `Authorization: Bearer <subject>[:<permission>,...]`, and a bucket on an R2
 binding over a map, which holds a held message's files. Messages reach the
 inbound path through receive, as an adapter's route hands them down it.
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
 import { Hono } from 'hono';
 import type { Principal, RequestContext } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
-import { createInbound, createNotifier, issueGrant, type Inbound } from '@superschematic/http-runtime/postgres';
+import { createInbound, createNotifier, issueGrant, type Inbound } from '@superschematic/http-runtime/d1';
 import { openR2Bucket, type R2BucketBinding, type R2ObjectLike, type R2PutValue } from '@superschematic/http-runtime/r2';
-import { createOrm } from '@schemas/fixture-parties-db-types/orm';
 import { noticeWorkQueue, runRequestQueue } from '@schemas/fixture-parties-db-types/queues';
 
 const apiDir = process.env.API_DIR;
 const createSQL = process.env.CREATE_SQL;
+const dialect = process.env.ORM_DIALECT ?? 'postgres';
+const onSQLite = dialect === 'sqlite';
 const dsn = process.env.SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL;
-if (!apiDir || !createSQL || !dsn) throw new Error('API_DIR, CREATE_SQL and SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL are required');
+const sqliteFile = process.env.SQLITE_FILE;
+if (!apiDir || !createSQL || (onSQLite ? !sqliteFile : !dsn)) {
+  throw new Error('API_DIR, CREATE_SQL and SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL, or ORM_DIALECT=sqlite and SQLITE_FILE, are required');
+}
 const { buildRouter } = await import(`${apiDir}/router.ts`);
 
 /**
@@ -73,9 +82,10 @@ function memoryR2(): R2BucketBinding {
 const credential = { account: '0123456789abcdef0123456789abcdef', accessKeyId: '8f2b4d6e0a1c3e5f7b9d1f3a5c7e9b0d', token: 'r2-token-value' };
 
 const schema = `triage_ts_${process.hrtime.bigint()}`;
-let admin: pg.Client;
-let pool: pg.Pool;
-let orm: ReturnType<typeof createOrm>;
+let admin: { query(sql: string): Promise<unknown>; end(): Promise<void> } | undefined;
+let pool: { query(sql: string): Promise<unknown>; end(): Promise<void> } | undefined;
+let sqlite: { close(): void } | undefined;
+let orm: any;
 let inbound: Inbound;
 let app: Hono;
 let staff: string;
@@ -87,15 +97,32 @@ let grant: string;
 const PHONE = { stranger: '+15550100042', other: '+15550100043', fay: '+15550100041', staff: '+15550100001' };
 
 beforeAll(async () => {
-  admin = new pg.Client({ connectionString: dsn });
-  await admin.connect();
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public`, max: 4 });
-  await pool.query(readFileSync(createSQL, 'utf8'));
-  orm = createOrm(pool);
+  if (onSQLite) {
+    const { Database } = await import('bun:sqlite');
+    const raw = new Database(sqliteFile!, { create: true });
+    raw.exec(readFileSync(createSQL, 'utf8'));
+    raw.close();
+    const { openSqlite } = await import('@superschematic/http-runtime/sqlite');
+    const db = openSqlite(sqliteFile!);
+    sqlite = db;
+    const onSQLiteOrm = await import('@schemas/fixture-parties-db-types/orm/sqlite');
+    orm = onSQLiteOrm.createOrm(db);
+  } else {
+    const { default: pg } = await import('pg');
+    const adminClient = new pg.Client({ connectionString: dsn });
+    await adminClient.connect();
+    await adminClient.query(`CREATE SCHEMA ${schema}`);
+    admin = adminClient;
+    const pgPool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public`, max: 4 });
+    await pgPool.query(readFileSync(createSQL, 'utf8'));
+    pool = pgPool;
+    const onPostgres = await import('@schemas/fixture-parties-db-types/orm');
+    orm = onPostgres.createOrm(pgPool);
+  }
   const bucket = openR2Bucket(memoryR2(), { name: 'message-files', binding: 'MESSAGE_FILES', r2: credential });
   const notifier = createNotifier({ orm, dispatch: noticeWorkQueue });
-  inbound = createInbound({ orm, notifier, runs: runRequestQueue, bucket });
+  let tick = Date.now();
+  inbound = createInbound({ orm, notifier, runs: runRequestQueue, bucket, now: () => new Date((tick += 1000)) });
   const sys = orm.asSystem();
   await sys.role.createOne({ name: 'contractor', permissions: ['reports.write'], reaches: ['Report:job'] });
   staff = String((await sys.account.createOne({ email: 'staff@example.test' })).id);
@@ -113,6 +140,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  sqlite?.close();
   await pool?.end();
   await admin?.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
   await admin?.end();

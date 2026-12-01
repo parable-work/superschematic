@@ -13,6 +13,16 @@ import (
 //go:embed testdata/agents_rust.rs
 var agentsRustTest string
 
+//go:embed testdata/reply_interpreter_rust.rs
+var replyInterpreterRustTest string
+
+var replyInterpreterRustCases = []string{
+	"a reply no keyword reads is read by an agent run that acts for its sender, and its action is repeated back with an undo",
+	"an inline #reference selects its notice when multiple notices wait, and ack works through the reply tool",
+	"keywords stay the default, and an entered or non-user sender is not interpreted",
+	"the run holds its sender's permissions, respects channel trust, and ends refused when it does not act",
+}
+
 // agentsRustCases are the cases testdata/agents_rust.rs runs: D158's and
 // D183's "done when" in the Rust repositories and runtime (D193), the
 // TypeScript repositories' cases (tsgen's agentsCases).
@@ -72,6 +82,34 @@ func TestRustAgentRunsEndToEnd(t *testing.T) {
 			if strings.Contains(out, secret) {
 				t.Errorf("%q reached the test's output:\n%s", secret, out)
 			}
+		}
+	}
+}
+
+// TestRustReplyInterpreterEndToEnd holds the Rust reply interpreter (#602,
+// #607) to fixture-agent-runs-db on SQLite and, when Postgres is configured,
+// on Postgres too with identical answers.
+func TestRustReplyInterpreterEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the Rust reply interpreter in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not found, skipping the Rust reply interpreter")
+	}
+	providers, err := filepath.Abs("../../examples/runtime-providers/rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.NewReplacer(
+		"{{stub-model}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "stub-model"))),
+		"{{vault-broker}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "vault-broker"))),
+	).Replace(agentsRustManifest)
+	onSQLite, onPostgres := rustRuntimeCrate(t, cargo, "fixture-agent-runs-db", "reply_interpreter", manifest, replyInterpreterRustTest, os.Getenv(behaviorServerDatabaseEnv))
+	checkRustRuns(t, "reply_interpreter", replyInterpreterRustCases, onSQLite, onPostgres)
+	for _, out := range []string{onSQLite, onPostgres} {
+		if strings.Contains(out, "grant_") {
+			t.Errorf("a run token reached the test's output:\n%s", out)
 		}
 	}
 }

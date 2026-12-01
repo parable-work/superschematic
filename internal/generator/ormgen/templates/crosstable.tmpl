@@ -37,6 +37,12 @@ crosstable.SearchTables searches as a caller, crosstable.IndexSearch is
 what the indexing queue's worker runs for each message, and
 crosstable.SearchRoutes serves the search.
 {{- end }}
+{{- if .CrossTables.EnvironmentSearch }}
+
+The environment's search index holds copies of every source database's
+@searchable index rows (#740): crosstable.SearchEnvironment ranks them
+in one query across databases.
+{{- end }}
 
 Each reads through CrossTables, the crosstable.Host over the database: a
 read of a table is held to its caller by the predicate the table's
@@ -52,7 +58,7 @@ conditions on SQLite.
 */
 
 // crossTables are the definitions the reads across tables run on.
-var crossTables = crosstable.MustParse({{ goRawString .CrossTables.Calendar }}, {{ goRawString .CrossTables.Searchable }})
+var crossTables = crosstable.MustParse({{ goRawString .CrossTables.Calendar }}, {{ goRawString .CrossTables.Searchable }}){{- if .CrossTables.EnvironmentSearch }}.WithEnvironment({{ goRawString .CrossTables.EnvironmentSearch }}){{- end }}
 
 // CrossTables is the database as the reads across tables run through it
 // (D187): its calendar and its search.
@@ -153,6 +159,119 @@ func (h crossTablesHost) Grants() crosstable.Grants {
 	return nil
 {{- end }}
 }
+{{- if .CrossTables.SearchesEnvironment }}
+
+// CrossTableDefinitions returns the static cross-table definitions of this
+// database so another server searching the environment's index can inspect its
+// @searchable tables without opening a pool to it (#740).
+func CrossTableDefinitions() *crosstable.Definitions {
+	return crossTables
+}
+
+var _ crosstable.EnvironmentSource = crossTablesHost{}
+
+// ReachCondition returns the SQL condition over table keeping rows reached
+// from targetType/targetID along path, delegating to the generated reach
+// predicate (#740).
+func (h crossTablesHost) ReachCondition(table, path, targetType, targetID string, args *[]any, offset int) (string, bool) {
+{{- if and .Access .Access.Held }}
+	return reachCondition(table, path, targetType, targetID, args, &offset)
+{{- else }}
+	return "", false
+{{- end }}
+}
+
+// GrantsTable is the type name of the database's @accessGrants table, or ""
+// when the database has none (#740).
+func (h crossTablesHost) GrantsTable() string {
+{{- if and .Access .Access.Grants }}
+	return {{ printf "%q" .Access.Grants }}
+{{- else }}
+	return ""
+{{- end }}
+}
+
+// CopiedGrants reads the non-revoked, non-ended, non-user, non-CalendarFeed
+// grants and their roles' reaches as the system (#740).
+func (h crossTablesHost) CopiedGrants(ctx context.Context, id string) ([]crosstable.CopiedGrant, error) {
+{{- if and .Access .Access.Grants }}
+	ctx = AsSystem(ctx)
+	var rows []*types.{{ .Access.Grants }}
+	if id != "" {
+		key, err := ParseUserID(id)
+		if err != nil {
+			return nil, nil
+		}
+		row, err := h.db.Get{{ .Access.Grants }}Repository().GetOne(ctx, key, nil)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows = []*types.{{ .Access.Grants }}{row}
+	} else {
+		unrevoked := true
+		var err error
+		rows, _, err = h.db.Get{{ .Access.Grants }}Repository().FindMany(ctx, &{{ .Access.Grants }}Filter{
+			RevokedAt: &DateTimeFilter{IsNull: &unrevoked},
+		}, &{{ .Access.Grants }}FindOptions{Fields: {{ .Access.Grants }}Fields{}.All(), Limit: 10000, SkipCount: true})
+		if err != nil {
+			return nil, err
+		}
+	}
+	now := time.Now()
+	var kept []access.Grant
+	roleSet := map[string]bool{}
+	var roleNames []string
+	for _, row := range rows {
+		grant, err := grantOf(row)
+		if err != nil {
+			return nil, err
+		}
+		if grant.RevokedAt != nil {
+			continue
+		}
+		if grant.EndsAt != nil && !grant.EndsAt.After(now) {
+			continue
+		}
+		if grant.HolderKind == string(access.KindUser) || crosstable.IsCalendarFeed(grant.TargetType) {
+			continue
+		}
+		kept = append(kept, grant)
+		if !roleSet[grant.Role] {
+			roleSet[grant.Role] = true
+			roleNames = append(roleNames, grant.Role)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	roleReaches := map[string][]string{}
+	roles, _, err := h.db.Get{{ .Access.Roles }}Repository().FindMany(ctx, &{{ .Access.Roles }}Filter{
+		Name: &StringFilter{In: roleNames},
+	}, &{{ .Access.Roles }}FindOptions{Fields: {{ .Access.Roles }}Fields{}.All(), Limit: len(roleNames), SkipCount: true})
+	if err != nil {
+		return nil, err
+	}
+	for _, role := range roles {
+		roleReaches[string(role.Name)] = role.Reaches
+	}
+	out := make([]crosstable.CopiedGrant, len(kept))
+	for i, grant := range kept {
+		out[i] = crosstable.CopiedGrant{
+			ID:         grant.ID,
+			TargetType: grant.TargetType,
+			TargetID:   grant.TargetID,
+			Reaches:    access.ReachesOf(roleReaches[grant.Role]),
+		}
+	}
+	return out, nil
+{{- else }}
+	return nil, nil
+{{- end }}
+}
+{{- end }}
 {{- if and .Access .Access.Grants }}
 
 // crossTablesGrants are the grants of {{ .Access.Grants }} a calendar feed is (D152),

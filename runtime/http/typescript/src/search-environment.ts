@@ -1,7 +1,9 @@
 import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
+import { requestIdOf } from './envelope.js';
 import { audienceConditions, ormDialect, type PlainRepository } from './orm.js';
+import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { postgresQuery, searchPlan } from './search-query.js';
 import {
   indexSearch,
@@ -406,6 +408,29 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
 }
 
 /**
+ * Reads a source database's @searchable table definitions from either a live
+ * ORM instance (with `asSystem()`) or a static generated `OrmDefinition`
+ * (`{ tables: { ... } }`), so a server can search across sibling databases
+ * without opening a pool to each one (#740).
+ */
+function environmentSourceDefinitions(source: object): Map<string, SearchableDefinition> {
+  const out = new Map<string, SearchableDefinition>();
+  if (typeof (source as Partial<OrmShape>).asSystem === 'function') {
+    for (const [name, { definition }] of searchSourcesOf((source as OrmShape).asSystem())) {
+      out.set(name, definition);
+    }
+    return out;
+  }
+  const tables = (source as { readonly tables?: Readonly<Record<string, { readonly name?: string; readonly searchable?: SearchableDefinition }>> }).tables;
+  if (tables && typeof tables === 'object') {
+    for (const def of Object.values(tables)) {
+      if (def?.searchable && def.name) out.set(def.name, def.searchable);
+    }
+  }
+  return out;
+}
+
+/**
  * Searches the environment's index as principal (#740): the rows of the
  * sources' @searchable tables that match request.q, of those principal may
  * read, best first, one page of them, and how many there are. sources are
@@ -435,11 +460,11 @@ export async function searchEnvironment(
   const tables = new Map<string, Map<string, SearchableDefinition>>();
   const known = new Set<string>();
   for (const [database, orm] of Object.entries(sources)) {
-    const all = searchSourcesOf((orm as OrmShape).asSystem());
+    const all = environmentSourceDefinitions(orm);
     for (const table of all.keys()) known.add(table);
     if (request.databases && !request.databases.includes(database)) continue;
     const kept = new Map<string, SearchableDefinition>();
-    for (const [table, { definition }] of all) {
+    for (const [table, definition] of all) {
       if (request.tables && !request.tables.includes(table)) continue;
       const permission = options.permissions?.[database]?.[table];
       if (permission !== undefined && !(principal?.permissions ?? []).includes(permission)) continue;
@@ -493,4 +518,132 @@ export async function searchEnvironment(
     };
   });
   return { items, total: ranked.total, more: offset + items.length < ranked.total, reranked: ranked.reranked };
+}
+
+// ---- the route and the MCP tool ----
+
+/** What environmentSearchRoutes takes. */
+export interface EnvironmentSearchRoutesOptions extends EnvironmentSearchOptions {
+  readonly index: EnvironmentIndex;
+  readonly sources: Readonly<Record<string, object>>;
+  /** Establishes the caller of a search from the request: a session's user, a key's, a grant's party or agent run. */
+  readonly authenticate: (request: Request) => Promise<Principal | null>;
+  /** The path the route is at; /api/search unless set. */
+  readonly base?: string;
+}
+
+function problem(request: Request, refusal: HttpProblem): Response {
+  return problemResponse(refusal, requestIdOf(request));
+}
+
+function list(values: readonly string[]): string[] {
+  return values.flatMap(value => value.split(',')).filter(Boolean);
+}
+
+/**
+ * The environment search route (#740), as a fetch handler the app mounts
+ * (it answers null for a request it does not serve):
+ *
+ * - GET {base}?q&databases&tables&scope&limit&offset: the caller's search,
+ *   as JSON { data: EnvironmentSearchResult }; 401 with no caller, 400 for
+ *   a request it cannot read.
+ */
+export function environmentSearchRoutes(options: EnvironmentSearchRoutesOptions): (request: Request) => Promise<Response | null> {
+  const base = (options.base ?? '/api/search').replace(/\/$/u, '');
+  return async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname !== base) return null;
+    if (request.method !== 'GET') return problem(request, methodNotAllowed('search is a GET'));
+    const principal = await options.authenticate(request);
+    if (!principal) return problem(request, unauthorized());
+    const databases = list(url.searchParams.getAll('databases'));
+    const tables = list(url.searchParams.getAll('tables'));
+    const scope = list(url.searchParams.getAll('scope'));
+    const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined);
+    const limit = number('limit');
+    const offset = number('offset');
+    try {
+      const result = await searchEnvironment(
+        options.index,
+        options.sources,
+        principal,
+        {
+          q: url.searchParams.get('q') ?? '',
+          ...(databases.length > 0 ? { databases } : {}),
+          ...(tables.length > 0 ? { tables } : {}),
+          ...(scope.length > 0 ? { scope } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+        },
+        options
+      );
+      return new Response(JSON.stringify({ data: result }), { status: 200, headers: { 'content-type': 'application/json' } });
+    } catch (error) {
+      if (error instanceof TypeError) return problem(request, badRequest(error.message));
+      throw error;
+    }
+  };
+}
+
+/** Environment-wide search as an MCP tool (#740): what tools/list answers of it. */
+export const environmentSearchMcpTool = {
+  name: 'search',
+  title: 'Search',
+  description:
+    "Finds the rows of every searchable table across the environment's databases that hold all the given words, best first, of those the caller may read: each hit names its database, table and key, with its title and a snippet.",
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['q'],
+    properties: {
+      q: { type: 'string', minLength: 1, description: 'The words to find; a row matches when it holds every one.' },
+      databases: { type: 'array', items: { type: 'string' }, description: 'Only these databases, by name.' },
+      tables: { type: 'array', items: { type: 'string' }, description: 'Only these tables, by name.' },
+      scope: { type: 'array', items: { type: 'string' }, description: "Only rows in this scope, the app's filter: a workspace or a project." },
+      limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'At most this many hits; 20 unless set.' },
+      offset: { type: 'integer', minimum: 0, maximum: MAX_OFFSET, description: 'Hits to skip, for the next page.' },
+    },
+  },
+  annotations: { readOnlyHint: true, idempotentHint: true },
+} as const;
+
+/**
+ * Runs a call of environmentSearchMcpTool as principal: its result, or its
+ * refusal. An agent run calls it as the principal its run token's grant
+ * resolves to, so its hits keep to the rows its grants reach and its
+ * audience.
+ */
+export async function callEnvironmentSearchTool(
+  index: EnvironmentIndex,
+  sources: Readonly<Record<string, object>>,
+  principal: Principal | null,
+  args: Readonly<Record<string, unknown>>,
+  options: EnvironmentSearchOptions = {}
+): Promise<{ readonly result: EnvironmentSearchResult } | { readonly problem: { readonly status: number; readonly title: string; readonly detail: string } }> {
+  if (typeof args.q !== 'string') return { problem: { status: 400, title: 'Bad Request', detail: 'q is required' } };
+  const strings = (value: unknown) => (Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : typeof value === 'string' ? [value] : undefined);
+  const databases = strings(args.databases);
+  const tables = strings(args.tables);
+  const scope = strings(args.scope);
+  try {
+    return {
+      result: await searchEnvironment(
+        index,
+        sources,
+        principal,
+        {
+          q: args.q,
+          ...(databases ? { databases } : {}),
+          ...(tables ? { tables } : {}),
+          ...(scope ? { scope } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+        },
+        options
+      ),
+    };
+  } catch (error) {
+    if (error instanceof TypeError) return { problem: { status: 400, title: 'Bad Request', detail: error.message } };
+    throw error;
+  }
 }

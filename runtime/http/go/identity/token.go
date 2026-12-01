@@ -26,6 +26,15 @@ const (
 	APIKeyLength = len(APIKeyPrefix) + TokenLength
 )
 
+// OAuthAccessTokenPrefix and OAuthRefreshTokenPrefix start OAuth access
+// and refresh tokens (#695), each followed by TokenBytes random bytes as
+// TokenLength characters of base64url without padding.
+const (
+	OAuthAccessTokenPrefix  = "oat_"
+	OAuthRefreshTokenPrefix = "ort_"
+	OAuthTokenLength        = len(OAuthAccessTokenPrefix) + TokenLength
+)
+
 // Transport is how a session travels: the Authorization header or the
 // cookie. It is also the value of LoginInput's session member.
 type Transport string
@@ -58,6 +67,28 @@ func NewAPIKey(r io.Reader) (string, error) {
 	return APIKeyPrefix + token, nil
 }
 
+// NewOAuthAccessToken returns a new OAuth access token (#695):
+// OAuthAccessTokenPrefix, then TokenBytes random bytes from r (crypto/rand
+// when nil) in base64url without padding.
+func NewOAuthAccessToken(r io.Reader) (string, error) {
+	token, err := NewToken(r)
+	if err != nil {
+		return "", err
+	}
+	return OAuthAccessTokenPrefix + token, nil
+}
+
+// NewOAuthRefreshToken returns a new OAuth refresh token (#695):
+// OAuthRefreshTokenPrefix, then TokenBytes random bytes from r (crypto/rand
+// when nil) in base64url without padding.
+func NewOAuthRefreshToken(r io.Reader) (string, error) {
+	token, err := NewToken(r)
+	if err != nil {
+		return "", err
+	}
+	return OAuthRefreshTokenPrefix + token, nil
+}
+
 // HashToken is the hash a session's row keeps of its token, and an API
 // key's row of its key: the lowercase hexadecimal SHA-256 of the whole
 // text, an API key's prefix included, a Crypto.SHA256.
@@ -86,6 +117,24 @@ func isToken(s string) bool {
 func isAPIKey(s string) bool {
 	return len(s) == APIKeyLength && strings.HasPrefix(s, APIKeyPrefix) && isToken(s[len(APIKeyPrefix):])
 }
+
+// isOAuthAccessToken reports whether s has an OAuth access token's shape:
+// OAuthAccessTokenPrefix, exactly, and TokenLength characters of base64url.
+func isOAuthAccessToken(s string) bool {
+	return len(s) == OAuthTokenLength && strings.HasPrefix(s, OAuthAccessTokenPrefix) && isToken(s[len(OAuthAccessTokenPrefix):])
+}
+
+// isOAuthRefreshToken reports whether s has an OAuth refresh token's shape:
+// OAuthRefreshTokenPrefix, exactly, and TokenLength characters of base64url.
+func isOAuthRefreshToken(s string) bool {
+	return len(s) == OAuthTokenLength && strings.HasPrefix(s, OAuthRefreshTokenPrefix) && isToken(s[len(OAuthRefreshTokenPrefix):])
+}
+
+// IsOAuthAccessToken reports whether s has an OAuth access token's shape.
+func IsOAuthAccessToken(s string) bool { return isOAuthAccessToken(s) }
+
+// IsOAuthRefreshToken reports whether s has an OAuth refresh token's shape.
+func IsOAuthRefreshToken(s string) bool { return isOAuthRefreshToken(s) }
 
 // Credential is the session token or the API key a request carries, and
 // how it carries it.
@@ -143,14 +192,15 @@ func ExtractCredential(h http.Header, cookieName string) (Credential, Credential
 }
 
 // bearerToken reads "Bearer <token>": the scheme in any case, one or more
-// spaces, and a session token or an API key.
+// spaces, and a session token, an API key, or an OAuth access token.
+// Refresh tokens (ort_) are refused as bearer credentials.
 func bearerToken(v string) (string, bool) {
 	scheme, rest, ok := strings.Cut(v, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return "", false
 	}
 	token := strings.TrimLeft(rest, " ")
-	if !isToken(token) && !isAPIKey(token) {
+	if !isToken(token) && !isAPIKey(token) && !isOAuthAccessToken(token) {
 		return "", false
 	}
 	return token, true

@@ -162,6 +162,10 @@ func run(logger *zap.Logger) error {
 		// The bucket its files' uploads and downloads sign their URLs of (#723).
 		Attachments: {{ .Package }}.AttachmentsOf({{ .Var }}Deps),
 {{- end }}
+{{- if .Triage }}
+		// The inbound path its triage operations run through (#746).
+		Inbound: {{ .Var }}Deps.Inbound,
+{{- end }}
 {{- if and .Public (not .Identity) }}
 		AuthMiddleware: {{ if .UsesAuthenticate }}{{ .AuthenticateVar }}{{ else }}{{ .Var }}Auth{{ end }},
 {{- end }}

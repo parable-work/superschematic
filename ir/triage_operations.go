@@ -22,10 +22,10 @@ package ir
 // Every route needs the set's permissions, the triage permission
 // (TriagePermission) when the class names none, so no route is open. The
 // OpenAPI document, the SDKs, the permission catalog and the tool
-// documents read them as any other operation. A TypeScript server routes
-// an operation whose TriageOperation is set to a generated handler that
-// runs it through the inbound path (Deps.inbound) as the request's
-// caller; a Go or Rust server keeps it a method of the implementation.
+// documents read them as any other operation. A TypeScript, Go or Rust server
+// routes an operation whose TriageOperation is set to a generated handler that
+// runs it through the inbound path (Deps.inbound / Config.Inbound /
+// Implementations.inbound) as the request's caller.
 
 // OriginTriage is the Origin of each operation, type, field and enum the
 // loader adds for a @triageOperations set, so the schema writer writes the

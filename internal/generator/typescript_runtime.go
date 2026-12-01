@@ -167,6 +167,7 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 		}
 	}
 	slices.Sort(deps.Routes.SearchQueues)
+	deps.Routes.SearchEnvironment = deps.Routes.Search && db.SearchesEnvironment()
 	for _, td := range db.AudienceTables() {
 		if q := td.Audience.Queue; q != "" && !slices.Contains(deps.Routes.AudienceQueues, q) {
 			deps.Routes.AudienceQueues = append(deps.Routes.AudienceQueues, q)

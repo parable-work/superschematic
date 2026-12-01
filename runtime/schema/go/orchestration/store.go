@@ -151,6 +151,13 @@ func (w *Where) sql(sqlite bool) string {
 // Find reads up to limit rows w keeps (none for no limit), ordered by
 // order, fields and DESC as SQL names them ("" for none).
 func Find(ctx context.Context, h Statements, w *Where, order string, limit int) ([]Row, error) {
+	return FindWithOffset(ctx, h, w, order, limit, 0)
+}
+
+// FindWithOffset reads up to limit rows w keeps after offset (none for no
+// limit or no offset), ordered by order, fields and DESC as SQL names them
+// ("" for none).
+func FindWithOffset(ctx context.Context, h Statements, w *Where, order string, limit, offset int) ([]Row, error) {
 	sqlite := notifications.OnSQLite(h)
 	sql := fmt.Sprintf("SELECT %s FROM %s%s", w.t.selectList(), w.t.Table, w.sql(sqlite))
 	if order != "" {
@@ -158,6 +165,12 @@ func Find(ctx context.Context, h Statements, w *Where, order string, limit int) 
 	}
 	if limit > 0 {
 		sql += " LIMIT " + strconv.Itoa(limit)
+	} else if offset > 0 && sqlite {
+		// SQLite accepts OFFSET only after a LIMIT clause.
+		sql += " LIMIT -1"
+	}
+	if offset > 0 {
+		sql += " OFFSET " + strconv.Itoa(offset)
 	}
 	sql, args := notifications.Statement(h, sql, w.args)
 	rows, err := h.Query(ctx, sql, args...)

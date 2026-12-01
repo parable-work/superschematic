@@ -94,7 +94,8 @@ pub(crate) fn first<'a>(headers: &'a HeaderMap, name: &str) -> &'a [u8] {
     headers.get(name).map_or(&[][..], |value| value.as_bytes())
 }
 
-/// What Go's `url.Parse` finds in a URL, as far as an origin needs it.
+/// What Go's `url.Parse` finds in a URL, as far as an origin and OAuth URLs
+/// need it.
 pub(crate) struct OriginParts {
     /// The scheme, lower case; empty without one.
     pub scheme: String,
@@ -104,10 +105,29 @@ pub(crate) struct OriginParts {
     pub user: bool,
     /// The URL has a path, `/` included.
     pub path: bool,
+    /// The URL's percent-decoded path text.
+    pub path_str: String,
     /// The URL is opaque: a scheme and no `/` after it (`mailto:x`).
     pub opaque: bool,
     /// The URL's path, percent-decoded, ends with `/`.
     pub path_slash: bool,
+    /// The URL carries a `#` fragment.
+    pub has_fragment: bool,
+}
+
+/// The host name without brackets or port.
+pub(crate) fn hostname_of(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, _)| name)
+    }
+}
+
+/// Whether `hostname` (already without brackets or port, in lower case) is
+/// loopback: `localhost`, `127.0.0.1` or `::1`.
+pub(crate) fn is_loopback_host(hostname: &str) -> bool {
+    matches!(hostname, "localhost" | "127.0.0.1" | "::1")
 }
 
 /// Reads a URL as Go's `url.Parse` does, or `None` where it fails.
@@ -127,11 +147,14 @@ pub(crate) fn origin_parts(raw: &str) -> Option<OriginParts> {
         host: Vec::new(),
         user: false,
         path: false,
+        path_str: String::new(),
         opaque: false,
         path_slash: false,
+        has_fragment: fragment.is_some(),
     };
     if url == "*" {
         parts.path = true;
+        parts.path_str = "*".to_owned();
         return Some(parts);
     }
     let (scheme, rest) = split_scheme(url)?;
@@ -178,6 +201,7 @@ pub(crate) fn origin_parts(raw: &str) -> Option<OriginParts> {
     let decoded = percent_decode(path.as_bytes(), Mode::Other)?;
     parts.path = !path.is_empty();
     parts.path_slash = decoded.ends_with(b"/");
+    parts.path_str = String::from_utf8_lossy(&decoded).into_owned();
     Some(parts)
 }
 

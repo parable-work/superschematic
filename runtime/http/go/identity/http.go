@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/routing"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
 // maxBodyBytes bounds an identity route's JSON body.
@@ -24,14 +25,21 @@ const maxBodyBytes = 64 << 10
 
 type principalKey struct{}
 
-// WithPrincipal returns a context carrying p, and p's id, name, session id
-// and roles through the session package's helpers, so RequireAuth,
-// RequirePermissions and every handler that reads them see the caller. An
-// API key's principal has no session id, and its roles are the narrowed
-// ones.
+// WithPrincipal returns a context carrying p, and p's id, name, session id,
+// credential and roles through the session package's helpers, so RequireAuth,
+// RequirePermissions, AccessLogged and every handler that reads them see the
+// caller. An API key's or OAuth token's principal has no session id, carries
+// its credential on session.Caller, and holds the narrowed roles.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
 	ctx = context.WithValue(ctx, principalKey{}, p)
-	ctx = session.ContextWithPrincipalID(ctx, p.ID)
+	caller := session.Caller{Subject: p.ID, Kind: access.KindUser}
+	switch {
+	case p.OAuthGrantID != "":
+		caller.Credential = &access.Credential{Kind: access.CredentialOAuth, ID: p.OAuthGrantID}
+	case p.APIKeyID != "":
+		caller.Credential = &access.Credential{Kind: access.CredentialAPIKey, ID: p.APIKeyID}
+	}
+	ctx = session.ContextWithCaller(ctx, caller)
 	ctx = session.ContextWithPrincipalName(ctx, p.Name)
 	ctx = session.ContextWithSessionID(ctx, p.SessionID)
 	if p.SignedInAt != nil {

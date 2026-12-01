@@ -19,6 +19,9 @@ pub mod rowfeatures;
 {{ if .HasAccessGrantOperations -}}
 pub mod accessgrants;
 {{ end -}}
+{{ if .HasTriageOperations -}}
+pub mod triage;
+{{ end -}}
 {{ if .HasFileProcessing -}}
 pub mod files;
 {{ end -}}

@@ -38,6 +38,9 @@ exactly as a server does.
 {{- if .Worker }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
+{{- if .EnvironmentSearch }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
+{{- end }}
 	"go.uber.org/zap"
 {{ range .APIs }}
 	{{ .Package }} "{{ .Module }}"
@@ -49,6 +52,11 @@ exactly as a server does.
 	{{ .Package }} "{{ .Module }}"
 {{- if .TypesModule }}
 	{{ .Types }} "{{ .TypesModule }}"
+{{- end }}
+{{- end }}
+{{- if .EnvironmentSearch }}
+{{- range .EnvironmentSearch.ExtraSources }}
+	{{ .Package }} "{{ .Module }}"
 {{- end }}
 {{- end }}
 {{- range .Clients }}
@@ -120,7 +128,15 @@ exactly as a server does.
 	}
 {{- end }}
 {{- else }}
+{{- if .LoadFromEnv }}
+	{{ .Var }}Conn, err := stackconfig.LoadDatabase({{ quote .Field }})
+	if err != nil {
+		return fmt.Errorf("database {{ .Service }}: %w", err)
+	}
+	{{ .Var }}Pool, err := connect(ctx, {{ quote .Field }}, {{ .Var }}Conn)
+{{- else }}
 	{{ .Var }}Pool, err := connect(ctx, {{ quote .Field }}, {{ .From }})
+{{- end }}
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %w", err)
 	}
@@ -252,6 +268,26 @@ exactly as a server does.
 		return fmt.Errorf("runtime of {{ $.Service }}: %w", err)
 	}
 {{- end }}
+{{- end }}
+{{- if .EnvironmentSearch }}
+	// Environment-wide search (#740): rank the stack's search database across
+	// every source database in the environment.
+	{{ .WiringVar }}.EnvironmentSearch = crosstable.EnvironmentSearchRoutesOptions{
+		Index: crosstable.EnvironmentIndex{Host: {{ .EnvironmentSearch.Database.Var }}.CrossTables()},
+		Sources: map[string]crosstable.Host{
+{{- range .EnvironmentSearch.Sources }}
+			{{ quote .Service }}: crosstable.StaticSource({{ .Package }}.CrossTableDefinitions()),
+{{- end }}
+		},
+	}
+{{- end }}
+{{- if .EnvironmentCopy }}
+	// Environment-wide search indexing (#740): copy indexed rows into the
+	// stack's search database.
+	{{ .WiringVar }}.EnvironmentCopy = crosstable.EnvironmentCopy{
+		Database: {{ quote .EnvironmentCopy.Database }},
+		Index:    crosstable.EnvironmentIndex{Host: {{ .EnvironmentCopy.Index.Var }}.CrossTables()},
+	}
 {{- end }}
 {{- end }}
 

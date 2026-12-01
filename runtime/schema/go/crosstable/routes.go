@@ -413,3 +413,128 @@ func CallSearchTool(ctx context.Context, h Host, caller Caller, args map[string]
 	}
 	return &got, nil, nil
 }
+
+// EnvironmentSearchRoutesOptions is what EnvironmentSearchRoutes takes.
+type EnvironmentSearchRoutesOptions struct {
+	EnvironmentSearchOptions
+	Index   EnvironmentIndex
+	Sources map[string]Host
+	// Authenticate establishes the caller of a search: a session's user,
+	// a key's, a grant's party or agent run.
+	Authenticate Authenticate
+	// Base is the route's path; /api/search unless set.
+	Base string
+}
+
+// EnvironmentSearchRoutes is the environment search route (#740), a handler
+// the app mounts at Base: GET {base}?q&databases&tables&scope&limit&offset
+// answers the caller's search as JSON {data: EnvironmentSearchResult}; 401
+// with no caller, 400 for a request it cannot read.
+func EnvironmentSearchRoutes(options EnvironmentSearchRoutesOptions) http.Handler {
+	base := strings.TrimSuffix(options.Base, "/")
+	if base == "" {
+		base = "/api/search"
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != base {
+			problem(w, http.StatusNotFound, "Not Found", "no such search route")
+			return
+		}
+		if r.Method != http.MethodGet {
+			problem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "search is a GET")
+			return
+		}
+		caller, err := options.Authenticate(r)
+		if err != nil || caller == nil {
+			problem(w, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+			return
+		}
+		q := r.URL.Query()
+		request := EnvironmentSearchRequest{
+			Q:         q.Get("q"),
+			Databases: list(q["databases"]),
+			Tables:    list(q["tables"]),
+			Scope:     list(q["scope"]),
+		}
+		for name, into := range map[string]*int{"limit": &request.Limit, "offset": &request.Offset} {
+			if !q.Has(name) {
+				continue
+			}
+			n, err := strconv.Atoi(q.Get(name))
+			if err != nil || (name == "limit" && n == 0) {
+				problem(w, http.StatusBadRequest, "Bad Request", "searchEnvironment: "+name+" is a whole number, not "+q.Get(name))
+				return
+			}
+			*into = n
+		}
+		result, err := SearchEnvironment(r.Context(), options.Index, options.Sources, *caller, request, options.EnvironmentSearchOptions)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": result})
+	})
+}
+
+// EnvironmentSearchMCPTool is environment-wide search as an MCP tool (#740):
+// what tools/list answers of it.
+func EnvironmentSearchMCPTool() map[string]any {
+	return map[string]any{
+		"name":        "search",
+		"title":       "Search",
+		"description": "Finds the rows of every searchable table across the environment's databases that hold all the given words, best first, of those the caller may read: each hit names its database, table and key, with its title and a snippet.",
+		"inputSchema": map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"q"},
+			"properties": map[string]any{
+				"q":         map[string]any{"type": "string", "minLength": 1, "description": "The words to find; a row matches when it holds every one."},
+				"databases": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only these databases, by name."},
+				"tables":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only these tables, by name."},
+				"scope":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only rows in this scope, the app's filter: a workspace or a project."},
+				"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": maxLimit, "description": "At most this many hits; 20 unless set."},
+				"offset":    map[string]any{"type": "integer", "minimum": 0, "maximum": maxOffset, "description": "Hits to skip, for the next page."},
+			},
+		},
+		"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true},
+	}
+}
+
+// CallEnvironmentSearchTool runs a call of EnvironmentSearchMCPTool as caller:
+// its result, or its refusal.
+func CallEnvironmentSearchTool(ctx context.Context, index EnvironmentIndex, sources map[string]Host, caller Caller, args map[string]any, options EnvironmentSearchOptions) (*EnvironmentSearchResult, *Problem, error) {
+	q, ok := args["q"].(string)
+	if !ok {
+		return nil, badRequest("q is required"), nil
+	}
+	request := EnvironmentSearchRequest{Q: q}
+	if databases, ok := stringsOf(args["databases"]); ok {
+		request.Databases = databases
+	}
+	if tables, ok := stringsOf(args["tables"]); ok {
+		request.Tables = tables
+	}
+	if scope, ok := stringsOf(args["scope"]); ok {
+		request.Scope = scope
+	}
+	for name, into := range map[string]*int{"limit": &request.Limit, "offset": &request.Offset} {
+		switch n := args[name].(type) {
+		case float64:
+			if n != float64(int(n)) {
+				return nil, badRequest("searchEnvironment: " + name + " is a whole number"), nil
+			}
+			*into = int(n)
+		case int:
+			*into = n
+		}
+	}
+	got, err := SearchEnvironment(ctx, index, sources, caller, request, options)
+	var bad Invalid
+	if errors.As(err, &bad) {
+		return nil, badRequest(bad.Error()), nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return &got, nil, nil
+}

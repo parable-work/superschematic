@@ -69,10 +69,15 @@ func TestUserModelRoutes(t *testing.T) {
 			want: "Account: @userSessions oauth: the Go server does not serve an OAuth authorization server yet (#695)",
 		},
 		{
-			name: "oauth in a Rust server",
+			name: "oauth in a Rust server that serves MCP",
 			api:  func(s *ir.Schema) { sessions(s).UserSessions.OAuth = &ir.IdentityOAuthConfig{} },
 			in:   func(in *Input) { in.RustOutput, in.MCPServer = "outputs.api.language: rust", true },
-			want: "Account: @userSessions oauth: the Rust server does not serve an OAuth authorization server yet (#695)",
+		},
+		{
+			name: "oauth in a Rust server without MCP",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.OAuth = &ir.IdentityOAuthConfig{} },
+			in:   func(in *Input) { in.RustOutput = "outputs.api.language: rust" },
+			want: "Account: @userSessions oauth signs clients in to the API's MCP endpoint, which this API does not serve; set outputs.api.mcp: true, or drop oauth",
 		},
 		{
 			name: "oauth with an access token that outlives its refresh token",

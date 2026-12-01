@@ -577,17 +577,17 @@ func TestParties(t *testing.T) {
 		if files := w.attachments("Message", outcome.Message); len(files) != 1 {
 			t.Fatalf("the message's files: %+v", files)
 		}
-		held := must(w.inbound.Triage(ctx, w.staff, 0))
+		held := must(w.inbound.Triage(ctx, w.staff, inbound.TriageOptions{}))
 		if got := ids(held); !slices.Equal(got, []string{outcome.Message}) {
 			t.Fatalf("triage: %v", got)
 		}
 		// Reading triage is a permission.
 		var refusal *inbound.Error
-		if _, err := w.inbound.Triage(ctx, orchestration.Principal{Principal: access.Principal{Subject: w.ann, Kind: access.KindUser}}, 0); !errors.As(err, &refusal) {
+		if _, err := w.inbound.Triage(ctx, orchestration.Principal{Principal: access.Principal{Subject: w.ann, Kind: access.KindUser}}, inbound.TriageOptions{}); !errors.As(err, &refusal) {
 			t.Fatalf("triage without the permission: %v", err)
 		}
 		check(t, w.inbound.Settle(ctx, w.staff, outcome.Message))
-		if held := must(w.inbound.Triage(ctx, w.staff, 0)); len(held) != 0 {
+		if held := must(w.inbound.Triage(ctx, w.staff, inbound.TriageOptions{})); len(held) != 0 {
 			t.Fatalf("triage after settling: %v", ids(held))
 		}
 		if reports := w.reportsOf(w.job); len(reports) != 0 {
@@ -720,7 +720,7 @@ func TestParties(t *testing.T) {
 		if got := ids(must(w.inbound.Timeline(ctx, w.staff, party, 0))); !slices.Equal(got, []string{outcome.Message}) {
 			t.Fatalf("the timeline: %v", got)
 		}
-		if got := ids(must(w.inbound.Triage(ctx, w.staff, 0))); !slices.Equal(got, []string{outcome.Message}) {
+		if got := ids(must(w.inbound.Triage(ctx, w.staff, inbound.TriageOptions{}))); !slices.Equal(got, []string{outcome.Message}) {
 			t.Fatalf("triage: %v", got)
 		}
 		if got := w.backlinks("Contact", eve); !slices.Equal(got, []string{outcome.Message}) {
@@ -843,6 +843,122 @@ func TestParties(t *testing.T) {
 		}
 		if strings.Contains(fmt.Sprintf("%+v", w.relays.smsSent())+fmt.Sprintf("%+v", w.relays.mailSent()), relayToken) {
 			t.Fatal("a relay was sent its token")
+		}
+	})
+
+	t.Run("a held message settled onto a party by an address entered by hand is filed as from the party, at the lower trust", func(t *testing.T) {
+		w := newWorld(t, nil)
+		fay := w.contact("Fay")
+		fayGrant := w.issue(fay, w.job)
+		phoneFay := "+15550100041"
+		held := w.receive("SMS", text(phoneFay, "Gate fixed", map[string]any{"media": []any{map[string]string{"url": "https://sms.test/media/1", "type": "image/jpeg", "name": "gate.jpg"}}}))
+		if held.Outcome != inbound.Unknown {
+			t.Fatalf("held: %+v", held)
+		}
+		if files := must(w.inbound.AttachmentsOf(ctx, w.staff, held.Message)); len(files) != 1 || files[0].Name != "gate.jpg" {
+			t.Fatalf("attachments of held: %+v", files)
+		}
+		// Filtered triage: channel filter and offset.
+		other := w.receive("MAIL", mail("stranger@example.test", "Hello", nil))
+		if other.Outcome != inbound.Unknown {
+			t.Fatalf("other: %+v", other)
+		}
+		if smsHeld := ids(must(w.inbound.Triage(ctx, w.staff, inbound.TriageOptions{Channel: "sms"}))); !slices.Equal(smsHeld, []string{held.Message}) {
+			t.Fatalf("sms triage: %v", smsHeld)
+		}
+		if paged := ids(must(w.inbound.Triage(ctx, w.staff, inbound.TriageOptions{Limit: 1, Offset: 1}))); len(paged) != 1 {
+			t.Fatalf("paged triage: %v", paged)
+		}
+		party := orchestration.PartyRef{Table: "Contact", Key: fay}
+		settled := must(w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: party, Trust: "entered"}))
+		if settled.Outcome != inbound.Run || settled.Message != held.Message || settled.Party == nil || *settled.Party != party || settled.Grant != fayGrant {
+			t.Fatalf("settled: %+v", settled)
+		}
+		message := w.message(held.Message)
+		if message.Str("partyTable") != "Contact" || message.Str("disposition") != "run" || message.Str("trust") != "entered" || message.Str("triage") != "closed" || message.Str("triageClosedBy") != w.ann {
+			t.Fatalf("settled message: %v", message)
+		}
+		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+			t.Fatalf("pending runs: %+v", pending)
+		}
+		if !slices.Contains(w.backlinks("Contact", fay), held.Message) {
+			t.Fatalf("backlinks: %v", w.backlinks("Contact", fay))
+		}
+		identities := must(w.notifier.ResolveSender(ctx, "phone", phoneFay))
+		if len(identities) != 1 || identities[0].PrincipalKind != "party" || identities[0].PrincipalTable != "Contact" || identities[0].Trust != "entered" {
+			t.Fatalf("identity: %+v", identities)
+		}
+		next := w.receive("SMS", text(phoneFay, "Back tomorrow", nil))
+		if next.Outcome != inbound.Run || next.Party == nil || *next.Party != party || next.Grant != fayGrant {
+			t.Fatalf("next: %+v", next)
+		}
+		if got := w.message(next.Message).Str("trust"); got != "entered" {
+			t.Fatalf("next trust: %q", got)
+		}
+		var refusal *inbound.Error
+		if _, err := w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: party, Trust: "entered"}); !errors.As(err, &refusal) {
+			t.Fatalf("second settle: %v", err)
+		}
+	})
+
+	t.Run("a held message settled onto a party to be verified waits for the code its address answers, then is filed", func(t *testing.T) {
+		w := newWorld(t, nil)
+		fay := w.contact("Fay")
+		fayGrant := w.issue(fay, w.job)
+		phoneFay := "+15550100041"
+		held := w.receive("SMS", text(phoneFay, "Gate fixed", nil))
+		party := orchestration.PartyRef{Table: "Contact", Key: fay}
+		settling := must(w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: party, Trust: "verified"}))
+		if settling.Outcome != inbound.Verifying || settling.Message != held.Message || settling.Party == nil || *settling.Party != party {
+			t.Fatalf("settling: %+v", settling)
+		}
+		if msg := w.message(held.Message); msg.Str("disposition") != "verifying" || msg.Str("triage") != "open" {
+			t.Fatalf("verifying message: %v", msg)
+		}
+		if pending := w.pendingRuns(); len(pending) != 0 {
+			t.Fatalf("pending before code: %+v", pending)
+		}
+		sms := w.relays.smsSent()
+		code := sixDigits.FindStringSubmatch(sms[len(sms)-1].text)
+		if code == nil {
+			t.Fatalf("no code in %q", sms[len(sms)-1].text)
+		}
+		answer := w.receive("SMS", text(phoneFay, code[1], nil))
+		if answer.Outcome != inbound.Verified || answer.Party == nil || *answer.Party != party {
+			t.Fatalf("answer: %+v", answer)
+		}
+		if msg := w.message(held.Message); msg.Str("partyTable") != "Contact" || msg.Str("disposition") != "run" || msg.Str("trust") != "verified" || msg.Str("triage") != "closed" || msg.Str("triageClosedBy") != w.ann {
+			t.Fatalf("settled after verification: %v", msg)
+		}
+		if pending := w.pendingRuns(); len(pending) != 1 || pending[0] != (inbound.RunRequest{Trigger: "inbound", Party: party, Message: held.Message, Grant: fayGrant}) {
+			t.Fatalf("pending after verification: %+v", pending)
+		}
+	})
+
+	t.Run("settling is held to the triage permission, the party's row and an address that is no user's", func(t *testing.T) {
+		w := newWorld(t, nil)
+		fay := w.contact("Fay")
+		phoneStranger := "+15550100042"
+		held := w.receive("SMS", text(phoneStranger, "Who is this?", nil))
+		party := orchestration.PartyRef{Table: "Contact", Key: fay}
+		clerk := orchestration.Principal{Principal: access.Principal{Subject: w.ann, Kind: access.KindUser}, Permissions: []string{"parties.message"}}
+		if _, err := w.inbound.SettleOnto(ctx, clerk, held.Message, inbound.SettleOntoInput{Party: party, Trust: "entered"}); err == nil || !strings.Contains(err.Error(), "parties.triage") {
+			t.Fatalf("without permission: %v", err)
+		}
+		if _, err := w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: orchestration.PartyRef{Table: "Contact", Key: uuid.NewString()}, Trust: "entered"}); err == nil || !strings.Contains(err.Error(), "no party") {
+			t.Fatalf("missing party: %v", err)
+		}
+		w.exec(`INSERT INTO channel_identity (kind, address, principal_kind, principal, trust) VALUES ('phone', $1, 'user', $2, 'unverified')`, phoneStranger, w.ann)
+		if _, err := w.inbound.SettleOnto(ctx, w.staff, held.Message, inbound.SettleOntoInput{Party: party, Trust: "entered"}); err == nil || !strings.Contains(err.Error(), "user's") {
+			t.Fatalf("user address: %v", err)
+		}
+		if msg := w.message(held.Message); msg.Str("disposition") != "unknown" || msg.Str("triage") != "open" {
+			t.Fatalf("message after refusal: %v", msg)
+		}
+		for _, id := range must(w.notifier.ResolveSender(ctx, "phone", phoneStranger)) {
+			if id.PrincipalKind == "party" {
+				t.Fatalf("refused settle created party identity: %+v", id)
+			}
 		}
 	})
 }
