@@ -7600,6 +7600,13 @@
     "TableOperation": {
       "additionalProperties": false,
       "properties": {
+        "behaviors": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "by": {
           "default": [],
           "items": {

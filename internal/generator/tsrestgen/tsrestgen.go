@@ -268,6 +268,10 @@ type TableRoute struct {
 	// row starts in (D109), which the handler reaches by the Workflow's
 	// transition and leaves out of the row it creates.
 	Starts []string
+	// Behaviors is true for a create whose body carries the expanded
+	// behaviors member (#729): the handler reads body.behaviors and passes
+	// it to repository.createOne in its options instead of row columns.
+	Behaviors bool
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
@@ -319,6 +323,9 @@ func (r *TableRoute) Literal() string {
 	}
 	if len(r.Starts) > 0 {
 		fields = append(fields, "starts: "+tsStringList(r.Starts))
+	}
+	if r.Behaviors {
+		fields = append(fields, "behaviors: true")
 	}
 	if len(r.By) > 0 {
 		fields = append(fields, "by: "+tsStringList(r.By))
@@ -1652,9 +1659,13 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		By:         op.By,
 		Override:   op.OverridePermission,
 		Starts:     op.Starts,
+		Behaviors:  len(op.Behaviors) > 0,
 	}
 	if len(op.Starts) > 0 && op.Kind != ir.TableOperationCreate {
 		return refuse("whose %s names the state a row starts in", op.Kind)
+	}
+	if len(op.Behaviors) > 0 && op.Kind != ir.TableOperationCreate {
+		return refuse("whose %s takes create behavior parameters", op.Kind)
 	}
 	if op.OverridePermission != "" && len(op.By) == 0 {
 		return refuse("whose overridePermission lifts a row rule it does not have")
@@ -1717,9 +1728,13 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 			return refuse("whose %s takes no body the router decodes as an input type (input %q)", op.Kind, op.Input)
 		}
 		for _, field := range body.Fields {
-			if field != nil {
-				route.Body = append(route.Body, field.Name)
+			if field == nil {
+				continue
 			}
+			if op.Kind == ir.TableOperationCreate && len(op.Behaviors) > 0 && field.Name == ir.TableOperationBehaviors && field.Origin == ir.OriginBehavior {
+				continue
+			}
+			route.Body = append(route.Body, field.Name)
 		}
 	case endpoint.HasInput || len(endpoint.BodyParams) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)

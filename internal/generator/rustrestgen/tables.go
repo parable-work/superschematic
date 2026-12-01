@@ -81,6 +81,7 @@ type tableOperation struct {
 	Body               []string          `json:"body,omitempty"`
 	Search             string            `json:"search,omitempty"`
 	Starts             []string          `json:"starts,omitempty"`
+	Behaviors          bool              `json:"behaviors,omitempty"`
 	By                 []string          `json:"by,omitempty"`
 	OverridePermission string            `json:"overridePermission,omitempty"`
 }
@@ -120,13 +121,16 @@ func tableInfo(schema *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInf
 	if op.Projection {
 		return unserved("it reads the projection %s, and the Rust repositories read tables so far", op.Type)
 	}
+	if len(op.Behaviors) > 0 && op.Kind != ir.TableOperationCreate {
+		return refuse("whose %s takes create behavior parameters", op.Kind)
+	}
 	table := &TableInfo{Operation: owner, Kind: op.Kind, Database: op.Database, Type: op.Type}
 	// A create that names the state its row starts in (D109) carries the
 	// members that name it: the runtime's handler creates the row and
 	// makes each Workflow's own transition, through the behaviors' core. A
 	// member of the row rule may be a path through the table's relations
 	// (D156), which the runtime's handler follows.
-	data := tableOperation{Kind: op.Kind, Type: op.Type, Name: info.Name, Key: op.Key, Starts: op.Starts, By: op.By, OverridePermission: op.OverridePermission}
+	data := tableOperation{Kind: op.Kind, Type: op.Type, Name: info.Name, Key: op.Key, Starts: op.Starts, Behaviors: len(op.Behaviors) > 0, By: op.By, OverridePermission: op.OverridePermission}
 
 	pathArg := func(name string) *ParamInfo {
 		for i := range info.PathArgs {
@@ -195,9 +199,13 @@ func tableInfo(schema *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInf
 			return refuse("whose %s takes no body the router decodes as an input type (input %q)", op.Kind, op.Input)
 		}
 		for _, field := range body.Fields {
-			if field != nil {
-				data.Body = append(data.Body, field.Name)
+			if field == nil {
+				continue
 			}
+			if op.Kind == ir.TableOperationCreate && len(op.Behaviors) > 0 && field.Name == ir.TableOperationBehaviors && field.Origin == ir.OriginBehavior {
+				continue
+			}
+			data.Body = append(data.Body, field.Name)
 		}
 		table.Input = "input"
 	case info.Input != nil || len(info.BodyArgs) > 0 || op.Input != "":

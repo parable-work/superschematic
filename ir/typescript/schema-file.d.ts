@@ -994,6 +994,7 @@ export interface StateTransition {
 }
 
 export interface TableOperation {
+  behaviors?: string[];
   by?: string[];
   database?: string;
   input?: string;

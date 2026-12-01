@@ -479,6 +479,9 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if len(to.Starts) > 0 {
 		return nil, unserved("its body names the state the row starts in, %s, and the Go server writes no create that makes a Workflow's transition so far (D109)", strings.Join(to.Starts, ", "))
 	}
+	if len(to.Behaviors) > 0 && to.Kind != ir.TableOperationCreate {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names create behaviors on a %s; the loader fills them on a create alone (#729)", owner, to.Kind)
+	}
 	result, err := b.viewOf(owner, "result", endpoint.OutputType, to)
 	if err != nil {
 		return nil, err
@@ -1360,11 +1363,17 @@ type bodyMember struct {
 }
 
 // bodyMembers are the members of body, a create's or an update's, in the
-// view's order.
-func (b *tableBuilder) bodyMembers(owner string, body *tableView) ([]bodyMember, error) {
+// view's order. On a create carrying expanded behavior create parameters
+// (#729), the expanded behaviors member is left out here and handed to
+// repo.CreateOne through orm.CreateOptions.
+func (b *tableBuilder) bodyMembers(owner string, body *tableView, operation *ir.TableOperation) ([]bodyMember, error) {
 	var out []bodyMember
 	for _, field := range body.def.Fields {
 		if field == nil {
+			continue
+		}
+		if operation != nil && operation.Kind == ir.TableOperationCreate && len(operation.Behaviors) > 0 &&
+			field.Name == ir.TableOperationBehaviors && field.Origin == ir.OriginBehavior {
 			continue
 		}
 		column := body.column(field.Name)
@@ -1435,7 +1444,7 @@ func (b *tableBuilder) defaultOf(table *sqlutil.TableModel, c *sqlutil.ColumnMod
 // members the body sets and the defaults of the columns it leaves unsaid,
 // through the repository's CreateOne.
 func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, parents map[string]*sqlutil.ColumnModel, endpoint EndpointInfo, asView string, operation *ir.TableOperation) error {
-	members, err := b.bodyMembers(owner, body)
+	members, err := b.bodyMembers(owner, body, operation)
 	if err != nil {
 		return err
 	}
@@ -1576,14 +1585,103 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 		b.info.UsesMembers = true
 		h.Before = append(append(h.Before, tableMembersLines...), refusals...)
 	}
-	h.Body = append(h.Body,
-		"created, err := repo.CreateOne(ctx, row)",
-		"if err != nil {",
-		"return err",
-		"}")
+	if len(operation.Behaviors) > 0 {
+		behaviorLines, err := b.createBehaviorOpts(owner, body, operation)
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, behaviorLines...)
+		h.Body = append(h.Body,
+			"created, err := repo.CreateOne(ctx, row, createOpts...)",
+			"if err != nil {",
+			"return err",
+			"}")
+	} else {
+		h.Body = append(h.Body,
+			"created, err := repo.CreateOne(ctx, row)",
+			"if err != nil {",
+			"return err",
+			"}")
+	}
 	h.Body = append(h.Body, b.viewLines(asView, "created", "view", true)...)
 	h.Body = append(h.Body, "result = &view", "return nil")
 	return nil
+}
+
+// createBehaviorOpts models the statements that collect each non-absent
+// create-parameter member of input.Behaviors into orm.CreateOptions (#729),
+// omitting absent or null members so the repository passes only provided
+// behavior entries to the behaviors' core.
+func (b *tableBuilder) createBehaviorOpts(owner string, body *tableView, operation *ir.TableOperation) ([]string, error) {
+	var behaviorsField *ir.FieldDef
+	for _, field := range body.def.Fields {
+		if field != nil && field.Name == ir.TableOperationBehaviors && field.Origin == ir.OriginBehavior {
+			behaviorsField = field
+			break
+		}
+	}
+	if behaviorsField == nil {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names create behaviors %v, and its body %s holds no expanded %s field; load the schema before generating (#729)", owner, operation.Behaviors, body.def.Name, ir.TableOperationBehaviors)
+	}
+	behaviorsType := b.source.schema.Types[behaviorsField.TypeRef.Name]
+	if behaviorsType == nil {
+		return nil, fmt.Errorf("apigen: operation %s: its body %s.%s names %s, which %s does not declare (#729)", owner, body.def.Name, ir.TableOperationBehaviors, behaviorsField.TypeRef.Name, b.source.schema.Name)
+	}
+	fieldByName := make(map[string]*ir.FieldDef, len(behaviorsType.Fields))
+	for _, field := range behaviorsType.Fields {
+		if field != nil {
+			fieldByName[field.Name] = field
+		}
+	}
+	b.info.UsesJSON = true
+	var lines []string
+	lines = append(lines, "var createOpts []orm.CreateOptions")
+	if body.def.Role == ir.RoleAPIInput {
+		lines = append(lines, "if givenBehaviors, ok := input.Behaviors.Get(); ok && givenBehaviors != nil {")
+	} else {
+		lines = append(lines, "if givenBehaviors := input.Behaviors; givenBehaviors != nil {")
+	}
+	lines = append(lines, "createBehaviors := map[string]any{}")
+	for _, member := range operation.Behaviors {
+		memberField := fieldByName[member]
+		if memberField == nil {
+			return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names create behavior %q, which %s does not declare (#729)", owner, member, behaviorsType.Name)
+		}
+		if memberField.TypeRef.IsArray || memberField.TypeRef.IsMap || b.source.schema.Types[memberField.TypeRef.Name] == nil {
+			return nil, unserved("its create behavior %s has non-struct create parameters (%s), which the Go ORM does not take in CreateOptions so far (#729)", member, typeLabel(memberField.TypeRef))
+		}
+		goField := codegen.ToPascalCase(member)
+		paramsType := "orm." + memberField.TypeRef.Name
+		if behaviorsType.Role == ir.RoleAPIInput {
+			lines = append(lines,
+				"if v, ok := givenBehaviors."+goField+".Get(); ok && v != nil {",
+				"var params "+paramsType,
+				"if data, err := json.Marshal(v); err != nil {",
+				"return err",
+				"} else if err := json.Unmarshal(data, &params); err != nil {",
+				"return err",
+				"}",
+				"createBehaviors["+strconv.Quote(member)+"] = params",
+				"}")
+		} else {
+			lines = append(lines,
+				"if v := givenBehaviors."+goField+"; v != nil {",
+				"var params "+paramsType,
+				"if data, err := json.Marshal(v); err != nil {",
+				"return err",
+				"} else if err := json.Unmarshal(data, &params); err != nil {",
+				"return err",
+				"}",
+				"createBehaviors["+strconv.Quote(member)+"] = params",
+				"}")
+		}
+	}
+	lines = append(lines,
+		"if len(createBehaviors) > 0 {",
+		"createOpts = append(createOpts, orm.CreateOptions{Behaviors: createBehaviors})",
+		"}",
+		"}")
+	return lines, nil
 }
 
 // refusals are the statements that refuse a body at its members, with the
@@ -1659,7 +1757,7 @@ var tableMembersLines = []string{
 // null for a column that may not be null is refused at its member, once
 // the row is found.
 func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, rowKey, asView string) error {
-	members, err := b.bodyMembers(owner, body)
+	members, err := b.bodyMembers(owner, body, nil)
 	if err != nil {
 		return err
 	}

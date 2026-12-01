@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/loader/behaviorops"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -90,8 +92,10 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 		r.errorf("", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
 		return
 	}
+	checkTableCreateBehaviors(schema, in, r)
+	reg := in.registry()
 	for _, m := range ops {
-		checkTableOperation(schema, db, m.set, m.op, r)
+		checkTableOperation(schema, db, reg, m.set, m.op, r)
 		refuseSQLiteMergeRoutes(schema, in, dbName, m.set.Name+"."+m.op.Name, m.op, r)
 	}
 	// Each operation the loader filled documents itself (D111).
@@ -209,7 +213,7 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 }
 
 // checkTableOperation is checkTableOperations for one operation.
-func checkTableOperation(schema *ir.Schema, db *tableDatabase, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
+func checkTableOperation(schema *ir.Schema, db *tableDatabase, reg *registry.Registry, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
 	owner := set.Name + "." + op.Name
 	failed := len(r.Errors)
 
@@ -385,6 +389,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, set *ir.Operation
 	var input *tableView
 	inputName := ""
 	var starts []string
+	var behaviors []string
 	switch kind {
 	case ir.TableOperationCreate, ir.TableOperationUpdate:
 		if len(body) != 1 {
@@ -413,7 +418,11 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, set *ir.Operation
 			break
 		}
 		input, inputName = view, arg.Name
-		starts = checkBodyView(owner, kind, input, parentOf, callerSets, r)
+		var hasBehaviors bool
+		starts, hasBehaviors = checkBodyView(owner, kind, input, parentOf, callerSets, r)
+		if kind == ir.TableOperationCreate && hasBehaviors {
+			behaviors = behaviorops.CreateBehaviorMembers(input.source, reg)
+		}
 	default:
 		for _, arg := range body {
 			if method == "GET" {
@@ -432,7 +441,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, set *ir.Operation
 		Kind: kind, Database: db.name, Type: result.source.Name, Projection: result.projection,
 		Parents: parents, Input: inputName,
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
-		Starts: starts,
+		Starts: starts, Behaviors: behaviors,
 	}
 	if keyArg != nil {
 		filled.Key = key
@@ -639,12 +648,18 @@ func viewMember(c *sqlutil.ColumnModel) string {
 // handler reaches by the Workflow's transition; it returns those members,
 // in the view's order. An update's may not: a row changes state through
 // the Workflow's operations.
-func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[string]bool, r *Result) []string {
+func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[string]bool, r *Result) ([]string, bool) {
 	set := map[string]bool{}
 	var starts []string
+	hasBehaviors := false
+	behaviorsType := behaviorops.CreateBehaviorsType(body.source.Name)
 	for _, f := range body.view.Fields {
 		if f.Virtual {
 			r.errorf("", "%s: its body %s has the @virtual field %s, which no column of %s holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
+			continue
+		}
+		if kind == ir.TableOperationCreate && behaviorops.IsExpandedCreateBehaviorsField(f, behaviorsType) {
+			hasBehaviors = true
 			continue
 		}
 		column := body.column(f.Name)
@@ -693,7 +708,7 @@ func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[
 		}
 	}
 	if kind != ir.TableOperationCreate {
-		return nil
+		return nil, false
 	}
 	var missing []string
 	for _, c := range body.model.Columns {
@@ -714,7 +729,7 @@ func checkBodyView(owner, kind string, body *tableView, parents, callerSets map[
 		sort.Strings(missing)
 		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could create a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, pluralIt(len(missing)))
 	}
-	return starts
+	return starts, hasBehaviors
 }
 
 // ownerOperation names a Workflow's transition as the repositories do,
@@ -774,12 +789,12 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 // tableOperationUnsaid reports whether a written TableOperation says
 // nothing, as the decorator's does.
 func tableOperationUnsaid(t *ir.TableOperation) bool {
-	return t == nil || (t.Kind == "" && t.Database == "" && t.Type == "" && !t.Projection && t.Key == "" && len(t.Parents) == 0 && t.Input == "")
+	return t == nil || (t.Kind == "" && t.Database == "" && t.Type == "" && !t.Projection && t.Key == "" && len(t.Parents) == 0 && t.Input == "" && len(t.Behaviors) == 0)
 }
 
 func tableOperationsEqual(a, b *ir.TableOperation) bool {
 	return a.Kind == b.Kind && a.Database == b.Database && a.Type == b.Type && a.Projection == b.Projection &&
-		a.Key == b.Key && a.Input == b.Input && slices.Equal(a.Parents, b.Parents)
+		a.Key == b.Key && a.Input == b.Input && slices.Equal(a.Parents, b.Parents) && slices.Equal(a.Behaviors, b.Behaviors)
 }
 
 // describeTableOperation words a TableOperation for a message: a create of

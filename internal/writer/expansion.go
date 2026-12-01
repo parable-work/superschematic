@@ -25,6 +25,11 @@ func withoutExpansion(schema *ir.Schema) *ir.Schema {
 			expanded = true
 		}
 	}
+	for _, td := range schema.Inputs {
+		if td.Origin != "" || typeHasExpansion(td) {
+			expanded = true
+		}
+	}
 	for _, worker := range schema.Workers {
 		if worker != nil && worker.Origin != "" {
 			expanded = true
@@ -53,6 +58,18 @@ func withoutExpansion(schema *ir.Schema) *ir.Schema {
 			view.Types[name] = authoredType(td)
 		default:
 			view.Types[name] = td
+		}
+	}
+	if len(schema.Inputs) > 0 {
+		view.Inputs = make(map[string]*ir.TypeDef, len(schema.Inputs))
+		for name, td := range schema.Inputs {
+			switch {
+			case td.Origin != "":
+			case typeHasExpansion(td):
+				view.Inputs[name] = authoredType(td)
+			default:
+				view.Inputs[name] = td
+			}
 		}
 	}
 	view.Enums = make(map[string]*ir.EnumDef, len(schema.Enums))

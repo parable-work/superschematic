@@ -125,6 +125,12 @@ export interface TableOperation {
    * in the Workflow's initial state and moved by its transition.
    */
   readonly starts?: readonly string[];
+  /**
+   * Whether a create's body carries the expanded behaviors member (#729):
+   * each behavior use's create parameters, passed to repository.createOne
+   * in its options ({ behaviors }) instead of row columns.
+   */
+  readonly behaviors?: boolean;
 }
 
 /** The request a table operation's handler takes: what the route decoded of it. */
@@ -586,6 +592,23 @@ export function tableList(
 }
 
 /**
+ * Removes null and undefined properties from objects inside create behavior
+ * parameters (#729), matching behaviorParams: API wire types accept null for
+ * optional members as absence, while a behavior's createParamsSchema types
+ * optional parameters without null.
+ */
+function stripNullBehaviorMembers(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripNullBehaviorMembers);
+  if (value === null || typeof value !== 'object') return value;
+  const out: Values = {};
+  for (const [key, member] of Object.entries(value as Row)) {
+    if (member === null || member === undefined) continue;
+    out[key] = stripNullBehaviorMembers(member);
+  }
+  return out;
+}
+
+/**
  * A create (D106): a row of the body's members, one that is absent or
  * null left unset, so its column takes its default, and of each parent the
  * path names; the view of the row as the write left it.
@@ -618,7 +641,18 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       // A list of ids the rule names holds the caller alone (#735).
       input[member] = column?.list === true ? [subject] : subject;
     }
-    const created = await repository.createOne(input);
+    let behaviors: Values | undefined;
+    if (operation.behaviors && Object.hasOwn(body, 'behaviors')) {
+      const raw = body.behaviors;
+      if (raw !== undefined && raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+        const entries: Values = {};
+        for (const [member, value] of Object.entries(raw as Row)) {
+          if (value !== undefined && value !== null) entries[member] = stripNullBehaviorMembers(value);
+        }
+        if (Object.keys(entries).length > 0) behaviors = entries;
+      }
+    }
+    const created = behaviors ? await repository.createOne(input, { behaviors }) : await repository.createOne(input);
     // The state the body names for the row to start in (D109): the row is
     // created in its Workflow's initial state, and moved by the Workflow's
     // own transition, in this transaction and as the route's caller, so

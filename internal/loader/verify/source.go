@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -72,6 +73,11 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 			sf, onSource := sourceByName[f.Name]
 			checkDecrypted(td, f, sf, onSource && !f.Virtual, r)
 			if !onSource {
+				if behaviorops.IsExpandedCreateBehaviorsField(f, behaviorops.CreateBehaviorsType(src.Name)) {
+					// Expanded create behavior parameters (#729): added by
+					// behaviorops.ExpandCreateBehaviors to create body views.
+					continue
+				}
 				if relation, ok := ir.RelationKey(src, f); ok && isRelationKey(schema, in, td, f, relation) {
 					// The key reads the relation's foreign key; @virtual
 					// still makes it a field the implementation fills.

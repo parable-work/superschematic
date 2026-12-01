@@ -539,9 +539,10 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		if endpoint.IdentityOperation != "" {
 			addIdentityErrorResponses(operation["responses"].(map[string]interface{}), endpoint.IdentityOperation)
 		}
-		// A behavior operation declares the refusals the behaviors' core
-		// answers it with (D103).
-		if endpoint.BehaviorOperation() != nil {
+		// A behavior operation, or a create @tableOperation carrying behavior
+		// create parameters (#729), declares the refusals the behaviors' core
+		// answers with (D103).
+		if endpoint.BehaviorOperation() != nil || (endpoint.TableOperation() != nil && len(endpoint.TableOperation().Behaviors) > 0) {
 			addBehaviorErrorResponses(operation["responses"].(map[string]interface{}))
 		}
 		// A graph operation declares the refusals of the graph's engine and

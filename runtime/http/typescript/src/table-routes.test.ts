@@ -599,6 +599,61 @@ describe('a create that names the state its row starts in', () => {
   });
 });
 
+describe('a create with behavior create parameters (#729)', () => {
+  const filingColumns = [
+    { name: 'id', column: 'id', required: true, key: true },
+    { name: 'title', column: 'title', required: true },
+  ];
+  const createFiling: TableOperation = {
+    kind: 'create',
+    type: 'Filing',
+    repository: 'filing',
+    view: ['id', 'title'],
+    body: ['title'],
+    behaviors: true,
+  };
+  const createdFiling = { id: 'f1', title: 'VAT Return' };
+
+  test('passes non-null behavior entries to repository.createOne options and keeps them out of row columns', async () => {
+    const { orm, calls } = fake('filing', filingColumns, { createOne: () => createdFiling });
+    const recurrence = { recurrence: { anchor: 'calendar', rule: 'FREQ=YEARLY', start: '2026-10-31', every: null } };
+    expect(await tableCreate(orm, createFiling, ctx, request({}, { title: 'VAT Return', behaviors: { recurrence, ignored: null } }))).toEqual(createdFiling);
+    expect(calls).toEqual([
+      ['createOne', { title: 'VAT Return' }, { behaviors: { recurrence: { recurrence: { anchor: 'calendar', rule: 'FREQ=YEARLY', start: '2026-10-31' } } } }],
+    ]);
+  });
+
+  test('omits create options when behaviors is absent, null, empty, or holds only null entries', async () => {
+    for (const body of [
+      { title: 'VAT Return' },
+      { title: 'VAT Return', behaviors: null },
+      { title: 'VAT Return', behaviors: {} },
+      { title: 'VAT Return', behaviors: { recurrence: null } },
+    ]) {
+      const { orm, calls } = fake('filing', filingColumns, { createOne: () => createdFiling });
+      expect(await tableCreate(orm, createFiling, ctx, request({}, body))).toEqual(createdFiling);
+      expect(calls).toEqual([['createOne', { title: 'VAT Return' }]]);
+    }
+  });
+
+  test('maps a behavior core refusal on createOne to its HTTP problem and rolls back', async () => {
+    const refusal = { code: 'forbidden', status: 403, message: 'requires filings.manage' };
+    const { orm, state } = fake('filing', filingColumns, {
+      createOne: () => {
+        throw Object.assign(new Error(refusal.message), { name: 'RulesRefusal', refusal });
+      },
+    });
+    expect(
+      await problemOf(tableCreate(orm, createFiling, ctx, request({}, { title: 'VAT Return', behaviors: { recurrence: { recurrence: { anchor: 'calendar' } } } })))
+    ).toEqual({
+      status: 403,
+      code: 'forbidden',
+      detail: 'requires filings.manage',
+    });
+    expect(state.failed).toBeDefined();
+  });
+});
+
 describe('an error of the transaction', () => {
   /** What an update answers when its write throws error. */
   const failing = (error: unknown) =>

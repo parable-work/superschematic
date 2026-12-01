@@ -754,6 +754,24 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// A POST @tableOperation that creates a row of a table whose behaviors
+	// declare create parameters (Recurrence, Dependencies, #729) gets an
+	// optional behaviors member on its body view, typed by
+	// <Type>CreateBehaviors, before the pass, so every check, OpenAPI, the
+	// SDKs and the servers read it as any other input member.
+	if err := verify.CheckTableCreateBehaviors(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else {
+		added, err := behaviorops.ExpandCreateBehaviors(schema, vin.Database, reg)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// The operations of a version graph join their @graphOperations sets
 	// the same way (D138), with the types they take and return.
 	if err := verify.CheckGraphOperations(schema, vin).Err(); err != nil {

@@ -55,6 +55,12 @@ var TableOperationKinds = []string{
 // that stays (D147).
 const TableOperationInto = "into"
 
+// TableOperationBehaviors is the body member the loader adds to a create
+// @tableOperation's body view when the table composes behaviors that take
+// create parameters (#729): each use's parameters by its use member, typed
+// by <Type>CreateBehaviors.
+const TableOperationBehaviors = "behaviors"
+
 // TableOperation is @tableOperation on an operation (D106). The decorator's
 // argument writes the row rule, By and OverridePermission (D108); every
 // other member is the loader's: a data form leaves them out, and one that
@@ -109,6 +115,14 @@ type TableOperation struct {
 	// in the create's transaction and as its caller. The loader fills
 	// them; none for any other kind.
 	Starts []string `json:"starts,omitempty" yaml:"starts,omitempty"`
+
+	// Behaviors are the use members of the table whose behaviors take
+	// create parameters (#729), in the table's use order: the loader adds
+	// an optional behaviors member of type <Type>CreateBehaviors to the
+	// create's body view, and the handler passes each non-absent entry to
+	// the repository's create under that use member. The loader fills
+	// them; none for any other kind or a table whose behaviors take none.
+	Behaviors []string `json:"behaviors,omitempty" yaml:"behaviors,omitempty"`
 }
 
 // TableOperationParent is one path parameter that holds a table

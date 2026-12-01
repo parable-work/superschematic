@@ -31,8 +31,8 @@ use serde_json::{Map, Value};
 use super::plan::{Plan, ROW_RULE_HOLDS};
 use super::run::{Client, Runner};
 use super::{
-    Column, Constraint, ConstraintKind, Definition, Error, PageOptions, Refusal, Table, Values,
-    WriteOptions, ACCESS_LOG, MERGE_OUT_OF_REACH,
+    Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, PageOptions, Refusal,
+    Table, Values, WriteOptions, ACCESS_LOG, MERGE_OUT_OF_REACH,
 };
 use crate::auth::{covers, Principal};
 use crate::error::ApiError;
@@ -109,6 +109,11 @@ pub struct TableOperation {
     /// in (D109).
     #[serde(default)]
     pub starts: Vec<String>,
+    /// Whether a create's body carries the expanded `behaviors` member
+    /// (#729): each behavior use's create parameters, passed to
+    /// `create_one_with` instead of row columns.
+    #[serde(default)]
+    pub behaviors: bool,
 }
 
 impl TableOperation {
@@ -928,7 +933,24 @@ impl<C: Client> Routes<'_, C> {
             };
             input.insert(member.clone(), value);
         }
-        let created = match self.runner.create_one(&input).await {
+        let mut options = CreateOptions::default();
+        if operation.behaviors {
+            if let Some(behaviors) = body.get("behaviors").and_then(Value::as_object) {
+                for (member, entry) in behaviors {
+                    if !entry.is_null() {
+                        options
+                            .behaviors
+                            .insert(member.clone(), strip_null_behavior_members(entry));
+                    }
+                }
+            }
+        }
+        let created = if options.behaviors.is_empty() {
+            self.runner.create_one(&input).await
+        } else {
+            self.runner.create_one_with(&input, &options).await
+        };
+        let created = match created {
             Ok(created) => created,
             Err(err) => return Err(self.refused_write(err, &input).await),
         };
@@ -1025,6 +1047,24 @@ impl<C: Client> Routes<'_, C> {
     }
 }
 
+/// Removes null members from objects inside create behavior parameters (#729):
+/// API wire types accept null for optional properties as absence, while a
+/// behavior's `createParamsSchema` types optional parameters without null.
+fn strip_null_behavior_members(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), strip_null_behavior_members(v)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(strip_null_behavior_members).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1084,5 +1124,258 @@ mod tests {
         assert_eq!(refused(MERGE_OUT_OF_REACH), http::StatusCode::FORBIDDEN);
         assert_eq!(refused("self"), http::StatusCode::CONFLICT);
         assert_eq!(refused("self_reference"), http::StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn table_operation_parses_behaviors_flag() {
+        let with_behaviors = TableOperation::parse(
+            r#"{"kind":"create","type":"Filing","view":["id","title"],"body":["title"],"behaviors":true}"#,
+        )
+        .unwrap();
+        assert!(with_behaviors.behaviors);
+
+        let without_behaviors = TableOperation::parse(
+            r#"{"kind":"create","type":"Filing","view":["id","title"],"body":["title"]}"#,
+        )
+        .unwrap();
+        assert!(!without_behaviors.behaviors);
+    }
+
+    #[tokio::test]
+    async fn create_passes_non_null_behaviors_to_create_one_with_and_maps_refusal() {
+        use std::sync::Mutex;
+
+        use super::super::plan::Statement;
+        use super::super::{
+            CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
+            CoreUpdate, DeadlineRun, Session,
+        };
+
+        struct FakeClient {
+            captured: Mutex<Vec<(Values, Values)>>,
+            refusal: Option<Refusal>,
+        }
+
+        impl Client for FakeClient {
+            async fn rows(
+                &self,
+                _table: &Table,
+                _statement: &Statement,
+                _extra: usize,
+            ) -> Result<Vec<(Values, Vec<Value>)>, Error> {
+                let mut row = Values::new();
+                row.insert("id".to_owned(), Value::from("f1"));
+                row.insert("title".to_owned(), Value::from("VAT Return"));
+                Ok(vec![(row, Vec::new())])
+            }
+
+            async fn cells(
+                &self,
+                _table: &Table,
+                _statement: &Statement,
+                _columns: &[&Column],
+            ) -> Result<Vec<Vec<Value>>, Error> {
+                Ok(Vec::new())
+            }
+
+            async fn execute(&self, _table: &Table, _statement: &Statement) -> Result<u64, Error> {
+                Ok(0)
+            }
+
+            async fn scalar(
+                &self,
+                _table: &Table,
+                _statement: &Statement,
+            ) -> Result<Option<i64>, Error> {
+                Ok(None)
+            }
+
+            async fn core_create(&self, create: CoreCreate<'_>) -> Result<String, Error> {
+                self.captured
+                    .lock()
+                    .unwrap()
+                    .push((create.fields.clone(), create.params.clone()));
+                if let Some(refusal) = &self.refusal {
+                    return Err(Error::Refused(Box::new(refusal.clone())));
+                }
+                Ok("f1".to_owned())
+            }
+
+            async fn core_update(&self, _update: CoreUpdate<'_>) -> Result<(), Error> {
+                Ok(())
+            }
+
+            async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+                Ok(())
+            }
+
+            async fn core_operation(&self, _operation: CoreOperation<'_>) -> Result<Value, Error> {
+                Ok(Value::Null)
+            }
+
+            async fn core_table_operation(
+                &self,
+                _operation: CoreTableOperation<'_>,
+            ) -> Result<Value, Error> {
+                Ok(Value::Null)
+            }
+
+            async fn core_read(&self, _read: CoreRead<'_>) -> Result<Value, Error> {
+                Ok(Value::Null)
+            }
+
+            async fn core_deadline(
+                &self,
+                _deadline: CoreDeadline<'_>,
+            ) -> Result<DeadlineRun, Error> {
+                Ok(DeadlineRun::Ran)
+            }
+        }
+
+        let definition = Definition::parse(
+            r#"{
+                "dialect": "sqlite",
+                "clauses": {
+                    "eq": "%s = ?%d", "ne": "%s IS NOT ?%d", "gt": "%s > ?%d", "gte": "%s >= ?%d",
+                    "lt": "%s < ?%d", "lte": "%s <= ?%d", "ilike": "%s LIKE ?%d", "in": "%s IN (%s)",
+                    "noneOf": "(%s IN (%s)) IS NOT 1",
+                    "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                    "search": "%s LIKE ?%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                    "set": "%s = ?%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "?%d",
+                    "default": "DEFAULT", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+                    "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+                    "changed": "(%s) IS NOT (%s)", "never": "0", "null": "NULL"
+                },
+                "defaultLimit": 100,
+                "tables": [{
+                    "name": "Filing",
+                    "table": "filing",
+                    "key": "id",
+                    "columns": [
+                        {"name": "id", "column": "id", "field": "id", "qualified": "filing.id", "key": true, "required": true},
+                        {"name": "title", "column": "title", "field": "title", "qualified": "filing.title", "required": true}
+                    ],
+                    "statements": {
+                        "columns": "\"id\", \"title\"",
+                        "qualifiedColumns": "filing.id, filing.title",
+                        "getOne": "SELECT %s FROM filing WHERE id = ?1",
+                        "findOne": "SELECT %s FROM filing%s LIMIT 1",
+                        "findMany": "SELECT %s FROM filing%s%s%s",
+                        "count": "SELECT COUNT(*) FROM filing%s"
+                    },
+                    "behaviors": {
+                        "owned": [],
+                        "creates": {"recurrence": "Recurrence"}
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let table = definition.table("Filing").unwrap();
+        let operation = TableOperation::parse(
+            r#"{"kind":"create","type":"Filing","view":["id","title"],"body":["title"],"behaviors":true}"#,
+        )
+        .unwrap();
+        let session = Session::default();
+
+        // Non-null behaviors entry is mapped to the use id and excluded from own columns.
+        let client = FakeClient {
+            captured: Mutex::new(Vec::new()),
+            refusal: None,
+        };
+        let routes = Routes {
+            runner: Runner {
+                plan: Plan::new(&definition, table, &session).unwrap(),
+                table,
+                client: &client,
+            },
+            operation: &operation,
+            principal: None,
+        };
+        let req = TableRequest {
+            input: Some(serde_json::json!({
+                "title": "VAT Return",
+                "behaviors": {
+                    "recurrence": {"recurrence": {"anchor": "calendar", "rule": "FREQ=YEARLY", "every": null}},
+                    "ignored": null
+                }
+            })),
+            ..TableRequest::default()
+        };
+        let view = routes.serve(&req).await.unwrap().row().unwrap();
+        assert_eq!(view, serde_json::json!({"id": "f1", "title": "VAT Return"}));
+        {
+            let calls = client.captured.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0.get("title"), Some(&Value::from("VAT Return")));
+            assert!(!calls[0].0.contains_key("behaviors"));
+            assert_eq!(
+                calls[0].1.get("Recurrence"),
+                Some(
+                    &serde_json::json!({"recurrence": {"anchor": "calendar", "rule": "FREQ=YEARLY"}})
+                )
+            );
+            assert_eq!(calls[0].1.len(), 1);
+        }
+
+        // Absent, null, empty, or all-null behaviors passes empty params.
+        for input in [
+            serde_json::json!({"title": "VAT Return"}),
+            serde_json::json!({"title": "VAT Return", "behaviors": null}),
+            serde_json::json!({"title": "VAT Return", "behaviors": {}}),
+            serde_json::json!({"title": "VAT Return", "behaviors": {"recurrence": null}}),
+        ] {
+            let client = FakeClient {
+                captured: Mutex::new(Vec::new()),
+                refusal: None,
+            };
+            let routes = Routes {
+                runner: Runner {
+                    plan: Plan::new(&definition, table, &session).unwrap(),
+                    table,
+                    client: &client,
+                },
+                operation: &operation,
+                principal: None,
+            };
+            let req = TableRequest {
+                input: Some(input),
+                ..TableRequest::default()
+            };
+            routes.serve(&req).await.unwrap();
+            let calls = client.captured.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].1.is_empty());
+        }
+
+        // Core refusal on create_one_with translates to matching ApiError status/code.
+        let client = FakeClient {
+            captured: Mutex::new(Vec::new()),
+            refusal: Some(Refusal {
+                status: 403,
+                code: "forbidden".to_owned(),
+                message: "requires filings.manage".to_owned(),
+                details: Value::Null,
+            }),
+        };
+        let routes = Routes {
+            runner: Runner {
+                plan: Plan::new(&definition, table, &session).unwrap(),
+                table,
+                client: &client,
+            },
+            operation: &operation,
+            principal: None,
+        };
+        let req = TableRequest {
+            input: Some(serde_json::json!({
+                "title": "VAT Return",
+                "behaviors": {"recurrence": {"recurrence": {"anchor": "calendar"}}}
+            })),
+            ..TableRequest::default()
+        };
+        let err = routes.serve(&req).await.unwrap_err();
+        assert_eq!(err.status, http::StatusCode::FORBIDDEN);
+        assert_eq!(err.code, "forbidden");
     }
 }
