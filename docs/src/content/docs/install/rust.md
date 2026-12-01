@@ -240,6 +240,15 @@ with `RequestOptions::forward(ctx.bearer_token())`: the call sends that
 token as `Authorization`, or none for `None`, instead of the configured
 one, and does not refresh it.
 
+The SDK sends a call again after a 429, up to 3 times, as the Go SDK
+does. It waits for the response's `Retry-After`, a number of seconds or
+an HTTP date, and without one for 1 second, then 2, then 4, never longer
+than 300 seconds; after the last send the 429 is the call's
+`SDKError::Api`. `max_rate_limit_retries: Some(n)` in the config sets the
+count, `sdk.with_max_rate_limit_retries(n)` gives an SDK with another
+one, and 0 returns the first 429. These sends count apart from the one
+end-user refresh and the one fresh service credential of a call.
+
 A method returns `Vec<T>` for a list, `HashMap<String, T>` for a map
 (`HashMap<String, Vec<T>>` for a map of lists) and `Option<T>` for a
 `Nullable<T>`, `None` when the server answers null. A union decodes

@@ -1082,6 +1082,7 @@ version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "httpdate",
  "notes-notes-api-types",
  "percent-encoding",
  "rand 0.8.8",
@@ -1093,6 +1094,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

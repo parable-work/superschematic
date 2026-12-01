@@ -74,7 +74,12 @@ async fn an_error_carries_the_problem_and_its_headers() {
         ),
         ("404 Not Found", "", json!({"error": {"code": "not_found", "message": "grid not found"}}).to_string()),
     ]);
-    let sdk = FixtureNestedArraysApiSdk::new(ClientConfig::with_base_url(base_url, None, None)).unwrap();
+    // No send after the 429, so the 429 is the call's error.
+    let sdk = FixtureNestedArraysApiSdk::new(ClientConfig {
+        max_rate_limit_retries: Some(0),
+        ..ClientConfig::with_base_url(base_url, None, None)
+    })
+    .unwrap();
     let id: types::IdentityUUID = GRID_ID.parse().unwrap();
 
     let refused = sdk.grid.get_grid(id, None).await.unwrap_err();

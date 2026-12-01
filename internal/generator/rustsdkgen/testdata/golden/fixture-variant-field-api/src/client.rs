@@ -1,14 +1,23 @@
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Method, Url};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::errors::SDKError;
 use crate::runtime::{BinaryStream, MultipartBody, RequestInterceptor, RequestOptions};
+
+/// How many times a call is sent again after a 429 unless
+/// [`ClientConfig::max_rate_limit_retries`] says otherwise, as in the Go and
+/// Python SDKs.
+pub const DEFAULT_RATE_LIMIT_RETRIES: u32 = 3;
+
+/// The longest wait before a call is sent again after a 429, whatever its
+/// `Retry-After` asks.
+pub const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(300);
 
 pub type TokenProviderFuture = Pin<Box<dyn Future<Output = Result<Option<String>, SDKError>> + Send>>;
 pub type TokenProvider = Arc<dyn Fn() -> TokenProviderFuture + Send + Sync>;
@@ -123,6 +132,9 @@ pub struct ClientConfig {
     /// Sends each request in place of the client's own `execute`; see
     /// [`Transport`].
     pub transport: Option<Transport>,
+    /// How many times a call is sent again after a 429. `None` is
+    /// [`DEFAULT_RATE_LIMIT_RETRIES`]; `Some(0)` returns the first 429.
+    pub max_rate_limit_retries: Option<u32>,
 }
 
 impl ClientConfig {
@@ -153,6 +165,7 @@ pub struct HttpClient {
     transport: Option<Transport>,
     /// The `X-Client-Version` every call sends (D143).
     client_version: Option<HeaderValue>,
+    max_rate_limit_retries: u32,
 }
 
 struct AuthState {
@@ -187,14 +200,16 @@ impl ResponseText {
     }
 }
 
-/// The retries one call has spent: at most one end-user refresh and at
-/// most one fresh service credential.
+/// The retries one call has spent: at most one end-user refresh, at most
+/// one fresh service credential, and the sends after a 429.
 #[derive(Default)]
 struct Retries {
     user_refreshed: bool,
     service_retried: bool,
     /// Ask the service credential source for a fresh token on this attempt.
     fresh_service_token: bool,
+    /// How many times the call was sent again after a 429.
+    rate_limited: u32,
 }
 
 impl HttpClient {
@@ -260,7 +275,19 @@ impl HttpClient {
             request_interceptor: config.request_interceptor,
             transport: config.transport,
             client_version,
+            max_rate_limit_retries: config
+                .max_rate_limit_retries
+                .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
         })
+    }
+
+    /// This client with another count of sends after a 429. The SDK's
+    /// `with_max_rate_limit_retries` gives it to every namespace.
+    pub(crate) fn with_max_rate_limit_retries(&self, retries: u32) -> Self {
+        Self {
+            max_rate_limit_retries: retries,
+            ..self.clone()
+        }
     }
 
     pub fn set_token(&self, token: impl Into<String>) {
@@ -522,7 +549,11 @@ impl HttpClient {
     /// Whether a response is retried, spending the retry: a 401 whose code
     /// is `service_unauthorized` asks the service credential source for a
     /// fresh token once and never refreshes the end user; any other 401
-    /// refreshes the end user once, unless the call forwards one.
+    /// refreshes the end user once, unless the call forwards one. A 429 is
+    /// sent again after its wait (`rate_limit_wait`), `max_rate_limit_retries`
+    /// times at most, counted apart from the 401s. Each send builds its
+    /// request again, the body included, and a streamed response is
+    /// returned on success alone, so no retry needs a body already read.
     async fn retry(
         &self,
         response: &ResponseText,
@@ -530,6 +561,14 @@ impl HttpClient {
         request_options: Option<&RequestOptions>,
     ) -> Result<bool, SDKError> {
         retries.fresh_service_token = false;
+        if response.status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if retries.rate_limited >= self.max_rate_limit_retries {
+                return Ok(false);
+            }
+            tokio::time::sleep(rate_limit_wait(&response.headers, retries.rate_limited)).await;
+            retries.rate_limited += 1;
+            return Ok(true);
+        }
         if response.status != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(false);
         }
@@ -729,6 +768,30 @@ impl HttpClient {
             ))
         })
     }
+}
+
+/// The wait before a call is sent again after its 429, as the Go and
+/// Python SDKs wait: the response's `Retry-After` when it is more than zero
+/// seconds, else 1 second, then 2, then 4, doubling with each send, and
+/// [`MAX_RATE_LIMIT_WAIT`] at most.
+fn rate_limit_wait(headers: &HeaderMap, attempt: u32) -> Duration {
+    retry_after(headers)
+        .filter(|wait| !wait.is_zero())
+        .unwrap_or_else(|| Duration::from_secs(1 << attempt.min(16)))
+        .min(MAX_RATE_LIMIT_WAIT)
+}
+
+/// A `Retry-After` header: a number of seconds, or an HTTP date, which is
+/// the whole seconds until then and zero once it has passed. `None` for
+/// any other value.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = httpdate::parse_http_date(value).ok()?;
+    let until = at.duration_since(SystemTime::now()).unwrap_or_default();
+    Some(Duration::from_secs(until.as_secs()))
 }
 
 /// `Bearer <token>` as a header value.

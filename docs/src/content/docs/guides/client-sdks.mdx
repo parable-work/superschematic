@@ -285,6 +285,15 @@ A response outside 2xx is an error that carries the status, the problem's
 A 426 whose problem `code` is `client_too_old` is an error of its own in
 every SDK ([The client's name and version](#the-clients-name-and-version)).
 
+The Go, Python and Rust SDKs send a call again after a 429, up to 3 times,
+before the 429 is the call's error. Each waits for the response's
+`Retry-After`, and without one for 1 second, then 2, then 4, never longer
+than 300 seconds. The count is Go's `SDKConfig.MaxRateLimitRetries`,
+Python's `max_rate_limit_retries` and Rust's
+`ClientConfig::max_rate_limit_retries`, or `sdk.with_max_rate_limit_retries(n)`
+for an SDK with another one; 0 returns the first 429. The TypeScript SDK
+returns the 429 as it comes.
+
 A Rust `SDKError::Api` reads the request id from `X-Request-ID` (else the
 problem's `requestId`) into `request_id()`, the seconds of `Retry-After`
 into `retry_after()`, and a refused input's field errors, the problem's
