@@ -671,7 +671,7 @@ func TestGeneratedEnumsExposeAllAndStableNames(t *testing.T) {
 	}
 	source := string(generated)
 	for _, want := range []string{
-		"#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]",
+		"#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]",
 		"pub const ALL: &'static [Self] = &[Self::Page, Self::PerceptionPiece, ];",
 		"pub const fn as_str(&self) -> &'static str",
 		"Self::PerceptionPiece => \"perception_piece\"",

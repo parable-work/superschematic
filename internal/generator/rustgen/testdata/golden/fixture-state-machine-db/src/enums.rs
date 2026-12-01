@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Whether a ticket was raised to a manager, and heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Escalation {
     #[serde(rename = "raised")]
     Raised,
@@ -30,7 +30,7 @@ impl std::fmt::Display for Escalation {
 
 /// What a review of a ticket's answer found. Each member's value is its
 /// name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ReviewOutcome {
     #[serde(rename = "RETRY")]
     Retry,
@@ -59,7 +59,7 @@ impl std::fmt::Display for ReviewOutcome {
 }
 
 /// A step of a refund's sign-off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SignOffStep {
     #[serde(rename = "requested")]
     Requested,
@@ -89,7 +89,7 @@ impl std::fmt::Display for SignOffStep {
 
 /// Where a ticket stands. A member's value is not its name: the database
 /// holds the value, and a language's types name the member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TicketState {
     #[serde(rename = "open")]
     Open,
