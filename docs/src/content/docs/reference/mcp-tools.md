@@ -287,6 +287,7 @@ decides what is published to a model.
 | `tools/mcp-binding.json` | yes | yes | no | how each tool argument reaches the TypeScript SDK method |
 | `tools/openai.json`, `tools/anthropic.json` | yes | yes | yes | the visible tools only, in each provider's function format |
 | `tools/index.ts` | yes | no | no | the same definitions as TypeScript values, and `invokeTool` |
+| `src/tool_dispatch.rs` | no | no | with `mcpDispatch` | `dispatch_tool`, a typed call for each tool by its name ([Call a tool by its name](/superschematic/install/rust/#call-a-tool-by-its-name)) |
 
 An operation without `@mcp`, or with a hidden one, is not in the provider
 lists. The Go documents are the TypeScript ones with the Go SDK's struct

@@ -385,6 +385,14 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 		if !knownTargetLanguages[lang] {
 			return nil, fmt.Errorf("outputs.sdk has unknown target language %q", lang)
 		}
+		if value := outputs.sdkMember(lang, sdkMCPDispatchKey); value != nil {
+			if lang != LangRust {
+				return nil, fmt.Errorf("outputs.sdk.%s sets %s, which only the Rust SDK takes: its crate then carries a typed call for each tool, which the other SDKs' tool documents bind at run time", lang, sdkMCPDispatchKey)
+			}
+			if _, ok := value.(bool); !ok {
+				return nil, fmt.Errorf("outputs.sdk.rust.%s must be true or false", sdkMCPDispatchKey)
+			}
+		}
 		value := outputs.sdkMember(lang, sdkLazyValidationKey)
 		if value == nil {
 			continue
@@ -529,6 +537,19 @@ const sdkLazyValidationKey = "lazyValidation"
 func (o *Outputs) SDKLazyValidation() bool {
 	lazy, _ := o.sdkMember(LangTypeScript, sdkLazyValidationKey).(bool)
 	return lazy
+}
+
+// sdkMCPDispatchKey is the member of outputs.sdk.rust that adds the tool
+// dispatch to the Rust SDK.
+const sdkMCPDispatchKey = "mcpDispatch"
+
+// RustSDKMCPDispatch reports whether outputs.sdk.rust sets mcpDispatch:
+// the Rust SDK's crate carries src/tool_dispatch.rs, a typed call for each
+// tool of tools/schema.json by its name, for an MCP server written in Rust
+// that serves the SDK's tools through the SDK.
+func (o *Outputs) RustSDKMCPDispatch() bool {
+	dispatch, _ := o.sdkMember(LangRust, sdkMCPDispatchKey).(bool)
+	return dispatch
 }
 
 // sdkMember returns the member key of outputs.sdk.<lang> as written, or

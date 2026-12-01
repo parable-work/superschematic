@@ -125,8 +125,16 @@ export type ApiOutputConfig = {
 /**
  * The client SDK in each language. An SDK imports the service's types in its language, so each enabled SDK language needs the same language enabled in types.
  */
-export type SdkOutputConfig = Partial<Record<Exclude<TargetLanguage, TargetLanguage.TypeScript>, TargetOutputConfig>> & {
+export type SdkOutputConfig = Partial<Record<Exclude<TargetLanguage, TargetLanguage.TypeScript | TargetLanguage.Rust>, TargetOutputConfig>> & {
   readonly [TargetLanguage.TypeScript]?: TypeScriptSdkOutputConfig;
+  readonly [TargetLanguage.Rust]?: RustSdkOutputConfig;
+};
+
+/**
+ * The Rust SDK. With mcpDispatch, the crate carries src/tool_dispatch.rs: dispatch_tool calls a tool of tools/schema.json by its name, each argument where the tool's method takes it, for an MCP server written in Rust that serves the SDK's tools through the SDK.
+ */
+export type RustSdkOutputConfig = TargetOutputConfig & {
+  readonly mcpDispatch?: boolean;
 };
 
 /**

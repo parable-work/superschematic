@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,5 +121,19 @@ func TestPoolSDKGolden(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(names, "; "), "RecheckEvent") || len(names) != 12 {
 		t.Errorf("tools = %v, want one per operation, 12", names)
+	}
+	// The tool dispatch calls a member's tool on the member.
+	dispatch, err := buildToolDispatch(sdkOutput, apiOutput, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, arm := range dispatch.Tools {
+		calls = append(calls, arm.Name+" "+arm.Receiver+"."+arm.MethodName)
+	}
+	for _, each := range []string{"account.pool.markOut sdk.account.pool.mark_out", "account.pool.pick sdk.account.pool.pick"} {
+		if !slices.Contains(calls, each) {
+			t.Errorf("the dispatch calls %v, want %s among them", calls, each)
+		}
 	}
 }

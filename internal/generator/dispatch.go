@@ -2295,6 +2295,11 @@ func (r run) generateRustSDK() error {
 	if err != nil {
 		return fmt.Errorf("generator: rust sdk for %s: %w", r.Config.Name, err)
 	}
+	// An MCP server written in Rust calls the SDK's tools by name
+	// (outputs.sdk.rust.mcpDispatch).
+	if sdkOutput != nil {
+		sdkOutput.MCPDispatch = r.Outputs.RustSDKMCPDispatch()
+	}
 
 	dir := SDKDir(r.Options.OutputRoot, "rust", r.Config.Name)
 	typesDir := TypesDir(r.Options.OutputRoot, "rust", r.Config.Name)

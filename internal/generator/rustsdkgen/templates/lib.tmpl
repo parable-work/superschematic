@@ -7,6 +7,9 @@ pub mod errors;
 pub mod namespaces;
 pub mod runtime;
 pub mod sdk;
+{{- if .MCPDispatch}}
+pub mod tool_dispatch;
+{{- end}}
 
 pub use client::{
     ClientConfig, ClientIdentity, RefreshTokenCallback, RefreshTokenFuture, ServiceCredential, ServiceTokenFuture,

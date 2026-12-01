@@ -115,6 +115,29 @@ outputs:
 	}
 }
 
+// TestReadFileTakesMCPDispatchOnTheRustSDKAlone: the config's JSON Schema
+// lets outputs.sdk.rust carry mcpDispatch, a boolean, and no other
+// language's SDK.
+func TestReadFileTakesMCPDispatchOnTheRustSDKAlone(t *testing.T) {
+	config := func(sdk string) string {
+		return `{"name": "shop-api", "kind": "API", "outputs": {"types": {"go": {"enabled": true}, "rust": {"enabled": true}}, "sdk": ` + sdk + `}}`
+	}
+	if _, err := ReadFile(writeConfig(t, "schema.config.json", config(`{"rust": {"enabled": true, "mcpDispatch": true}}`)), coreKinds); err != nil {
+		t.Errorf("ReadFile refused outputs.sdk.rust.mcpDispatch: %v", err)
+	}
+	for _, sdk := range []string{
+		`{"go": {"enabled": true, "mcpDispatch": true}}`,
+		`{"python": {"enabled": true, "mcpDispatch": true}}`,
+		`{"typescript": {"enabled": true, "mcpDispatch": true}}`,
+		`{"rust": {"enabled": true, "mcpDispatch": "yes"}}`,
+	} {
+		_, err := ReadFile(writeConfig(t, "schema.config.json", config(sdk)), coreKinds)
+		if err == nil || !strings.Contains(err.Error(), "mcpDispatch") {
+			t.Errorf("ReadFile(%s) = %v, want a refusal that names mcpDispatch", sdk, err)
+		}
+	}
+}
+
 func TestReadFileRejectsUnknownKeys(t *testing.T) {
 	dir := writeConfig(t, "schema.config.json", `{
 		"name": "web-db", "kind": "DB", "outputs": {}, "sparkles": true

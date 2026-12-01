@@ -30,6 +30,12 @@ pub type JsonResponseObserver = Arc<dyn Fn(&Value) + Send + Sync>;
 /// them. A caller reads from it what no method returns, a `Retry-After`
 /// or a header of the server's own.
 pub type ResponseObserver = Arc<dyn Fn(u16, &HeaderMap) + Send + Sync>;
+{{- if .MCPDispatch}}
+
+/// Changes a JSON request body just before it is sent. The tool dispatch
+/// leaves out with it what a tool's caller did not send.
+pub(crate) type RequestBodyShaper = Arc<dyn Fn(&mut Value) + Send + Sync>;
+{{- end}}
 
 pub type TokenProviderFuture = Pin<Box<dyn Future<Output = Result<Option<String>, SDKError>> + Send>>;
 pub type TokenProvider = Arc<dyn Fn() -> TokenProviderFuture + Send + Sync>;
@@ -180,6 +186,9 @@ pub struct HttpClient {
     max_rate_limit_retries: u32,
     json_response_observer: Option<JsonResponseObserver>,
     response_observer: Option<ResponseObserver>,
+{{- if .MCPDispatch}}
+    request_body_shaper: Option<RequestBodyShaper>,
+{{- end}}
 }
 
 struct AuthState {
@@ -306,6 +315,9 @@ impl HttpClient {
                 .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
             json_response_observer: None,
             response_observer: None,
+{{- if .MCPDispatch}}
+            request_body_shaper: None,
+{{- end}}
         })
     }
 
@@ -336,6 +348,17 @@ impl HttpClient {
             ..self.clone()
         }
     }
+{{- if .MCPDispatch}}
+
+    /// This client with `shaper` changing each JSON request body before it
+    /// is sent, for one tool call of the dispatch.
+    pub(crate) fn with_request_body_shaper(&self, shaper: RequestBodyShaper) -> Self {
+        Self {
+            request_body_shaper: Some(shaper),
+            ..self.clone()
+        }
+    }
+{{- end}}
 
     pub fn set_token(&self, token: impl Into<String>) {
         let mut auth_token = self
@@ -415,7 +438,7 @@ impl HttpClient {
             let request = self
                 .build_request(method, path, query, request_options, retries.fresh_service_token)
                 .await?;
-            let request = json_body(request, method, body.clone());
+            let request = json_body(request, method, {{if .MCPDispatch}}self.shaped(body.clone()){{else}}body.clone(){{end}});
             let response = self.send(request.header(ACCEPT, accept.as_str())).await?;
             if response.status().is_success() {
                 let received = response
@@ -511,8 +534,22 @@ impl HttpClient {
             })?;
             request = request.header("idempotency-key", key);
         }
-        self.send(json_body(request, method, body)).await
+        self.send(json_body(request, method, {{if .MCPDispatch}}self.shaped(body){{else}}body{{end}})).await
     }
+
+{{- if .MCPDispatch}}
+
+    /// A JSON request body as the shaper leaves it.
+    fn shaped(&self, body: Option<Value>) -> Option<Value> {
+        match (&self.request_body_shaper, body) {
+            (Some(shape), Some(mut payload)) => {
+                shape(&mut payload);
+                Some(payload)
+            }
+            (_, body) => body,
+        }
+    }
+{{- end}}
 
     /// Sends a request through the configured [`Transport`], or the
     /// client's own `send` without one, and shows the response to the

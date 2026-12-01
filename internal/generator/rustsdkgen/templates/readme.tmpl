@@ -219,6 +219,17 @@ no redirect, so a `3xx` is the call's error.
 the data of each successful JSON response before it is decoded.
 `sdk.with_response_observer(observer)` gives one whose `observer` sees the
 status and the headers of every response before its body is read.
+{{- if .MCPDispatch}}
+
+## Tool Dispatch
+
+`tool_dispatch::dispatch_tool(&sdk, name, arguments, options)` calls a tool of
+`tools/schema.json` by its name, such as `order.getOrder`, with its arguments
+as the tool's `parameters` describe them, and answers the method's result as
+JSON (`ToolAnswer::Json`) or the stream of an operation that streams
+(`ToolAnswer::Binary`). `DISPATCHED_TOOLS` lists the tools it calls. A request
+body holds the fields the caller sent and no default the Rust type added.
+{{- end}}
 
 ## Route Constants
 

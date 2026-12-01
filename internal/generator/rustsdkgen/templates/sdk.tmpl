@@ -59,6 +59,14 @@ impl {{.SDKStructName}} {
     pub fn with_response_observer(&self, observer: ResponseObserver) -> Self {
         Self::from_client(self.client.with_response_observer(observer))
     }
+{{- if .MCPDispatch}}
+
+    /// The SDK of one tool call: `shaper` changes each JSON request body
+    /// before it is sent.
+    pub(crate) fn with_request_body_shaper(&self, shaper: crate::client::RequestBodyShaper) -> Self {
+        Self::from_client(self.client.with_request_body_shaper(shaper))
+    }
+{{- end}}
 
 {{- if .HasAuth}}
     pub fn set_token(&self, token: impl Into<String>) {

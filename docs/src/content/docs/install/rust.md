@@ -291,6 +291,52 @@ the member the union holds. Every rule a member breaks is reported at
 once, at its path, by the rule's name, in one `SDKError::Config`:
 `input validation failed: payment.reference: minLength; shapes[1].radius: min`.
 
+### Call a tool by its name
+
+An MCP server written in Rust that serves an API's tools through the SDK,
+in a process of its own, needs a typed call for each tool, which Rust
+cannot make from `tools/schema.json` at run time. `mcpDispatch` on the
+Rust SDK adds it to the crate, as `src/tool_dispatch.rs`:
+
+```ts
+sdk: { [TargetLanguage.Rust]: { enabled: true, mcpDispatch: true } }
+```
+
+```rust
+use schemas_orders_api_sdk::tool_dispatch::{dispatch_tool, ToolAnswer};
+
+let arguments = serde_json::json!({"id": id, "note": "gift"});
+let answer = dispatch_tool(&sdk, "order.updateOrder", arguments.as_object().unwrap(), None).await?;
+if let ToolAnswer::Json(order) = answer { /* the order, as JSON */ }
+```
+
+`dispatch_tool` takes a tool's name in `tools/schema.json`
+(`order.updateOrder`, not its MCP handle) and its arguments as the tool's
+`parameters` describe them, and sends each where the tool's method takes
+it: the path, the query struct, the input, or `idempotencyKey` in the
+call's options. The answer is the method's, encoded as JSON, or the
+`BinaryStream` of an operation that streams. `DISPATCHED_TOOLS` lists the
+tools it calls: every tool of the document, visible to MCP or not, so the
+server decides which to publish. The build checks each tool's parameters
+against its method's arguments and fails on a difference.
+
+A call's errors are a `ToolDispatchError`: `UnknownTool` for a name no tool
+has; `Argument` for an argument the tool does not take or one that does
+not decode into its Rust type, before any request; `Sdk` for the SDK's own
+error; and `Unsupported` for a tool it names and cannot call, which is an
+operation that uploads a file, one whose body is encrypted, one of a
+scoped namespace, and a list called with its filter argument.
+
+A Rust input type writes a field's default when a call leaves the field
+out. The dispatch takes such a field out of the request body again, at
+any depth, so the request holds what the caller sent and the server
+applies its own default, as a call through the API's own MCP endpoint
+does (`keep_sent_fields`).
+
+An API that serves its own tools needs none of this: its router's MCP
+endpoint runs each call through the operation's route
+([An API's MCP endpoint](/superschematic/reference/mcp-tools/#an-apis-mcp-endpoint)).
+
 ## Serve a generated API
 
 An API schema with `outputs.api` set to `language: "RUST"` writes the

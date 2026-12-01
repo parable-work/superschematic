@@ -64,6 +64,12 @@ type SDKOutput struct {
 	// EndpointInfo.InputUnionFields); src/runtime.rs then carries
 	// check_union_value.
 	ChecksUnions bool
+	// MCPDispatch adds src/tool_dispatch.rs, a typed call for each tool of
+	// tools/schema.json by its name, for an MCP server written in Rust
+	// that serves the SDK's tools (outputs.sdk.rust.mcpDispatch). The
+	// client then carries the request-body shaper the dispatch sends a
+	// call's body through. The build sets it after Generate.
+	MCPDispatch bool
 }
 
 // NamespaceInfo represents a namespace with its endpoints.
@@ -148,6 +154,9 @@ type EndpointInfo struct {
 	// named for its member. A caller that sends an operation's request
 	// itself, through HttpClient::request_json, reads the route from them.
 	RouteConstPrefix string
+	// OperationID is the operation's OpenAPI operation id, the handler's
+	// name, which the tool documents name the operation by.
+	OperationID string
 	// PathTemplate is the operation's path as the schema declares it, a
 	// {name} placeholder for each parameter. PathFormat is made from it.
 	PathTemplate           string
@@ -861,6 +870,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 
 	converted := EndpointInfo{
 		MethodName:             toRustMethodName(ep.Name),
+		OperationID:            ep.HandlerName,
 		RouteConstPrefix:       strings.ToUpper(strings.TrimPrefix(toRustMethodName(ep.Name), "r#")),
 		PathTemplate:           ep.Path,
 		HTTPMethod:             methodHTTP,
@@ -1165,6 +1175,20 @@ func WriteSDKWithTools(output *SDKOutput, apiOutput *apigen.APIOutput, outputDir
 				return err
 			}
 		}
+		if output.MCPDispatch {
+			if toolsOutput == nil {
+				toolsOutput = &ToolsOutput{}
+			}
+			dispatch, err := buildToolDispatch(output, apiOutput, toolsOutput)
+			if err != nil {
+				return err
+			}
+			if err := generateFile("tool-dispatch.tmpl", filepath.Join(srcDir, "tool_dispatch.rs"), dispatch); err != nil {
+				return fmt.Errorf("failed to generate src/tool_dispatch.rs: %w", err)
+			}
+		}
+	} else if output.MCPDispatch {
+		return fmt.Errorf("the tool dispatch of %s needs the API its tools are read from", output.SchemaName)
 	}
 
 	return nil
