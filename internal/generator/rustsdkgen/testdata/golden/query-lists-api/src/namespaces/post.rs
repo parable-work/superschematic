@@ -13,6 +13,11 @@ use crate::types;
 pub struct PostNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `PostNamespace::count_posts`.
+pub const COUNT_POSTS_HTTP_METHOD: &str = "GET";
+/// The path of `PostNamespace::count_posts` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const COUNT_POSTS_PATH_TEMPLATE: &str = "/api/posts/count";
 #[derive(Debug, Clone)]
 pub struct CountPostsQueryParams {
     pub ids: Vec<types::IdentityUUID>,

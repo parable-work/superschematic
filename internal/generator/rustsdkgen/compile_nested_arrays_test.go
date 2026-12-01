@@ -27,8 +27,11 @@ import (
 // SDKError::Api; with serviceCredentialSDKTest: the service credential,
 // its 401 rule and the forwarded end user (D37); with
 // clientVersionSDKTest: the client's X-Client-Version and the 426 that
-// turns an old one away (D143); and with rateLimitSDKTest and
-// rateLimitWaitUnitTest: the sends after a 429 and the wait before each.
+// turns an old one away (D143); with rateLimitSDKTest and
+// rateLimitWaitUnitTest: the sends after a 429 and the wait before each;
+// and with clientCallsSDKTest: an SDK that follows no redirect, the JSON
+// response observer, the Content-Length of a request without a body, each
+// operation's route constants and an error's message.
 // The types crate resolves
 // superscalar from the checkout scripts/superscalar-dep.sh stands up.
 // CARGO_TARGET_DIR is honored when set.
@@ -71,6 +74,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 	writeFile(t, filepath.Join(sdkDir, "tests", "client_version.rs"), strings.ReplaceAll(clientVersionSDKTest, "SDK_CRATE", crate))
 	writeFile(t, filepath.Join(sdkDir, "tests", "rate_limit.rs"), strings.ReplaceAll(rateLimitSDKTest, "SDK_CRATE", crate))
 	appendToFile(t, filepath.Join(sdkDir, "src", "client.rs"), rateLimitWaitUnitTest)
+	writeFile(t, filepath.Join(sdkDir, "tests", "client_calls.rs"), strings.ReplaceAll(clientCallsSDKTest, "SDK_CRATE", crate))
 
 	cargoClippyAndTest(t, cargoPath, sdkDir)
 }

@@ -140,7 +140,17 @@ func (d namespaceTemplateData) MemberData(member MemberInfo) namespaceTemplateDa
 
 // EndpointInfo represents a single API endpoint for the Rust SDK.
 type EndpointInfo struct {
-	MethodName             string
+	MethodName string
+	// RouteConstPrefix names the operation's two constants in the
+	// namespace's module, <prefix>_HTTP_METHOD and <prefix>_PATH_TEMPLATE:
+	// the operation's name in upper snake case (GET_GRID), which is the
+	// method's name for every operation but a behavior's, whose method is
+	// named for its member. A caller that sends an operation's request
+	// itself, through HttpClient::request_json, reads the route from them.
+	RouteConstPrefix string
+	// PathTemplate is the operation's path as the schema declares it, a
+	// {name} placeholder for each parameter. PathFormat is made from it.
+	PathTemplate           string
 	HTTPMethod             string
 	PathFormat             string
 	PathArgs               []string
@@ -851,6 +861,8 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 
 	converted := EndpointInfo{
 		MethodName:             toRustMethodName(ep.Name),
+		RouteConstPrefix:       strings.ToUpper(strings.TrimPrefix(toRustMethodName(ep.Name), "r#")),
+		PathTemplate:           ep.Path,
 		HTTPMethod:             methodHTTP,
 		PathFormat:             pathFormat,
 		PathArgs:               pathArgs,

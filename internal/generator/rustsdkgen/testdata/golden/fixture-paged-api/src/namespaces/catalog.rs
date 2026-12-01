@@ -13,6 +13,16 @@ use crate::types;
 pub struct CatalogNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `CatalogNamespace::get_item`.
+pub const GET_ITEM_HTTP_METHOD: &str = "GET";
+/// The path of `CatalogNamespace::get_item` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_ITEM_PATH_TEMPLATE: &str = "/api/items/{itemId}";
+/// The HTTP method of `CatalogNamespace::list_items`.
+pub const LIST_ITEMS_HTTP_METHOD: &str = "GET";
+/// The path of `CatalogNamespace::list_items` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_ITEMS_PATH_TEMPLATE: &str = "/api/items";
 #[derive(Debug, Clone, Default)]
 pub struct ListItemsQueryParams {
     pub ids: Option<Vec<types::IdentityUUID>>,
@@ -23,6 +33,11 @@ pub struct ListItemsQueryParams {
 }
 
 
+/// The HTTP method of `CatalogNamespace::list_parts`.
+pub const LIST_PARTS_HTTP_METHOD: &str = "GET";
+/// The path of `CatalogNamespace::list_parts` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_PARTS_PATH_TEMPLATE: &str = "/api/parts";
 /// The filter of `list_parts` (D106): a member per field a caller may
 /// filter by, `None` or the field's operators, and all of them hold at
 /// once.
@@ -50,6 +65,11 @@ pub struct ListPartsQueryParams {
 }
 
 
+/// The HTTP method of `CatalogNamespace::list_tags`.
+pub const LIST_TAGS_HTTP_METHOD: &str = "GET";
+/// The path of `CatalogNamespace::list_tags` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_TAGS_PATH_TEMPLATE: &str = "/api/tags";
 #[derive(Debug, Clone, Default)]
 pub struct ListTagsQueryParams {
     pub cursor: Option<String>,
@@ -57,6 +77,11 @@ pub struct ListTagsQueryParams {
 }
 
 
+/// The HTTP method of `CatalogNamespace::place_basket`.
+pub const PLACE_BASKET_HTTP_METHOD: &str = "POST";
+/// The path of `CatalogNamespace::place_basket` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const PLACE_BASKET_PATH_TEMPLATE: &str = "/api/baskets";
 
 impl CatalogNamespace {
     pub(crate) fn new(

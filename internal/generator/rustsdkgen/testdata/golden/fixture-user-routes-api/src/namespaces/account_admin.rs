@@ -11,6 +11,61 @@ use crate::types;
 pub struct AccountAdminNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `AccountAdminNamespace::approve_user`.
+pub const APPROVE_USER_HTTP_METHOD: &str = "POST";
+/// The path of `AccountAdminNamespace::approve_user` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const APPROVE_USER_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/approve";
+/// The HTTP method of `AccountAdminNamespace::create_role`.
+pub const CREATE_ROLE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountAdminNamespace::create_role` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CREATE_ROLE_PATH_TEMPLATE: &str = "/api/auth/admin/roles";
+/// The HTTP method of `AccountAdminNamespace::create_user`.
+pub const CREATE_USER_HTTP_METHOD: &str = "POST";
+/// The path of `AccountAdminNamespace::create_user` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CREATE_USER_PATH_TEMPLATE: &str = "/api/auth/admin/users";
+/// The HTTP method of `AccountAdminNamespace::delete_role`.
+pub const DELETE_ROLE_HTTP_METHOD: &str = "DELETE";
+/// The path of `AccountAdminNamespace::delete_role` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const DELETE_ROLE_PATH_TEMPLATE: &str = "/api/auth/admin/roles/{id}";
+/// The HTTP method of `AccountAdminNamespace::disable_user`.
+pub const DISABLE_USER_HTTP_METHOD: &str = "POST";
+/// The path of `AccountAdminNamespace::disable_user` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const DISABLE_USER_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/disable";
+/// The HTTP method of `AccountAdminNamespace::enable_user`.
+pub const ENABLE_USER_HTTP_METHOD: &str = "POST";
+/// The path of `AccountAdminNamespace::enable_user` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ENABLE_USER_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/enable";
+/// The HTTP method of `AccountAdminNamespace::get_user`.
+pub const GET_USER_HTTP_METHOD: &str = "GET";
+/// The path of `AccountAdminNamespace::get_user` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_USER_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}";
+/// The HTTP method of `AccountAdminNamespace::grant_role`.
+pub const GRANT_ROLE_HTTP_METHOD: &str = "PUT";
+/// The path of `AccountAdminNamespace::grant_role` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GRANT_ROLE_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/roles/{roleId}";
+/// The HTTP method of `AccountAdminNamespace::list_roles`.
+pub const LIST_ROLES_HTTP_METHOD: &str = "GET";
+/// The path of `AccountAdminNamespace::list_roles` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_ROLES_PATH_TEMPLATE: &str = "/api/auth/admin/roles";
+/// The HTTP method of `AccountAdminNamespace::list_user_api_keys`.
+pub const LIST_USER_API_KEYS_HTTP_METHOD: &str = "GET";
+/// The path of `AccountAdminNamespace::list_user_api_keys` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_USER_API_KEYS_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/keys";
+/// The HTTP method of `AccountAdminNamespace::list_users`.
+pub const LIST_USERS_HTTP_METHOD: &str = "GET";
+/// The path of `AccountAdminNamespace::list_users` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_USERS_PATH_TEMPLATE: &str = "/api/auth/admin/users";
 #[derive(Debug, Clone, Serialize)]
 pub struct ListUsersInput {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -18,6 +73,26 @@ pub struct ListUsersInput {
 }
 
 
+/// The HTTP method of `AccountAdminNamespace::revoke_role`.
+pub const REVOKE_ROLE_HTTP_METHOD: &str = "DELETE";
+/// The path of `AccountAdminNamespace::revoke_role` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REVOKE_ROLE_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/roles/{roleId}";
+/// The HTTP method of `AccountAdminNamespace::revoke_user_api_key`.
+pub const REVOKE_USER_API_KEY_HTTP_METHOD: &str = "DELETE";
+/// The path of `AccountAdminNamespace::revoke_user_api_key` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REVOKE_USER_API_KEY_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/keys/{keyId}";
+/// The HTTP method of `AccountAdminNamespace::set_user_password`.
+pub const SET_USER_PASSWORD_HTTP_METHOD: &str = "PUT";
+/// The path of `AccountAdminNamespace::set_user_password` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SET_USER_PASSWORD_PATH_TEMPLATE: &str = "/api/auth/admin/users/{id}/password";
+/// The HTTP method of `AccountAdminNamespace::update_role`.
+pub const UPDATE_ROLE_HTTP_METHOD: &str = "PUT";
+/// The path of `AccountAdminNamespace::update_role` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const UPDATE_ROLE_PATH_TEMPLATE: &str = "/api/auth/admin/roles/{id}";
 
 impl AccountAdminNamespace {
     pub(crate) fn new(

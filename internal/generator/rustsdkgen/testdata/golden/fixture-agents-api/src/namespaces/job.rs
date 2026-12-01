@@ -34,6 +34,46 @@ impl JobNamespace {
 pub struct JobLeaseOperations {
     client: HttpClient,
 }
+/// The HTTP method of `JobLeaseOperations::expire_holder`.
+pub const LEASE_EXPIRE_HOLDER_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::expire_holder` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_EXPIRE_HOLDER_PATH_TEMPLATE: &str = "/api/job/lease/expire-holder";
+/// The HTTP method of `JobLeaseOperations::acknowledge`.
+pub const LEASE_ACKNOWLEDGE_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::acknowledge` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_ACKNOWLEDGE_PATH_TEMPLATE: &str = "/api/job/{id}/lease/acknowledge";
+/// The HTTP method of `JobLeaseOperations::acquire`.
+pub const LEASE_ACQUIRE_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::acquire` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_ACQUIRE_PATH_TEMPLATE: &str = "/api/job/{id}/lease/acquire";
+/// The HTTP method of `JobLeaseOperations::direct`.
+pub const LEASE_DIRECT_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::direct` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_DIRECT_PATH_TEMPLATE: &str = "/api/job/{id}/lease/direct";
+/// The HTTP method of `JobLeaseOperations::expire`.
+pub const LEASE_EXPIRE_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::expire` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_EXPIRE_PATH_TEMPLATE: &str = "/api/job/{id}/lease/expire";
+/// The HTTP method of `JobLeaseOperations::heartbeat`.
+pub const LEASE_HEARTBEAT_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::heartbeat` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_HEARTBEAT_PATH_TEMPLATE: &str = "/api/job/{id}/lease/heartbeat";
+/// The HTTP method of `JobLeaseOperations::release`.
+pub const LEASE_RELEASE_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::release` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_RELEASE_PATH_TEMPLATE: &str = "/api/job/{id}/lease/release";
+/// The HTTP method of `JobLeaseOperations::reset_expiries`.
+pub const LEASE_RESET_EXPIRIES_HTTP_METHOD: &str = "POST";
+/// The path of `JobLeaseOperations::reset_expiries` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_RESET_EXPIRIES_PATH_TEMPLATE: &str = "/api/job/{id}/lease/reset-expiries";
 
 impl JobLeaseOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -213,6 +253,11 @@ impl JobLeaseOperations {
 pub struct JobRetriesOperations {
     client: HttpClient,
 }
+/// The HTTP method of `JobRetriesOperations::record_attempt`.
+pub const RETRIES_RECORD_ATTEMPT_HTTP_METHOD: &str = "POST";
+/// The path of `JobRetriesOperations::record_attempt` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const RETRIES_RECORD_ATTEMPT_PATH_TEMPLATE: &str = "/api/job/{id}/retries/record-attempt";
 
 impl JobRetriesOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -246,6 +291,11 @@ impl JobRetriesOperations {
 pub struct JobStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `JobStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `JobStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/job/{id}/status/transition";
 
 impl JobStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

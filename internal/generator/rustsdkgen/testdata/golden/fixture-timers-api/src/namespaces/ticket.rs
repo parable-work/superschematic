@@ -31,6 +31,11 @@ impl TicketNamespace {
 pub struct TicketStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `TicketStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `TicketStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/ticket/{id}/status/transition";
 
 impl TicketStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -64,6 +69,21 @@ impl TicketStatusOperations {
 pub struct TicketTimersOperations {
     client: HttpClient,
 }
+/// The HTTP method of `TicketTimersOperations::fire_timer`.
+pub const TIMERS_FIRE_TIMER_HTTP_METHOD: &str = "POST";
+/// The path of `TicketTimersOperations::fire_timer` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const TIMERS_FIRE_TIMER_PATH_TEMPLATE: &str = "/api/ticket/{id}/timers/fire-timer";
+/// The HTTP method of `TicketTimersOperations::reset_timer`.
+pub const TIMERS_RESET_TIMER_HTTP_METHOD: &str = "POST";
+/// The path of `TicketTimersOperations::reset_timer` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const TIMERS_RESET_TIMER_PATH_TEMPLATE: &str = "/api/ticket/{id}/timers/reset-timer";
+/// The HTTP method of `TicketTimersOperations::snooze_timer`.
+pub const TIMERS_SNOOZE_TIMER_HTTP_METHOD: &str = "POST";
+/// The path of `TicketTimersOperations::snooze_timer` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const TIMERS_SNOOZE_TIMER_PATH_TEMPLATE: &str = "/api/ticket/{id}/timers/snooze-timer";
 
 impl TicketTimersOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

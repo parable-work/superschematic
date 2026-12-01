@@ -13,6 +13,11 @@ pub struct OrderNamespace {
     /// The operations of Order's status, a Workflow (D103).
     pub status: OrderStatusOperations,
 }
+/// The HTTP method of `OrderNamespace::get_order`.
+pub const GET_ORDER_HTTP_METHOD: &str = "GET";
+/// The path of `OrderNamespace::get_order` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_ORDER_PATH_TEMPLATE: &str = "/api/orders/{id}";
 
 impl OrderNamespace {
     pub(crate) fn new(
@@ -47,6 +52,11 @@ impl OrderNamespace {
 pub struct OrderStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `OrderStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `OrderStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/order/{id}/status/transition";
 
 impl OrderStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

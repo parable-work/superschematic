@@ -31,6 +31,16 @@ impl SessionNamespace {
 pub struct SessionPresenceOperations {
     client: HttpClient,
 }
+/// The HTTP method of `SessionPresenceOperations::beat`.
+pub const PRESENCE_BEAT_HTTP_METHOD: &str = "POST";
+/// The path of `SessionPresenceOperations::beat` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const PRESENCE_BEAT_PATH_TEMPLATE: &str = "/api/session/{id}/presence/beat";
+/// The HTTP method of `SessionPresenceOperations::miss`.
+pub const PRESENCE_MISS_HTTP_METHOD: &str = "POST";
+/// The path of `SessionPresenceOperations::miss` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const PRESENCE_MISS_PATH_TEMPLATE: &str = "/api/session/{id}/presence/miss";
 
 impl SessionPresenceOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -77,6 +87,11 @@ impl SessionPresenceOperations {
 pub struct SessionStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `SessionStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `SessionStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/session/{id}/status/transition";
 
 impl SessionStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

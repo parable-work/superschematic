@@ -11,6 +11,11 @@ use crate::types;
 pub struct EventNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `EventNamespace::get_event`.
+pub const GET_EVENT_HTTP_METHOD: &str = "GET";
+/// The path of `EventNamespace::get_event` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_EVENT_PATH_TEMPLATE: &str = "/api/events/{id}";
 
 impl EventNamespace {
     pub(crate) fn new(

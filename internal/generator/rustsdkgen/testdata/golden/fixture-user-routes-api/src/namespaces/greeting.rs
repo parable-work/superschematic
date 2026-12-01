@@ -11,6 +11,11 @@ use crate::types;
 pub struct GreetingNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `GreetingNamespace::greet`.
+pub const GREET_HTTP_METHOD: &str = "GET";
+/// The path of `GreetingNamespace::greet` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GREET_PATH_TEMPLATE: &str = "/api/greeting";
 
 impl GreetingNamespace {
     pub(crate) fn new(

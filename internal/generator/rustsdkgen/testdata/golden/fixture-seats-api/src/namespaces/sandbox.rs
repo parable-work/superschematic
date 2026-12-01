@@ -31,6 +31,11 @@ impl SandboxNamespace {
 pub struct SandboxObservedOperations {
     client: HttpClient,
 }
+/// The HTTP method of `SandboxObservedOperations::observe`.
+pub const OBSERVED_OBSERVE_HTTP_METHOD: &str = "POST";
+/// The path of `SandboxObservedOperations::observe` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const OBSERVED_OBSERVE_PATH_TEMPLATE: &str = "/api/sandbox/{id}/observed/observe";
 
 impl SandboxObservedOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -64,6 +69,11 @@ impl SandboxObservedOperations {
 pub struct SandboxStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `SandboxStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `SandboxStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/sandbox/{id}/status/transition";
 
 impl SandboxStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

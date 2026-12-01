@@ -1,4 +1,6 @@
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+};
 use reqwest::{Method, Url};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -18,6 +20,10 @@ pub const DEFAULT_RATE_LIMIT_RETRIES: u32 = 3;
 /// The longest wait before a call is sent again after a 429, whatever its
 /// `Retry-After` asks.
 pub const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(300);
+
+/// Sees the data of each successful JSON response, out of its envelope,
+/// before it is decoded into the method's type.
+pub type JsonResponseObserver = Arc<dyn Fn(&Value) + Send + Sync>;
 
 pub type TokenProviderFuture = Pin<Box<dyn Future<Output = Result<Option<String>, SDKError>> + Send>>;
 pub type TokenProvider = Arc<dyn Fn() -> TokenProviderFuture + Send + Sync>;
@@ -166,6 +172,7 @@ pub struct HttpClient {
     /// The `X-Client-Version` every call sends (D143).
     client_version: Option<HeaderValue>,
     max_rate_limit_retries: u32,
+    json_response_observer: Option<JsonResponseObserver>,
 }
 
 struct AuthState {
@@ -214,6 +221,17 @@ struct Retries {
 
 impl HttpClient {
     pub fn new(config: ClientConfig) -> Result<Self, SDKError> {
+        Self::build(config, reqwest::redirect::Policy::default())
+    }
+
+    /// A client that follows no redirect, so a 3xx is the call's error. For
+    /// a caller whose requests carry a credential that must reach no host
+    /// but the one `base_url` names.
+    pub fn new_without_redirects(config: ClientConfig) -> Result<Self, SDKError> {
+        Self::build(config, reqwest::redirect::Policy::none())
+    }
+
+    fn build(config: ClientConfig, redirects: reqwest::redirect::Policy) -> Result<Self, SDKError> {
         let base_url = config.base_url.trim();
         if base_url.is_empty() {
             return Err(SDKError::config("base_url is required"));
@@ -226,6 +244,7 @@ impl HttpClient {
         let timeout = Duration::from_millis(config.timeout_ms.unwrap_or(30_000));
         let client = reqwest::Client::builder()
             .timeout(timeout)
+            .redirect(redirects)
             .build()
             .map_err(|err| SDKError::request(format!("failed to build http client: {err}")))?;
 
@@ -278,6 +297,7 @@ impl HttpClient {
             max_rate_limit_retries: config
                 .max_rate_limit_retries
                 .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
+            json_response_observer: None,
         })
     }
 
@@ -286,6 +306,15 @@ impl HttpClient {
     pub(crate) fn with_max_rate_limit_retries(&self, retries: u32) -> Self {
         Self {
             max_rate_limit_retries: retries,
+            ..self.clone()
+        }
+    }
+
+    /// This client with `observer` seeing each successful JSON response.
+    /// The SDK's `with_json_response_observer` gives it to every namespace.
+    pub(crate) fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {
+        Self {
+            json_response_observer: Some(observer),
             ..self.clone()
         }
     }
@@ -365,12 +394,10 @@ impl HttpClient {
         let accept = format!("{content_type}, application/problem+json");
         let mut retries = Retries::default();
         loop {
-            let mut request = self
+            let request = self
                 .build_request(method, path, query, request_options, retries.fresh_service_token)
                 .await?;
-            if let Some(payload) = body.clone() {
-                request = request.json(&payload);
-            }
+            let request = json_body(request, method, body.clone());
             let response = self.send(request.header(ACCEPT, accept.as_str())).await?;
             if response.status().is_success() {
                 let received = response
@@ -466,10 +493,7 @@ impl HttpClient {
             })?;
             request = request.header("idempotency-key", key);
         }
-        if let Some(payload) = body {
-            request = request.json(&payload);
-        }
-        self.send(request).await
+        self.send(json_body(request, method, body)).await
     }
 
     /// Sends a request through the configured [`Transport`], or the
@@ -757,6 +781,9 @@ impl HttpClient {
 
         let payload: Value = serde_json::from_str(&body).map_err(SDKError::from)?;
         let data = unwrap_envelope(payload)?;
+        if let Some(observer) = &self.json_response_observer {
+            observer(&data);
+        }
         // serde_path_to_error names the failing field (e.g. "connector.taps[3].sync")
         // instead of serde_json's bare "invalid type" message -- essential when the
         // response type is a deep generated tree.
@@ -767,6 +794,18 @@ impl HttpClient {
                 err.into_inner()
             ))
         })
+    }
+}
+
+/// Sets a request's JSON body. A POST, PUT or PATCH without one says
+/// `Content-Length: 0`, as RFC 9110 section 8.6 asks and as the Go SDK
+/// sends: reqwest writes no length for a request without a body, and a
+/// proxy may answer that with 411 Length Required.
+fn json_body(request: reqwest::RequestBuilder, method: &str, body: Option<Value>) -> reqwest::RequestBuilder {
+    match body {
+        Some(payload) => request.json(&payload),
+        None if matches!(method, "POST" | "PUT" | "PATCH") => request.header(CONTENT_LENGTH, "0"),
+        None => request,
     }
 }
 

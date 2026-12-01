@@ -1,4 +1,4 @@
-use crate::client::{ClientConfig, HttpClient};
+use crate::client::{ClientConfig, HttpClient, JsonResponseObserver};
 use crate::errors::SDKError;
 use crate::namespaces;
 
@@ -11,6 +11,13 @@ pub struct FixtureNestedArraysApiSdk {
 impl FixtureNestedArraysApiSdk {
     pub fn new(config: ClientConfig) -> Result<Self, SDKError> {
         Ok(Self::from_client(HttpClient::new(config)?))
+    }
+
+    /// An SDK that follows no redirect, so a 3xx is the call's error. For a
+    /// caller whose requests carry a credential that must reach no host but
+    /// the one `base_url` names.
+    pub fn new_without_redirects(config: ClientConfig) -> Result<Self, SDKError> {
+        Ok(Self::from_client(HttpClient::new_without_redirects(config)?))
     }
 
     fn from_client(client: HttpClient) -> Self {
@@ -29,5 +36,12 @@ impl FixtureNestedArraysApiSdk {
     /// first 429. It shares this SDK's connections and credentials.
     pub fn with_max_rate_limit_retries(&self, retries: u32) -> Self {
         Self::from_client(self.client.with_max_rate_limit_retries(retries))
+    }
+
+    /// An SDK whose `observer` sees the data of each successful JSON
+    /// response before it is decoded into the method's type. It shares this
+    /// SDK's connections and credentials.
+    pub fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {
+        Self::from_client(self.client.with_json_response_observer(observer))
     }
 }

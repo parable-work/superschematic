@@ -170,6 +170,22 @@ let sdk = FixtureWorkflowApiSdk::new(ClientConfig {
 let no_retries = sdk.with_max_rate_limit_retries(0);
 ```
 
+## Redirects and Response Data
+
+`FixtureWorkflowApiSdk::new_without_redirects(config)` builds an SDK that follows
+no redirect, so a `3xx` is the call's error.
+`sdk.with_json_response_observer(observer)` gives an SDK whose `observer` sees
+the data of each successful JSON response before it is decoded.
+
+## Route Constants
+
+Each namespace module holds two constants for each operation, named for it in
+upper snake case: `<OPERATION>_HTTP_METHOD` and `<OPERATION>_PATH_TEMPLATE`,
+the path as the schema declares it with a `{name}` placeholder for each path
+parameter. A caller that sends an operation's request itself, through
+`sdk.client().request_json(...)`, reads the route from them and writes each
+path value with `runtime::path_segment`.
+
 ## Generated Files
 
 - `Cargo.toml` - crate manifest

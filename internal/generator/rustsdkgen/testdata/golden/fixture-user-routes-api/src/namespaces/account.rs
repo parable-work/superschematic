@@ -11,6 +11,51 @@ use crate::types;
 pub struct AccountNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `AccountNamespace::capabilities`.
+pub const CAPABILITIES_HTTP_METHOD: &str = "GET";
+/// The path of `AccountNamespace::capabilities` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CAPABILITIES_PATH_TEMPLATE: &str = "/api/auth/capabilities";
+/// The HTTP method of `AccountNamespace::change_password`.
+pub const CHANGE_PASSWORD_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::change_password` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CHANGE_PASSWORD_PATH_TEMPLATE: &str = "/api/auth/password";
+/// The HTTP method of `AccountNamespace::create_api_key`.
+pub const CREATE_API_KEY_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::create_api_key` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CREATE_API_KEY_PATH_TEMPLATE: &str = "/api/auth/keys";
+/// The HTTP method of `AccountNamespace::list_api_keys`.
+pub const LIST_API_KEYS_HTTP_METHOD: &str = "GET";
+/// The path of `AccountNamespace::list_api_keys` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_API_KEYS_PATH_TEMPLATE: &str = "/api/auth/keys";
+/// The HTTP method of `AccountNamespace::login`.
+pub const LOGIN_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::login` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LOGIN_PATH_TEMPLATE: &str = "/api/auth/login";
+/// The HTTP method of `AccountNamespace::logout`.
+pub const LOGOUT_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::logout` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LOGOUT_PATH_TEMPLATE: &str = "/api/auth/logout";
+/// The HTTP method of `AccountNamespace::me`.
+pub const ME_HTTP_METHOD: &str = "GET";
+/// The path of `AccountNamespace::me` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ME_PATH_TEMPLATE: &str = "/api/auth/me";
+/// The HTTP method of `AccountNamespace::register`.
+pub const REGISTER_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::register` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REGISTER_PATH_TEMPLATE: &str = "/api/auth/register";
+/// The HTTP method of `AccountNamespace::revoke_api_key`.
+pub const REVOKE_API_KEY_HTTP_METHOD: &str = "DELETE";
+/// The path of `AccountNamespace::revoke_api_key` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REVOKE_API_KEY_PATH_TEMPLATE: &str = "/api/auth/keys/{id}";
 
 impl AccountNamespace {
     pub(crate) fn new(

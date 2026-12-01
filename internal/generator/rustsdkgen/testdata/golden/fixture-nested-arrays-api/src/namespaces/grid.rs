@@ -11,18 +11,38 @@ use crate::types;
 pub struct GridNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `GridNamespace::get_grid`.
+pub const GET_GRID_HTTP_METHOD: &str = "GET";
+/// The path of `GridNamespace::get_grid` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_GRID_PATH_TEMPLATE: &str = "/api/grids/{id}";
+/// The HTTP method of `GridNamespace::grid_labels`.
+pub const GRID_LABELS_HTTP_METHOD: &str = "GET";
+/// The path of `GridNamespace::grid_labels` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GRID_LABELS_PATH_TEMPLATE: &str = "/api/grids/{id}/labels";
 #[derive(Debug, Clone)]
 pub struct GridLabelsQueryParams {
     pub limit: Option<f64>,
 }
 
 
+/// The HTTP method of `GridNamespace::replace_labels`.
+pub const REPLACE_LABELS_HTTP_METHOD: &str = "PUT";
+/// The path of `GridNamespace::replace_labels` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REPLACE_LABELS_PATH_TEMPLATE: &str = "/api/grids/{id}/labels";
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplaceLabelsInput {
     pub labels: Vec<Vec<String>>,
 }
 
 
+/// The HTTP method of `GridNamespace::save_grid`.
+pub const SAVE_GRID_HTTP_METHOD: &str = "POST";
+/// The path of `GridNamespace::save_grid` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SAVE_GRID_PATH_TEMPLATE: &str = "/api/grids";
 
 impl GridNamespace {
     pub(crate) fn new(

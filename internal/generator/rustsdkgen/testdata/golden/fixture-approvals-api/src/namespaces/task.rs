@@ -31,6 +31,21 @@ impl TaskNamespace {
 pub struct TaskApprovalsOperations {
     client: HttpClient,
 }
+/// The HTTP method of `TaskApprovalsOperations::list_sign_offs`.
+pub const APPROVALS_LIST_SIGN_OFFS_HTTP_METHOD: &str = "POST";
+/// The path of `TaskApprovalsOperations::list_sign_offs` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const APPROVALS_LIST_SIGN_OFFS_PATH_TEMPLATE: &str = "/api/task/{id}/approvals/list-sign-offs";
+/// The HTTP method of `TaskApprovalsOperations::sign_off`.
+pub const APPROVALS_SIGN_OFF_HTTP_METHOD: &str = "POST";
+/// The path of `TaskApprovalsOperations::sign_off` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const APPROVALS_SIGN_OFF_PATH_TEMPLATE: &str = "/api/task/{id}/approvals/sign-off";
+/// The HTTP method of `TaskApprovalsOperations::withdraw_sign_off`.
+pub const APPROVALS_WITHDRAW_SIGN_OFF_HTTP_METHOD: &str = "POST";
+/// The path of `TaskApprovalsOperations::withdraw_sign_off` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const APPROVALS_WITHDRAW_SIGN_OFF_PATH_TEMPLATE: &str = "/api/task/{id}/approvals/withdraw-sign-off";
 
 impl TaskApprovalsOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -106,6 +121,11 @@ impl TaskApprovalsOperations {
 pub struct TaskStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `TaskStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `TaskStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/task/{id}/status/transition";
 
 impl TaskStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

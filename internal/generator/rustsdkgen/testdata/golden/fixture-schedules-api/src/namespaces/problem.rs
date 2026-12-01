@@ -31,6 +31,36 @@ impl ProblemNamespace {
 pub struct ProblemSchedulesOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ProblemSchedulesOperations::cancel_schedule`.
+pub const SCHEDULES_CANCEL_SCHEDULE_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::cancel_schedule` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_CANCEL_SCHEDULE_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/cancel-schedule";
+/// The HTTP method of `ProblemSchedulesOperations::list_schedules`.
+pub const SCHEDULES_LIST_SCHEDULES_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::list_schedules` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_LIST_SCHEDULES_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/list-schedules";
+/// The HTTP method of `ProblemSchedulesOperations::pause_schedule`.
+pub const SCHEDULES_PAUSE_SCHEDULE_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::pause_schedule` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_PAUSE_SCHEDULE_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/pause-schedule";
+/// The HTTP method of `ProblemSchedulesOperations::report_run`.
+pub const SCHEDULES_REPORT_RUN_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::report_run` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_REPORT_RUN_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/report-run";
+/// The HTTP method of `ProblemSchedulesOperations::resume_schedule`.
+pub const SCHEDULES_RESUME_SCHEDULE_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::resume_schedule` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_RESUME_SCHEDULE_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/resume-schedule";
+/// The HTTP method of `ProblemSchedulesOperations::set_schedule`.
+pub const SCHEDULES_SET_SCHEDULE_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSchedulesOperations::set_schedule` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SCHEDULES_SET_SCHEDULE_PATH_TEMPLATE: &str = "/api/problem/{id}/schedules/set-schedule";
 
 impl ProblemSchedulesOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -169,6 +199,11 @@ impl ProblemSchedulesOperations {
 pub struct ProblemStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ProblemStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/problem/{id}/status/transition";
 
 impl ProblemStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

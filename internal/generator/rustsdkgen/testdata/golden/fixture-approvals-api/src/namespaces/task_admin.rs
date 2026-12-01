@@ -11,6 +11,11 @@ use crate::types;
 pub struct TaskAdminNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `TaskAdminNamespace::reassign_task`.
+pub const REASSIGN_TASK_HTTP_METHOD: &str = "PATCH";
+/// The path of `TaskAdminNamespace::reassign_task` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REASSIGN_TASK_PATH_TEMPLATE: &str = "/api/tasks/{id}/assignment";
 
 impl TaskAdminNamespace {
     pub(crate) fn new(

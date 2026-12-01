@@ -11,12 +11,62 @@ use crate::types;
 pub struct NoteNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `NoteNamespace::add_reference`.
+pub const ADD_REFERENCE_HTTP_METHOD: &str = "POST";
+/// The path of `NoteNamespace::add_reference` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ADD_REFERENCE_PATH_TEMPLATE: &str = "/api/note/{id}/references";
+/// The HTTP method of `NoteNamespace::attachments`.
+pub const ATTACHMENTS_HTTP_METHOD: &str = "GET";
+/// The path of `NoteNamespace::attachments` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ATTACHMENTS_PATH_TEMPLATE: &str = "/api/note/{id}/files";
+/// The HTTP method of `NoteNamespace::backlinks`.
+pub const BACKLINKS_HTTP_METHOD: &str = "GET";
+/// The path of `NoteNamespace::backlinks` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BACKLINKS_PATH_TEMPLATE: &str = "/api/note/{id}/backlinks";
 #[derive(Debug, Clone)]
 pub struct BacklinksQueryParams {
     pub limit: Option<types::GenericInt64>,
 }
 
 
+/// The HTTP method of `NoteNamespace::begin_upload`.
+pub const BEGIN_UPLOAD_HTTP_METHOD: &str = "POST";
+/// The path of `NoteNamespace::begin_upload` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BEGIN_UPLOAD_PATH_TEMPLATE: &str = "/api/note/{id}/files";
+/// The HTTP method of `NoteNamespace::caption_attachment`.
+pub const CAPTION_ATTACHMENT_HTTP_METHOD: &str = "PATCH";
+/// The path of `NoteNamespace::caption_attachment` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CAPTION_ATTACHMENT_PATH_TEMPLATE: &str = "/api/note/{id}/files/{file}/caption";
+/// The HTTP method of `NoteNamespace::complete_upload`.
+pub const COMPLETE_UPLOAD_HTTP_METHOD: &str = "POST";
+/// The path of `NoteNamespace::complete_upload` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const COMPLETE_UPLOAD_PATH_TEMPLATE: &str = "/api/note/{id}/files/{file}/complete";
+/// The HTTP method of `NoteNamespace::download`.
+pub const DOWNLOAD_HTTP_METHOD: &str = "GET";
+/// The path of `NoteNamespace::download` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const DOWNLOAD_PATH_TEMPLATE: &str = "/api/note/{id}/files/{file}";
+/// The HTTP method of `NoteNamespace::file_attachment`.
+pub const FILE_ATTACHMENT_HTTP_METHOD: &str = "POST";
+/// The path of `NoteNamespace::file_attachment` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const FILE_ATTACHMENT_PATH_TEMPLATE: &str = "/api/note/{id}/files/{file}/file";
+/// The HTTP method of `NoteNamespace::references`.
+pub const REFERENCES_HTTP_METHOD: &str = "GET";
+/// The path of `NoteNamespace::references` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REFERENCES_PATH_TEMPLATE: &str = "/api/note/{id}/references";
+/// The HTTP method of `NoteNamespace::remove_reference`.
+pub const REMOVE_REFERENCE_HTTP_METHOD: &str = "POST";
+/// The path of `NoteNamespace::remove_reference` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REMOVE_REFERENCE_PATH_TEMPLATE: &str = "/api/note/{id}/references/remove";
 
 impl NoteNamespace {
     pub(crate) fn new(

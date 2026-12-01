@@ -11,6 +11,16 @@ use crate::types;
 pub struct StepsNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `StepsNamespace::create_step`.
+pub const CREATE_STEP_HTTP_METHOD: &str = "POST";
+/// The path of `StepsNamespace::create_step` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CREATE_STEP_PATH_TEMPLATE: &str = "/api/steps";
+/// The HTTP method of `StepsNamespace::get_step`.
+pub const GET_STEP_HTTP_METHOD: &str = "GET";
+/// The path of `StepsNamespace::get_step` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_STEP_PATH_TEMPLATE: &str = "/api/steps/{id}";
 
 impl StepsNamespace {
     pub(crate) fn new(

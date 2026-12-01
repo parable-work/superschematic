@@ -249,6 +249,18 @@ count, `sdk.with_max_rate_limit_retries(n)` gives an SDK with another
 one, and 0 returns the first 429. These sends count apart from the one
 end-user refresh and the one fresh service credential of a call.
 
+`<Name>Sdk::new_without_redirects(config)` builds an SDK that follows no
+redirect, so a 3xx is the call's error, and
+`sdk.with_json_response_observer(observer)` gives an SDK whose observer
+sees the data of each successful JSON response before it is decoded. A
+namespace's module names each operation's route in two constants,
+`GET_PRODUCT_HTTP_METHOD` and `GET_PRODUCT_PATH_TEMPLATE`, the path as
+the schema declares it with a `{name}` placeholder for each path
+parameter, for a caller that sends the request itself through
+`sdk.client().request_json(...)`. A POST, PUT or PATCH without a body
+says `Content-Length: 0`, and an error whose body names no message gets
+the Go SDK's for its status, `rate limit exceeded` for a 429.
+
 A method returns `Vec<T>` for a list, `HashMap<String, T>` for a map
 (`HashMap<String, Vec<T>>` for a map of lists) and `Option<T>` for a
 `Nullable<T>`, `None` when the server answers null. A union decodes

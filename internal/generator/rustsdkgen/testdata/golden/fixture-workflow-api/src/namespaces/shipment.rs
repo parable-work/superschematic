@@ -31,6 +31,11 @@ impl ShipmentNamespace {
 pub struct ShipmentPaymentStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ShipmentPaymentStatusOperations::transition`.
+pub const PAYMENT_STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `ShipmentPaymentStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const PAYMENT_STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/shipment/{id}/payment-status/transition";
 
 impl ShipmentPaymentStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -64,6 +69,11 @@ impl ShipmentPaymentStatusOperations {
 pub struct ShipmentStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ShipmentStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `ShipmentStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/shipment/{id}/status/transition";
 
 impl ShipmentStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

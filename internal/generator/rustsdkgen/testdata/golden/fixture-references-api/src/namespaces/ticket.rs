@@ -11,12 +11,72 @@ use crate::types;
 pub struct TicketNamespace {
     client: HttpClient,
 }
+/// The HTTP method of `TicketNamespace::add_reference`.
+pub const ADD_REFERENCE_HTTP_METHOD: &str = "POST";
+/// The path of `TicketNamespace::add_reference` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ADD_REFERENCE_PATH_TEMPLATE: &str = "/api/ticket/{id}/references";
+/// The HTTP method of `TicketNamespace::attachments`.
+pub const ATTACHMENTS_HTTP_METHOD: &str = "GET";
+/// The path of `TicketNamespace::attachments` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ATTACHMENTS_PATH_TEMPLATE: &str = "/api/ticket/{id}/files";
+/// The HTTP method of `TicketNamespace::backlinks`.
+pub const BACKLINKS_HTTP_METHOD: &str = "GET";
+/// The path of `TicketNamespace::backlinks` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BACKLINKS_PATH_TEMPLATE: &str = "/api/ticket/{id}/backlinks";
 #[derive(Debug, Clone)]
 pub struct BacklinksQueryParams {
     pub limit: Option<types::GenericInt64>,
 }
 
 
+/// The HTTP method of `TicketNamespace::begin_upload`.
+pub const BEGIN_UPLOAD_HTTP_METHOD: &str = "POST";
+/// The path of `TicketNamespace::begin_upload` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BEGIN_UPLOAD_PATH_TEMPLATE: &str = "/api/ticket/{id}/files";
+/// The HTTP method of `TicketNamespace::caption_attachment`.
+pub const CAPTION_ATTACHMENT_HTTP_METHOD: &str = "PATCH";
+/// The path of `TicketNamespace::caption_attachment` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const CAPTION_ATTACHMENT_PATH_TEMPLATE: &str = "/api/ticket/{id}/files/{file}/caption";
+/// The HTTP method of `TicketNamespace::complete_upload`.
+pub const COMPLETE_UPLOAD_HTTP_METHOD: &str = "POST";
+/// The path of `TicketNamespace::complete_upload` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const COMPLETE_UPLOAD_PATH_TEMPLATE: &str = "/api/ticket/{id}/files/{file}/complete";
+/// The HTTP method of `TicketNamespace::download`.
+pub const DOWNLOAD_HTTP_METHOD: &str = "GET";
+/// The path of `TicketNamespace::download` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const DOWNLOAD_PATH_TEMPLATE: &str = "/api/ticket/{id}/files/{file}";
+/// The HTTP method of `TicketNamespace::file_attachment`.
+pub const FILE_ATTACHMENT_HTTP_METHOD: &str = "POST";
+/// The path of `TicketNamespace::file_attachment` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const FILE_ATTACHMENT_PATH_TEMPLATE: &str = "/api/ticket/{id}/files/{file}/file";
+/// The HTTP method of `TicketNamespace::get_ticket`.
+pub const GET_TICKET_HTTP_METHOD: &str = "GET";
+/// The path of `TicketNamespace::get_ticket` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const GET_TICKET_PATH_TEMPLATE: &str = "/api/tickets/{id}";
+/// The HTTP method of `TicketNamespace::references`.
+pub const REFERENCES_HTTP_METHOD: &str = "GET";
+/// The path of `TicketNamespace::references` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REFERENCES_PATH_TEMPLATE: &str = "/api/ticket/{id}/references";
+/// The HTTP method of `TicketNamespace::remove_attachment`.
+pub const REMOVE_ATTACHMENT_HTTP_METHOD: &str = "DELETE";
+/// The path of `TicketNamespace::remove_attachment` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REMOVE_ATTACHMENT_PATH_TEMPLATE: &str = "/api/ticket/{id}/files/{file}";
+/// The HTTP method of `TicketNamespace::remove_reference`.
+pub const REMOVE_REFERENCE_HTTP_METHOD: &str = "POST";
+/// The path of `TicketNamespace::remove_reference` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REMOVE_REFERENCE_PATH_TEMPLATE: &str = "/api/ticket/{id}/references/remove";
 
 impl TicketNamespace {
     pub(crate) fn new(

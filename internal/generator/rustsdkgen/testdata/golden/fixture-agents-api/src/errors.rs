@@ -63,7 +63,7 @@ impl SDKError {
     /// The error of a response outside 2xx, read from its headers and its
     /// RFC 9457 problem body.
     pub fn api(status_code: u16, headers: &HeaderMap, body: &str) -> Self {
-        let problem = ProblemBody::parse(body);
+        let problem = ProblemBody::parse(status_code, body);
         let header = |name: &str| {
             headers
                 .get(name)
@@ -184,7 +184,8 @@ impl SDKError {
 /// it: an RFC 9457 problem's `detail`, `code`, `requestId`, `errors` and
 /// `details`. An older body's string `error` or `message` is the message
 /// when there is no `detail`, and so is the `message` of an `error` object,
-/// which the Rust server answered with before it wrote problems.
+/// which the Rust server answered with before it wrote problems. A body
+/// that names no message gets the Go SDK's for its status.
 struct ProblemBody {
     message: String,
     code: Option<String>,
@@ -194,7 +195,7 @@ struct ProblemBody {
 }
 
 impl ProblemBody {
-    fn parse(body: &str) -> Self {
+    fn parse(status_code: u16, body: &str) -> Self {
         let value = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
         let text = |value: Option<&Value>| {
             value
@@ -208,7 +209,7 @@ impl ProblemBody {
             .or_else(|| text(value.get("error")))
             .or_else(|| text(value.get("message")))
             .or_else(|| text(nested.and_then(|error| error.get("message"))))
-            .unwrap_or_else(|| "api request failed".to_string());
+            .unwrap_or_else(|| default_message(status_code).to_string());
         Self {
             message,
             code: text(value.get("code")).or_else(|| text(nested.and_then(|error| error.get("code")))),
@@ -216,5 +217,15 @@ impl ProblemBody {
             validation_errors: value.get("errors").filter(|errors| errors.is_object()).cloned(),
             details: value.get("details").filter(|details| !details.is_null()).cloned(),
         }
+    }
+}
+
+/// The Go SDK's message for an error response whose body names none.
+fn default_message(status_code: u16) -> &'static str {
+    match status_code {
+        401 => "authentication required",
+        403 => "access forbidden",
+        429 => "rate limit exceeded",
+        _ => "api request failed",
     }
 }

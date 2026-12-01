@@ -64,6 +64,11 @@ impl {{.StructName}} {
 
 {{- define "structs"}}
 {{- range .Namespace.Endpoints}}
+/// The HTTP method of `{{$.Namespace.StructName}}::{{.MethodName}}`.
+pub const {{.RouteConstPrefix}}_HTTP_METHOD: &str = "{{.HTTPMethod}}";
+/// The path of `{{$.Namespace.StructName}}::{{.MethodName}}` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const {{.RouteConstPrefix}}_PATH_TEMPLATE: &str = "{{.PathTemplate}}";
 {{- if .HasScalarArgs}}
 #[derive(Debug, Clone, Serialize)]
 pub struct {{.ScalarInputStructName}} {

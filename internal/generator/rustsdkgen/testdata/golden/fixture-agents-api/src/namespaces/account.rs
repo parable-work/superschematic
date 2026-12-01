@@ -31,6 +31,51 @@ impl AccountNamespace {
 pub struct AccountBudgetOperations {
     client: HttpClient,
 }
+/// The HTTP method of `AccountBudgetOperations::check_reserve`.
+pub const BUDGET_CHECK_RESERVE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::check_reserve` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_CHECK_RESERVE_PATH_TEMPLATE: &str = "/api/account/{id}/budget/check-reserve";
+/// The HTTP method of `AccountBudgetOperations::observe`.
+pub const BUDGET_OBSERVE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::observe` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_OBSERVE_PATH_TEMPLATE: &str = "/api/account/{id}/budget/observe";
+/// The HTTP method of `AccountBudgetOperations::record_usage`.
+pub const BUDGET_RECORD_USAGE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::record_usage` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_RECORD_USAGE_PATH_TEMPLATE: &str = "/api/account/{id}/budget/record-usage";
+/// The HTTP method of `AccountBudgetOperations::record_usage_for`.
+pub const BUDGET_RECORD_USAGE_FOR_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::record_usage_for` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_RECORD_USAGE_FOR_PATH_TEMPLATE: &str = "/api/account/{id}/budget/record-usage-for";
+/// The HTTP method of `AccountBudgetOperations::reserve`.
+pub const BUDGET_RESERVE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::reserve` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_RESERVE_PATH_TEMPLATE: &str = "/api/account/{id}/budget/reserve";
+/// The HTTP method of `AccountBudgetOperations::reserve_for`.
+pub const BUDGET_RESERVE_FOR_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::reserve_for` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_RESERVE_FOR_PATH_TEMPLATE: &str = "/api/account/{id}/budget/reserve-for";
+/// The HTTP method of `AccountBudgetOperations::set_limit`.
+pub const BUDGET_SET_LIMIT_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::set_limit` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_SET_LIMIT_PATH_TEMPLATE: &str = "/api/account/{id}/budget/set-limit";
+/// The HTTP method of `AccountBudgetOperations::settle`.
+pub const BUDGET_SETTLE_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::settle` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_SETTLE_PATH_TEMPLATE: &str = "/api/account/{id}/budget/settle";
+/// The HTTP method of `AccountBudgetOperations::settle_for`.
+pub const BUDGET_SETTLE_FOR_HTTP_METHOD: &str = "POST";
+/// The path of `AccountBudgetOperations::settle_for` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_SETTLE_FOR_PATH_TEMPLATE: &str = "/api/account/{id}/budget/settle-for";
 
 impl AccountBudgetOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -232,6 +277,11 @@ impl AccountBudgetOperations {
 pub struct AccountStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `AccountStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `AccountStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/account/{id}/status/transition";
 
 impl AccountStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {

@@ -31,6 +31,21 @@ impl ProblemNamespace {
 pub struct ProblemSeatsOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ProblemSeatsOperations::leave_seat`.
+pub const SEATS_LEAVE_SEAT_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSeatsOperations::leave_seat` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SEATS_LEAVE_SEAT_PATH_TEMPLATE: &str = "/api/problem/{id}/seats/leave-seat";
+/// The HTTP method of `ProblemSeatsOperations::list_seats`.
+pub const SEATS_LIST_SEATS_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSeatsOperations::list_seats` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SEATS_LIST_SEATS_PATH_TEMPLATE: &str = "/api/problem/{id}/seats/list-seats";
+/// The HTTP method of `ProblemSeatsOperations::take_seat`.
+pub const SEATS_TAKE_SEAT_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemSeatsOperations::take_seat` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const SEATS_TAKE_SEAT_PATH_TEMPLATE: &str = "/api/problem/{id}/seats/take-seat";
 
 impl ProblemSeatsOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -106,6 +121,11 @@ impl ProblemSeatsOperations {
 pub struct ProblemStatusOperations {
     client: HttpClient,
 }
+/// The HTTP method of `ProblemStatusOperations::transition`.
+pub const STATUS_TRANSITION_HTTP_METHOD: &str = "POST";
+/// The path of `ProblemStatusOperations::transition` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const STATUS_TRANSITION_PATH_TEMPLATE: &str = "/api/problem/{id}/status/transition";
 
 impl ProblemStatusOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
