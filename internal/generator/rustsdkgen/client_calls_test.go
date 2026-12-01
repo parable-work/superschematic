@@ -42,7 +42,8 @@ func TestSDKClientCallsText(t *testing.T) {
 		},
 		filepath.Join("src", "client.rs"): {
 			"pub type JsonResponseObserver = Arc<dyn Fn(&Value) + Send + Sync>;",
-			"Self::build(config, reqwest::redirect::Policy::none())",
+			"pub fn new_without_redirects(config: ClientConfig) -> Result<Self, SDKError> {\n        Self::build(config, false)",
+			"reqwest::redirect::Policy::none()",
 			".redirect(redirects)",
 			"observer(&data);",
 			"pub type ResponseObserver = Arc<dyn Fn(u16, &HeaderMap) + Send + Sync>;",
