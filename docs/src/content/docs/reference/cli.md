@@ -908,7 +908,8 @@ and D59 records it; [Stacks](/superschematic/guides/stacks/#start-a-stack)
 walks through it.
 
 1. Write each service's sentinel, as a build does, and discover the
-   services under `<services-root>`, `./schemas/services` without one.
+   services under `<services-root>`: without one, `./services` when the
+   working directory holds `superschematic.toml`, else `./schemas/services`.
 2. Read each API's operations. An API is exposed when an end user or a
    third party calls one of its operations: one whose service clause,
    its own or its set's, is none or `@allowService`. An API whose every
@@ -1080,8 +1081,9 @@ runs it on `127.0.0.1` at the environment's port until Ctrl-C. It needs
 cargo, and Bun for a site, and no Docker.
 
 Without a directory, dev runs the working directory when it is a Stack
-service, else the one Stack service under `./schemas/services`. It needs
-Docker and Go.
+service, else the one Stack service under `./services` when the working
+directory holds `superschematic.toml`, else under `./schemas/services`. It
+needs Docker and Go.
 
 Dev builds once. A schema edit while it runs reaches the servers only
 through another `stack dev`, which rebuilds the stack's services and
@@ -1252,7 +1254,7 @@ It refuses a queue no DB service of the stack declares.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./schemas/services` | the Stack service directory |
+| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
 | `--naming` | `<stack>/../../superschematic.toml` | naming config file |
 | `--format` | `text` | `text`, or `json` for the runner's result: the operation, and the `total` and `messages` it listed or the `ids` it changed |
 | `--param` | none | `<name>=<value>`, repeatable: a parameter's value, for a member of a parameterized environment on a cloud target |
@@ -1293,7 +1295,7 @@ Each of the others takes these flags:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./schemas/services` | the Stack service directory |
+| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
 | `--naming` | `<stack>/../../superschematic.toml` | naming config file |
 | `--program-dir` | `<schemas-root>/dist/program/<stack>/<environment>` | where to render the provisioner's program |
 | `--param` | none | a parameter's value for one run of a parameterized environment, `<name>=<value>`; repeatable. `plan`, `build`, `deploy`, `destroy`, `outputs` and `unlock` take it |

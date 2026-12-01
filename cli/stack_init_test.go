@@ -131,6 +131,56 @@ func TestStackInitWithNoFlags(t *testing.T) {
 	assert.FileExists(t, stack.EnvironmentPath(built, "notes-stack", "Dev"))
 }
 
+// TestStackInitFromSchemasRoot: run inside a schemas root holding
+// superschematic.toml with no directory argument, init writes under
+// ./services and prints next commands without a directory argument.
+func TestStackInitFromSchemasRoot(t *testing.T) {
+	t.Run("no flags", func(t *testing.T) {
+		project := prepareInitProject(t)
+		schemasRoot := filepath.Join(project, "schemas")
+		require.NoError(t, os.WriteFile(filepath.Join(schemasRoot, "superschematic.toml"), []byte(""), 0o644))
+		t.Chdir(schemasRoot)
+
+		out, err := runStackInitCmd(t, nil)
+		require.NoError(t, err, out)
+
+		dir := filepath.Join(schemasRoot, "services", "notes-stack")
+		for _, f := range []string{"package.json", "tsconfig.json", "schema.config.ts", "src/stack.schema.ts"} {
+			assert.FileExists(t, filepath.Join(dir, filepath.FromSlash(f)))
+		}
+		assert.Contains(t, out, "Wrote the Stack service notes-stack in ./services/notes-stack:\n")
+		assert.Contains(t, out, "Created ./.gitignore: added /dist/*, !/dist/bun.lock, /.superschematic/.\n")
+		assert.NotContains(t, out, "does not resolve")
+		assert.True(t, strings.HasSuffix(out, "\nNext:\n  superschematic stack dev --environment Dev\n"), out)
+
+		built := buildStack(t, nil, dir)
+		assert.FileExists(t, stack.EnvironmentPath(built, "notes-stack", "Dev"))
+	})
+
+	t.Run("with cloud environment and second stack", func(t *testing.T) {
+		exts := withFakeCloud(t)
+		project := prepareInitProject(t)
+		dropSite(t, project)
+		schemasRoot := filepath.Join(project, "schemas")
+		require.NoError(t, os.WriteFile(filepath.Join(schemasRoot, "superschematic.toml"), []byte(""), 0o644))
+		t.Chdir(schemasRoot)
+
+		out, err := runStackInitCmd(t, exts, "--gcp-project", "notes-staging", "--region", "us-east1")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "does not resolve")
+		assert.True(t, strings.HasSuffix(out, "\nNext:\n"+
+			"  superschematic stack dev --environment Dev\n"+
+			"  superschematic stack bootstrap Staging\n"), out)
+
+		// Adding a second stack beside it means the stack commands need it named.
+		out, err = runStackInitCmd(t, exts, "--force", "--name", "notes-stack-two", "--gcp-project", "notes-staging", "--region", "us-east1")
+		require.NoError(t, err, out)
+		assert.True(t, strings.HasSuffix(out, "\nNext:\n"+
+			"  superschematic stack dev ./services/notes-stack-two --environment Dev\n"+
+			"  superschematic stack bootstrap Staging --stack ./services/notes-stack-two\n"), out)
+	})
+}
+
 // lastLines returns the last n lines of s.
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")

@@ -79,12 +79,24 @@ type stackProject struct {
 	stack buildplan.Service
 }
 
-// defaultServicesRoot is where a stack command looks for the stack service
-// when it is given none.
-const defaultServicesRoot = "schemas/services"
+// stackFlagUsage is the --stack flag's usage text, shared by every stack
+// command that takes it.
+const stackFlagUsage = "the Stack service directory (default: the working directory when it is one, else the one Stack service under ./services when the working directory holds superschematic.toml, else under ./schemas/services)"
+
+// defaultServicesRoot returns the services root a stack command uses under
+// cwd when none is named: <cwd>/services when cwd holds superschematic.toml,
+// else <cwd>/schemas/services, matching new service.
+func defaultServicesRoot(cwd string) string {
+	if info, err := os.Stat(filepath.Join(cwd, naming.FileName)); err == nil && !info.IsDir() {
+		return filepath.Join(cwd, initServicesDir)
+	}
+	return filepath.Join(cwd, defaultSchemasRoot, initServicesDir)
+}
 
 // openStackProject opens the stack service at dir, or, when dir is empty,
-// the one Stack service of the working directory or of ./schemas/services.
+// the one Stack service of the working directory or of its default
+// services root (./services when the working directory holds
+// superschematic.toml, else ./schemas/services).
 func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (*stackProject, error) {
 	if dir == "" {
 		found, err := findStackService(a, namingPath)
@@ -135,7 +147,8 @@ func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (
 
 // findStackService finds the stack service a stack command runs on when it
 // names none: the working directory when it is a Stack service, else the
-// one Stack service under ./schemas/services.
+// one Stack service under ./services when the working directory holds
+// superschematic.toml, else under ./schemas/services.
 func findStackService(a *app, namingPath string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -150,9 +163,13 @@ func findStackService(a *app, namingPath string) (string, error) {
 			return cwd, nil
 		}
 	}
-	servicesRoot := filepath.Join(cwd, defaultServicesRoot)
+	servicesRoot := defaultServicesRoot(cwd)
 	if info, err := os.Stat(servicesRoot); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("the working directory is not a %s service and has no %s; name the stack service directory", ir.SchemaKindStack, defaultServicesRoot)
+		rel, err := filepath.Rel(cwd, servicesRoot)
+		if err != nil {
+			rel = servicesRoot
+		}
+		return "", fmt.Errorf("the working directory is not a %s service and has no %s; name the stack service directory", ir.SchemaKindStack, filepath.ToSlash(rel))
 	}
 	reg, err := open(filepath.Dir(servicesRoot))
 	if err != nil {
@@ -329,7 +346,8 @@ the schema's, builds the binary as stack build builds one that is no
 release, and runs it on 127.0.0.1 at the environment's port until Ctrl-C.
 
 Without a directory, dev runs the working directory when it is a Stack
-service, else the one Stack service under ./schemas/services.
+service, else the one Stack service under ./services when the working
+directory holds superschematic.toml, else under ./schemas/services.
 
 Examples:
   superschematic stack dev ./schemas/services/shop-stack
