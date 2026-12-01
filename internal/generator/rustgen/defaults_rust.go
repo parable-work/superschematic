@@ -54,16 +54,19 @@ func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldIn
 		if _, err := strconv.ParseInt(trimmed, 10, 64); err != nil {
 			return "", false
 		}
-		return integerLiteralFor(field.RustType, trimmed)
+		return integerLiteralFor(rustValueType(field), trimmed)
 	case codegen.DefaultLiteralFloat:
 		if _, err := strconv.ParseFloat(trimmed, 64); err != nil {
 			return "", false
 		}
+		if rustValueType(field) != "f64" {
+			return "", false
+		}
 		return trimmed + "_f64", true
 	case codegen.DefaultLiteralString:
-		if innerRustType(field.RustType) != "String" {
-			// Scalar aliases over non-String Rust types cannot carry a raw
-			// string literal.
+		if rustValueType(field) != "String" {
+			// A scalar over a Rust type that is not String, such as a Uuid
+			// or a DateTime, cannot carry a raw string literal.
 			return "", false
 		}
 		return strconv.Quote(raw) + ".to_string()", true
@@ -76,6 +79,11 @@ func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldIn
 	case codegen.DefaultLiteralEmptyArray:
 		if strings.HasPrefix(innerRustType(field.RustType), "Vec<") {
 			return "Vec::new()", true
+		}
+		return "", false
+	case codegen.DefaultLiteralEmptyMap:
+		if strings.HasPrefix(innerRustType(field.RustType), "HashMap<") {
+			return "HashMap::new()", true
 		}
 		return "", false
 	}
@@ -93,6 +101,18 @@ func integerLiteralFor(rustType, trimmed string) (string, bool) {
 		return trimmed + "_f64", true
 	}
 	return "", false
+}
+
+// rustValueType is the Rust type a field's default literal must have: the
+// type a scalar's alias stands for (GenericInt64 is i64, TemporalDuration
+// is String), else the field's own type without its Option<...> wrapper.
+// The alias's name is neither i64 nor String, so a literal typed by it
+// never matched and the default was dropped.
+func rustValueType(field FieldInfo) string {
+	if field.ScalarRustType != "" {
+		return field.ScalarRustType
+	}
+	return innerRustType(field.RustType)
 }
 
 // innerRustType strips an Option<...> wrapper from a field's Rust type.

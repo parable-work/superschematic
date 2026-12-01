@@ -32,6 +32,10 @@ fn default_channel_identity_trust() -> String {
     "unverified".to_string()
 }
 
+fn default_channel_identity_code_attempts() -> GenericInt64 {
+    0_i64
+}
+
 /// The addresses a principal, a user or a party, is reached at and writes
 /// from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,7 +70,7 @@ pub struct ChannelIdentity {
     #[serde(default, rename = "codeExpiresAt", skip_serializing_if = "Option::is_none")]
     pub code_expires_at: Option<TemporalDateTime>,
     /// How many wrong answers the code has had.
-    #[serde(rename = "codeAttempts")]
+    #[serde(default = "default_channel_identity_code_attempts", rename = "codeAttempts")]
     pub code_attempts: GenericInt64,
     /// When the identity was added.
     #[serde(rename = "createdAt")]
@@ -133,6 +137,10 @@ fn default_delivery_purpose() -> String {
     "notice".to_string()
 }
 
+fn default_delivery_attempt() -> GenericInt64 {
+    1_i64
+}
+
 fn default_delivery_state() -> String {
     "queued".to_string()
 }
@@ -160,6 +168,7 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     /// Which attempt of its notice it is, from 1.
+    #[serde(default = "default_delivery_attempt")]
     pub attempt: GenericInt64,
     /// queued, sent, delivered, read, failed or acknowledged.
     #[serde(default = "default_delivery_state")]
@@ -447,6 +456,10 @@ fn default_notice_state() -> String {
     "unread".to_string()
 }
 
+fn default_notice_escalation() -> GenericInt64 {
+    0_i64
+}
+
 /// The notifier's tables (D153), which a user's reply runs through.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
@@ -489,6 +502,7 @@ pub struct Notice {
     #[serde(default = "default_notice_state")]
     pub state: String,
     /// How many steps of its route's escalation have run.
+    #[serde(default = "default_notice_escalation")]
     pub escalation: GenericInt64,
     #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,

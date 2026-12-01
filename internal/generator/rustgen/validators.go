@@ -667,6 +667,8 @@ func digitRuleExprs(d *codegen.DigitRules) []string {
 
 // defaultJSON is the field's @default as JSON text, for a parse to fill in
 // when the key is missing: the literals tsgen and rustgen render, as JSON.
+// A map's `{}` is not one of them: the Rust type's serde default alone
+// fills it, and a parse reports the missing map as every validator does.
 func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ...[]codegen.EnumInfo) (string, bool) {
 	if f.Default == nil {
 		return "", false

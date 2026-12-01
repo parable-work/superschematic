@@ -11,6 +11,18 @@ pub struct Courier {
     pub name: String,
 }
 
+fn default_delivery_plan_version() -> GenericInt64 {
+    0_i64
+}
+
+fn default_delivery_attempts() -> GenericInt64 {
+    0_i64
+}
+
+fn default_delivery_run_version() -> GenericInt64 {
+    0_i64
+}
+
 /// A delivery two parties write, neither waiting on the other. The planner
 /// writes the address and the courier, a relation, covered as the key it
 /// stores, and advances planVersion; the courier's device writes attempts
@@ -29,17 +41,22 @@ pub struct Delivery {
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub courier: Option<Courier>,
-    #[serde(rename = "planVersion")]
+    #[serde(default = "default_delivery_plan_version", rename = "planVersion")]
     pub plan_version: GenericInt64,
+    #[serde(default = "default_delivery_attempts")]
     pub attempts: GenericInt64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<String>,
-    #[serde(rename = "runVersion")]
+    #[serde(default = "default_delivery_run_version", rename = "runVersion")]
     pub run_version: GenericInt64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
+}
+
+fn default_depot_revision() -> GenericInt64 {
+    0_i64
 }
 
 /// A depot parcels wait in. A delete sets deletedAt, which the fence
@@ -51,9 +68,14 @@ pub struct Depot {
     pub id: Option<IdentityUUID>,
     pub name: String,
     pub capacity: GenericInt64,
+    #[serde(default = "default_depot_revision")]
     pub revision: GenericInt64,
     #[serde(default, rename = "deletedAt", skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<TemporalDateTime>,
+}
+
+fn default_parcel_version() -> GenericInt64 {
+    0_i64
 }
 
 /// A parcel at the desk. Its one fence lists no covers, so every update of
@@ -70,5 +92,6 @@ pub struct Parcel {
     pub weight_grams: GenericInt64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default = "default_parcel_version")]
     pub version: GenericInt64,
 }

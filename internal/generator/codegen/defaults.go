@@ -28,6 +28,9 @@ const (
 	DefaultLiteralString
 	DefaultLiteralEnum
 	DefaultLiteralEmptyArray
+	// DefaultLiteralEmptyMap is `{}` on a map field. A generator without
+	// an empty-map literal of its own skips it, as it skips Unknown.
+	DefaultLiteralEmptyMap
 )
 
 // DefaultNow is the V of Default<T, V> that makes a required date, time or
@@ -54,6 +57,9 @@ func IsDefaultNow(typeName string, value *string) bool {
 func ClassifyDefault(field FieldInfo, enumLookup EnumLookup) DefaultLiteralKind {
 	if field.Default == nil || (!field.IsArray && !field.IsMap && IsDefaultNow(field.Type, field.Default)) {
 		return DefaultLiteralUnknown
+	}
+	if field.IsMap && *field.Default == "{}" {
+		return DefaultLiteralEmptyMap
 	}
 	if field.IsArray {
 		if *field.Default == "[]" {

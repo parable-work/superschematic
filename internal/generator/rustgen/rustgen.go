@@ -98,6 +98,11 @@ type FieldInfo struct {
 	// DefaultFnName is the snake_case name of the generated free function
 	// used by serde via #[serde(default = "...")].
 	DefaultFnName string
+
+	// ScalarRustType is the Rust type the alias of a scalar-typed field
+	// stands for: i64 for GenericInt64, String for TemporalDuration. A
+	// default literal is typed by it (rustValueType).
+	ScalarRustType string
 }
 
 // TypeInfo holds information about a complex type for Rust generation.
@@ -467,8 +472,12 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	objectTypes = codegen.AddVersionFields(objectTypes, extraction)
 	inputTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, ir.RoleAPIInput)
 
-	output.Types = convertTypes(objectTypes, defaultEnums, enumLookup, discriminators)
-	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators)...)
+	scalarTypes := make(map[string]string, len(output.Scalars))
+	for _, scalar := range output.Scalars {
+		scalarTypes[scalar.CanonicalName] = scalar.RustType
+	}
+	output.Types = convertTypes(objectTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
+	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)...)
 	if err := annotateVariantTypes(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}
@@ -866,8 +875,9 @@ func validateRenderedUnionDiscriminatorDefaults(types []TypeInfo, unions []Union
 	return nil
 }
 
-// convertTypes converts codegen.TypeInfo to rustgen.TypeInfo.
-func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enumLookup codegen.EnumLookup, discriminators map[string]string) []TypeInfo {
+// convertTypes converts codegen.TypeInfo to rustgen.TypeInfo. scalarTypes
+// maps each scalar's schema name to the Rust type its alias stands for.
+func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enumLookup codegen.EnumLookup, discriminators map[string]string, scalarTypes map[string]string) []TypeInfo {
 	types := make([]TypeInfo, len(codegenTypes))
 	contains := inlineContainment(codegenTypes)
 	for i, t := range codegenTypes {
@@ -922,6 +932,9 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 				IsVersion:    f.Name == "_version" && f.InternalMetadata,
 			}
 			field.KeepsJSONNull = field.PreserveJSON && !required && !f.IsArray && !f.IsMap
+			if f.IsScalar {
+				field.ScalarRustType = strings.TrimSpace(scalarTypes[f.Type])
+			}
 
 			if f.Default != nil {
 				kind := codegen.ClassifyDefault(f, enumLookup)
