@@ -103,6 +103,15 @@ type FieldInfo struct {
 	// stands for: i64 for GenericInt64, String for TemporalDuration. A
 	// default literal is typed by it (rustValueType).
 	ScalarRustType string
+
+	// Rules are the rules the field declares with Validate<>, which the
+	// type's validate() checks (validateRules).
+	Rules []codegen.ValidationRule
+
+	// Limits are the limits the field declares with Validate<>, each
+	// merged with its scalar's (codegen.EffectiveLimits): the bounds
+	// validate() checks and the limit constants hold.
+	Limits []codegen.FieldLimit
 }
 
 // TypeInfo holds information about a complex type for Rust generation.
@@ -130,6 +139,15 @@ type TypeInfo struct {
 	Variants   []RustVariant
 	WireName   string
 	WireFields []FieldInfo
+
+	// LimitConsts are the associated constants of the limits the type's
+	// fields declare (D160), written under rust.limit_constants = "on".
+	LimitConsts []LimitConst
+
+	// ValidateBody is the statements of the type's validate(), written
+	// under rust.validate_methods = "on". Empty for a type with no rule to
+	// check, whose validate() returns an empty map.
+	ValidateBody string
 }
 
 // RustVariant is a variant field (codegen.VariantField) as the type's
@@ -342,6 +360,23 @@ type ModuleOutput struct {
 	// which src/state_machines.rs writes as each one's terminal states and
 	// helper. Nil writes no src/state_machines.rs.
 	StateMachines []StateMachineInfo
+
+	// HasValidation is true under rust.validate_methods = "on" for a crate
+	// with a struct or a union: each has validate(), and
+	// src/validation.rs holds what it returns.
+	HasValidation bool
+
+	// ArgumentLimits are the limit constants of the schema's own operation
+	// arguments, written as src/argument_limits.rs under
+	// rust.limit_constants = "on". Nil writes no file.
+	ArgumentLimits []ArgumentLimitInfo
+}
+
+// NeedsSchemaRuntime reports whether the crate depends on the schema
+// runtime crate: the validators call it, and src/validation.rs takes its
+// error and its pattern from it.
+func (o *ModuleOutput) NeedsSchemaRuntime() bool {
+	return o.Validators != nil || o.HasValidation
 }
 
 // CompositeDefaultInfo is one generated fresh-value accessor.
@@ -480,6 +515,16 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)...)
 	if err := annotateVariantTypes(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
+	}
+	validation, err := annotateValidation(output, imported.enumNames, opts.Naming.Rust)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Naming.Rust.WritesLimitConstants() {
+		output.ArgumentLimits, err = argumentLimitInfos(codegen.ExtractArgumentLimits(schema), codegen.BuildScalarMap(codegenScalars), validation)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := validateRenderedUnionDiscriminatorDefaults(output.Types, output.Unions); err != nil {
 		return nil, err
@@ -930,6 +975,8 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 				// The core's any-JSON scalar, as pygen's genericJSONScalar.
 				PreserveJSON: f.IsScalar && f.Type == "Generic.JSON",
 				IsVersion:    f.Name == "_version" && f.InternalMetadata,
+				Rules:        validateRules(f),
+				Limits:       f.DeclaredLimits(),
 			}
 			field.KeepsJSONNull = field.PreserveJSON && !required && !f.IsArray && !f.IsMap
 			if f.IsScalar {

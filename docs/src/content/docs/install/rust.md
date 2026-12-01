@@ -184,6 +184,16 @@ from the `superscalar` crate (`scalar_rust_registry` names another
 registry), and the Rust validators run the same vectors as the other
 three languages in `internal/generator/parity`.
 
+The naming file's [`[rust]`](/superschematic/reference/naming/#rust) table
+adds two shapes to the types crate, for Rust code that another compiler's
+output shaped: an associated constant per declared limit, such as
+`Order::NOTES_MAX_LENGTH`, with the bounds of operation arguments in
+`src/argument_limits.rs` (`limit_constants`), and `validate()` on each
+struct and union, which checks the rules its fields declare with
+`Validate<>` on the typed value and returns the broken ones by field path
+(`validate_methods`). Both default to `off`, the crate this page
+describes.
+
 ### Repositories
 
 A DB schema's types crate also holds its tables' repositories, in

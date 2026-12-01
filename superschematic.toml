@@ -203,6 +203,16 @@ enums_package = "off"
 #   setting = "app.account_id"
 #   pool = "scope"
 
+# Shapes of the generated Rust types beyond the core's. A project whose
+# Rust code another compiler's output shaped sets them, so that code
+# compiles and behaves the same. limit_constants gives each struct a
+# constant per limit a field declares with Validate<>, and writes
+# src/argument_limits.rs; validate_methods gives each struct and union
+# validate() on the typed value, and writes src/validation.rs.
+[rust]
+limit_constants = "off"
+validate_methods = "off"
+
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's
 # router. A project whose clients know the answers of another router sets

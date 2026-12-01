@@ -1124,6 +1124,108 @@ identifiers joined by dots, and `pool` is one lowercase identifier. A
 function name that a type, a union or an enum of the module already
 declares fails the build.
 
+## `[rust]`
+
+Shapes of the generated Rust types. The defaults are the core's output. A
+project whose hand-written Rust code another compiler's output shaped sets
+these keys, so that code compiles and behaves the same. Every schema of a
+build reads the same file, so a crate and the crates it depends on agree.
+The two keys are independent: either works without the other.
+
+### `rust.limit_constants`
+
+Default: `off`
+
+`on` gives each Rust struct an associated constant for each limit a field
+declares with `Validate<T, {...}>`: `<FIELD>_MIN_LENGTH`, `_MAX_LENGTH`,
+`_MIN`, `_MAX`, `_LIST_MIN` and `_LIST_MAX`, such as
+`Order::NOTES_MAX_LENGTH`. The value is the field's limit merged with its
+scalar's, the larger minimum and the smaller maximum, as
+[`go.limit_constants`](/superschematic/reference/naming/#golimit_constants) writes it. A length counts
+Unicode code points.
+
+| Limit | Type of the constant |
+| --- | --- |
+| `minLength`, `maxLength`, `listMin`, `listMax` | `usize` |
+| `min`, `max`, a whole number on a field of a signed integer type, such as `Generic.Int64` | the field's integer type, `i64` |
+| `min`, `max` otherwise | `f64` |
+
+```rust
+impl Order {
+    /// The most code points of `notes`.
+    pub const NOTES_MAX_LENGTH: usize = 2000;
+    /// The smallest value of `quantity`.
+    pub const QUANTITY_MIN: i64 = 1;
+}
+```
+
+A crate that imports a dependency's type aliases the dependency crate's
+struct, so the constants come with the alias.
+
+It also writes `src/argument_limits.rs` in the types crate of a schema
+whose operations declare limits on their arguments: one constant for each
+limit an argument declares, re-exported from the crate's root. The name is
+the operation's handler name in the router without `Handler`, then the
+argument and the kind, in upper snake case: the `ids` argument of
+`CatalogQueries.listItems`,
+`Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
+`CATALOG_LIST_ITEMS_IDS_LIST_MIN: usize = 1` and
+`CATALOG_LIST_ITEMS_IDS_LIST_MAX: usize = 100`. The value is the
+argument's own bound, the one the router checks. It is not merged with the
+scalar's.
+
+Two constants of one type with one name, such as the `listMax` of `a` and
+the `max` of `aList`, fail the build, as two argument constants with one
+name do. `off` writes none. Any other value fails the load.
+
+### `rust.validate_methods`
+
+Default: `off`
+
+`on` gives each Rust struct and union `validate()`, which checks a typed
+value and returns the rules it breaks by field path, and writes
+`src/validation.rs`, which declares what it returns:
+
+```rust
+pub type ValidationErrors = BTreeMap<String, Vec<ValidationError>>;
+```
+
+`ValidationError` is the schema runtime crate's, with a `validator`, such
+as `max`, and a `message`. The crate's root re-exports both names. The map
+is empty when every rule holds:
+
+```rust
+let order: Order = serde_json::from_str(body)?;
+let broken = order.validate();
+if broken.contains_key("notes") { /* ... */ }
+```
+
+`validate()` checks the rules a field declares with `Validate<T, {...}>`,
+also when `T` is a scalar: `min`, `max`, `minLength`, `maxLength`,
+`pattern`, `listMin` and `listMax`. It checks a limit at the field's bound
+merged with its scalar's, the bound `rust.limit_constants` writes, and
+compares with the constant when that key is on. On a list or a map field
+a value rule applies to each item or entry, and `listMin` and `listMax`
+count the list's items or the map's entries; on a list of lists they
+bound the outer list. It also calls `validate()` on each nested struct
+and union, a dependency's among them.
+
+A path is spelled as the validators of the JSON form spell it: `notes`,
+`lines[0]` for a list's item, `labels.color` for a map's entry, and
+`lines[0].sku` or `address.city` for a nested value's field.
+
+It does not check what a decode already settles or what the validators of
+the JSON form own: a required field's presence, a value's JSON type, an
+enum's members, a scalar's own rules of another kind (a UUID's form), and
+a decimal's digits or a vector's length. `validators::validate_<type>` and
+`validators::parse_<type>` in `src/validators.rs` check those, and stay as
+they are under either value.
+
+A schema type, enum, union or scalar named `ValidationError` or
+`ValidationErrors` fails the build under `on`: the crate's root exports
+those names. `off` writes neither `validate()` nor the module. Any other
+value fails the load.
+
 ## `[go_api]`
 
 How the generated Go API routers answer a request they refuse, and the

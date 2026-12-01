@@ -271,6 +271,15 @@ writes the same bounds as one object per type, `<Type>Limits`, and one
 per operation, `<Namespace><Operation>ArgumentLimits`, in the types
 package's `types/types.ts`.
 
+In Rust,
+[`rust.limit_constants = "on"`](/superschematic/reference/naming/#rustlimit_constants)
+writes the same bounds as associated constants of each struct,
+`Order::NOTES_MAX_LENGTH` and the like, and the arguments' in
+`src/argument_limits.rs`, and
+[`rust.validate_methods = "on"`](/superschematic/reference/naming/#rustvalidate_methods)
+gives each struct and union `validate()`, which checks these rules on a
+typed value and returns the broken ones by field path.
+
 A field, list element or map value whose object type another service
 declares is checked by that service's own generated validator, in every
 language, and its errors sit under the field's path. `shop-orders`'

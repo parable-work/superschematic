@@ -235,6 +235,9 @@ type Naming struct {
 	// Go is the [go] table: shapes of the generated Go types and ORM that
 	// a project whose Go code another compiler's output shaped can set.
 	Go GoConfig `toml:"go"`
+	// Rust is the [rust] table: shapes of the generated Rust types that a
+	// project whose Rust code another compiler's output shaped can set.
+	Rust RustConfig `toml:"rust"`
 	// GoAPI is the [go_api] table: how the generated Go API routers answer
 	// a request they refuse, and the symbols they write beside the routes.
 	GoAPI GoAPIConfig `toml:"go_api"`
@@ -1020,6 +1023,7 @@ func Default() Naming {
 			StateGuardRefused:  DefaultGuardRefused,
 		},
 		Go:         defaultGoConfig(),
+		Rust:       defaultRustConfig(),
 		TypeScript: defaultTypeScriptConfig(),
 		AuthoringPackages: []string{
 			"@superschematic/api",
@@ -1091,6 +1095,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.SQL.StateGuardTerminal, d.SQL.StateGuardTerminal)
 	fill(&n.SQL.StateGuardRefused, d.SQL.StateGuardRefused)
 	n.Go.fill(d.Go, fill)
+	n.Rust.fill(d.Rust, fill)
 	n.TypeScript.fill(d.TypeScript, fill)
 	if len(n.AuthoringPackages) == 0 {
 		n.AuthoringPackages = append([]string(nil), d.AuthoringPackages...)
@@ -1491,6 +1496,9 @@ func Parse(data []byte, name string) (Naming, error) {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.Go.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.Rust.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.GoAPI.check(); err != nil {

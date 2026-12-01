@@ -98,6 +98,35 @@ impl TryFrom<{{.WireName}}> for {{.Name}} {
     }
 }
 {{- end}}
+{{- if or .LimitConsts $.HasValidation}}
+
+impl {{.Name}} {
+{{- if .LimitConsts}}
+    // The limits the fields declare with `Validate<>`, each merged with its
+    // scalar's (D160).
+{{- end}}
+{{- range .LimitConsts}}
+    /// {{.Doc}}
+    pub const {{.Name}}: {{.Type}} = {{.Literal}};
+{{- end}}
+{{- if $.HasValidation}}
+{{- if .LimitConsts}}
+{{end}}
+    /// Checks the rules the fields declare with `Validate<>`, also on nested
+    /// values, and returns the broken ones by field path. Empty when every
+    /// rule holds.
+    #[must_use]
+    pub fn validate(&self) -> crate::validation::ValidationErrors {
+{{- if .ValidateBody}}
+        let mut errors = crate::validation::ValidationErrors::new();
+{{.ValidateBody}}        errors
+{{- else}}
+        crate::validation::ValidationErrors::new()
+{{- end}}
+    }
+{{- end}}
+}
+{{- end}}
 
 {{if .HasDefaults}}
 impl Default for {{.Name}} {

@@ -43,6 +43,8 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		{Condition: hasTypes, Template: "types.tmpl", Filename: "types.rs"},
 		{Condition: len(output.Unions) > 0, Template: "unions.tmpl", Filename: "unions.rs"},
 		{Condition: output.Validators != nil, Template: "validators.tmpl", Filename: "validators.rs"},
+		{Condition: output.HasValidation, Template: "validation.tmpl", Filename: "validation.rs"},
+		{Condition: len(output.ArgumentLimits) > 0, Template: "argument_limits.tmpl", Filename: "argument_limits.rs"},
 		{Condition: output.IdentityDescriptor != "", Template: "identity.tmpl", Filename: "identity.rs"},
 		{Condition: len(output.Behaviors) > 0, Template: "behaviors.tmpl", Filename: "behaviors.rs"},
 		{Condition: len(output.StateMachines) > 0, Template: "state_machines.tmpl", Filename: StateMachinesFile},
