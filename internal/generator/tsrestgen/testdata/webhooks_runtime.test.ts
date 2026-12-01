@@ -50,6 +50,10 @@ function verifierFor(provider: string): WebhookVerifier {
 const implementations = {
   event: {
     getEvent: async (args: { id: string }) => ({ id: args.id, received: true }),
+    submitLenientEvent: async (args: { input: { id: string } }) => {
+      received.push(args);
+      return { id: args.input.id, received: true };
+    },
   },
   webhook: {
     receiveStripeEvent: async (args: { input: { id: string } }) => {
@@ -65,6 +69,10 @@ const implementations = {
       return { id: args.input.item_id, received: true };
     },
     receiveLedgerEvent: async (args: { input: { id: string } }) => {
+      received.push(args);
+      return { id: args.input.id, received: true };
+    },
+    receiveComplexEvent: async (args: { input: { id: string } }) => {
       received.push(args);
       return { id: args.input.id, received: true };
     },
@@ -258,5 +266,97 @@ describe('generated fixture-webhooks-api router', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).data).toEqual({ id: 'evt_1', received: true });
     expect(verified).toEqual([]);
+  });
+
+  test('recursively strips nested open types, arrays, maps, unions, variants, and cyclic graphs while closed nested types keep rejecting unknown keys (#666)', async () => {
+    const router = app();
+    const send = (body: unknown) =>
+      router.request('/api/webhooks/complex', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    const accepted = await send({
+      id: 'cx-1',
+      top_extra: 1,
+      Id: 'wrong-case',
+      open: { code: 'ok', Code: 'wrong-case', extra: 2 },
+      strict_child: { name: 's1', inner: { code: 'in1', extra: 3 } },
+      deny_child: { token: 't1', inner: { code: 'in2', extra: 4 } },
+      items: [{ code: 'a', extra: 1 }, { code: 'b', Code: 'drop' }],
+      strict_items: [{ name: 'si1', inner: { code: 'in3', extra: 5 } }],
+      matrix: [[{ code: 'm1', extra: 1 }], [{ code: 'm2', extra: 2 }]],
+      by_key: { k1: { code: 'd1', extra: 1 } },
+      groups: { g1: [{ code: 'gl1', extra: 1 }] },
+      disc: { kind: 'open', value: 'v1', extra: 9, detail: { code: 'dd1', extra: 10 } },
+      untagged: { open_key: 'u1', extra: 11, detail: { code: 'ud1', extra: 12 } },
+      variant_mode: 'open',
+      variant_data: { code: 'vo1', extra: 13 },
+      tree: { label: 'root', extra: 1, next: { label: 'child', extra: 2 }, children: [{ label: 'leaf', extra: 3 }] },
+      cycle: { a: 'a1', extra: 1, b: { b: 'b1', extra: 2, a: { a: 'a2', extra: 3 } } },
+    });
+    expect(accepted.status).toBe(200);
+    expect(received.at(-1)).toEqual({
+      input: {
+        id: 'cx-1',
+        open: { code: 'ok' },
+        strict_child: { name: 's1', inner: { code: 'in1' } },
+        deny_child: { token: 't1', inner: { code: 'in2' } },
+        items: [{ code: 'a' }, { code: 'b' }],
+        strict_items: [{ name: 'si1', inner: { code: 'in3' } }],
+        matrix: [[{ code: 'm1' }], [{ code: 'm2' }]],
+        by_key: { k1: { code: 'd1' } },
+        groups: { g1: [{ code: 'gl1' }] },
+        disc: { kind: 'open', value: 'v1', detail: { code: 'dd1' } },
+        untagged: { open_key: 'u1', detail: { code: 'ud1' } },
+        variant_mode: 'open',
+        variant_data: { code: 'vo1' },
+        tree: { label: 'root', next: { label: 'child' }, children: [{ label: 'leaf' }] },
+        cycle: { a: 'a1', b: { b: 'b1', a: { a: 'a2' } } },
+      },
+    });
+
+    const refusedCases: Array<[string, unknown]> = [
+      ['strict child unknown', { id: 'r1', strict_child: { name: 's', bogus: 1 } }],
+      ['strict child case mismatch', { id: 'r2', strict_child: { Name: 's' } }],
+      ['deny child unknown', { id: 'r3', deny_child: { token: 't', bogus: 1 } }],
+      ['deny child case mismatch', { id: 'r4', deny_child: { Token: 't' } }],
+      ['strict array element unknown', { id: 'r5', strict_items: [{ name: 's', bogus: 1 }] }],
+      ['disc strict unknown', { id: 'r6', disc: { kind: 'strict', strict_val: 'v', bogus: 1 } }],
+      ['disc deny unknown', { id: 'r7', disc: { kind: 'deny', deny_val: 'v', bogus: 1 } }],
+      ['untagged strict unknown', { id: 'r8', untagged: { strict_key: 's', bogus: 1 } }],
+      ['untagged deny unknown', { id: 'r9', untagged: { deny_key: 'd', bogus: 1 } }],
+      ['variant strict unknown', { id: 'r10', variant_mode: 'strict', variant_data: { name: 's', bogus: 1 } }],
+      ['variant deny unknown', { id: 'r11', variant_mode: 'deny', variant_data: { token: 't', bogus: 1 } }],
+    ];
+    for (const [label, body] of refusedCases) {
+      const response = await send(body);
+      expect(response.status, label).toBe(400);
+    }
+
+    const validClosed: unknown[] = [
+      { id: 'ok1', disc: { kind: 'strict', strict_val: 'v' } },
+      { id: 'ok2', disc: { kind: 'deny', deny_val: 'v' } },
+      { id: 'ok3', untagged: { strict_key: 's' } },
+      { id: 'ok4', untagged: { deny_key: 'd' } },
+      { id: 'ok5', variant_mode: 'strict', variant_data: { name: 's', inner: { code: 'c', extra: 1 } } },
+      { id: 'ok6', variant_mode: 'deny', variant_data: { token: 't', inner: { code: 'c', extra: 1 } } },
+    ];
+    for (const body of validClosed) {
+      const response = await send(body);
+      expect(response.status).toBe(200);
+    }
+  });
+
+  test('@allowUnknownFields on a non-webhook route stays scoped to its own type (D87)', async () => {
+    const response = await app().request('/api/events/lenient', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'evt_lenient', top_extra: 1, detail: { code: 'c1', future: true } }),
+    });
+    expect(response.status).toBe(200);
+    // Top-level unknown key on the @allowUnknownFields input is dropped, while
+    // nested plain OpenDetail (not @allowUnknownFields) is untouched on a
+    // non-webhook route.
+    expect(received.at(-1)).toEqual({
+      input: { id: 'evt_lenient', detail: { code: 'c1', future: true } },
+    });
   });
 });

@@ -364,6 +364,9 @@ func templateFuncs(provider AuthProvider, router naming.GoAPIConfig) (template.F
 		return nil, err
 	}
 	funcs["authSnippet"] = snippet
+	funcs["webhookInputShapes"] = func(output *APIOutput) ([]WebhookInputShape, error) {
+		return webhookInputShapes(output, snippet)
+	}
 	return funcs, nil
 }
 

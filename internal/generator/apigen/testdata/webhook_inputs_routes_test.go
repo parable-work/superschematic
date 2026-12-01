@@ -55,6 +55,11 @@ func (e *events) ReceiveLedgerEvent(_ context.Context, input *types.LedgerEvent)
 	return &types.EventReceipt{Id: input.Id, Received: true}, nil
 }
 
+func (e *events) ReceiveComplexEvent(_ context.Context, input *types.ComplexWebhookEvent) (*types.EventReceipt, error) {
+	e.received = append(e.received, input)
+	return &types.EventReceipt{Id: input.Id, Received: true}, nil
+}
+
 func serve(t *testing.T) (*httptest.Server, *events) {
 	t.Helper()
 	impl := &events{}
@@ -181,5 +186,108 @@ func TestALenientTypeDropsUndeclaredKeysWhereverItIsDecoded(t *testing.T) {
 	}
 	if got, want := jsonOf(t, decoded), map[string]any{"error_code": "A"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded %v, want %v", got, want)
+	}
+}
+
+func TestWebhookInputRecursivelyStripsOpenAndRejectsClosed(t *testing.T) {
+	server, impl := serve(t)
+	// Nested open objects (without @allowUnknownFields), case-mismatched nested
+	// keys (which encoding/json would otherwise match case-insensitively),
+	// arrays, 2D arrays, maps, maps of arrays, discriminated & untagged unions,
+	// variants, and cyclic types all strip undeclared keys while closed nested
+	// types (@strictJSON and @denyUnknownFields) keep rejecting them (#666).
+	accepted := `{
+		"id": "cx-1",
+		"top_extra": 1,
+		"Id": "wrong-case",
+		"open": {"code": "ok", "Code": "wrong-case", "extra": 2},
+		"strict_child": {"name": "s1", "inner": {"code": "in1", "extra": 3}},
+		"deny_child": {"token": "t1", "inner": {"code": "in2", "extra": 4}},
+		"items": [{"code": "a", "extra": 1}, {"code": "b", "Code": "drop"}],
+		"strict_items": [{"name": "si1", "inner": {"code": "in3", "extra": 5}}],
+		"matrix": [[{"code": "m1", "extra": 1}], [{"code": "m2", "extra": 2}]],
+		"by_key": {"k1": {"code": "d1", "extra": 1}},
+		"disc": {"kind": "open", "value": "v1", "extra": 9, "detail": {"code": "dd1", "extra": 10}},
+		"untagged": {"open_key": "u1", "extra": 11, "detail": {"code": "ud1", "extra": 12}},
+		"variant_mode": "open",
+		"variant_data": {"code": "vo1", "extra": 13},
+		"tree": {"label": "root", "extra": 1, "next": {"label": "child", "extra": 2}, "children": [{"label": "leaf", "extra": 3}]},
+		"cycle": {"a": "a1", "extra": 1, "b": {"b": "b1", "extra": 2, "a": {"a": "a2", "extra": 3}}}
+	}`
+	status, response := post(t, server, "/api/webhooks/complex", accepted)
+	if status != http.StatusOK {
+		t.Fatalf("accepted nested webhook: status %d: %v", status, response)
+	}
+	want := map[string]any{
+		"id":           "cx-1",
+		"open":         map[string]any{"code": "ok"},
+		"strict_child": map[string]any{"name": "s1", "inner": map[string]any{"code": "in1"}},
+		"deny_child":   map[string]any{"token": "t1", "inner": map[string]any{"code": "in2"}},
+		"items":        []any{map[string]any{"code": "a"}, map[string]any{"code": "b"}},
+		"strict_items": []any{map[string]any{"name": "si1", "inner": map[string]any{"code": "in3"}}},
+		"matrix":       []any{[]any{map[string]any{"code": "m1"}}, []any{map[string]any{"code": "m2"}}},
+		"by_key":       map[string]any{"k1": map[string]any{"code": "d1"}},
+		"disc":         map[string]any{"kind": "open", "value": "v1", "detail": map[string]any{"code": "dd1"}},
+		"untagged":     map[string]any{"open_key": "u1", "detail": map[string]any{"code": "ud1"}},
+		"variant_mode": "open",
+		"variant_data": map[string]any{"code": "vo1"},
+		"tree":         map[string]any{"label": "root", "next": map[string]any{"label": "child"}, "children": []any{map[string]any{"label": "leaf"}}},
+		"cycle":        map[string]any{"a": "a1", "b": map[string]any{"b": "b1", "a": map[string]any{"a": "a2"}}},
+	}
+	if got := jsonOf(t, impl.received[len(impl.received)-1]); !reflect.DeepEqual(got, want) {
+		t.Fatalf("received:\n%#v\nwant:\n%#v", got, want)
+	}
+
+	// Case-mismatched nested key alone must NOT populate the required field.
+	status, response = post(t, server, "/api/webhooks/complex", `{"id":"cm-1","open":{"Code":"wrong-case"}}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("case-mismatched nested key: status %d: %v", status, response)
+	}
+
+	refused := []struct {
+		name string
+		body string
+	}{
+		{"strict child unknown", `{"id":"r1","strict_child":{"name":"s","bogus":1}}`},
+		{"strict child case mismatch", `{"id":"r2","strict_child":{"Name":"s"}}`},
+		{"deny child unknown", `{"id":"r3","deny_child":{"token":"t","bogus":1}}`},
+		{"deny child case mismatch", `{"id":"r4","deny_child":{"Token":"t"}}`},
+		{"strict array element unknown", `{"id":"r5","strict_items":[{"name":"s","bogus":1}]}`},
+		{"disc strict unknown", `{"id":"r6","disc":{"kind":"strict","strict_val":"v","bogus":1}}`},
+		{"disc deny unknown", `{"id":"r7","disc":{"kind":"deny","deny_val":"v","bogus":1}}`},
+		{"untagged strict unknown", `{"id":"r8","untagged":{"strict_key":"s","bogus":1}}`},
+		{"untagged deny unknown", `{"id":"r9","untagged":{"deny_key":"d","bogus":1}}`},
+		{"variant strict unknown", `{"id":"r10","variant_mode":"strict","variant_data":{"name":"s","bogus":1}}`},
+		{"variant deny unknown", `{"id":"r11","variant_mode":"deny","variant_data":{"token":"t","bogus":1}}`},
+	}
+	for _, tc := range refused {
+		status, response := post(t, server, "/api/webhooks/complex", tc.body)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %v", tc.name, status, response)
+		}
+	}
+
+	validClosed := []string{
+		`{"id":"ok1","disc":{"kind":"strict","strict_val":"v"}}`,
+		`{"id":"ok2","disc":{"kind":"deny","deny_val":"v"}}`,
+		`{"id":"ok3","untagged":{"strict_key":"s"}}`,
+		`{"id":"ok4","untagged":{"deny_key":"d"}}`,
+		`{"id":"ok5","variant_mode":"strict","variant_data":{"name":"s","inner":{"code":"c","extra":1}}}`,
+		`{"id":"ok6","variant_mode":"deny","variant_data":{"token":"t","inner":{"code":"c","extra":1}}}`,
+		`{"id":"ok7","variant_data":{"code":"default-arm","extra":1}}`,
+	}
+	for _, body := range validClosed {
+		status, response := post(t, server, "/api/webhooks/complex", body)
+		if status != http.StatusOK {
+			t.Errorf("valid closed %s: status %d: %v", body, status, response)
+		}
+	}
+	// Verify default-arm variant (ok7) dropped the undeclared key on OpenDetail.
+	if got := jsonOf(t, impl.received[len(impl.received)-1]); !reflect.DeepEqual(got, map[string]any{
+		"id":           "ok7",
+		"variant_mode": "open",
+		"variant_data": map[string]any{"code": "default-arm"},
+	}) {
+		t.Fatalf("default-arm variant received %#v", got)
 	}
 }

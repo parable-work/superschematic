@@ -138,3 +138,156 @@ func TestReadInputDroppingUnknownKeepsOnlyTheDeclaredKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestReadInputDroppingUnknownShapeRecursive(t *testing.T) {
+	shape := InputShape{
+		Root: "Root",
+		Types: map[string]ObjectShape{
+			"Root": {
+				Fields: []string{"id", "open", "strict", "deny", "items", "grid", "by_key", "grouped", "disc", "untagged", "step_kind", "step_payload", "node", "raw_json"},
+				Nested: map[string]FieldShape{
+					"open":         {Ref: "OpenChild"},
+					"strict":       {Ref: "StrictChild"},
+					"deny":         {Ref: "DenyChild"},
+					"items":        {Ref: "OpenChild", Depth: 1},
+					"grid":         {Ref: "OpenChild", Depth: 2},
+					"by_key":       {Ref: "OpenChild", IsMap: true},
+					"grouped":      {Ref: "OpenChild", IsMap: true, Depth: 1},
+					"disc":         {Union: "DiscUnion"},
+					"untagged":     {Union: "UntaggedUnion"},
+					"step_payload": {VariantBy: "step_kind", VariantArms: map[string]string{"open": "OpenChild", "strict": "StrictChild", "deny": "DenyChild"}},
+					"node":         {Ref: "TreeNode"},
+				},
+			},
+			"OpenChild": {
+				Fields: []string{"label", "note"},
+			},
+			"StrictChild": {
+				Fields:     []string{"code"},
+				Closed:     true,
+				StrictJSON: true,
+			},
+			"DenyChild": {
+				Fields: []string{"token"},
+				Closed: true,
+			},
+			"DiscOpen": {
+				Fields: []string{"kind", "child"},
+				Nested: map[string]FieldShape{"child": {Ref: "OpenChild"}},
+			},
+			"DiscStrict": {
+				Fields:     []string{"kind", "code"},
+				Closed:     true,
+				StrictJSON: true,
+			},
+			"UntaggedA": {
+				Fields:   []string{"email"},
+				Required: []string{"email"},
+				Kinds:    map[string]string{"email": "string"},
+			},
+			"UntaggedB": {
+				Fields:   []string{"count"},
+				Required: []string{"count"},
+				Kinds:    map[string]string{"count": "number"},
+			},
+			"TreeNode": {
+				Fields: []string{"id", "next"},
+				Nested: map[string]FieldShape{"next": {Ref: "TreeNode"}},
+			},
+		},
+		Unions: map[string]UnionShape{
+			"DiscUnion": {
+				Discriminator: "kind",
+				Members: []UnionMemberShape{
+					{Type: "DiscOpen", Tag: "open"},
+					{Type: "DiscStrict", Tag: "strict"},
+				},
+			},
+			"UntaggedUnion": {
+				Members: []UnionMemberShape{
+					{Type: "UntaggedA"},
+					{Type: "UntaggedB"},
+				},
+			},
+		},
+	}
+
+	body := `{` +
+		`"id":"1","Id":"wrong","top_extra":true,` +
+		`"open":{"label":"ok","Label":"spoof","Note":"bad","extra":1},` +
+		`"strict":{"code":"S1"},` +
+		`"deny":{"token":"T1"},` +
+		`"items":[{"label":"i1","extra":2},{"label":"i2","Label":"bad"}],` +
+		`"grid":[[{"label":"g1","extra":3}]],` +
+		`"by_key":{"k1":{"label":"m1","extra":4}},` +
+		`"grouped":{"g1":[{"label":"mg1","extra":5}]},` +
+		`"disc":{"kind":"open","child":{"label":"d1","extra":6},"u_extra":7},` +
+		`"untagged":{"email":"a@b.com","Email":"bad","extra":8},` +
+		`"step_kind":"open","step_payload":{"label":"v1","Label":"bad","extra":9},` +
+		`"node":{"id":"n1","extra":10,"next":{"id":"n2","Id":"bad","extra":11}},` +
+		`"raw_json":{"keep_me":123,"Nested":{"any":true}}` +
+		`}`
+	want := `{` +
+		`"id":"1",` +
+		`"open":{"label":"ok"},` +
+		`"strict":{"code":"S1"},` +
+		`"deny":{"token":"T1"},` +
+		`"items":[{"label":"i1"},{"label":"i2"}],` +
+		`"grid":[[{"label":"g1"}]],` +
+		`"by_key":{"k1":{"label":"m1"}},` +
+		`"grouped":{"g1":[{"label":"mg1"}]},` +
+		`"disc":{"kind":"open","child":{"label":"d1"}},` +
+		`"untagged":{"email":"a@b.com"},` +
+		`"step_kind":"open","step_payload":{"label":"v1"},` +
+		`"node":{"id":"n1","next":{"id":"n2"}},` +
+		`"raw_json":{"keep_me":123,"Nested":{"any":true}}` +
+		`}`
+	raw, refusal := ReadInputDroppingUnknownShape(strings.NewReader(body), shape)
+	if refusal != nil {
+		t.Fatalf("unexpected refusal: %+v", refusal)
+	}
+	if string(raw) != want {
+		t.Fatalf("got  %s\nwant %s", raw, want)
+	}
+
+	// Closed nested objects (@strictJSON and @denyUnknownFields), including
+	// case-mismatched keys and closed union/variant arms, must be refused.
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantPath string
+	}{
+		{name: "strict nested unknown", body: `{"id":"1","strict":{"code":"S1","extra":1}}`, wantPath: "strict.extra"},
+		{name: "strict nested case mismatch", body: `{"id":"1","strict":{"code":"S1","Code":"S2"}}`, wantPath: "strict.Code"},
+		{name: "deny nested unknown", body: `{"id":"1","deny":{"token":"T1","extra":1}}`, wantPath: "deny.extra"},
+		{name: "deny nested case mismatch", body: `{"id":"1","deny":{"token":"T1","Token":"T2"}}`, wantPath: "deny.Token"},
+		{name: "closed discriminated union arm", body: `{"id":"1","disc":{"kind":"strict","code":"S1","extra":1}}`, wantPath: "disc.extra"},
+		{name: "closed variant strict arm", body: `{"id":"1","step_kind":"strict","step_payload":{"code":"S1","extra":1}}`, wantPath: "step_payload.extra"},
+		{name: "closed variant deny arm", body: `{"id":"1","step_kind":"deny","step_payload":{"token":"T1","extra":1}}`, wantPath: "step_payload.extra"},
+	} {
+		_, refusal := ReadInputDroppingUnknownShape(strings.NewReader(tc.body), shape)
+		if refusal == nil {
+			t.Errorf("%s: expected refusal, got nil", tc.name)
+			continue
+		}
+		if refusal.Detail != BodyMismatch || refusal.Reason != "unknown fields: "+tc.wantPath {
+			t.Errorf("%s: refusal = %+v, want unknown fields: %s", tc.name, refusal, tc.wantPath)
+		}
+		if errs := refusal.Errors.GetFieldErrors(tc.wantPath); len(errs) != 1 || errs[0].Validator != "unknown" {
+			t.Errorf("%s: errors[%s] = %+v, want unknown", tc.name, tc.wantPath, errs)
+		}
+	}
+
+	// Non-object root and invalid JSON are refused identically to ReadInputDroppingUnknown.
+	for _, tc := range []struct{ body, detail, reason string }{
+		{body: "", detail: BodyRequired},
+		{body: "{nope", detail: BodyNotJSON},
+		{body: "null", detail: BodyMismatch, reason: "expected an object"},
+		{body: `["1"]`, detail: BodyMismatch, reason: "expected an object"},
+	} {
+		_, refusal := ReadInputDroppingUnknownShape(strings.NewReader(tc.body), shape)
+		if refusal == nil || refusal.Detail != tc.detail || refusal.Reason != tc.reason {
+			t.Errorf("%q: refusal %+v, want %q / %q", tc.body, refusal, tc.detail, tc.reason)
+		}
+	}
+}

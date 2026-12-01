@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/loader"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 const webhooksService = "fixture-webhooks-api"
@@ -52,7 +53,185 @@ func TestWebhooksAPICrateBuildsAndRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", webhooksService, err)
 	}
+	addNestedWebhookFixtures(t, schema)
 	cargoTestAPICrate(t, webhooksService, schema, "webhooks", webhooksRouterTest)
+}
+
+// addNestedWebhookFixtures extends fixture-webhooks-api in memory with a
+// webhook operation whose input reaches nested open objects, closed
+// @strictJSON and @denyUnknownFields objects, arrays, 2D arrays, maps,
+// maps of arrays, discriminated and untagged unions, variants, and cyclic
+// self-referential and mutually recursive types (D87, #666).
+func addNestedWebhookFixtures(t *testing.T, schema *ir.Schema) {
+	t.Helper()
+	kindOpen, kindStrict, kindDeny := "open", "strict", "deny"
+	schema.Enums["VariantMode"] = &ir.EnumDef{
+		Name: "VariantMode",
+		Values: []ir.EnumValueDef{
+			{Name: "Open", SerializedAs: "open"},
+			{Name: "Strict", SerializedAs: "strict"},
+			{Name: "Deny", SerializedAs: "deny"},
+		},
+	}
+	schema.Types["OpenDetail"] = &ir.TypeDef{
+		Name: "OpenDetail",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "code", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "label", TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	schema.Types["StrictDetail"] = &ir.TypeDef{
+		Name:       "StrictDetail",
+		Role:       ir.RoleEmbeddedStruct,
+		StrictJSON: true,
+		Fields: []*ir.FieldDef{
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "inner", TypeRef: ir.TypeRef{Name: "OpenDetail"}},
+		},
+	}
+	schema.Types["DenyDetail"] = &ir.TypeDef{
+		Name:              "DenyDetail",
+		Role:              ir.RoleEmbeddedStruct,
+		DenyUnknownFields: true,
+		Fields: []*ir.FieldDef{
+			{Name: "token", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "inner", TypeRef: ir.TypeRef{Name: "OpenDetail"}},
+		},
+	}
+	schema.Types["DiscOpen"] = &ir.TypeDef{
+		Name: "DiscOpen",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "string"}, Required: true, InternalMetadata: true, Default: &kindOpen},
+			{Name: "value", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "detail", TypeRef: ir.TypeRef{Name: "OpenDetail"}},
+		},
+	}
+	schema.Types["DiscStrict"] = &ir.TypeDef{
+		Name:       "DiscStrict",
+		Role:       ir.RoleEmbeddedStruct,
+		StrictJSON: true,
+		Fields: []*ir.FieldDef{
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "string"}, Required: true, InternalMetadata: true, Default: &kindStrict},
+			{Name: "strict_val", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	schema.Types["DiscDeny"] = &ir.TypeDef{
+		Name:              "DiscDeny",
+		Role:              ir.RoleEmbeddedStruct,
+		DenyUnknownFields: true,
+		Fields: []*ir.FieldDef{
+			{Name: "kind", TypeRef: ir.TypeRef{Name: "string"}, Required: true, InternalMetadata: true, Default: &kindDeny},
+			{Name: "deny_val", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	schema.Unions["DiscPayload"] = &ir.UnionDef{
+		Name:  "DiscPayload",
+		Types: []string{"DiscOpen", "DiscStrict", "DiscDeny"},
+	}
+	schema.Types["UntaggedDeny"] = &ir.TypeDef{
+		Name:              "UntaggedDeny",
+		Role:              ir.RoleEmbeddedStruct,
+		DenyUnknownFields: true,
+		Fields: []*ir.FieldDef{
+			{Name: "deny_key", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	schema.Types["UntaggedOpen"] = &ir.TypeDef{
+		Name: "UntaggedOpen",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "open_key", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "detail", TypeRef: ir.TypeRef{Name: "OpenDetail"}},
+		},
+	}
+	schema.Types["UntaggedStrict"] = &ir.TypeDef{
+		Name:       "UntaggedStrict",
+		Role:       ir.RoleEmbeddedStruct,
+		StrictJSON: true,
+		Fields: []*ir.FieldDef{
+			{Name: "strict_key", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	schema.Unions["UntaggedPayload"] = &ir.UnionDef{
+		Name:  "UntaggedPayload",
+		Types: []string{"UntaggedDeny", "UntaggedOpen", "UntaggedStrict"},
+	}
+	schema.Unions["StepVariant"] = &ir.UnionDef{
+		Name:  "StepVariant",
+		Types: []string{"OpenDetail", "StrictDetail", "DenyDetail"},
+		By:    "variant_mode",
+		Arms: map[string]string{
+			"open":   "OpenDetail",
+			"strict": "StrictDetail",
+			"deny":   "DenyDetail",
+		},
+	}
+	schema.Types["TreeNode"] = &ir.TypeDef{
+		Name: "TreeNode",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "label", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "next", TypeRef: ir.TypeRef{Name: "TreeNode"}},
+			{Name: "children", TypeRef: ir.TypeRef{Name: "TreeNode", IsArray: true}},
+		},
+	}
+	schema.Types["CycleA"] = &ir.TypeDef{
+		Name: "CycleA",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "a", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "b", TypeRef: ir.TypeRef{Name: "CycleB"}},
+		},
+	}
+	schema.Types["CycleB"] = &ir.TypeDef{
+		Name: "CycleB",
+		Role: ir.RoleEmbeddedStruct,
+		Fields: []*ir.FieldDef{
+			{Name: "b", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "a", TypeRef: ir.TypeRef{Name: "CycleA"}},
+		},
+	}
+	schema.Types["ComplexWebhookEvent"] = &ir.TypeDef{
+		Name: "ComplexWebhookEvent",
+		Role: ir.RoleAPIInput,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "open", TypeRef: ir.TypeRef{Name: "OpenDetail"}},
+			{Name: "strict_child", TypeRef: ir.TypeRef{Name: "StrictDetail"}},
+			{Name: "deny_child", TypeRef: ir.TypeRef{Name: "DenyDetail"}},
+			{Name: "items", TypeRef: ir.TypeRef{Name: "OpenDetail", IsArray: true}},
+			{Name: "strict_items", TypeRef: ir.TypeRef{Name: "StrictDetail", IsArray: true}},
+			{Name: "matrix", TypeRef: ir.TypeRef{Name: "OpenDetail", IsArray: true, IsArrayOfArrays: true}},
+			{Name: "by_key", TypeRef: ir.TypeRef{Name: "OpenDetail", IsMap: true}},
+			{Name: "groups", TypeRef: ir.TypeRef{Name: "OpenDetail", IsMap: true, IsArray: true}},
+			{Name: "disc", TypeRef: ir.TypeRef{Name: "DiscPayload"}},
+			{Name: "untagged", TypeRef: ir.TypeRef{Name: "UntaggedPayload"}},
+			{Name: "variant_mode", TypeRef: ir.TypeRef{Name: "VariantMode"}},
+			{Name: "variant_data", TypeRef: ir.TypeRef{Name: "StepVariant"}},
+			{Name: "tree", TypeRef: ir.TypeRef{Name: "TreeNode"}},
+			{Name: "cycle", TypeRef: ir.TypeRef{Name: "CycleA"}},
+		},
+	}
+	for _, set := range schema.OperationSets {
+		if set.Name == "WebhookMutations" {
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name:       "receiveComplexEvent",
+				TypeRef:    ir.TypeRef{Name: "EventReceipt"},
+				Required:   true,
+				HTTPMethod: "POST",
+				RestPath:   "webhooks/complex",
+				Webhook:    true,
+				Public:     true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "event", TypeRef: ir.TypeRef{Name: "ComplexWebhookEvent"}, Required: true},
+				},
+			})
+			return
+		}
+	}
+	t.Fatalf("schema %s has no WebhookMutations operation set", schema.Name)
 }
 
 // webhooksRouterTest is tests/webhooks.rs of the generated API crate, with
@@ -65,8 +244,9 @@ use std::sync::{Arc, Mutex};
 
 use API_CRATE::{
     build_router, types, webhook_verified, EventGetEventArgs, EventImplementation, Implementations,
-    WebhookImplementation, WebhookReceiveGithubEventArgs, WebhookReceiveLedgerEventArgs,
-    WebhookReceivePlaidEventArgs, WebhookReceiveStripeEventArgs, WebhookVerifier,
+    WebhookImplementation, WebhookReceiveComplexEventArgs, WebhookReceiveGithubEventArgs,
+    WebhookReceiveLedgerEventArgs, WebhookReceivePlaidEventArgs, WebhookReceiveStripeEventArgs,
+    WebhookVerifier,
 };
 use RUNTIME_CRATE::{bearer_token, error_response, ApiError, Authenticator, Principal, RequestContext};
 use async_trait::async_trait;
@@ -166,6 +346,11 @@ impl WebhookImplementation for Events {
     }
     async fn receive_ledger_event(&self, _ctx: RequestContext, args: WebhookReceiveLedgerEventArgs) -> Result<types::EventReceipt, ApiError> {
         self.log.lock().unwrap().push(format!("receive_ledger_event {}", args.input.id));
+        Ok(receipt(args.input.id))
+    }
+    async fn receive_complex_event(&self, _ctx: RequestContext, args: WebhookReceiveComplexEventArgs) -> Result<types::EventReceipt, ApiError> {
+        let event = serde_json::to_string(&args.input).unwrap();
+        self.log.lock().unwrap().push(format!("receive_complex_event {event}"));
         Ok(receipt(args.input.id))
     }
 }
@@ -374,5 +559,90 @@ async fn the_service_wraps_its_manual_route_in_webhook_verified() {
     let (status, _) = send(mounted(), "POST", "/api/webhooks/github/raw", body, None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(entries(&log), vec!["verify github", "verify github"]);
+}
+
+// Nested structs, arrays, 2D arrays, maps, maps of arrays, discriminated
+// unions, untagged unions, variants, and cyclic graphs under UnknownFields::Allow
+// drop unknown and case-mismatched keys on open types while closed nested types
+// (@strictJSON and @denyUnknownFields) keep rejecting them (#666).
+#[tokio::test]
+async fn nested_webhook_input_strips_open_types_and_rejects_closed_types() {
+    let log = Log::default();
+    let accepted = json!({
+        "id": "cx-1",
+        "top_extra": 1,
+        "Id": "wrong-case",
+        "open": {"code": "ok", "Code": "wrong-case", "extra": 2},
+        "strict_child": {"name": "s1", "inner": {"code": "in1", "extra": 3}},
+        "deny_child": {"token": "t1", "inner": {"code": "in2", "extra": 4}},
+        "items": [{"code": "a", "extra": 1}, {"code": "b", "Code": "drop"}],
+        "strict_items": [{"name": "si1", "inner": {"code": "in3", "extra": 5}}],
+        "matrix": [[{"code": "m1", "extra": 1}], [{"code": "m2", "extra": 2}]],
+        "by_key": {"k1": {"code": "d1", "extra": 1}},
+        "groups": {"g1": [{"code": "gl1", "extra": 1}]},
+        "disc": {"kind": "open", "value": "v1", "extra": 9, "detail": {"code": "dd1", "extra": 10}},
+        "untagged": {"open_key": "u1", "extra": 11, "detail": {"code": "ud1", "extra": 12}},
+        "variant_mode": "open",
+        "variant_data": {"code": "vo1", "extra": 13},
+        "tree": {"label": "root", "extra": 1, "next": {"label": "child", "extra": 2}, "children": [{"label": "leaf", "extra": 3}]},
+        "cycle": {"a": "a1", "extra": 1, "b": {"b": "b1", "extra": 2, "a": {"a": "a2", "extra": 3}}}
+    });
+    let (status, envelope) = send(router(&log), "POST", "/api/webhooks/complex", &accepted.to_string(), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{envelope}");
+    let entry = entries(&log).pop().unwrap();
+    let got: Value = serde_json::from_str(entry.strip_prefix("receive_complex_event ").unwrap()).unwrap();
+    assert_eq!(
+        got,
+        json!({
+            "id": "cx-1",
+            "open": {"code": "ok"},
+            "strict_child": {"name": "s1", "inner": {"code": "in1"}},
+            "deny_child": {"token": "t1", "inner": {"code": "in2"}},
+            "items": [{"code": "a"}, {"code": "b"}],
+            "strict_items": [{"name": "si1", "inner": {"code": "in3"}}],
+            "matrix": [[{"code": "m1"}], [{"code": "m2"}]],
+            "by_key": {"k1": {"code": "d1"}},
+            "groups": {"g1": [{"code": "gl1"}]},
+            "disc": {"kind": "open", "value": "v1", "detail": {"code": "dd1"}},
+            "untagged": {"open_key": "u1", "detail": {"code": "ud1"}},
+            "variant_mode": "open",
+            "variant_data": {"code": "vo1"},
+            "tree": {"label": "root", "next": {"label": "child"}, "children": [{"label": "leaf"}]},
+            "cycle": {"a": "a1", "b": {"b": "b1", "a": {"a": "a2"}}}
+        })
+    );
+
+    // Closed nested types (@strictJSON and @denyUnknownFields) must reject
+    // unknown and case-mismatched keys at every position.
+    let refused_cases = [
+        ("strict child unknown", json!({"id": "r1", "strict_child": {"name": "s", "bogus": 1}})),
+        ("strict child case mismatch", json!({"id": "r2", "strict_child": {"Name": "s"}})),
+        ("deny child unknown", json!({"id": "r3", "deny_child": {"token": "t", "bogus": 1}})),
+        ("deny child case mismatch", json!({"id": "r4", "deny_child": {"Token": "t"}})),
+        ("strict array element unknown", json!({"id": "r5", "strict_items": [{"name": "s", "bogus": 1}]})),
+        ("disc strict unknown", json!({"id": "r6", "disc": {"kind": "strict", "strict_val": "v", "bogus": 1}})),
+        ("disc deny unknown", json!({"id": "r7", "disc": {"kind": "deny", "deny_val": "v", "bogus": 1}})),
+        ("untagged strict unknown", json!({"id": "r8", "untagged": {"strict_key": "s", "bogus": 1}})),
+        ("untagged deny unknown", json!({"id": "r9", "untagged": {"deny_key": "d", "bogus": 1}})),
+        ("variant strict unknown", json!({"id": "r10", "variant_mode": "strict", "variant_data": {"name": "s", "bogus": 1}})),
+        ("variant deny unknown", json!({"id": "r11", "variant_mode": "deny", "variant_data": {"token": "t", "bogus": 1}})),
+    ];
+    for (label, body) in refused_cases {
+        let (status, envelope) = send(router(&log), "POST", "/api/webhooks/complex", &body.to_string(), None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {envelope}");
+    }
+    // Valid closed union and variant arms still succeed.
+    let valid_closed = [
+        json!({"id": "ok1", "disc": {"kind": "strict", "strict_val": "v"}}),
+        json!({"id": "ok2", "disc": {"kind": "deny", "deny_val": "v"}}),
+        json!({"id": "ok3", "untagged": {"strict_key": "s"}}),
+        json!({"id": "ok4", "untagged": {"deny_key": "d"}}),
+        json!({"id": "ok5", "variant_mode": "strict", "variant_data": {"name": "s", "inner": {"code": "c", "extra": 1}}}),
+        json!({"id": "ok6", "variant_mode": "deny", "variant_data": {"token": "t", "inner": {"code": "c", "extra": 1}}}),
+    ];
+    for body in valid_closed {
+        let (status, envelope) = send(router(&log), "POST", "/api/webhooks/complex", &body.to_string(), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {envelope}");
+    }
 }
 `

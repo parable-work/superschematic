@@ -29,8 +29,9 @@ import { IDEMPOTENT_REPLAY_HEADER, peekIdempotent, runIdempotent, type Idempoten
 import { decodeUploads, uploadBodyLimitBytes, type UploadedFiles } from './upload.js';
 
 // What an operation runs within: its caller, whom an ORM opened with no
-// user acts as (D87). A manual route's handler may run its writes within
-// one too.
+// user acts as (D87). Both mountOperation and mountManualOperation bind
+// ctx.principal; streaming callbacks that run lazily after a manual handler
+// returns may re-enter caller context with withCaller.
 export { accessCallerOf, currentAccess, currentCaller, withCaller, type AccessCaller, type Caller } from './caller.js';
 
 // A built-in WebhookVerifier: a JWT carrying the body's SHA-256 (D81).
@@ -59,10 +60,14 @@ declared), service step, gate and timeout still run, then the service's own
 handler receives the Hono context (a streaming response cannot be expressed
 as a JSON result).
 
-mountOperation runs the implementation within its caller (withCaller,
-./caller), the principal the gate established, so an ORM opened with no
-user of its own, an API's Deps.orm, acts as that caller in the operation's
-writes (D87). A manual route's handler runs within no caller.
+Both mountOperation and mountManualOperation run the handler within its
+caller (withCaller, ./caller), the principal the gate established (or
+ANONYMOUS when ctx.principal is null on a public/unauthenticated route), so
+an ORM opened with no user of its own, an API's Deps.orm, acts as that
+caller in the operation's reads and writes (D87, D156). On a manual route
+that returns a streaming Response, ReadableStream callbacks (start/pull/
+cancel) run lazily after the handler returns and must capture and re-enter
+caller context with withCaller if they touch deps.orm.
 
 The service step (D37) runs before the end-user step: with a service
 authenticator it verifies Service-Authorization on every route and puts the
@@ -857,11 +862,15 @@ export function mountOperation<E extends Env>(
  * Mounts a @manualRouteRegistration operation: the webhook verifier, rate
  * limit, body limit (when the spec or the mount declares one), service step
  * and auth gate run, then the service's handler owns the request and
- * response, under the timeout. A timeout covers the handler's return of a
- * Response; a streaming body it has started is not cut. Without a handler
- * the route answers 501 so a forgotten hook is visible, not a 404. Records
- * the route's check, which runs the steps and no handler, which reads the
- * request itself (checkRoute, D98).
+ * response, under the timeout and bound to ctx.principal via withCaller
+ * (matching mountOperation: authenticated routes see their principal, and
+ * public/unauthenticated routes with null principal run within ANONYMOUS).
+ * A timeout covers the handler's return of a Response; a streaming body it
+ * has started is not cut, and lazy ReadableStream callbacks running after
+ * return must capture and re-enter caller context with withCaller if they
+ * touch deps.orm. Without a handler the route answers 501 so a forgotten
+ * hook is visible, not a 404. Records the route's check, which runs the
+ * steps and no handler, which reads the request itself (checkRoute, D98).
  */
 export function mountManualOperation<E extends Env>(
   app: Hono<E>,
@@ -886,7 +895,7 @@ export function mountManualOperation<E extends Env>(
     return handler;
   };
   const path = honoPath(mount.path ?? spec.path);
-  app.on(spec.method, path, c => runRoute(c, spec, options, steps, async ctx => prepare(ctx)(c, ctx)));
+  app.on(spec.method, path, c => runRoute(c, spec, options, steps, async ctx => withCaller(ctx.principal, () => prepare(ctx)(c, ctx))));
   addRouteCheck(app, spec.method, path, spec, options, steps, ctx => {
     prepare(ctx);
   });

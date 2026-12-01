@@ -175,12 +175,15 @@ pub fn pick_union_member(name: &str, value: &Value) -> Option<usize> {
 // renderRustReads renders the read model's tables and its interpreter for
 // validators.rs. scalarFns maps a scalar's canonical name to its validator
 // in validators::scalars; a scalar without one is held to its JSON kind.
-func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string) string {
+// denyUnknown marks object types that carry @denyUnknownFields, which Rust
+// emits with #[serde(deny_unknown_fields)] just like @strictJSON.
+func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, denyUnknown map[string]bool) string {
 	var b strings.Builder
 	b.WriteString("\n/// The object types the unions reach, as the structural predicate reads them.\n")
 	b.WriteString("static READ_TYPES: &[ReadType] = &[\n")
 	for _, t := range model.Types {
-		b.WriteString("    ReadType {\n        name: " + strconv.Quote(t.Name) + ",\n        strict: " + strconv.FormatBool(t.Strict) + ",\n        fields: &[\n")
+		strict := t.Strict || denyUnknown[t.Name]
+		b.WriteString("    ReadType {\n        name: " + strconv.Quote(t.Name) + ",\n        strict: " + strconv.FormatBool(strict) + ",\n        fields: &[\n")
 		for _, f := range t.Fields {
 			b.WriteString("            ReadField { name: " + strconv.Quote(f.Name) + ", required: " + strconv.FormatBool(f.Required) +
 				", depth: " + strconv.Itoa(f.Depth) + ", is_map: " + strconv.FormatBool(f.Map) + ", kind: " + rustReadKind(f, scalarFns) + " },\n")

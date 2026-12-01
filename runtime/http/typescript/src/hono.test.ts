@@ -17,7 +17,7 @@ import {
   type ServiceAuthConfig,
   type ServiceAuthenticator,
 } from './index';
-import { checkRoute, errorHandler, honoPath, mountManualOperation, mountOperation, notFoundHandler, parseJsonBody, type WebhookVerifier } from './hono';
+import { checkRoute, currentAccess, currentCaller, errorHandler, honoPath, mountManualOperation, mountOperation, notFoundHandler, parseJsonBody, type WebhookVerifier } from './hono';
 
 const getOrder: OperationSpec = {
   name: 'getOrder',
@@ -427,6 +427,70 @@ describe('mountManualOperation', () => {
     const malformed = await app.request('/api/items/a%ZZ', { method: 'POST' });
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toMatchObject({ status: 400, code: 'bad_request', details: { location: 'path' } });
+  });
+
+  test('binds caller context on authenticated manual routes across async steps (D87)', async () => {
+    const app = new Hono();
+    const options = {
+      authenticate: async (ctx: { headers: Headers }) => principals[ctx.headers.get('x-user') ?? ''] ?? null,
+    };
+    let beforeAwaitCaller: string | undefined;
+    let afterAwaitCaller: string | undefined;
+    let seenAccess: ReturnType<typeof currentAccess>;
+    mountManualOperation(
+      app,
+      stream,
+      async (c, ctx) => {
+        beforeAwaitCaller = currentCaller();
+        await Promise.resolve();
+        afterAwaitCaller = currentCaller();
+        seenAccess = currentAccess();
+        return c.json({ subject: ctx.principal?.subject ?? null, caller: afterAwaitCaller ?? null });
+      },
+      options
+    );
+    expect(currentCaller()).toBeUndefined();
+    expect(currentAccess()).toBeUndefined();
+    const response = await app.request('/api/stream', { method: 'POST', headers: { 'x-user': 'writer' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ subject: 'u2', caller: 'u2' });
+    expect(beforeAwaitCaller).toBe('u2');
+    expect(afterAwaitCaller).toBe('u2');
+    expect(seenAccess).toEqual({ subject: 'u2', kind: 'user' });
+    expect(currentCaller()).toBeUndefined();
+    expect(currentAccess()).toBeUndefined();
+  });
+
+  test('binds ANONYMOUS caller context on public/unauthenticated manual routes rather than system/ambient (D87, D156)', async () => {
+    const app = new Hono();
+    const publicManual: OperationSpec = {
+      ...stream,
+      name: 'publicStream',
+      path: '/api/public-stream',
+      auth: { public: true, required: false, permissions: [] },
+    };
+    const optionalManual: OperationSpec = {
+      ...stream,
+      name: 'optionalStream',
+      path: '/api/optional-stream',
+      auth: { public: false, required: false, permissions: [] },
+    };
+    const observed: Array<{ route: string; caller: string | undefined; access: ReturnType<typeof currentAccess> }> = [];
+    for (const spec of [publicManual, optionalManual]) {
+      mountManualOperation(app, spec, async c => {
+        await Promise.resolve();
+        observed.push({ route: spec.name, caller: currentCaller(), access: currentAccess() });
+        return c.text('ok');
+      });
+    }
+    expect(currentAccess()).toBeUndefined();
+    expect((await app.request('/api/public-stream', { method: 'POST' })).status).toBe(200);
+    expect((await app.request('/api/optional-stream', { method: 'POST' })).status).toBe(200);
+    expect(observed).toEqual([
+      { route: 'publicStream', caller: undefined, access: { kind: 'user' } },
+      { route: 'optionalStream', caller: undefined, access: { kind: 'user' } },
+    ]);
+    expect(currentAccess()).toBeUndefined();
   });
 });
 

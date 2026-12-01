@@ -324,7 +324,23 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		for name, fn := range scalarFns {
 			fns[name] = fn
 		}
-		info.ReadSource = renderRustReads(in.readModel, fns)
+		denyUnknown := map[string]bool{}
+		for name, td := range in.schema.Types {
+			if td != nil && td.DenyUnknownFields {
+				denyUnknown[name] = true
+			}
+		}
+		for _, dep := range in.dependencies {
+			if dep == nil {
+				continue
+			}
+			for name, td := range dep.Types {
+				if td != nil && td.DenyUnknownFields {
+					denyUnknown[name] = true
+				}
+			}
+		}
+		info.ReadSource = renderRustReads(in.readModel, fns, denyUnknown)
 	}
 
 	for _, t := range in.types {

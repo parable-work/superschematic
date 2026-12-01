@@ -14,6 +14,7 @@ import {
   problemBody,
   problemResponse,
   requestIdOf,
+  type InputShapeSpec,
   type ParamSpec,
 } from './index';
 
@@ -170,6 +171,150 @@ describe('a webhook input', () => {
     expect(declaredKeysOnly(body, ['item_id', 'error', 'webhook_code'])).toEqual({ item_id: 'a', error: { error_code: 'X', extra: 1 } });
     expect(body.environment).toBe('sandbox');
     for (const value of [null, 'text', 7, ['item_id']]) expect(declaredKeysOnly(value, ['item_id'])).toBe(value);
+  });
+
+  test('strips nested open objects, arrays, 2D arrays, maps, unions, variants, and cyclic graphs while respecting closed types', () => {
+    const spec: InputShapeSpec = {
+      root: 'Root',
+      types: {
+        Root: {
+          keys: ['id', 'open', 'strictChild', 'denyChild', 'list', 'matrix', 'dict', 'dictLists', 'disc', 'untagged', 'kind', 'variantData', 'tree', 'raw'],
+          fields: {
+            open: { ref: 'OpenChild' },
+            strictChild: { ref: 'StrictChild' },
+            denyChild: { ref: 'DenyChild' },
+            list: { ref: 'OpenChild', depth: 1 },
+            matrix: { ref: 'OpenChild', depth: 2 },
+            dict: { ref: 'OpenChild', map: true },
+            dictLists: { ref: 'OpenChild', map: true, depth: 1 },
+            disc: { union: 'DiscUnion' },
+            untagged: { union: 'UntaggedUnion' },
+            variantData: { variant: { alpha: 'OpenChild', beta: 'DenyChild' }, by: 'kind', defaultBy: 'alpha' },
+            tree: { ref: 'TreeNode' },
+          },
+        },
+        OpenChild: {
+          keys: ['code'],
+          required: ['code'],
+          kinds: { code: 'string' },
+        },
+        StrictChild: {
+          keys: ['name', 'inner'],
+          closed: 'strict',
+          fields: { inner: { ref: 'OpenChild' } },
+          required: ['name'],
+          kinds: { name: 'string' },
+        },
+        DenyChild: {
+          keys: ['token', 'inner'],
+          closed: 'deny',
+          fields: { inner: { ref: 'OpenChild' } },
+          required: ['token'],
+          kinds: { token: 'string' },
+        },
+        DiscOpen: {
+          keys: ['type', 'value'],
+          required: ['type', 'value'],
+          kinds: { type: 'string', value: 'string' },
+        },
+        DiscDeny: {
+          keys: ['type', 'secret'],
+          closed: 'deny',
+          required: ['type', 'secret'],
+          kinds: { type: 'string', secret: 'string' },
+        },
+        TreeNode: {
+          keys: ['label', 'next'],
+          fields: { next: { ref: 'TreeNode' } },
+        },
+      },
+      unions: {
+        DiscUnion: {
+          discriminator: 'type',
+          members: [
+            { type: 'DiscOpen', tag: 'open' },
+            { type: 'DiscDeny', tag: 'deny' },
+          ],
+        },
+        UntaggedUnion: {
+          members: [
+            { type: 'OpenChild' },
+            { type: 'DenyChild' },
+          ],
+        },
+      },
+    };
+
+    const body = {
+      id: 'evt_1',
+      topExtra: true,
+      open: { code: 'ok', Code: 'wrong-case', extra: 1 },
+      strictChild: { name: 'closed-ok', inner: { code: 'nested', extra: 2 } },
+      denyChild: { token: 'tok', inner: { code: 'nested2', extra: 3 } },
+      list: [{ code: 'a', extra: 1 }, { code: 'b', Code: 'drop' }],
+      matrix: [[{ code: 'm1', extra: 1 }], [{ code: 'm2', extra: 2 }]],
+      dict: { k1: { code: 'd1', extra: 1 } },
+      dictLists: { g1: [{ code: 'dl1', extra: 1 }] },
+      disc: { type: 'open', value: 'v', extra: 9 },
+      untagged: { code: 'u', extra: 10 },
+      variantData: { code: 'default-arm', extra: 11 },
+      tree: { label: 'n1', extra: 1, next: { label: 'n2', extra: 2 } },
+      raw: { untouched: { nested: 1 } },
+    };
+
+    expect(declaredKeysOnly(body, spec)).toEqual({
+      id: 'evt_1',
+      open: { code: 'ok' },
+      strictChild: { name: 'closed-ok', inner: { code: 'nested' } },
+      denyChild: { token: 'tok', inner: { code: 'nested2' } },
+      list: [{ code: 'a' }, { code: 'b' }],
+      matrix: [[{ code: 'm1' }], [{ code: 'm2' }]],
+      dict: { k1: { code: 'd1' } },
+      dictLists: { g1: [{ code: 'dl1' }] },
+      disc: { type: 'open', value: 'v' },
+      untagged: { code: 'u' },
+      variantData: { code: 'default-arm' },
+      tree: { label: 'n1', next: { label: 'n2' } },
+      raw: { untouched: { nested: 1 } },
+    });
+    // Input is not mutated.
+    expect(body.open.extra).toBe(1);
+
+    // @strictJSON closed nested child preserves unknown keys so the validator rejects them.
+    const strictUnknown = declaredKeysOnly({ id: 'evt_2', strictChild: { name: 's', bogus: 1 } }, spec);
+    expect(strictUnknown).toEqual({ id: 'evt_2', strictChild: { name: 's', bogus: 1 } });
+
+    // @denyUnknownFields closed nested child throws unknown-field refusal directly.
+    expect(() => declaredKeysOnly({ id: 'evt_3', denyChild: { token: 't', bogus: 1 } }, spec)).toThrow(
+      expect.objectContaining({
+        reason: 'unknown fields: denyChild.bogus',
+        errors: { 'denyChild.bogus': [{ validator: 'unknown', message: 'unknown field' }] },
+      })
+    );
+    // Case-mismatched key on @denyUnknownFields is rejected.
+    expect(() => declaredKeysOnly({ id: 'evt_4', denyChild: { Token: 't' } }, spec)).toThrow(
+      expect.objectContaining({ reason: 'unknown fields: denyChild.Token' })
+    );
+    // Closed discriminated union member rejects unknown keys.
+    expect(() => declaredKeysOnly({ id: 'evt_5', disc: { type: 'deny', secret: 's', bogus: 1 } }, spec)).toThrow(
+      expect.objectContaining({ reason: 'unknown fields: disc.bogus' })
+    );
+    // Closed untagged union member rejects unknown keys when it is the matching member.
+    expect(() => declaredKeysOnly({ id: 'evt_6', untagged: { token: 't', bogus: 1 } }, spec)).toThrow(
+      expect.objectContaining({ reason: 'unknown fields: untagged.bogus' })
+    );
+    // Closed variant arm rejects unknown keys.
+    expect(() => declaredKeysOnly({ id: 'evt_7', kind: 'beta', variantData: { token: 't', bogus: 1 } }, spec)).toThrow(
+      expect.objectContaining({ reason: 'unknown fields: variantData.bogus' })
+    );
+
+    // Cyclic JS object graph terminates cleanly without stack overflow.
+    const cyclic: Record<string, unknown> = { label: 'loop', extra: 1 };
+    cyclic.next = cyclic;
+    const strippedCyclic = declaredKeysOnly({ id: 'evt_8', tree: cyclic }, spec) as { tree: Record<string, unknown> };
+    expect(strippedCyclic.tree.label).toBe('loop');
+    expect('extra' in strippedCyclic.tree).toBe(false);
+    expect(strippedCyclic.tree.next).toBe(cyclic);
   });
 });
 

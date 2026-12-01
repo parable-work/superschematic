@@ -758,6 +758,11 @@ func manualHandler(handler gohttp.Handler, operation string) gohttp.Handler {
 }
 {{- end }}
 
+{{- range webhookInputShapes . }}
+
+var {{ .VarName }} = {{ .Literal }}
+{{- end }}
+
 // =============================================================================
 // Handler factory functions
 // =============================================================================
@@ -1305,7 +1310,13 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 		}
 		{{- end }}
 		if len(rawInput) > 0 {
-			checked, refusal := bodyargs.{{ if .InputAllowsUnknownFields }}ReadInputDroppingUnknown{{ else }}ReadInput{{ end }}(bytes.NewReader(rawInput), input.JSONFieldNames(){{ readInputOptions . }})
+			{{- if .InputShape }}
+			checked, refusal := bodyargs.ReadInputDroppingUnknownShape(bytes.NewReader(rawInput), {{ .InputShapeVar }}{{ readInputOptions . }})
+			{{- else if .InputAllowsUnknownFields }}
+			checked, refusal := bodyargs.ReadInputDroppingUnknown(bytes.NewReader(rawInput), input.JSONFieldNames(){{ readInputOptions . }})
+			{{- else }}
+			checked, refusal := bodyargs.ReadInput(bytes.NewReader(rawInput), input.JSONFieldNames(){{ readInputOptions . }})
+			{{- end }}
 			if refusal != nil {
 				RespondInputRefusal(w, r, refusal)
 				return
@@ -1338,7 +1349,15 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 		}
 		{{- end }}
 		{{- else if .HasInput }}
-		{{- if .InputAllowsUnknownFields }}
+		{{- if .InputShape }}
+		// Parse and validate input: a body, JSON and an object, whose keys
+		// the input type and its open nested types do not declare are dropped
+		// (D87), while closed nested types (@strictJSON or @denyUnknownFields)
+		// refuse them, then the type's decoding and rules, each refused with
+		// the 400 every generated server sends.
+		var input types.{{ .InputType }}
+		rawInput, refusal := bodyargs.ReadInputDroppingUnknownShape(r.Body, {{ .InputShapeVar }}{{ readInputOptions . }})
+		{{- else if .InputAllowsUnknownFields }}
 		// Parse and validate input: a body, JSON and an object, whose keys
 		// the input type does not declare are dropped (D87), then the type's
 		// decoding and rules, each refused with the 400 every generated

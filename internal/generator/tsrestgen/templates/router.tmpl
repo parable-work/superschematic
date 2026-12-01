@@ -254,7 +254,7 @@ export const operationSpecs = {
     queryParams: [{{ range $i, $p := .QueryParams }}{{ if $i }}, {{ end }}{{ $p.SpecLiteral }}{{ end }}],
     bodyParams: [{{ range $i, $p := .BodyParams }}{{ if $i }}, {{ end }}{{ $p.SpecLiteral }}{{ end }}],
 {{- if .HasInput }}
-    input: { parse: (value: unknown) => {{ .InputParser }}({{ .InputValidator }}({{ if .InputDeclaredKeys }}declaredKeysOnly(value, {{ .InputDeclaredKeysLiteral }}){{ else }}value{{ end }})), {{ if .Uploads }}fromJSON: {{ .InputParser }}, {{ end }}required: {{ .InputRequired }} },
+    input: { parse: (value: unknown) => {{ .InputParser }}({{ .InputValidator }}({{ if .InputShape }}declaredKeysOnly(value, {{ .InputShapeLiteral }}){{ else }}value{{ end }})), {{ if .Uploads }}fromJSON: {{ if .InputShape }}(value: unknown) => {{ .InputParser }}(declaredKeysOnly(value, {{ .InputShapeLiteral }})){{ else }}{{ .InputParser }}{{ end }}, {{ end }}required: {{ .InputRequired }} },
 {{- end }}
 {{- if .Uploads }}
     uploads: {{ .UploadsLiteral }},

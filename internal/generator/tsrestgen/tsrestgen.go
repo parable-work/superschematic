@@ -107,12 +107,14 @@ type EndpointInfo struct {
 	InputValidator string
 	InputParser    string
 	InputRequired  bool
-	// InputDeclaredKeys are the input type's keys when the router drops the
-	// others before the validator sees them (D87): a @webhook's input whose
-	// type is neither @strictJSON nor @denyUnknownFields, nor
-	// @allowUnknownFields, whose own parser drops them. Nil for every other
-	// input, whose undeclared key the validator refuses.
-	InputDeclaredKeys []string
+	// InputShape is the recursive field-shape spec for a @webhook input
+	// whose root type is neither @strictJSON nor @denyUnknownFields (D87):
+	// declaredKeysOnly walks nested object fields, arrays, arrays of
+	// arrays, maps, unions, and variants before parse<Input>Json while
+	// stopping at closed nested types (@strictJSON or @denyUnknownFields).
+	// Nil for every other input (including non-webhook @allowUnknownFields
+	// types, whose own parser strips top-level keys only).
+	InputShape *codegen.InputShape
 	// Uploads are the input's file parts (D81), in field order, nil for an
 	// input without one: the operation table carries their limits, the
 	// router reads the multipart body and hands the method the files in
@@ -430,11 +432,6 @@ func (e EndpointInfo) UploadsLiteral() string {
 			tsString(upload.Name), upload.Required, upload.MaxBytes, tsStringList(upload.ContentTypes), tsStringList(upload.Extensions)))
 	}
 	return "[" + strings.Join(uploads, ", ") + "]"
-}
-
-// InputDeclaredKeysLiteral is InputDeclaredKeys as a list literal.
-func (e EndpointInfo) InputDeclaredKeysLiteral() string {
-	return tsStringList(e.InputDeclaredKeys)
 }
 
 // DownloadLiteral is the operation table's download, its OperationDownload:
@@ -820,10 +817,10 @@ func (o *APIOutput) HasUploads() bool {
 }
 
 // DropsUndeclaredKeys reports whether the router drops an input's
-// undeclared keys itself for any endpoint (InputDeclaredKeys, D87).
+// undeclared keys itself for any endpoint (InputShape, D87).
 func (o *APIOutput) DropsUndeclaredKeys() bool {
 	for _, endpoint := range o.Endpoints {
-		if endpoint.InputDeclaredKeys != nil {
+		if endpoint.InputShape != nil {
 			return true
 		}
 	}
@@ -1924,11 +1921,11 @@ func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		}
 		endpoint.InputValidator = "parse" + ep.InputType + "Json"
 		endpoint.InputParser = "parse" + ep.InputType + "FromJSON"
-		if ep.InputAllowsUnknownFields {
-			if input := b.findType(ep.InputType); input != nil && !input.AllowUnknownFields {
-				for _, field := range input.Fields {
-					endpoint.InputDeclaredKeys = append(endpoint.InputDeclaredKeys, field.Name)
-				}
+		if ep.IsWebhook && ep.InputAllowsUnknownFields {
+			if ep.InputShape != nil {
+				endpoint.InputShape = ep.InputShape
+			} else {
+				endpoint.InputShape = codegen.BuildInputShape(ep.InputType, b.schema, b.opts.Dependencies)
 			}
 		}
 		b.addImport(b.typeImports, pkg, ep.InputType)

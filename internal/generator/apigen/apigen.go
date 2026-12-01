@@ -171,6 +171,13 @@ type EndpointInfo struct {
 	// is a @webhook and its type is neither @strictJSON nor
 	// @denyUnknownFields. Every other input refuses such a key (D42).
 	InputAllowsUnknownFields bool
+	// InputShape is the recursive field-shape graph for @webhook inputs
+	// that allow unknown fields (D87): non-closed nested types also drop
+	// undeclared and case-mismatched keys while closed nested types
+	// (@strictJSON or @denyUnknownFields) refuse them. Nil for non-webhook
+	// operations (including @allowUnknownFields types, which stay scoped
+	// to their own type) and closed webhook inputs.
+	InputShape *codegen.InputShape `json:"-"`
 	// InputClosed reports whether the input's type is @strictJSON or
 	// @denyUnknownFields, a closed contract whose undeclared keys every
 	// router refuses, whatever go_api.undeclared_input_keys says.
@@ -1424,12 +1431,16 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 	inputAllowsUnknownFields := false
 	inputClosed, inputStrictJSON := false, false
 	behaviorPreconditions := false
+	var inputShape *codegen.InputShape
 	if inputType != "" {
 		if typeDef, ok := types.findTypeDef(inputType); ok {
 			inputAllowsUnknownFields = InputAllowsUnknownFields(op, typeDef)
 			inputClosed = typeDef.StrictJSON || typeDef.DenyUnknownFields
 			inputStrictJSON = typeDef.StrictJSON
 			behaviorPreconditions = carriesBehaviorPreconditions(op, typeDef)
+			if op.Webhook && inputAllowsUnknownFields {
+				inputShape = codegen.BuildInputShape(inputType, types.schema, types.dependencies)
+			}
 		}
 	}
 
@@ -1470,6 +1481,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		HasInput:                     hasInput,
 		InputRequired:                inputRequired,
 		InputAllowsUnknownFields:     inputAllowsUnknownFields,
+		InputShape:                   inputShape,
 		InputClosed:                  inputClosed,
 		InputStrictJSON:              inputStrictJSON,
 		OutputType:                   op.TypeRef.Name,

@@ -33,20 +33,414 @@ export interface OperationServiceCallers {
   readonly from: readonly string[];
 }
 
+/** Expected JSON value kind of a declared field for untagged union matching. */
+export type InputValueKind = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object' | 'null' | 'any';
+
+/**
+ * How a nested field's value is walked when stripping undeclared keys from a
+ * @webhook input (D87): a reference to a named object type or union in the
+ * shape table, optionally wrapped in map and/or list levels, or a sibling-
+ * discriminated variant (Variant<By, Arms>, D149).
+ */
+export type InputFieldShape =
+  | { readonly ref: string; readonly depth?: number; readonly map?: boolean }
+  | { readonly union: string; readonly depth?: number; readonly map?: boolean }
+  | { readonly variant: Readonly<Record<string, string>>; readonly by: string; readonly defaultBy?: string };
+
+/**
+ * One object type in a @webhook input's recursive field-shape table (D87):
+ * its declared wire keys, whether it is closed (@strictJSON or
+ * @denyUnknownFields), and the nested fields whose values are walked too.
+ */
+export interface InputObjectShape {
+  /** Every declared wire key of the object type. */
+  readonly keys: readonly string[];
+  /**
+   * Closed contract:
+   * - 'strict': @strictJSON (keep unknown keys intact so the validator refuses them).
+   * - 'deny' or true: @denyUnknownFields (reject unknown keys directly).
+   * Absent or false means open: drop any key not in keys.
+   */
+  readonly closed?: boolean | 'strict' | 'deny';
+  /** Nested fields that hold object types, lists/maps of objects, unions, or variants. */
+  readonly fields?: Readonly<Record<string, InputFieldShape>>;
+  /** Required wire keys for untagged union member selection. */
+  readonly required?: readonly string[];
+  /** Expected JSON kinds of declared fields for untagged union member selection. */
+  readonly kinds?: Readonly<Record<string, InputValueKind>>;
+  /** Allowed serialized values of single enum fields for untagged union member selection. */
+  readonly enums?: Readonly<Record<string, readonly string[]>>;
+}
+
+/** One union member in an InputUnionShape. */
+export interface InputUnionMemberShape {
+  readonly type: string;
+  readonly tag?: string;
+  readonly tags?: readonly (readonly [string, string])[];
+}
+
+/** One union in a @webhook input's recursive field-shape table (D87). */
+export interface InputUnionShape {
+  readonly discriminator?: string;
+  readonly members: readonly InputUnionMemberShape[];
+}
+
+/**
+ * Recursive field-shape specification for stripping undeclared keys from a
+ * @webhook input before its generated parser validates and converts it (D87).
+ * Using flat name-keyed tables handles cyclic type graphs cleanly.
+ */
+export interface InputShapeSpec {
+  readonly root: string;
+  readonly types: Readonly<Record<string, InputObjectShape>>;
+  readonly unions?: Readonly<Record<string, InputUnionShape>>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function joinFieldPath(parent: string, child: string): string {
+  return parent === '' ? child : `${parent}.${child}`;
+}
+
+function matchesJsonKind(kind: InputValueKind, value: unknown): boolean {
+  switch (kind) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return isPlainObject(value);
+    case 'null':
+      return value === null;
+    case 'any':
+      return true;
+  }
+}
+
+function unionTagsAllow(tags: readonly (readonly [string, string])[] | undefined, payload: Record<string, unknown>): boolean {
+  if (!tags || tags.length === 0) return true;
+  return tags.every(([field, expected]) => !Object.prototype.hasOwnProperty.call(payload, field) || payload[field] === expected);
+}
+
+function matchesFieldLevels(
+  field: Exclude<InputFieldShape, { readonly variant: Readonly<Record<string, string>> }>,
+  value: unknown,
+  depth: number,
+  spec: InputShapeSpec,
+  checkUnknown: boolean,
+  active: WeakSet<object>
+): boolean {
+  if (depth > 0) {
+    if (!Array.isArray(value)) return false;
+    if (active.has(value)) return true;
+    active.add(value);
+    try {
+      return value.every(item => item !== null && item !== undefined && matchesFieldLevels(field, item, depth - 1, spec, checkUnknown, active));
+    } finally {
+      active.delete(value);
+    }
+  }
+  if ('ref' in field) {
+    if (!isPlainObject(value)) return false;
+    const nested = spec.types[field.ref];
+    return matchesObjectShape(field.ref, value, spec, checkUnknown || Boolean(nested?.closed), active);
+  }
+  if (!isPlainObject(value)) return false;
+  return matchesUnionShape(field.union, value, spec, active);
+}
+
+function matchesFieldShape(
+  field: InputFieldShape,
+  value: unknown,
+  spec: InputShapeSpec,
+  checkUnknown: boolean,
+  active: WeakSet<object>
+): boolean {
+  if ('variant' in field) {
+    return isPlainObject(value);
+  }
+  if (field.map) {
+    if (!isPlainObject(value)) return false;
+    if (active.has(value)) return true;
+    active.add(value);
+    try {
+      return Object.values(value).every(
+        entry => entry !== null && entry !== undefined && matchesFieldLevels(field, entry, field.depth ?? 0, spec, checkUnknown, active)
+      );
+    } finally {
+      active.delete(value);
+    }
+  }
+  return matchesFieldLevels(field, value, field.depth ?? 0, spec, checkUnknown, active);
+}
+
+function matchesUnionShape(unionName: string, payload: Record<string, unknown>, spec: InputShapeSpec, active: WeakSet<object>): boolean {
+  const union = spec.unions?.[unionName];
+  if (!union) return true;
+  if (union.discriminator !== undefined) {
+    const tag = payload[union.discriminator];
+    if (typeof tag !== 'string') return false;
+    const member = union.members.find(m => m.tag === tag);
+    if (!member) return false;
+    return matchesObjectShape(member.type, payload, spec, Boolean(spec.types[member.type]?.closed), active);
+  }
+  for (const member of union.members) {
+    if (unionTagsAllow(member.tags, payload) && matchesObjectShape(member.type, payload, spec, true, active)) {
+      return true;
+    }
+  }
+  for (const member of union.members) {
+    if (spec.types[member.type]?.closed) continue;
+    if (unionTagsAllow(member.tags, payload) && matchesObjectShape(member.type, payload, spec, false, active)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesObjectShape(
+  typeName: string,
+  payload: Record<string, unknown>,
+  spec: InputShapeSpec,
+  checkUnknown: boolean,
+  active: WeakSet<object>
+): boolean {
+  const shape = spec.types[typeName];
+  if (!shape) return true;
+  if (active.has(payload)) return true;
+  active.add(payload);
+  try {
+    if (checkUnknown) {
+      const known = new Set(shape.keys);
+      for (const key of Object.keys(payload)) {
+        if (!known.has(key)) return false;
+      }
+    }
+    if (shape.required) {
+      for (const req of shape.required) {
+        const has = Object.prototype.hasOwnProperty.call(payload, req);
+        const val = payload[req];
+        if (shape.kinds?.[req] === 'null') {
+          if (!has || val !== null) return false;
+        } else if (!has || val === null || val === undefined) {
+          return false;
+        }
+      }
+    }
+    if (shape.kinds) {
+      for (const [key, kind] of Object.entries(shape.kinds)) {
+        if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+        const val = payload[key];
+        if (kind === 'null') {
+          if (val !== null) return false;
+          continue;
+        }
+        if (val === null || val === undefined) continue;
+        if (!matchesJsonKind(kind, val)) return false;
+      }
+    }
+    if (shape.enums) {
+      for (const [key, allowed] of Object.entries(shape.enums)) {
+        if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+        const val = payload[key];
+        if (val === null || val === undefined) continue;
+        if (typeof val !== 'string' || !allowed.includes(val)) return false;
+      }
+    }
+    if (shape.fields) {
+      for (const [key, nested] of Object.entries(shape.fields)) {
+        if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+        const val = payload[key];
+        if (val === null || val === undefined) continue;
+        if (!matchesFieldShape(nested, val, spec, checkUnknown, active)) return false;
+      }
+    }
+    return true;
+  } finally {
+    active.delete(payload);
+  }
+}
+
+function stripUnion(value: unknown, unionName: string, spec: InputShapeSpec, path: string, active: WeakSet<object>): unknown {
+  if (!isPlainObject(value)) return value;
+  const union = spec.unions?.[unionName];
+  if (!union) return value;
+  if (union.discriminator !== undefined) {
+    const tag = value[union.discriminator];
+    if (typeof tag !== 'string') return value;
+    const member = union.members.find(m => m.tag === tag);
+    if (!member) return value;
+    return stripObject(value, member.type, spec, path, active);
+  }
+  for (const member of union.members) {
+    if (unionTagsAllow(member.tags, value) && matchesObjectShape(member.type, value, spec, true, new WeakSet())) {
+      return stripObject(value, member.type, spec, path, active);
+    }
+  }
+  for (const member of union.members) {
+    if (spec.types[member.type]?.closed) continue;
+    if (unionTagsAllow(member.tags, value) && matchesObjectShape(member.type, value, spec, false, new WeakSet())) {
+      return stripObject(value, member.type, spec, path, active);
+    }
+  }
+  for (const member of union.members) {
+    if (!spec.types[member.type]?.closed) continue;
+    if (unionTagsAllow(member.tags, value) && matchesObjectShape(member.type, value, spec, false, new WeakSet())) {
+      return stripObject(value, member.type, spec, path, active);
+    }
+  }
+  return value;
+}
+
+function stripLevels(
+  value: unknown,
+  field: Exclude<InputFieldShape, { readonly variant: Readonly<Record<string, string>> }>,
+  depth: number,
+  spec: InputShapeSpec,
+  path: string,
+  active: WeakSet<object>
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (depth > 0) {
+    if (!Array.isArray(value)) return value;
+    if (active.has(value)) return value;
+    active.add(value);
+    try {
+      return value.map((item, index) => stripLevels(item, field, depth - 1, spec, `${path}[${index}]`, active));
+    } finally {
+      active.delete(value);
+    }
+  }
+  if ('ref' in field) {
+    return stripObject(value, field.ref, spec, path, active);
+  }
+  return stripUnion(value, field.union, spec, path, active);
+}
+
+function stripField(
+  value: unknown,
+  field: Exclude<InputFieldShape, { readonly variant: Readonly<Record<string, string>> }>,
+  spec: InputShapeSpec,
+  path: string,
+  active: WeakSet<object>
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (field.map) {
+    if (!isPlainObject(value)) return value;
+    if (active.has(value)) return value;
+    active.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) {
+        out[key] = stripLevels(entry, field, field.depth ?? 0, spec, joinFieldPath(path, key), active);
+      }
+      return out;
+    } finally {
+      active.delete(value);
+    }
+  }
+  return stripLevels(value, field, field.depth ?? 0, spec, path, active);
+}
+
+function stripObjectField(
+  owner: Record<string, unknown>,
+  ownerShape: InputObjectShape,
+  fieldVal: unknown,
+  fieldShape: InputFieldShape,
+  spec: InputShapeSpec,
+  childPath: string,
+  active: WeakSet<object>
+): unknown {
+  if ('variant' in fieldShape) {
+    const hasBy = Object.prototype.hasOwnProperty.call(owner, fieldShape.by);
+    const rawBy = hasBy ? owner[fieldShape.by] : undefined;
+    let by: string | undefined = typeof rawBy === 'string' ? rawBy : undefined;
+    if (by === undefined && fieldShape.defaultBy !== undefined && (!hasBy || (rawBy === null && ownerShape.closed !== 'strict'))) {
+      by = fieldShape.defaultBy;
+    }
+    const armType = by !== undefined ? fieldShape.variant[by] : undefined;
+    return armType !== undefined ? stripObject(fieldVal, armType, spec, childPath, active) : fieldVal;
+  }
+  return stripField(fieldVal, fieldShape, spec, childPath, active);
+}
+
+function stripObject(value: unknown, typeName: string, spec: InputShapeSpec, path: string, active: WeakSet<object>): unknown {
+  if (!isPlainObject(value)) return value;
+  const shape = spec.types[typeName];
+  if (!shape) return value;
+  if (active.has(value)) return value;
+  active.add(value);
+  try {
+    if (shape.closed) {
+      const known = new Set(shape.keys);
+      const unknownKeys = Object.keys(value).filter(key => !known.has(key));
+      if (unknownKeys.length > 0) {
+        if (shape.closed === 'strict') {
+          // @strictJSON: leave unknown keys intact so the generated validator refuses them.
+          return value;
+        }
+        // @denyUnknownFields: reject unknown keys directly.
+        const paths = unknownKeys.map(key => joinFieldPath(path, key));
+        const errors: Record<string, Array<{ validator: string; message: string }>> = {};
+        for (const p of paths) {
+          errors[p] = [{ validator: 'unknown', message: 'unknown field' }];
+        }
+        throw Object.assign(new Error(`unknown fields: ${paths.join(', ')}`), {
+          reason: `unknown fields: ${paths.join(', ')}`,
+          errors,
+        });
+      }
+      if (!shape.fields) return value;
+      const kept: Record<string, unknown> = { ...value };
+      for (const [key, fieldShape] of Object.entries(shape.fields)) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) {
+          kept[key] = stripObjectField(value, shape, value[key], fieldShape, spec, joinFieldPath(path, key), active);
+        }
+      }
+      return kept;
+    }
+
+    const kept: Record<string, unknown> = {};
+    for (const key of shape.keys) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      const fieldVal = value[key];
+      const fieldShape = shape.fields?.[key];
+      kept[key] = fieldShape ? stripObjectField(value, shape, fieldVal, fieldShape, spec, joinFieldPath(path, key), active) : fieldVal;
+    }
+    return kept;
+  } finally {
+    active.delete(value);
+  }
+}
+
 /**
  * A copy of value, a JSON object, with only the keys declared lists, which
  * a router hands an input's parser when the input accepts the keys its type
- * does not declare (D87): a @webhook's. Any other value is value itself,
- * which the parser then refuses.
+ * does not declare (D87): a @webhook's. Accepts either a flat list of
+ * top-level keys (backwards compatible) or a recursive InputShapeSpec that
+ * strips open nested objects, arrays, arrays of arrays, maps, unions, and
+ * variants while stopping at closed nested types (@strictJSON or
+ * @denyUnknownFields). Any non-object value is returned as-is, which the
+ * parser then refuses.
  */
-export function declaredKeysOnly(value: unknown, declared: readonly string[]): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-  const object = value as Record<string, unknown>;
-  const kept: Record<string, unknown> = {};
-  for (const key of declared) {
-    if (Object.prototype.hasOwnProperty.call(object, key)) kept[key] = object[key];
+export function declaredKeysOnly(value: unknown, declared: readonly string[] | InputShapeSpec): unknown {
+  if (Array.isArray(declared)) {
+    if (!isPlainObject(value)) return value;
+    const kept: Record<string, unknown> = {};
+    for (const key of declared) {
+      if (Object.prototype.hasOwnProperty.call(value, key)) kept[key] = value[key];
+    }
+    return kept;
   }
-  return kept;
+  return stripObject(value, (declared as InputShapeSpec).root, declared as InputShapeSpec, '', new WeakSet());
 }
 
 export interface OperationInput {

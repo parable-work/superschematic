@@ -197,6 +197,12 @@ export type { AccessGrantsOperation, AccessGrantsRequest } from './grant-routes.
 export type { TriageInbound, TriageOperation, TriageOperationName, TriageRequest } from './triage-routes.js';
 export { declaredKeysOnly } from './operation.js';
 export type {
+  InputFieldShape,
+  InputObjectShape,
+  InputShapeSpec,
+  InputUnionMemberShape,
+  InputUnionShape,
+  InputValueKind,
   OperationAuth,
   OperationDownload,
   OperationInput,
