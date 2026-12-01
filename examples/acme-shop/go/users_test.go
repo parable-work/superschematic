@@ -337,6 +337,35 @@ func (s *memoryStore) RevokeSession(_ context.Context, sessionID string, at time
 	return nil
 }
 
+func (s *memoryStore) ListSessions(_ context.Context, userID string) ([]identity.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []identity.Session{}
+	for _, session := range s.sessions {
+		if session.UserID == userID && session.RevokedAt == nil {
+			out = append(out, *session)
+		}
+	}
+	slices.SortFunc(out, func(a, b identity.Session) int {
+		if cmp := b.CreatedAt.Compare(a.CreatedAt); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	return out, nil
+}
+
+func (s *memoryStore) RevokeUserSession(_ context.Context, userID, sessionID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[sessionID]
+	if !ok || session.UserID != userID || session.RevokedAt != nil {
+		return identity.ErrNotFound
+	}
+	session.RevokedAt = &at
+	return nil
+}
+
 func (s *memoryStore) RevokeUserSessions(_ context.Context, userID, exceptSession string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

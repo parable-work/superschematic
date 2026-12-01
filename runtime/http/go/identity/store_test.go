@@ -314,6 +314,62 @@ func TestStoreSessions(t *testing.T) {
 				t.Errorf("SQLite keeps createdAt as %q, want %s", created, identity.SQLiteTimeLayout)
 			}
 		}
+
+		// ListSessions returns non-revoked sessions for the user newest
+		// first, and RevokeUserSession revokes only a live session owned
+		// by that user (#656).
+		bob := mustCreateUser(t, s, "bob@example.com", "Bob")
+		bobSess := mustSession(t, s, bob, hashOf(10))
+		newer, err := s.CreateSession(ctx, identity.NewSession{
+			UserID: alice.ID, TokenHash: hashOf(4), CreatedAt: at(10 * time.Minute), ExpiresAt: at(2 * time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := s.ListSessions(ctx, alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 2 || listed[0].ID != newer.ID || listed[1].ID != three.ID {
+			t.Fatalf("ListSessions(alice) = %+v, want [%s, %s]", listed, newer.ID, three.ID)
+		}
+		if _, err := s.ListSessions(ctx, "not a key"); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("ListSessions(invalid) = %v, want ErrNotFound", err)
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, bobSess.ID, at(11*time.Minute)); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("RevokeUserSession(other user) = %v, want ErrNotFound", err)
+		}
+		if findSession(t, s, hashOf(10)).Session.RevokedAt != nil {
+			t.Error("RevokeUserSession revoked another user's session")
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, one.ID, at(11*time.Minute)); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("RevokeUserSession(already revoked) = %v, want ErrNotFound", err)
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, "not a key", at(11*time.Minute)); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("RevokeUserSession(invalid session) = %v, want ErrNotFound", err)
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, "00000000-0000-4000-8000-000000000000", at(11*time.Minute)); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("RevokeUserSession(missing) = %v, want ErrNotFound", err)
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, three.ID, at(12*time.Minute)); err != nil {
+			t.Fatalf("RevokeUserSession(alice, three): %v", err)
+		}
+		if rev := findSession(t, s, hashOf(3)).Session.RevokedAt; rev == nil || !rev.Equal(at(12*time.Minute)) {
+			t.Errorf("three.RevokedAt = %v, want %v", rev, at(12*time.Minute))
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, three.ID, at(13*time.Minute)); !errors.Is(err, identity.ErrNotFound) {
+			t.Errorf("second RevokeUserSession = %v, want ErrNotFound", err)
+		}
+		listed, err = s.ListSessions(ctx, alice.ID)
+		if err != nil || len(listed) != 1 || listed[0].ID != newer.ID {
+			t.Errorf("ListSessions(alice) after revoke = %+v, %v", listed, err)
+		}
+		if err := s.RevokeUserSession(ctx, alice.ID, newer.ID, at(14*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if empty, err := s.ListSessions(ctx, alice.ID); err != nil || empty == nil || len(empty) != 0 {
+			t.Errorf("ListSessions(alice) empty = %#v, %v", empty, err)
+		}
 	})
 }
 

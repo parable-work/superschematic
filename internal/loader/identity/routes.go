@@ -28,6 +28,7 @@ var RouteTypes = []string{
 	ir.IdentityCurrentUserType,
 	ir.IdentityCapabilitiesType,
 	ir.IdentityChangePasswordInputType,
+	ir.IdentitySessionType,
 	ir.IdentityCreateUserInputType,
 	ir.IdentitySetPasswordInputType,
 	ir.IdentityUserType,
@@ -104,9 +105,9 @@ func newRouteExpansion(api, db *ir.Schema, prefix string) *routeExpansion {
 }
 
 // sessionOperations returns the operations of @userSessions under its
-// path: login, logout, me, capabilities and changePassword, me and
-// capabilities alone without the login, register with Register, and
-// createApiKey, listApiKeys and revokeApiKey with APIKeys (D114).
+// path: login, logout, me, capabilities, changePassword, listSessions and
+// revokeSession, me and capabilities alone without the login, register with
+// Register, and createApiKey, listApiKeys and revokeApiKey with APIKeys (D114).
 func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.FieldDef {
 	path := cfg.UserSessionsPath()
 	var ops []*ir.FieldDef
@@ -136,7 +137,16 @@ func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.Fie
 		change.Auth = true
 		rateLimited(change, ir.IdentityChangePasswordRateLimit)
 		hiddenTool(change)
-		ops = append(ops, change)
+		sessions := path + "/sessions"
+		listSessions := e.operation(ir.IdentityOpListSessions, "GET", sessions, ir.IdentitySessionType,
+			"Lists the caller's active sessions, newest first, never a token or hash.")
+		listSessions.TypeRef.IsArray = true
+		listSessions.Auth = true
+		revokeSession := e.operation(ir.IdentityOpRevokeSession, "DELETE", sessions+"/{id}", "boolean",
+			"Revokes a session of the caller's, which authenticates no request after. It answers true.")
+		e.pathArgument(revokeSession, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
+		revokeSession.Auth = true
+		ops = append(ops, change, listSessions, revokeSession)
 	}
 	if cfg.Register && !cfg.NoLogin {
 		result, comment := ir.IdentityLoginResultType, "Creates a user with the login, name and password given and signs them in, as login does."
@@ -541,6 +551,13 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 	case ir.IdentityChangePasswordInputType:
 		td = input(name, "What changePassword takes: the caller's current password and the new one.",
 			password("current", "The caller's current password."), password("password", "The new password."))
+	case ir.IdentitySessionType:
+		td = output(name, "An active session of the caller's as listSessions shows it: never its token or its hash.",
+			id(ir.IdentityAPIKeyKeyScalar),
+			field("createdAt", "Temporal.DateTime", true, "When the session started."),
+			field("expiresAt", "Temporal.DateTime", true, "When the session ends."),
+			field("lastSeenAt", "Temporal.DateTime", false, "When the session last authenticated a request; absent until it has."),
+			field("current", "boolean", true, "Whether this session authenticated the request."))
 	case ir.IdentityCreateUserInputType:
 		fields := append([]*ir.FieldDef{login()}, inputName()...)
 		fields = append(fields, password("password", "The new user's password."))

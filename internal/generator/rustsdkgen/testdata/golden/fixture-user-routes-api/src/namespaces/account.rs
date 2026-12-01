@@ -92,6 +92,22 @@ impl AccountNamespace {
             .request_json("GET", path, &query_params, None, options)
             .await
     }
+    /// Lists the caller's active sessions, newest first, never a token or hash.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn list_sessions(
+        &self,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<Vec<types::IdentitySession>, SDKError> {
+        let path = "/api/auth/sessions";
+        let query_params: Vec<(String, String)> = Vec::new();
+        self.client
+            .request_json("GET", path, &query_params, None, options)
+            .await
+    }
     /// Signs a user in with their login and password and starts a session. A bearer session answers its token; a cookie session sets the session cookie and answers none.
     ///
     /// - `options.timeout_ms`: optional per-request timeout override.
@@ -172,6 +188,23 @@ impl AccountNamespace {
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
         let path = &format!("/api/auth/keys/{}", runtime::path_segment(&id));
+        let query_params: Vec<(String, String)> = Vec::new();
+        self.client
+            .request_json("DELETE", path, &query_params, None, options)
+            .await
+    }
+    /// Revokes a session of the caller's, which authenticates no request after. It answers true.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn revoke_session(
+        &self,
+        id: types::IdentityUUID,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<bool, SDKError> {
+        let path = &format!("/api/auth/sessions/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
             .request_json("DELETE", path, &query_params, None, options)

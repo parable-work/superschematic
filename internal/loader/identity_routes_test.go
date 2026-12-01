@@ -34,12 +34,12 @@ func TestLoadUserRoutesExpandsFromTheAuthDb(t *testing.T) {
 	for _, set := range schema.OperationSets {
 		counts[set.Name] = len(set.Operations)
 	}
-	// Account has login, logout, me, capabilities, changePassword and
-	// register, and createApiKey, listApiKeys and revokeApiKey with apiKeys
-	// (D114); AccountAdmin its thirteen, and listUserApiKeys and
-	// revokeUserApiKey.
-	if counts["Account"] != 9 || counts["AccountAdmin"] != 15 || counts["GreetingQueries"] != 1 {
-		t.Errorf("operations per set = %v, want 9, 15 and 1", counts)
+	// Account has login, logout, me, capabilities, changePassword,
+	// listSessions, revokeSession and register, and createApiKey,
+	// listApiKeys and revokeApiKey with apiKeys (D114); AccountAdmin its
+	// thirteen, and listUserApiKeys and revokeUserApiKey.
+	if counts["Account"] != 11 || counts["AccountAdmin"] != 15 || counts["GreetingQueries"] != 1 {
+		t.Errorf("operations per set = %v, want 11, 15 and 1", counts)
 	}
 	for _, name := range ir.IdentityAPIKeyTypes {
 		if td := schema.Types[name]; td == nil || td.Origin != ir.OriginIdentity {
@@ -255,7 +255,7 @@ func TestLoadUserRoutesAPIKeysAreOptIn(t *testing.T) {
   ]
 }`
 	}
-	sessionOps := []string{"login", "logout", "me", "capabilities", "changePassword", "register"}
+	sessionOps := []string{"login", "logout", "me", "capabilities", "changePassword", "listSessions", "revokeSession", "register"}
 	adminOps := []string{
 		"createUser", "listUsers", "getUser", "disableUser", "enableUser", "approveUser", "setUserPassword",
 		"listRoles", "createRole", "updateRole", "deleteRole", "grantRole", "revokeRole",

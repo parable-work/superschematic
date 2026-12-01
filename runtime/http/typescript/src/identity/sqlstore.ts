@@ -704,6 +704,46 @@ export class SqlIdentityStore implements IdentityStore {
     });
   }
 
+  listSessions(userId: string): Promise<StoredSession[]> {
+    const user = this.userKey.toDB(userId);
+    if (user === undefined) return Promise.reject(this.notFound('user'));
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const found = yield* rows(
+        `SELECT s.${t.sessionId} AS "session_id", s.${t.sessionUser} AS "user_key", s.${t.createdAt} AS "created_at", ` +
+          `s.${t.expiresAt} AS "expires_at", s.${t.lastSeenAt} AS "last_seen_at", s.${t.revokedAt} AS "revoked_at" ` +
+          `FROM ${t.session} s WHERE s.${t.sessionUser} = ? AND s.${t.revokedAt} IS NULL ` +
+          `ORDER BY s.${t.createdAt} DESC, s.${t.sessionId} DESC`,
+        [user]
+      );
+      return found.map(row => ({
+        id: store.sessionKey.toWire(row.session_id),
+        userId: store.userKey.toWire(row.user_key),
+        createdAt: timeOf(row.created_at)!,
+        expiresAt: timeOf(row.expires_at)!,
+        lastSeenAt: timeOf(row.last_seen_at),
+        revokedAt: timeOf(row.revoked_at),
+      }));
+    });
+  }
+
+  revokeUserSession(userId: string, sessionId: string, at: Date): Promise<void> {
+    const user = this.userKey.toDB(userId);
+    if (user === undefined) return Promise.reject(this.notFound('user'));
+    const id = this.sessionKey.toDB(sessionId);
+    if (id === undefined) return Promise.reject(this.notFound('session'));
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const changed = yield* exec(
+        `UPDATE ${t.session} SET ${t.revokedAt} = ? WHERE ${t.sessionId} = ? AND ${t.sessionUser} = ? AND ${t.revokedAt} IS NULL`,
+        [timeParam(at), id, user]
+      );
+      if (changed === 0) throw store.notFound('session');
+    });
+  }
+
   revokeUserSessions(userId: string, exceptSession: string, at: Date): Promise<void> {
     const key = this.userKey.toDB(userId);
     if (key === undefined) return Promise.reject(this.notFound('user'));

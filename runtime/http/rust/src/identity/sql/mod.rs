@@ -1492,6 +1492,67 @@ impl Store for SqlStore {
             .map(drop)
     }
 
+    async fn list_sessions(&self, user_id: &str) -> Result<Vec<Session>, StoreError> {
+        let user = self.user_key(user_id)?;
+        let t = &self.t;
+        let query = format!(
+            "SELECT s.{}, s.{}, s.{}, s.{}, s.{}, s.{} FROM {} s WHERE s.{} = ? AND s.{} IS NULL ORDER BY s.{} DESC, s.{} DESC",
+            t.session_id,
+            t.session_user,
+            t.created_at,
+            t.expires_at,
+            t.last_seen_at,
+            t.revoked_at,
+            t.session,
+            t.session_user,
+            t.revoked_at,
+            t.created_at,
+            t.session_id
+        );
+        let rows = self
+            .direct()
+            .rows(&self.sql(&query), &[user.into()])
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Session {
+                    id: self.session_key.to_wire(&text(row, 0)?),
+                    user_id: self.user_key.to_wire(&text(row, 1)?),
+                    created_at: time(row, 2)?,
+                    expires_at: time(row, 3)?,
+                    last_seen_at: optional_time(row, 4)?,
+                    revoked_at: optional_time(row, 5)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn revoke_user_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let user = self.user_key(user_id)?;
+        let id = self.session_key(session_id)?;
+        let t = &self.t;
+        let query = format!(
+            "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL",
+            t.session, t.revoked_at, t.session_id, t.session_user, t.revoked_at
+        );
+        let revoked = self
+            .direct()
+            .run(
+                &self.sql(&query),
+                &[self.time_arg(at), id.into(), user.into()],
+            )
+            .await?;
+        if revoked == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn revoke_user_sessions(
         &self,
         user_id: &str,

@@ -42,10 +42,10 @@ func TestBuildCommand_FillsTheUserRouteSets(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, map[string]int{"Account": 9, "AccountAdmin": 15}, counts)
+	assert.Equal(t, map[string]int{"Account": 11, "AccountAdmin": 15}, counts)
 	assert.Equal(t, map[string][]string{
 		"Account": {
-			"login", "logout", "me", "capabilities", "changePassword", "register",
+			"login", "logout", "me", "capabilities", "changePassword", "listSessions", "revokeSession", "register",
 			"createApiKey", "listApiKeys", "revokeApiKey",
 		},
 		"AccountAdmin": {

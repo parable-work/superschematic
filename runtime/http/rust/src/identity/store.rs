@@ -334,6 +334,18 @@ pub trait Store: Send + Sync + 'static {
     ) -> Result<(), StoreError>;
     /// Sets the session's `revokedAt` when it is null.
     async fn revoke_session(&self, session_id: &str, at: SystemTime) -> Result<(), StoreError>;
+    /// The user's sessions that are not revoked, newest first: by `createdAt`
+    /// descending, then by the database's key descending (#656).
+    async fn list_sessions(&self, user_id: &str) -> Result<Vec<Session>, StoreError>;
+    /// Sets `revokedAt` on the user's session with `session_id` when it is
+    /// null (#656). A session that does not exist, is another user's or is
+    /// revoked already is [`StoreError::NotFound`].
+    async fn revoke_user_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError>;
     /// Revokes every live session of the user but `except_session`.
     async fn revoke_user_sessions(
         &self,

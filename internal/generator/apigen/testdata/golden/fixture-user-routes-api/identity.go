@@ -49,6 +49,8 @@ func IdentityRoutes() []identity.Route {
 		{OperationID: "AccountMeHandler", RequiresAuth: true},
 		{OperationID: "AccountChangePasswordHandler", RequiresAuth: true},
 		{OperationID: "AccountRegisterHandler"},
+		{OperationID: "AccountListSessionsHandler", RequiresAuth: true},
+		{OperationID: "AccountRevokeSessionHandler", RequiresAuth: true},
 		{OperationID: "GreetingGreetHandler", RequiresAuth: true},
 	}
 }
@@ -100,6 +102,8 @@ var identityOperations = []string{
 	"me",
 	"changePassword",
 	"register",
+	"listSessions",
+	"revokeSession",
 }
 
 // checkIdentity refuses an identity service that has no handler for one of

@@ -34,6 +34,7 @@ use super::cross_origin::first;
 use super::errors::unauthenticated;
 use super::oauth::{ApproveOAuthRequestInput, DenyOAuthRequestInput};
 use super::oauth_axum::oauth_base_of;
+use super::scalars::parse_uuid;
 use super::service::{
     ChangePasswordInput, CreateApiKeyInput, CreateUserInput, IdentityPrincipal, Input,
     IssuedSession, LoginInput, RegisterInput, Registered, RoleInput, Service, SetPasswordInput,
@@ -50,6 +51,8 @@ pub const OP_LOGOUT: &str = "logout";
 pub const OP_ME: &str = "me";
 pub const OP_CAPABILITIES: &str = "capabilities";
 pub const OP_CHANGE_PASSWORD: &str = "changePassword";
+pub const OP_LIST_SESSIONS: &str = "listSessions";
+pub const OP_REVOKE_SESSION: &str = "revokeSession";
 pub const OP_REGISTER: &str = "register";
 /// The API key operations of `@userSessions` (D114), each a caller's who
 /// is signed in with a session: `POST <path>/keys`, `CreateApiKeyInput` to
@@ -195,6 +198,8 @@ pub const OPERATIONS: &[Operation] = &[
     op(OP_ME, false, "GET", "me"),
     op(OP_CAPABILITIES, false, "GET", "capabilities"),
     op(OP_CHANGE_PASSWORD, false, "POST", "password"),
+    op(OP_LIST_SESSIONS, false, "GET", "sessions"),
+    op(OP_REVOKE_SESSION, false, "DELETE", "sessions/{id}"),
     op(OP_REGISTER, false, "POST", "register"),
     key_op(OP_CREATE_API_KEY, false, "POST", "keys"),
     key_op(OP_LIST_API_KEYS, false, "GET", "keys"),
@@ -363,6 +368,12 @@ fn method_filter(method: &str) -> MethodFilter {
     }
 }
 
+/// Whether `a` and `b` name the same session id, whether in base62 or
+/// hyphenated UUID form.
+fn same_session_id(a: &str, b: &str) -> bool {
+    a == b || parse_uuid(a).is_some_and(|ua| parse_uuid(b) == Some(ua))
+}
+
 impl Service {
     /// The handler of the operation named `op` (an `OP_` constant), or
     /// `None` for a name that is none, to mount at the operation's route. A
@@ -429,7 +440,12 @@ impl Service {
                         if set.no_login
                             && matches!(
                                 operation.name,
-                                OP_LOGIN | OP_LOGOUT | OP_CHANGE_PASSWORD | OP_REGISTER
+                                OP_LOGIN
+                                    | OP_LOGOUT
+                                    | OP_CHANGE_PASSWORD
+                                    | OP_LIST_SESSIONS
+                                    | OP_REVOKE_SESSION
+                                    | OP_REGISTER
                             ) =>
                     {
                         continue
@@ -536,8 +552,10 @@ impl Service {
         }
         let caller = self.caller(parts).await?;
         match op {
-            OP_LOGOUT | OP_ME | OP_CAPABILITIES | OP_CHANGE_PASSWORD => {
-                self.serve_session(op, &caller, body, request_id).await
+            OP_LOGOUT | OP_ME | OP_CAPABILITIES | OP_CHANGE_PASSWORD | OP_LIST_SESSIONS
+            | OP_REVOKE_SESSION => {
+                self.serve_session(op, &caller, parts, body, request_id)
+                    .await
             }
             OP_CREATE_API_KEY
             | OP_LIST_API_KEYS
@@ -569,6 +587,7 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
+        parts: &mut Parts,
         body: Body,
         request_id: Option<&str>,
     ) -> Result<Response, ApiError> {
@@ -583,6 +602,17 @@ impl Service {
             }
             OP_ME => Ok(respond(&self.me(caller), request_id)),
             OP_CAPABILITIES => Ok(respond(&self.capabilities(caller), request_id)),
+            OP_LIST_SESSIONS => Ok(respond(&self.list_sessions(caller).await?, request_id)),
+            OP_REVOKE_SESSION => {
+                let id = path_param(parts, "id").await?;
+                self.revoke_session(caller, &id).await?;
+                let mut response = done(request_id);
+                if caller.transport == Transport::Cookie && same_session_id(&id, &caller.session_id)
+                {
+                    append_cookie(&mut response, &self.config().clear_cookie());
+                }
+                Ok(response)
+            }
             _ => {
                 let input: ChangePasswordInput = decode(body).await?;
                 self.change_password(caller, &input).await?;

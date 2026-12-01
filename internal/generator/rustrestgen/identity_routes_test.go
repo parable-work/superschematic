@@ -39,8 +39,8 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	if len(output.Endpoints) != 1 || output.Endpoints[0].Name != "greet" || !slices.Equal(output.Namespaces, []string{"greeting"}) {
 		t.Errorf("endpoints %+v, namespaces %v; want greet alone", output.Endpoints, output.Namespaces)
 	}
-	if len(output.IdentityEndpoints) != 24 || output.Identity == nil || output.Identity.AuthDB != "fixture-user-model-db" {
-		t.Fatalf("%d identity endpoints, identity %+v; want the 24 of the user model's routes over fixture-user-model-db", len(output.IdentityEndpoints), output.Identity)
+	if len(output.IdentityEndpoints) != 26 || output.Identity == nil || output.Identity.AuthDB != "fixture-user-model-db" {
+		t.Fatalf("%d identity endpoints, identity %+v; want the 26 of the user model's routes over fixture-user-model-db", len(output.IdentityEndpoints), output.Identity)
 	}
 	generated := writeGoldenAPI(t, userRoutesAPI, output)
 	for _, absent := range []string{"login", "change_password", "account", "Login", "api_key", "ApiKey"} {
@@ -59,6 +59,8 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 			".rate_limiter(limits.of(&crate::operations::ACCOUNT_LOGIN))\n        .apply(identity_handler(&identity_service, identity::OP_LOGIN));\n    router = router.route(\"/api/auth/login\", route);",
 			`router = router.route("/api/auth/admin/users/{id}/roles/{roleId}", route);`,
 			".layer(identity_service.cors())",
+			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"listSessions\")\n        .apply(identity_handler(&identity_service, identity::OP_LIST_SESSIONS));\n    router = router.route(\"/api/auth/sessions\", route);",
+			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"revokeSession\")\n        .apply(identity_handler(&identity_service, identity::OP_REVOKE_SESSION));\n    router = router.route(\"/api/auth/sessions/{id}\", route);",
 			// The API key routes (D114): createApiKey behind its rate limit
 			// and a caller, the others behind a caller.
 			"let route = RouteControls::under(transport)\n        .rate_limiter(limits.of(&crate::operations::ACCOUNT_CREATE_API_KEY))\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"createApiKey\")\n        .apply(identity_handler(&identity_service, identity::OP_CREATE_API_KEY));\n    router = router.route(\"/api/auth/keys\", route);",
@@ -77,6 +79,8 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 		},
 		"src/identity.rs": {
 			`Route::of("AccountLoginHandler", &operations::ACCOUNT_LOGIN),`, `Route::of("GreetingGreetHandler", &operations::GREETING_GREET),`,
+			`Route::of("AccountListSessionsHandler", &operations::ACCOUNT_LIST_SESSIONS),`,
+			`Route::of("AccountRevokeSessionHandler", &operations::ACCOUNT_REVOKE_SESSION),`,
 			`Route::of("AccountCreateApiKeyHandler", &operations::ACCOUNT_CREATE_API_KEY),`,
 			`Route::of("AccountListApiKeysHandler", &operations::ACCOUNT_LIST_API_KEYS),`,
 			`Route::of("AccountRevokeApiKeyHandler", &operations::ACCOUNT_REVOKE_API_KEY),`,
@@ -95,7 +99,7 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	if strings.Contains(generated["src/router.rs"], `"identity.`) {
 		t.Error("src/router.rs checks an administration route's permission, which the identity runtime's handler checks")
 	}
-	for _, path := range []string{`"/api/auth/login"`, `"/api/auth/keys"`, `"/api/auth/keys/{id}"`, `"/api/auth/admin/users/{id}/keys"`, `"/api/auth/admin/users/{id}/keys/{keyId}"`} {
+	for _, path := range []string{`"/api/auth/login"`, `"/api/auth/sessions"`, `"/api/auth/sessions/{id}"`, `"/api/auth/keys"`, `"/api/auth/keys/{id}"`, `"/api/auth/admin/users/{id}/keys"`, `"/api/auth/admin/users/{id}/keys/{keyId}"`} {
 		if !strings.Contains(generated["openapi.json"], path) {
 			t.Errorf("openapi.json does not describe the user model's route %s", path)
 		}
@@ -110,7 +114,7 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	}
 
 	alone := generateRustAPI(t, userRoutesAPI, false, "", nil, routesOnly)
-	if len(alone.Endpoints) != 0 || len(alone.Namespaces) != 0 || len(alone.IdentityEndpoints) != 24 || !alone.HasAuth || alone.Identity == nil {
+	if len(alone.Endpoints) != 0 || len(alone.Namespaces) != 0 || len(alone.IdentityEndpoints) != 26 || !alone.HasAuth || alone.Identity == nil {
 		t.Errorf("the route sets alone: endpoints %+v, namespaces %v, %d identity endpoints, HasAuth %v, identity %+v", alone.Endpoints, alone.Namespaces, len(alone.IdentityEndpoints), alone.HasAuth, alone.Identity)
 	}
 }
@@ -211,8 +215,8 @@ func TestWriteRustAPIUserRoutesWithOAuth(t *testing.T) {
 	if got := output.RuntimeFeatures(); !slices.Equal(got, []string{"identity", "http-client"}) {
 		t.Errorf("RuntimeFeatures() = %v, want [identity http-client]", got)
 	}
-	if len(output.IdentityEndpoints) != 31 {
-		t.Errorf("got %d identity endpoints, want 31", len(output.IdentityEndpoints))
+	if len(output.IdentityEndpoints) != 33 {
+		t.Errorf("got %d identity endpoints, want 33", len(output.IdentityEndpoints))
 	}
 	crateDir := t.TempDir()
 	if err := WriteAPI(output, crateDir); err != nil {

@@ -36,6 +36,7 @@ import {
   type StoredApiKey,
   type StoredRole,
   type StoredRoleProposal,
+  type StoredSession,
   type StoredUser,
 } from './store.js';
 import { extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
@@ -141,6 +142,16 @@ export interface Capabilities {
 export interface ChangePasswordInput {
   readonly current: string;
   readonly password: string;
+}
+
+/** The contract's IdentitySession (#656): an active session as listSessions shows one, never its token or its hash. */
+export interface IdentitySession {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  /** Absent until the session has authenticated a request. */
+  readonly lastSeenAt?: string;
+  readonly current: boolean;
 }
 
 export interface CreateUserInput {
@@ -360,6 +371,16 @@ function identityApiKeyOf(key: StoredApiKey): IdentityApiKey {
     createdAt: formatDateTime(key.createdAt),
     expiresAt: formatDateTime(key.expiresAt),
     ...(key.lastUsedAt !== null ? { lastUsedAt: formatDateTime(key.lastUsedAt) } : {}),
+  };
+}
+
+function identitySessionOf(session: StoredSession, currentSessionId: string): IdentitySession {
+  return {
+    id: session.id,
+    createdAt: formatDateTime(session.createdAt),
+    expiresAt: formatDateTime(session.expiresAt),
+    ...(session.lastSeenAt !== null ? { lastSeenAt: formatDateTime(session.lastSeenAt) } : {}),
+    current: session.id === currentSessionId,
   };
 }
 
@@ -814,6 +835,50 @@ export class IdentityService {
     if (!verified.ok || rec.passwordHash === '') throw invalidCredentials();
     const hash = await hashPassword(input.password, this.params);
     await this.store.setPassword(p.id, hash, this.now(), p.sessionId);
+  }
+
+  /**
+   * Lists the caller's active sessions, newest first (#656): non-revoked,
+   * unexpired and within the idle timeout, with current set on the session
+   * that authenticated the request. An API key's or OAuth token's principal
+   * is 403 forbidden.
+   */
+  async listSessions(p: IdentityPrincipal): Promise<IdentitySession[]> {
+    if (p.id === '') throw unauthenticated(new Error('the caller is not authenticated'));
+    sessionOnly(p);
+    if (p.sessionId === '') throw unauthenticated(new Error('the caller has no session'));
+    let sessions: StoredSession[];
+    try {
+      sessions = await this.store.listSessions(p.id);
+    } catch (error) {
+      throw storeProblem(error, 'User');
+    }
+    const now = this.now().getTime();
+    const idle = this.config.idleTimeoutSeconds * 1000;
+    const out: IdentitySession[] = [];
+    for (const session of sessions) {
+      if (session.revokedAt !== null || now >= session.expiresAt.getTime()) continue;
+      const lastSeen = (session.lastSeenAt ?? session.createdAt).getTime();
+      if (idle > 0 && now - lastSeen >= idle) continue;
+      out.push(identitySessionOf(session, p.sessionId));
+    }
+    return out;
+  }
+
+  /**
+   * Revokes the caller's session with sessionId (#656). A session that does
+   * not exist, is another user's or is revoked already is 404. An API key's
+   * or OAuth token's principal is 403 forbidden.
+   */
+  async revokeSession(p: IdentityPrincipal, sessionId: string): Promise<void> {
+    if (p.id === '') throw unauthenticated(new Error('the caller is not authenticated'));
+    sessionOnly(p);
+    if (p.sessionId === '') throw unauthenticated(new Error('the caller has no session'));
+    try {
+      await this.store.revokeUserSession(p.id, sessionId, this.now());
+    } catch (error) {
+      throw storeProblem(error, 'Session');
+    }
   }
 
   /**

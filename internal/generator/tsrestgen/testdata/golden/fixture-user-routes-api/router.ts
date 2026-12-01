@@ -57,6 +57,8 @@ export type OperationName =
   | 'me'
   | 'changePassword'
   | 'register'
+  | 'listSessions'
+  | 'revokeSession'
   | 'greet';
 
 /** The operation table: what the schema declares about each route. */
@@ -329,6 +331,28 @@ export const operationSpecs = {
     rateLimitPerMinute: 5,
     manual: true,
   },
+  listSessions: {
+    name: 'listSessions',
+    namespace: 'account',
+    method: 'GET',
+    path: '/api/auth/sessions',
+    pathParams: [],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: true,
+  },
+  revokeSession: {
+    name: 'revokeSession',
+    namespace: 'account',
+    method: 'DELETE',
+    path: '/api/auth/sessions/{id}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: true,
+  },
   greet: {
     name: 'greet',
     namespace: 'greeting',
@@ -538,6 +562,16 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     bodyLimitBytes: bodyLimits.register,
     rateLimitPerMinute: rateLimits.register,
     timeoutSeconds: timeouts.register,
+  });
+  mountManualOperation(router, operationSpecs.listSessions, identityHandler(runtime.identity, 'listSessions'), identityRuntime, {
+    bodyLimitBytes: bodyLimits.listSessions,
+    rateLimitPerMinute: rateLimits.listSessions,
+    timeoutSeconds: timeouts.listSessions,
+  });
+  mountManualOperation(router, operationSpecs.revokeSession, identityHandler(runtime.identity, 'revokeSession'), identityRuntime, {
+    bodyLimitBytes: bodyLimits.revokeSession,
+    rateLimitPerMinute: rateLimits.revokeSession,
+    timeoutSeconds: timeouts.revokeSession,
   });
   mountOperation(
     router,

@@ -109,13 +109,13 @@ func TestGenerateUserRoutes(t *testing.T) {
 	if len(output.Namespaces) != 1 || output.Namespaces[0].Name != "greeting" || len(output.ManualEndpoints) != 0 {
 		t.Errorf("namespaces %+v, manual endpoints %+v; want greeting alone", output.Namespaces, output.ManualEndpoints)
 	}
-	if output.Identity == nil || *output.Identity != (IdentityInfo{AuthDB: userModelDB, DescriptorModule: "@schemas/fixture-user-model-db-types/identity", HasRoles: true, Routes: 24,
+	if output.Identity == nil || *output.Identity != (IdentityInfo{AuthDB: userModelDB, DescriptorModule: "@schemas/fixture-user-model-db-types/identity", HasRoles: true, Routes: 26,
 		Registration: "{ approval: true, defaultRoles: ['member'], firstUser: { role: 'admin', permissions: ['identity'] } }"}) {
 		t.Errorf("identity = %+v", output.Identity)
 	}
 	byName := endpointsByName(output)
-	if len(byName) != 25 {
-		t.Errorf("%d endpoints, want the 24 operations of the user model and greet", len(byName))
+	if len(byName) != 27 {
+		t.Errorf("%d endpoints, want the 26 operations of the user model and greet", len(byName))
 	}
 	for name, want := range map[string]struct {
 		rateLimit int
@@ -125,6 +125,8 @@ func TestGenerateUserRoutes(t *testing.T) {
 		"login":          {rateLimit: ir.IdentityLoginRateLimit, public: true},
 		"register":       {rateLimit: ir.IdentityRegisterRateLimit, public: true},
 		"changePassword": {rateLimit: ir.IdentityChangePasswordRateLimit},
+		"listSessions":   {},
+		"revokeSession":  {},
 		"me":             {},
 		"grantRole":      {perms: "identity.roles.write"},
 		// The API key routes (D114).
@@ -145,6 +147,12 @@ func TestGenerateUserRoutes(t *testing.T) {
 	}
 	if grant := byName["grantRole"]; len(grant.PathParams) != 2 || grant.PathParams[0].SpecLiteral != "{ name: 'id', kind: 'uuid', required: true }" || grant.PathParams[1].Name != "roleId" {
 		t.Errorf("grantRole path params = %+v", grant.PathParams)
+	}
+	if revoke := byName["revokeSession"]; len(revoke.PathParams) != 1 || revoke.PathParams[0].SpecLiteral != "{ name: 'id', kind: 'uuid', required: true }" {
+		t.Errorf("revokeSession path params = %+v", revoke.PathParams)
+	}
+	if len(byName["listSessions"].PathParams) != 0 {
+		t.Errorf("listSessions path params = %+v", byName["listSessions"].PathParams)
 	}
 	// A key's id is a UUID in the path: the caller's own key by id, and a
 	// user's by the user's id and keyId.
@@ -190,6 +198,8 @@ func TestGenerateUserRoutes(t *testing.T) {
 		"identityHandler(runtime.identity, 'changePassword')",
 		"wrapAuthenticate?: (inner: Authenticator) => Authenticator;",
 		"const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;",
+		"mountManualOperation(router, operationSpecs.listSessions, identityHandler(runtime.identity, 'listSessions'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.revokeSession, identityHandler(runtime.identity, 'revokeSession'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), identityRuntime, {",
@@ -214,7 +224,7 @@ func TestGenerateUserRoutes(t *testing.T) {
 	}
 
 	alone := generateFixture(t, userRoutesFixture(t, routeSetsAlone))
-	if len(alone.Endpoints) != 24 || len(alone.Namespaces) != 0 || alone.Identity == nil || alone.Identity.Routes != 24 {
+	if len(alone.Endpoints) != 26 || len(alone.Namespaces) != 0 || alone.Identity == nil || alone.Identity.Routes != 26 {
 		t.Errorf("the route sets alone: endpoints %d, namespaces %+v, identity %+v", len(alone.Endpoints), alone.Namespaces, alone.Identity)
 	}
 }

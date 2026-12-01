@@ -132,6 +132,25 @@ for (const kind of databaseKinds) {
         const [row] = await db.query(`SELECT "created_at" FROM "session" WHERE "token_hash" = ?`, [hashOf(1)]);
         expect(row!.created_at).toBe('2026-10-08T12:00:00.000Z');
       }
+
+      // listSessions returns non-revoked sessions for the user newest first,
+      // and revokeUserSession revokes only a live session owned by that user (#656).
+      const bob = await createUser(s, 'bob@example.com', 'Bob');
+      const bobSess = await createSession(s, bob, hashOf(10));
+      const newer = await s.createSession({ userId: alice.id, tokenHash: hashOf(4), createdAt: at(10 * MINUTE), expiresAt: at(2 * HOUR) });
+      expect((await s.listSessions(alice.id)).map(sess => sess.id)).toEqual([newer.id, three.id]);
+      await expectKind(s.listSessions('not a key'), 'not_found');
+      await expectKind(s.revokeUserSession(alice.id, bobSess.id, at(11 * MINUTE)), 'not_found');
+      expect((await s.findSession(hashOf(10))).session.revokedAt).toBeNull();
+      await expectKind(s.revokeUserSession(alice.id, one.id, at(11 * MINUTE)), 'not_found');
+      await expectKind(s.revokeUserSession(alice.id, 'not a key', at(11 * MINUTE)), 'not_found');
+      await expectKind(s.revokeUserSession(alice.id, MISSING, at(11 * MINUTE)), 'not_found');
+      await s.revokeUserSession(alice.id, three.id, at(12 * MINUTE));
+      expect((await s.findSession(hashOf(3))).session.revokedAt).toEqual(at(12 * MINUTE));
+      await expectKind(s.revokeUserSession(alice.id, three.id, at(13 * MINUTE)), 'not_found');
+      expect((await s.listSessions(alice.id)).map(sess => sess.id)).toEqual([newer.id]);
+      await s.revokeUserSession(alice.id, newer.id, at(14 * MINUTE));
+      expect(await s.listSessions(alice.id)).toEqual([]);
     });
 
     test('credentials: a password change keeps one session, a rehash replaces only the hash it read, a disable revokes', async () => {

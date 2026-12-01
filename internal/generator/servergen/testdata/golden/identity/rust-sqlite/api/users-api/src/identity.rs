@@ -232,6 +232,8 @@ pub fn routes() -> Vec<Route> {
         Route::of("AccountMeHandler", &operations::ACCOUNT_ME),
         Route::of("AccountChangePasswordHandler", &operations::ACCOUNT_CHANGE_PASSWORD),
         Route::of("AccountRegisterHandler", &operations::ACCOUNT_REGISTER),
+        Route::of("AccountListSessionsHandler", &operations::ACCOUNT_LIST_SESSIONS),
+        Route::of("AccountRevokeSessionHandler", &operations::ACCOUNT_REVOKE_SESSION),
         Route::of("GreetingGreetHandler", &operations::GREETING_GREET),
     ]
 }

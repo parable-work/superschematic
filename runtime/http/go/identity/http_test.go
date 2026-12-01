@@ -864,3 +864,146 @@ func TestExtensionAuthenticatorWrapsIdentityMiddleware(t *testing.T) {
 	h.expect(h.do("POST", "/relayed", nil, bearer("wrong-key")...), http.StatusUnauthorized, identity.CodeUnauthorized)
 	h.expect(h.do("POST", "/relayed", nil), http.StatusUnauthorized, identity.CodeUnauthorized)
 }
+
+// TestListAndRevokeSessions (#656): listSessions lists the caller's active
+// sessions (newest first, excluding revoked, expired and idle sessions,
+// marking current, never leaking token hashes); revokeSession revokes one
+// of the caller's sessions, enforces cross-origin on cookie DELETE, clears
+// the session cookie only when revoking the caller's own current session,
+// and both refuse API keys and OAuth tokens with 403 forbidden.
+func TestListAndRevokeSessions(t *testing.T) {
+	const cfg = `{"sessionTtlSeconds": 3600, "idleTimeoutSeconds": 600, "touchIntervalSeconds": 60, "password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}, "trustedOrigins": ["https://app.example.com"]}`
+	for _, db := range databases(t) {
+		t.Run(string(db.dialect), func(t *testing.T) {
+			h := newHarnessWith(t, db, cfg, true, identity.WithAPIKeys())
+
+			// Unauthenticated requests are 401.
+			h.expect(h.do("GET", "/auth/sessions", nil), 401, identity.CodeUnauthorized)
+			h.expect(h.do("DELETE", "/auth/sessions/00000000-0000-4000-8000-000000000000", nil), 401, identity.CodeUnauthorized)
+
+			// Create an older session (will become idle), then a middle
+			// bearer session, then a newest cookie session.
+			idleToken := h.login("member@example.com", userPassword)
+			h.clock.Advance(2 * time.Minute)
+			midToken := h.login("member@example.com", userPassword)
+			h.clock.Advance(2 * time.Minute)
+			cookieLogin := h.do("POST", "/auth/login", map[string]any{"login": "member@example.com", "password": userPassword, "session": "cookie"}, "Sec-Fetch-Site", "same-origin")
+			h.expect(cookieLogin, 200, "")
+			cookieVal := cookieLogin.cookies[0].Name + "=" + cookieLogin.cookies[0].Value
+
+			// Another user's session must never be listed or revocable by member.
+			adminToken := h.login("admin@example.com", adminPassword)
+			adminSessions := h.do("GET", "/auth/sessions", nil, bearer(adminToken)...)
+			h.expect(adminSessions, 200, "")
+			if len(adminSessions.list()) != 1 {
+				t.Fatalf("admin sessions = %v, want 1", adminSessions.list())
+			}
+			adminSessID := adminSessions.list()[0].(map[string]any)["id"].(string)
+
+			// Advance past idleTimeout for idleToken (created at t=0, untouched),
+			// keeping midToken (t=2m) and cookie (t=4m) alive (now = t=11m:
+			// idleToken idle 11m >= 10m; midToken idle 9m < 10m; cookie idle 7m < 10m).
+			h.clock.Advance(7 * time.Minute)
+			// Also insert an explicitly expired session row to verify expiresAt <= now exclusion.
+			if _, err := h.store.CreateSession(context.Background(), identity.NewSession{
+				UserID:    h.memberID,
+				TokenHash: strings.Repeat("e", 64),
+				CreatedAt: h.clock.Now().Add(-time.Minute),
+				ExpiresAt: h.clock.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			listed := h.do("GET", "/auth/sessions", nil, "Cookie", cookieVal)
+			h.expect(listed, 200, "")
+			items := listed.list()
+			if len(items) != 2 {
+				t.Fatalf("listSessions = %v, want 2 active sessions (excluding idle and expired)", items)
+			}
+			first := items[0].(map[string]any)
+			second := items[1].(map[string]any)
+			if first["current"] != true || second["current"] != false {
+				t.Errorf("current flags = (%v, %v), want (true, false)", first["current"], second["current"])
+			}
+			if _, ok := first["lastSeenAt"]; !ok {
+				t.Errorf("current session was touched during auth, want lastSeenAt set: %v", first)
+			}
+			if _, ok := second["lastSeenAt"]; ok {
+				t.Errorf("untouched session should omit lastSeenAt: %v", second)
+			}
+			for _, item := range items {
+				m := item.(map[string]any)
+				if _, hasHash := m["tokenHash"]; hasHash {
+					t.Errorf("session leaked tokenHash: %v", m)
+				}
+				if _, hasTok := m["token"]; hasTok {
+					t.Errorf("session leaked token: %v", m)
+				}
+			}
+			cookieSessID := first["id"].(string)
+			midSessID := second["id"].(string)
+
+			// Verify idleToken itself is actually rejected (401).
+			h.expect(h.do("GET", "/auth/me", nil, bearer(idleToken)...), 401, identity.CodeUnauthorized)
+
+			// API key caller is refused 403 forbidden on both routes.
+			createdKey := h.do("POST", "/auth/keys", map[string]any{"name": "ci"}, bearer(midToken)...)
+			h.expect(createdKey, 200, "")
+			apiKey := createdKey.data()["token"].(string)
+			h.expect(h.do("GET", "/auth/sessions", nil, bearer(apiKey)...), 403, identity.CodeForbidden)
+			h.expect(h.do("DELETE", "/auth/sessions/"+midSessID, nil, bearer(apiKey)...), 403, identity.CodeForbidden)
+
+			// OAuth token principal is refused 403 forbidden on both methods.
+			oauthPrincipal := identity.Principal{ID: h.memberID, OAuthGrantID: "grant-id", Transport: identity.TransportBearer}
+			if _, err := h.svc.ListSessions(context.Background(), oauthPrincipal); err == nil {
+				t.Error("ListSessions admitted an OAuth token principal")
+			}
+			if err := h.svc.RevokeSession(context.Background(), oauthPrincipal, midSessID); err == nil {
+				t.Error("RevokeSession admitted an OAuth token principal")
+			}
+
+			// Cross-origin cookie DELETE is refused 403 cross_origin and does not revoke.
+			h.expect(h.do("DELETE", "/auth/sessions/"+midSessID, nil, "Cookie", cookieVal, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site"), 403, identity.CodeCrossOrigin)
+			h.expect(h.do("GET", "/auth/me", nil, bearer(midToken)...), 200, "")
+
+			// Revoking another user's session or unknown/invalid id is 404.
+			h.expect(h.do("DELETE", "/auth/sessions/"+adminSessID, nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin"), 404, identity.CodeNotFound)
+			h.expect(h.do("GET", "/auth/me", nil, bearer(adminToken)...), 200, "")
+			h.expect(h.do("DELETE", "/auth/sessions/00000000-0000-4000-8000-000000000000", nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin"), 404, identity.CodeNotFound)
+			h.expect(h.do("DELETE", "/auth/sessions/not-a-uuid", nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin"), 404, identity.CodeNotFound)
+
+			// Same-origin cookie revoking ANOTHER session returns true, does NOT clear cookie, and invalidates that session.
+			revOther := h.do("DELETE", "/auth/sessions/"+midSessID, nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin")
+			h.expectTrue(revOther)
+			if len(revOther.cookies) != 0 {
+				t.Errorf("revoking another session set cookies %v, want none", revOther.cookies)
+			}
+			h.expect(h.do("GET", "/auth/me", nil, bearer(midToken)...), 401, identity.CodeUnauthorized)
+			// Already-revoked session returns 404.
+			h.expect(h.do("DELETE", "/auth/sessions/"+midSessID, nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin"), 404, identity.CodeNotFound)
+
+			// Same-origin cookie revoking CURRENT session returns true AND clears the cookie.
+			revSelf := h.do("DELETE", "/auth/sessions/"+cookieSessID, nil, "Cookie", cookieVal, "Sec-Fetch-Site", "same-origin")
+			h.expectTrue(revSelf)
+			if len(revSelf.cookies) != 1 || revSelf.cookies[0].MaxAge >= 0 {
+				t.Errorf("revoking current cookie session set cookies %v, want clear cookie", revSelf.cookies)
+			}
+			h.expect(h.do("GET", "/auth/me", nil, "Cookie", cookieVal), 401, identity.CodeUnauthorized)
+
+			// Bearer revoking CURRENT session returns true with no Set-Cookie and invalidates token.
+			freshToken := h.login("member@example.com", userPassword)
+			freshList := h.do("GET", "/auth/sessions", nil, bearer(freshToken)...)
+			h.expect(freshList, 200, "")
+			if len(freshList.list()) != 1 {
+				t.Fatalf("fresh sessions = %v, want 1", freshList.list())
+			}
+			freshID := freshList.list()[0].(map[string]any)["id"].(string)
+			revBearer := h.do("DELETE", "/auth/sessions/"+freshID, nil, bearer(freshToken)...)
+			h.expectTrue(revBearer)
+			if len(revBearer.cookies) != 0 {
+				t.Errorf("bearer self-revoke set cookies %v, want none", revBearer.cookies)
+			}
+			h.expect(h.do("GET", "/auth/me", nil, bearer(freshToken)...), 401, identity.CodeUnauthorized)
+		})
+	}
+}

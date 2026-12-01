@@ -55,6 +55,13 @@ export interface AccountRegisterParams {
   session?: SessionTransport;
 }
 
+export interface AccountListSessionsParams {
+}
+
+export interface AccountRevokeSessionParams {
+  id: string;
+}
+
 export interface AccountAdminListRolesParams {
 }
 
@@ -246,6 +253,8 @@ export const ACCOUNT_LOGOUT = 'account.logout' as const;
 export const ACCOUNT_ME = 'account.me' as const;
 export const ACCOUNT_CHANGE_PASSWORD = 'account.changePassword' as const;
 export const ACCOUNT_REGISTER = 'account.register' as const;
+export const ACCOUNT_LIST_SESSIONS = 'account.listSessions' as const;
+export const ACCOUNT_REVOKE_SESSION = 'account.revokeSession' as const;
 export const ACCOUNT_ADMIN_LIST_ROLES = 'account-admin.listRoles' as const;
 export const ACCOUNT_ADMIN_CREATE_ROLE = 'account-admin.createRole' as const;
 export const ACCOUNT_ADMIN_DELETE_ROLE = 'account-admin.deleteRole' as const;
@@ -276,6 +285,8 @@ export type ToolName =
   | typeof ACCOUNT_ME
   | typeof ACCOUNT_CHANGE_PASSWORD
   | typeof ACCOUNT_REGISTER
+  | typeof ACCOUNT_LIST_SESSIONS
+  | typeof ACCOUNT_REVOKE_SESSION
   | typeof ACCOUNT_ADMIN_LIST_ROLES
   | typeof ACCOUNT_ADMIN_CREATE_ROLE
   | typeof ACCOUNT_ADMIN_DELETE_ROLE
@@ -306,6 +317,8 @@ export const TOOL_NAMES: ToolName[] = [
   ACCOUNT_ME,
   ACCOUNT_CHANGE_PASSWORD,
   ACCOUNT_REGISTER,
+  ACCOUNT_LIST_SESSIONS,
+  ACCOUNT_REVOKE_SESSION,
   ACCOUNT_ADMIN_LIST_ROLES,
   ACCOUNT_ADMIN_CREATE_ROLE,
   ACCOUNT_ADMIN_DELETE_ROLE,
@@ -630,6 +643,72 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RegisterResult object`
+    }
+  },
+  [ACCOUNT_LIST_SESSIONS]: {
+    name: 'account.listSessions',
+    operationId: 'AccountListSessionsHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    namespace: 'account',
+    methodName: 'listSessions',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    },
+    returns: {
+      type: 'array',
+      description: `Array of IdentitySession`,
+      items: {
+        type: 'object',
+        description: `IdentitySession object`
+      }
+    }
+  },
+  [ACCOUNT_REVOKE_SESSION]: {
+    name: 'account.revokeSession',
+    operationId: 'AccountRevokeSessionHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Revokes a session of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    namespace: 'account',
+    methodName: 'revokeSession',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'boolean',
+      description: `A boolean value (true or false)`
     }
   },
   [ACCOUNT_ADMIN_LIST_ROLES]: {
@@ -1282,6 +1361,28 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'account.listSessions',
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
+    name: 'account.revokeSession',
+    description: `Revokes a session of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'account-admin.listRoles',
     description: `Lists the roles and the permissions each grants. (Requires authentication)`,
     parameters: {
@@ -1593,6 +1694,28 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'account.listSessions',
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
+    name: 'account.revokeSession',
+    description: `Revokes a session of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'account-admin.listRoles',
     description: `Lists the roles and the permissions each grants. (Requires authentication)`,
     input_schema: {
@@ -1803,6 +1926,8 @@ export type ToolParams = {
   [ACCOUNT_ME]: AccountMeParams;
   [ACCOUNT_CHANGE_PASSWORD]: AccountChangePasswordParams;
   [ACCOUNT_REGISTER]: AccountRegisterParams;
+  [ACCOUNT_LIST_SESSIONS]: AccountListSessionsParams;
+  [ACCOUNT_REVOKE_SESSION]: AccountRevokeSessionParams;
   [ACCOUNT_ADMIN_LIST_ROLES]: AccountAdminListRolesParams;
   [ACCOUNT_ADMIN_CREATE_ROLE]: AccountAdminCreateRoleParams;
   [ACCOUNT_ADMIN_DELETE_ROLE]: AccountAdminDeleteRoleParams;
@@ -1862,6 +1987,10 @@ export async function invokeTool<T extends ToolName>(
       return sdk.account.changePassword({ current: (params as AccountChangePasswordParams).current, password: (params as AccountChangePasswordParams).password });
     case ACCOUNT_REGISTER:
       return sdk.account.register({ login: (params as AccountRegisterParams).login, name: (params as AccountRegisterParams).name, password: (params as AccountRegisterParams).password, session: (params as AccountRegisterParams).session });
+    case ACCOUNT_LIST_SESSIONS:
+      return sdk.account.listSessions();
+    case ACCOUNT_REVOKE_SESSION:
+      return sdk.account.revokeSession((params as AccountRevokeSessionParams).id);
     case ACCOUNT_ADMIN_LIST_ROLES:
       return sdk.accountAdmin.listRoles();
     case ACCOUNT_ADMIN_CREATE_ROLE:

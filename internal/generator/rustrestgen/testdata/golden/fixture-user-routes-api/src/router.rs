@@ -125,6 +125,16 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     router = router.route("/api/auth/register", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&authenticator), &[])
+        .operation("listSessions")
+        .apply(identity_handler(&identity_service, identity::OP_LIST_SESSIONS));
+    router = router.route("/api/auth/sessions", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&authenticator), &[])
+        .operation("revokeSession")
+        .apply(identity_handler(&identity_service, identity::OP_REVOKE_SESSION));
+    router = router.route("/api/auth/sessions/{id}", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&authenticator), &[])
         .operation("listRoles")
         .apply(identity_handler(&identity_service, identity::OP_LIST_ROLES));
     router = router.route("/api/auth/admin/roles", route);

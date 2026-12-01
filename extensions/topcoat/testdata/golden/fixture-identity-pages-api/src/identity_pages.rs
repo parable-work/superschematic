@@ -10,8 +10,9 @@
 //! index. `sign-out` is a post that ends the caller's session and clears
 //! the cookie.
 //!
-//! `account` shows the caller and their roles, and changes their
-//! password, which ends their other sessions. `users` and `roles` list,
+//! `account` shows the caller, their roles and their active sessions,
+//! revokes individual sessions, and changes their password, which ends
+//! their other sessions. `users` and `roles` list,
 //! add and change users, roles and grants; the service checks the
 //! caller's administration permissions (`identity.users.*`,
 //! `identity.roles.*`) on every call, and a refusal is its status: 403 for
@@ -28,13 +29,10 @@
 //! budget on both. A page whose API serves no such route has a limiter of
 //! its own at the route's rate. Past the limit, the form renders again
 //! with 429 and `Retry-After`.
-//!
-//! The identity store has no call that lists a user's sessions or ends one
-//! of them (D50), so no page does.
 
 use crate::api::runtime::{ApiError, OperationInfo};
 use crate::api::runtime::identity::{
-    self, ChangePasswordInput, CreateUserInput, CurrentUser, IdentityPrincipal, IdentityRole, IdentityUser, IssuedSession,
+    self, ChangePasswordInput, CreateUserInput, CurrentUser, IdentityPrincipal, IdentityRole, IdentitySession, IdentityUser, IssuedSession,
     LoginInput, RoleInput, Service, SetPasswordInput, Transport,
 };
 use crate::forms::{FormErrors, Refusal};
@@ -56,6 +54,7 @@ pub const SIGN_IN: Option<&str> = Some(SIGN_IN_PAGE);
 const SIGN_IN_PAGE: &str = "/console/sign-in";
 const SIGN_OUT: &str = "/console/sign-out";
 const ACCOUNT: &str = "/console/account";
+const ACCOUNT_REVOKE_SESSION: &str = "/console/account/sessions/revoke";
 const USERS: &str = "/console/users";
 const NEW_USER: &str = "/console/users/new";
 const ROLES: &str = "/console/roles";
@@ -107,7 +106,7 @@ pub async fn trail(cx: &Cx, path: &str) -> Option<Vec<(String, Option<String>)>>
     let steps = match words.as_slice() {
         ["sign-in"] => vec![step("Sign in", None)],
         ["sign-out"] => vec![step("Sign out", None)],
-        ["account"] => vec![step("Account", None)],
+        ["account"] | ["account", "sessions", "revoke"] => vec![step("Account", None)],
         ["users"] => vec![step("Users", None)],
         ["users", "new"] => vec![step("Users", Some(USERS)), step("New user", None)],
         ["users", id, ..] => {
@@ -482,15 +481,22 @@ pub struct ChangePasswordForm {
     pub password: String,
 }
 
-/// The caller's account: their login, name and roles, and the form that
-/// changes their password.
+/// The revoke-session form as a browser sends it: the session's id.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RevokeSessionForm {
+    pub session: String,
+}
+
+/// The caller's account: their login, name, roles, active sessions, and
+/// the form that changes their password.
 #[page("/console/account")]
 pub async fn identity_account_page(cx: &Cx) -> topcoat::Result<impl View> {
-    let found = me(cx).await;
+    let found = account_of(cx).await;
     Ok(view! {
         match found {
             Err(refusal) => refused(refusal: refusal, next: ACCOUNT),
-            Ok(me) => account_view(me: me, errors: FormErrors::default()),
+            Ok((me, sessions)) => account_view(me: me, sessions: sessions, errors: FormErrors::default(), session_errors: FormErrors::default()),
         }
     })
 }
@@ -505,26 +511,54 @@ pub async fn identity_change_password_page(cx: &Cx, Form(form): Form<ChangePassw
         Ok(()) => return Err(see_other(ACCOUNT).into()),
         Err(refusal) => refusal,
     };
-    let shown = match me(cx).await {
-        Ok(me) if !matches!(refusal.status.as_u16(), 403 | 404) => Ok((me, refusal)),
+    let shown = match account_of(cx).await {
+        Ok((me, sessions)) if !matches!(refusal.status.as_u16(), 403 | 404) => Ok((me, sessions, refusal)),
         Ok(_) => Err(refusal),
         Err(other) => Err(other),
     };
     Ok(view! {
         match shown {
             Err(refusal) => refused(refusal: refusal, next: ACCOUNT),
-            Ok((me, refusal)) => {
+            Ok((me, sessions, refusal)) => {
                 (refusal.status)
-                account_view(me: me, errors: refusal.errors)
+                account_view(me: me, sessions: sessions, errors: refusal.errors, session_errors: FormErrors::default())
             },
         }
     })
 }
 
-/// The caller's user, roles and permissions (`me`).
-async fn me(cx: &Cx) -> Result<CurrentUser, Refusal> {
+/// Revokes one of the caller's active sessions, clearing the session cookie
+/// when it is the current session, then goes back to the account (303).
+#[page(POST "/console/account/sessions/revoke")]
+pub async fn identity_revoke_session_page(cx: &Cx, Form(form): Form<RevokeSessionForm>) -> topcoat::Result<impl View> {
+    let refusal = match revoke_session(cx, &form.session).await {
+        Ok(()) => return Err(see_other(ACCOUNT).into()),
+        Err(refusal) => refusal,
+    };
+    let shown = if alone(&refusal) {
+        Err(refusal)
+    } else {
+        account_of(cx).await.map(|(me, sessions)| (me, sessions, refusal))
+    };
+    Ok(view! {
+        match shown {
+            Err(refusal) => refused(refusal: refusal, next: ACCOUNT),
+            Ok((me, sessions, refusal)) => {
+                (refusal.status)
+                account_view(me: me, sessions: sessions, errors: FormErrors::default(), session_errors: refusal.errors)
+            },
+        }
+    })
+}
+
+/// The caller's user, roles and permissions (`me`) and active sessions
+/// (`list_sessions`).
+async fn account_of(cx: &Cx) -> Result<(CurrentUser, Vec<IdentitySession>), Refusal> {
     let caller = needs_caller(cx).await?;
-    Ok(service(cx)?.me(&caller))
+    let service = service(cx)?;
+    let me = service.me(&caller);
+    let sessions = service.list_sessions(&caller).await.map_err(|err| Refusal::from_api(&err))?;
+    Ok((me, sessions))
 }
 
 async fn change_password(cx: &Cx, form: &ChangePasswordForm) -> Result<(), Refusal> {
@@ -538,14 +572,65 @@ async fn change_password(cx: &Cx, form: &ChangePasswordForm) -> Result<(), Refus
     service(cx)?.change_password(&caller, &input).await.map_err(|err| Refusal::from_api(&err))
 }
 
-/// The account: the caller's login, name and roles, and the change-password
-/// form, which never renders a password sent.
+async fn revoke_session(cx: &Cx, session_id: &str) -> Result<(), Refusal> {
+    let caller = needs_caller(cx).await?;
+    let mut errors = FormErrors::default();
+    require(&mut errors, "session", session_id);
+    parsed(errors)?;
+    let service = service(cx)?;
+    service.revoke_session(&caller, session_id).await.map_err(|err| Refusal::from_api(&err))?;
+    let is_current = session_id == caller.session_id
+        || identity::parse_uuid(session_id).is_some_and(|id| identity::parse_uuid(&caller.session_id) == Some(id));
+    if caller.transport == Transport::Cookie && is_current {
+        set_cookie(cx, &service.config().clear_cookie());
+    }
+    Ok(())
+}
+
+struct SessionRow {
+    id: String,
+    created_at: String,
+    last_seen_at: String,
+    expires_at: String,
+    status: &'static str,
+    revoke_label: String,
+}
+
+/// The account: the caller's login, name, roles, active sessions, and the
+/// change-password form, which never renders a password sent.
 #[component]
-async fn account_view(cx: &Cx, me: CurrentUser, errors: FormErrors) -> topcoat::Result<impl View> {
+async fn account_view(
+    cx: &Cx,
+    me: CurrentUser,
+    sessions: Vec<IdentitySession>,
+    errors: FormErrors,
+    session_errors: FormErrors,
+) -> topcoat::Result<impl View> {
     let CurrentUser { user, roles, .. } = me;
     let roles: Vec<String> = roles.into_iter().map(|role| role.name).collect();
     let roles = if roles.is_empty() { "None".to_owned() } else { roles.join(", ") };
     let messages = unshown(&errors, &["current", "password"]);
+    let session_messages = unshown(&session_errors, &[]);
+    let session_rows: Vec<SessionRow> = sessions
+        .into_iter()
+        .map(|session| {
+            let last_seen_at = session.last_seen_at.unwrap_or_else(|| "Never".to_owned());
+            let status = if session.current { "Current" } else { "Active" };
+            let revoke_label = if session.current {
+                "Revoke current session".to_owned()
+            } else {
+                format!("Revoke session {}", session.id)
+            };
+            SessionRow {
+                id: session.id,
+                created_at: session.created_at,
+                last_seen_at,
+                expires_at: session.expires_at,
+                status,
+                revoke_label,
+            }
+        })
+        .collect();
     Ok(view! {
         <h1>"Account"</h1>
         <div class="ss-detail" data-type="User" role="group" aria-label="Account">
@@ -564,6 +649,42 @@ async fn account_view(cx: &Cx, me: CurrentUser, errors: FormErrors) -> topcoat::
                 </div>
             </dl>
         </div>
+        <section class="ss-section" aria-labelledby="identity-account-sessions">
+            <h2 id="identity-account-sessions">"Sessions"</h2>
+            form_errors(messages: session_messages)
+            if session_rows.is_empty() {
+                <p class="ss-empty">"There are no active sessions."</p>
+            } else {
+                <table class="ss-table" data-type="Session">
+                    <caption>"Active sessions"</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col" data-field="createdAt">"Created"</th>
+                            <th scope="col" data-field="lastSeenAt">"Last seen"</th>
+                            <th scope="col" data-field="expiresAt">"Expires"</th>
+                            <th scope="col" data-field="current">"Status"</th>
+                            <th scope="col">"Action"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        for row in session_rows {
+                            <tr>
+                                <th scope="row" data-field="createdAt">(row.created_at)</th>
+                                <td data-field="lastSeenAt">(row.last_seen_at)</td>
+                                <td data-field="expiresAt">(row.expires_at)</td>
+                                <td data-field="current">(row.status)</td>
+                                <td>
+                                    <form method="post" action=(ACCOUNT_REVOKE_SESSION) class="ss-action" data-action="revoke">
+                                        <input type="hidden" name="session" value=(row.id)>
+                                        <button type="submit" aria-label=(row.revoke_label)>"Revoke"</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
         <section class="ss-section" aria-labelledby="identity-account-password">
             <h2 id="identity-account-password">"Change password"</h2>
             <p>"Changing your password signs you out of every other session."</p>

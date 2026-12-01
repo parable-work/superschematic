@@ -435,6 +435,58 @@
       ],
       "origin": "identity"
     },
+    "IdentitySession": {
+      "name": "IdentitySession",
+      "owner": "fixture-user-routes-api",
+      "comment": "An active session of the caller's as listSessions shows it: never its token or its hash.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true,
+          "origin": "identity"
+        },
+        {
+          "name": "createdAt",
+          "comment": "When the session started.",
+          "typeRef": {
+            "name": "Temporal.DateTime"
+          },
+          "required": true,
+          "origin": "identity"
+        },
+        {
+          "name": "expiresAt",
+          "comment": "When the session ends.",
+          "typeRef": {
+            "name": "Temporal.DateTime"
+          },
+          "required": true,
+          "origin": "identity"
+        },
+        {
+          "name": "lastSeenAt",
+          "comment": "When the session last authenticated a request; absent until it has.",
+          "typeRef": {
+            "name": "Temporal.DateTime"
+          },
+          "origin": "identity"
+        },
+        {
+          "name": "current",
+          "comment": "Whether this session authenticated the request.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "required": true,
+          "origin": "identity"
+        }
+      ],
+      "origin": "identity"
+    },
     "IdentityUser": {
       "name": "IdentityUser",
       "owner": "fixture-user-routes-api",
@@ -883,6 +935,42 @@
           "middleware": {
             "rateLimit": 10
           },
+          "origin": "identity"
+        },
+        {
+          "name": "listSessions",
+          "comment": "Lists the caller's active sessions, newest first, never a token or hash.",
+          "typeRef": {
+            "name": "IdentitySession",
+            "isArray": true
+          },
+          "required": true,
+          "auth": true,
+          "identityOperation": "listSessions",
+          "httpMethod": "GET",
+          "restPath": "auth/sessions",
+          "origin": "identity"
+        },
+        {
+          "name": "revokeSession",
+          "comment": "Revokes a session of the caller's, which authenticates no request after. It answers true.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "identityOperation": "revokeSession",
+          "httpMethod": "DELETE",
+          "restPath": "auth/sessions/{id}",
           "origin": "identity"
         },
         {

@@ -84,6 +84,22 @@ pub async fn can_account_change_password(cx: &Cx) -> Result<Option<Principal>, A
     crate::admit(cx, &operations::ACCOUNT_CHANGE_PASSWORD).await
 }
 
+/// Admits the caller of account.listSessions as its route does: 401 without one, 403
+/// never. The caller, for the implementation.
+/// It has no in-process call: the identity runtime serves it, as one of the
+/// user model's operations (D50).
+pub async fn can_account_list_sessions(cx: &Cx) -> Result<Option<Principal>, ApiError> {
+    crate::admit(cx, &operations::ACCOUNT_LIST_SESSIONS).await
+}
+
+/// Admits the caller of account.revokeSession as its route does: 401 without one, 403
+/// never. The caller, for the implementation.
+/// It has no in-process call: the identity runtime serves it, as one of the
+/// user model's operations (D50).
+pub async fn can_account_revoke_session(cx: &Cx) -> Result<Option<Principal>, ApiError> {
+    crate::admit(cx, &operations::ACCOUNT_REVOKE_SESSION).await
+}
+
 /// Admits the caller of note.listNotes as its route does: 401 without one, 403
 /// never. The caller, for the implementation.
 pub async fn can_note_list_notes(cx: &Cx) -> Result<Option<Principal>, ApiError> {

@@ -112,6 +112,8 @@ func TestExpandRoutesSessions(t *testing.T) {
 		{name: "me", method: "GET", path: "auth/me", result: "CurrentUser", rule: "auth"},
 		{name: "capabilities", method: "GET", path: "auth/capabilities", result: "Capabilities", rule: "auth"},
 		{name: "changePassword", method: "POST", path: "auth/password", result: "boolean", args: "input:ChangePasswordInput", rule: "auth", rateLimit: 10, hidden: true},
+		{name: "listSessions", method: "GET", path: "auth/sessions", result: "IdentitySession", array: true, rule: "auth"},
+		{name: "revokeSession", method: "DELETE", path: "auth/sessions/{id}", result: "boolean", args: "id:Identity.UUID", rule: "auth"},
 		{name: "register", method: "POST", path: "auth/register", result: "LoginResult", args: "input:RegisterInput", rule: "public", rateLimit: 5, hidden: true},
 	}
 	if got := routesOf(t, api.OperationSets[0]); !reflect.DeepEqual(got, want) {
@@ -154,7 +156,7 @@ func TestExpandRoutesWithoutRegister(t *testing.T) {
 	for _, op := range api.OperationSets[0].Operations {
 		names = append(names, op.Name)
 	}
-	if want := []string{"login", "logout", "me", "capabilities", "changePassword"}; !slices.Equal(names, want) {
+	if want := []string{"login", "logout", "me", "capabilities", "changePassword", "listSessions", "revokeSession"}; !slices.Equal(names, want) {
 		t.Errorf("operations = %v, want %v", names, want)
 	}
 	if api.Types[ir.IdentityRegisterInputType] != nil {
@@ -180,13 +182,13 @@ func TestExpandRoutesUnderApproval(t *testing.T) {
 	if got, want := fieldsOf(api.Types[ir.IdentityRegisterResultType]), "pending:boolean!,user:SessionUser!,expiresAt:Temporal.DateTime,token:string*"; got != want {
 		t.Errorf("RegisterResult = %s, want %s", got, want)
 	}
-	if len(ops) != 6 {
-		t.Errorf("operations = %d, want the six of @userSessions({ register: true })", len(ops))
+	if len(ops) != 8 {
+		t.Errorf("operations = %d, want the eight of @userSessions({ register: true })", len(ops))
 	}
 	// Open registration keeps LoginResult and adds no RegisterResult.
 	open := routesAPI(&ir.UserSessionsConfig{Register: true, Registration: ir.IdentityRegistrationOpen, DefaultRoles: []string{"member"}}, nil)
 	ExpandRoutes(open, routesDB(), ir.DefaultIdentityPermissionPrefix)
-	if got := open.OperationSets[0].Operations[5].TypeRef.Name; got != ir.IdentityLoginResultType {
+	if got := open.OperationSets[0].Operations[7].TypeRef.Name; got != ir.IdentityLoginResultType {
 		t.Errorf("open register answers %s, want LoginResult", got)
 	}
 	if open.Types[ir.IdentityRegisterResultType] != nil {
@@ -259,8 +261,8 @@ func TestExpandRoutesOAuth(t *testing.T) {
 		{name: "listOAuthGrants", method: "GET", path: "auth/oauth/grants", result: "ConnectedApp", array: true, rule: "auth", consent: true},
 		{name: "revokeOAuthGrant", method: "DELETE", path: "auth/oauth/grants/{id}", result: "boolean", args: "id:Identity.UUID", rule: "auth", consent: true},
 	}
-	if len(sessions) != 10 || !reflect.DeepEqual(sessions[5:], wantSessions) {
-		t.Errorf("@userSessions({ oauth }) operations after its five:\n got %+v\nwant %+v", sessions, wantSessions)
+	if len(sessions) != 12 || !reflect.DeepEqual(sessions[7:], wantSessions) {
+		t.Errorf("@userSessions({ oauth }) operations after its seven:\n got %+v\nwant %+v", sessions, wantSessions)
 	}
 	admin := routesOf(t, api.OperationSets[1])
 	wantAdmin := []route{
@@ -292,7 +294,7 @@ func TestExpandRoutesOAuth(t *testing.T) {
 	// none at all.
 	plain := routesAPI(&ir.UserSessionsConfig{}, &ir.UserAdministrationConfig{})
 	ExpandRoutes(plain, routesDB(), "identity")
-	if len(plain.OperationSets[0].Operations) != 5 || len(plain.OperationSets[1].Operations) != 13 || plain.Types["OAuthRequest"] != nil {
+	if len(plain.OperationSets[0].Operations) != 7 || len(plain.OperationSets[1].Operations) != 13 || plain.Types["OAuthRequest"] != nil {
 		t.Errorf("an API without oauth got OAuth routes: %d and %d operations", len(plain.OperationSets[0].Operations), len(plain.OperationSets[1].Operations))
 	}
 }
@@ -350,8 +352,8 @@ func TestExpandRoutesAPIKeys(t *testing.T) {
 		{name: "listApiKeys", method: "GET", path: "auth/keys", result: "ApiKey", array: true, rule: "auth"},
 		{name: "revokeApiKey", method: "DELETE", path: "auth/keys/{id}", result: "boolean", args: "id:Identity.UUID", rule: "auth"},
 	}
-	if len(sessions) != 8 || !reflect.DeepEqual(sessions[5:], wantSessions) {
-		t.Errorf("@userSessions({ apiKeys: true }) operations after its five:\n got %+v\nwant %+v", sessions, wantSessions)
+	if len(sessions) != 10 || !reflect.DeepEqual(sessions[7:], wantSessions) {
+		t.Errorf("@userSessions({ apiKeys: true }) operations after its seven:\n got %+v\nwant %+v", sessions, wantSessions)
 	}
 
 	admin := routesOf(t, api.OperationSets[1])
@@ -428,7 +430,7 @@ func TestExpandRoutesAPIKeys(t *testing.T) {
 	}
 	staff := routesAPI(&ir.UserSessionsConfig{}, &ir.UserAdministrationConfig{APIKeys: true})
 	ExpandRoutes(staff, routesDB(), ir.DefaultIdentityPermissionPrefix)
-	if got, want := names(staff.OperationSets[0]), []string{"login", "logout", "me", "capabilities", "changePassword"}; !slices.Equal(got, want) {
+	if got, want := names(staff.OperationSets[0]), []string{"login", "logout", "me", "capabilities", "changePassword", "listSessions", "revokeSession"}; !slices.Equal(got, want) {
 		t.Errorf("@userSessions() beside the administration's apiKeys = %v, want %v", got, want)
 	}
 	if got, want := keyTypes(staff), []string{"ApiKey"}; !slices.Equal(got, want) {
@@ -504,6 +506,7 @@ func TestExpandRoutesTypes(t *testing.T) {
 		"CurrentUser":         "user:SessionUser!,roles:RoleRef[]!,permissions:string[]!",
 		"Capabilities":        "operations:boolean{}!",
 		"ChangePasswordInput": "current:Auth.Password!*,password:Auth.Password!*",
+		"IdentitySession":     "id:Identity.UUID!,createdAt:Temporal.DateTime!,expiresAt:Temporal.DateTime!,lastSeenAt:Temporal.DateTime,current:boolean!",
 		"CreateUserInput":     "login:Contact.Email!,name:Identity.Name,password:Auth.Password!*",
 		"SetPasswordInput":    "password:Auth.Password!*",
 		"IdentityUser":        "id:Identity.UUID!,login:Contact.Email!,name:Identity.Name!,disabled:boolean!,pending:boolean!,roles:RoleRef[]!",

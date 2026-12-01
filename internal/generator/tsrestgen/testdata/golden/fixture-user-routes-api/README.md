@@ -66,6 +66,8 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `GET` | `/api/auth/me` | `account.me` (identity) | authenticated |
 | `POST` | `/api/auth/password` | `account.changePassword` (identity) | authenticated |
 | `POST` | `/api/auth/register` | `account.register` (identity) | public |
+| `GET` | `/api/auth/sessions` | `account.listSessions` (identity) | authenticated |
+| `DELETE` | `/api/auth/sessions/{id}` | `account.revokeSession` (identity) | authenticated |
 | `GET` | `/api/greeting` | `greeting.greet` | authenticated |
 
 ## Usage

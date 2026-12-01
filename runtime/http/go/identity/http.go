@@ -155,6 +155,10 @@ const (
 	// OpDenyRoleProposal is POST <path>/role-proposals/{id}/deny, to
 	// RoleProposal (review.permission, #625).
 	OpDenyRoleProposal = ir.IdentityOpDenyRoleProposal
+	// OpListSessions is GET <path>/sessions, to IdentitySession[] (#656).
+	OpListSessions = ir.IdentityOpListSessions
+	// OpRevokeSession is DELETE <path>/sessions/{id}, to true (#656).
+	OpRevokeSession = ir.IdentityOpRevokeSession
 )
 
 // Operation is one of the user model's routes: its name (an ir IdentityOp
@@ -186,6 +190,8 @@ var Operations = []Operation{
 	{Name: ir.IdentityOpMe, Method: http.MethodGet, Path: "me"},
 	{Name: ir.IdentityOpCapabilities, Method: http.MethodGet, Path: "capabilities"},
 	{Name: ir.IdentityOpChangePassword, Method: http.MethodPost, Path: "password"},
+	{Name: ir.IdentityOpListSessions, Method: http.MethodGet, Path: "sessions"},
+	{Name: ir.IdentityOpRevokeSession, Method: http.MethodDelete, Path: "sessions/{id}"},
 	{Name: ir.IdentityOpRegister, Method: http.MethodPost, Path: "register"},
 	{Name: OpCreateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys"},
 	{Name: OpListAPIKeys, APIKeys: true, Method: http.MethodGet, Path: "keys"},
@@ -248,6 +254,22 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 			if decode(w, r, &in) {
 				respondTrue(w, r, s.ChangePassword(r.Context(), p, in))
 			}
+		})
+	case ir.IdentityOpListSessions:
+		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
+			out, err := s.ListSessions(r.Context(), p)
+			respondList(w, r, out, err)
+		})
+	case ir.IdentityOpRevokeSession:
+		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
+			if err := s.RevokeSession(r.Context(), p, id); err != nil {
+				WriteError(w, r, err)
+				return
+			}
+			if p.Transport == TransportCookie && sameSessionID(id, p.SessionID) {
+				http.SetCookie(w, s.cfg.ClearCookie())
+			}
+			respond(w, r, true, nil)
 		})
 	case ir.IdentityOpCreateUser:
 		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -423,7 +445,7 @@ func (s *Service) Routes(sessions *ir.UserSessionsConfig, admin *ir.UserAdminist
 			base = admin.UserAdministrationPath()
 		case sessions == nil:
 			continue
-		case sessions.NoLogin && (op.Name == ir.IdentityOpLogin || op.Name == ir.IdentityOpLogout || op.Name == ir.IdentityOpChangePassword || op.Name == ir.IdentityOpRegister):
+		case sessions.NoLogin && (op.Name == ir.IdentityOpLogin || op.Name == ir.IdentityOpLogout || op.Name == ir.IdentityOpChangePassword || op.Name == ir.IdentityOpListSessions || op.Name == ir.IdentityOpRevokeSession || op.Name == ir.IdentityOpRegister):
 			continue
 		case !sessions.Register && op.Name == ir.IdentityOpRegister:
 			continue

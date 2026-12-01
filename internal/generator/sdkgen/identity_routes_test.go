@@ -82,6 +82,8 @@ var userRouteOperations = map[string]userRouteOperation{
 	"me":               {"account", "GET", "/api/auth/me", "", false, false},
 	"capabilities":     {"account", "GET", "/api/auth/capabilities", "", false, false},
 	"changePassword":   {"account", "POST", "/api/auth/password", "", true, false},
+	"listSessions":     {"account", "GET", "/api/auth/sessions", "", false, false},
+	"revokeSession":    {"account", "DELETE", "/api/auth/sessions/{id}", "", false, false},
 	"register":         {"account", "POST", "/api/auth/register", "", true, false},
 	"createApiKey":     {"account", "POST", "/api/auth/keys", "", false, true},
 	"listApiKeys":      {"account", "GET", "/api/auth/keys", "", false, false},
@@ -174,8 +176,8 @@ func TestUserRoutesTools(t *testing.T) {
 		} `json:"tools"`
 	}
 	readJSON(t, filepath.Join(outDir, "tools", "schema.json"), &document)
-	if len(userRouteOperations) != 25 {
-		t.Fatalf("userRouteOperations lists %d operations, want the 24 of the user model and greet", len(userRouteOperations))
+	if len(userRouteOperations) != 27 {
+		t.Fatalf("userRouteOperations lists %d operations, want the 26 of the user model and greet", len(userRouteOperations))
 	}
 	if len(document.Tools) != len(userRouteOperations) {
 		t.Errorf("tools/schema.json has %d tools, want %d", len(document.Tools), len(userRouteOperations))

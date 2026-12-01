@@ -19,7 +19,7 @@ var corsAPIs = map[string]struct {
 	field   string
 	methods []string
 }{
-	"users-api": {field: "USERS_API_CORS", methods: []string{"GET", "POST"}},
+	"users-api": {field: "USERS_API_CORS", methods: []string{"DELETE", "GET", "POST"}},
 }
 
 // corsPolicy is the CORS policy of api, an API a site calls: the origins

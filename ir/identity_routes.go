@@ -301,6 +301,13 @@ const (
 	// ChangePasswordInput to true: @auth and rate-limited; revokes the
 	// user's other sessions.
 	IdentityOpChangePassword = "changePassword"
+	// IdentityOpListSessions is GET <path>/sessions, to IdentitySession[]:
+	// @auth; the caller's active sessions, newest first, never a token or
+	// hash (#656).
+	IdentityOpListSessions = "listSessions"
+	// IdentityOpRevokeSession is DELETE <path>/sessions/{id}, to true:
+	// @auth; revokes a session of the caller's (#656).
+	IdentityOpRevokeSession = "revokeSession"
 	// IdentityOpRegister is POST <path>/register, RegisterInput to
 	// LoginResult: @publicRoute and rate-limited, only with Register. Under
 	// registration "approval" it answers RegisterResult (D81): 200 with a
@@ -380,8 +387,8 @@ const (
 )
 
 // A set with NoLogin has IdentityOpMe and IdentityOpCapabilities alone;
-// IdentityOpLogin, IdentityOpLogout and IdentityOpChangePassword need the
-// login.
+// IdentityOpLogin, IdentityOpLogout, IdentityOpChangePassword,
+// IdentityOpListSessions and IdentityOpRevokeSession need the login.
 
 // The operations of @userAdministration, under the set's path. Each needs
 // a permission under the naming key identity_permission_prefix
@@ -521,6 +528,10 @@ const (
 	// IdentityChangePasswordInputType: current, password (both
 	// Auth.Password).
 	IdentityChangePasswordInputType = "ChangePasswordInput"
+	// IdentitySessionType (#656): an active session as listSessions shows
+	// it: id, createdAt, expiresAt, lastSeenAt (absent until its first
+	// request) and current (bool); never its token or its hash.
+	IdentitySessionType = "IdentitySession"
 	// IdentityCreateUserInputType: login, name (optional, and only when the
 	// User trait names a name field), password.
 	IdentityCreateUserInputType = "CreateUserInput"
@@ -668,6 +679,7 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 	notPending := IdentityRouteError{409, IdentityCodeNotPending, "The user is not waiting for approval."}
 	byKey := IdentityRouteError{403, IdentityCodeForbidden, "The caller is authenticated by an API key, which does not act on its own account."}
 	noKey := IdentityRouteError{404, IdentityCodeNotFound, "No API key of the caller's has the id, or it is revoked."}
+	noSession := IdentityRouteError{404, IdentityCodeNotFound, "No session of the caller's has the id, or it is revoked."}
 	noUserKey := IdentityRouteError{404, IdentityCodeNotFound, "No user has the id, or no API key of theirs the keyId, or it is revoked."}
 	byToken := IdentityRouteError{403, IdentityCodeForbidden, "The caller is authenticated by an API key or an OAuth token, which does not act on its own account."}
 	noRequest := IdentityRouteError{404, IdentityCodeNotFound, "No pending OAuth request has the id, or it has ended."}
@@ -693,6 +705,8 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 			byKey,
 			crossOrigin,
 		},
+		IdentityOpListSessions:  {unauthorized, byToken},
+		IdentityOpRevokeSession: {unauthorized, byToken, crossOrigin, noSession},
 		IdentityOpCreateAPIKey: {
 			unauthorized,
 			{403, IdentityCodeForbidden, "The caller is authenticated by an API key, or names a permission they do not hold."},

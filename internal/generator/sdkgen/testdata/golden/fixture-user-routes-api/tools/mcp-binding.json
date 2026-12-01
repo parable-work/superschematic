@@ -213,6 +213,40 @@
       ]
     },
     {
+      "toolName": "account.listSessions",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account",
+      "methodName": "listSessions",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
+      ]
+    },
+    {
+      "toolName": "account.revokeSession",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account",
+      "methodName": "revokeSession",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
       "toolName": "account-admin.listRoles",
       "apiId": "fixture-user-routes-api",
       "namespace": "account-admin",

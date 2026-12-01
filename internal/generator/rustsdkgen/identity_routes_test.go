@@ -88,8 +88,8 @@ func TestUserRoutesAreSDKMethodsAndTools(t *testing.T) {
 		"account-admin.disable_user", "account-admin.enable_user", "account-admin.get_user",
 		"account-admin.grant_role", "account-admin.list_roles", "account-admin.list_user_api_keys", "account-admin.list_users",
 		"account-admin.revoke_role", "account-admin.revoke_user_api_key", "account-admin.set_user_password", "account-admin.update_role",
-		"account.capabilities", "account.change_password", "account.create_api_key", "account.list_api_keys", "account.login", "account.logout",
-		"account.me", "account.register", "account.revoke_api_key",
+		"account.capabilities", "account.change_password", "account.create_api_key", "account.list_api_keys", "account.list_sessions", "account.login", "account.logout",
+		"account.me", "account.register", "account.revoke_api_key", "account.revoke_session",
 		"greeting.greet",
 	}
 	if !slices.Equal(methods, want) {

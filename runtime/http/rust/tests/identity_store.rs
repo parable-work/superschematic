@@ -235,6 +235,81 @@ async fn revocations(s: &SqlStore, alice: &User, one: &Session, two: &Session, t
     assert!(second.is_some(), "kept {}", two.id);
     let third = find_session(s, &hash_of(3)).await.session.revoked_at;
     assert!(third.is_none(), "revoked the session it keeps");
+
+    session_listing_and_revocation(s, alice, one, three).await;
+}
+
+/// `list_sessions` returns non-revoked sessions for the user newest first,
+/// and `revoke_user_session` revokes only a live session owned by that user
+/// (#656).
+async fn session_listing_and_revocation(
+    s: &SqlStore,
+    alice: &User,
+    revoked: &Session,
+    live: &Session,
+) {
+    let bob = create_user(s, "bob@example.com", "Bob").await;
+    let bob_sess = session(s, &bob, &hash_of(10)).await;
+    let newer = s
+        .create_session(NewSession {
+            user_id: alice.id.clone(),
+            token_hash: hash_of(4),
+            created_at: at(Duration::from_secs(600)),
+            expires_at: at(Duration::from_secs(7200)),
+        })
+        .await
+        .unwrap();
+    let listed: Vec<String> = s
+        .list_sessions(&alice.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|sess| sess.id)
+        .collect();
+    assert_eq!(listed, vec![newer.id.clone(), live.id.clone()]);
+    assert_eq!(outcome(&s.list_sessions("not a key").await), "not found");
+
+    for bad in [
+        &bob_sess.id,
+        &revoked.id,
+        &"not a key".to_owned(),
+        &MISSING.to_owned(),
+    ] {
+        let res = s
+            .revoke_user_session(&alice.id, bad, at(Duration::from_secs(660)))
+            .await;
+        assert_eq!(outcome(&res), "not found", "session {bad}");
+    }
+    assert!(find_session(s, &hash_of(10))
+        .await
+        .session
+        .revoked_at
+        .is_none());
+
+    s.revoke_user_session(&alice.id, &live.id, at(Duration::from_secs(720)))
+        .await
+        .unwrap();
+    assert_eq!(
+        find_session(s, &hash_of(3)).await.session.revoked_at,
+        Some(at(Duration::from_secs(720)))
+    );
+    let again = s
+        .revoke_user_session(&alice.id, &live.id, at(Duration::from_secs(780)))
+        .await;
+    assert_eq!(outcome(&again), "not found");
+
+    let listed: Vec<String> = s
+        .list_sessions(&alice.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|sess| sess.id)
+        .collect();
+    assert_eq!(listed, vec![newer.id.clone()]);
+    s.revoke_user_session(&alice.id, &newer.id, at(Duration::from_secs(840)))
+        .await
+        .unwrap();
+    assert!(s.list_sessions(&alice.id).await.unwrap().is_empty());
 }
 
 /// Setting a password revokes the user's sessions but the one kept, and a

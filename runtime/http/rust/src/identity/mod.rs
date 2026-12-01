@@ -104,10 +104,10 @@ pub use handlers::{
     OP_CHANGE_PASSWORD, OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER, OP_DELETE_ROLE,
     OP_DENY_OAUTH_REQUEST, OP_DENY_ROLE_PROPOSAL, OP_DISABLE_USER, OP_ENABLE_USER,
     OP_GET_OAUTH_REQUEST, OP_GET_USER, OP_GRANT_ROLE, OP_LIST_API_KEYS, OP_LIST_OAUTH_GRANTS,
-    OP_LIST_ROLES, OP_LIST_ROLE_PROPOSALS, OP_LIST_USERS, OP_LIST_USER_API_KEYS,
+    OP_LIST_ROLES, OP_LIST_ROLE_PROPOSALS, OP_LIST_SESSIONS, OP_LIST_USERS, OP_LIST_USER_API_KEYS,
     OP_LIST_USER_OAUTH_GRANTS, OP_LOGIN, OP_LOGOUT, OP_ME, OP_REGISTER, OP_REVOKE_API_KEY,
-    OP_REVOKE_OAUTH_GRANT, OP_REVOKE_ROLE, OP_REVOKE_USER_API_KEY, OP_REVOKE_USER_OAUTH_GRANT,
-    OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
+    OP_REVOKE_OAUTH_GRANT, OP_REVOKE_ROLE, OP_REVOKE_SESSION, OP_REVOKE_USER_API_KEY,
+    OP_REVOKE_USER_OAUTH_GRANT, OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
 };
 pub use oauth::{
     ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, DenyOAuthRequestInput, OAuthAnswer,
@@ -148,10 +148,11 @@ pub use scalars::{parse_uuid, uuid_to_base62, Scalars};
 pub use service::{
     Capabilities, ChangePasswordInput, Clock, CreateApiKeyInput, CreateUserInput, CreatedApiKey,
     CurrentUser, IdentityApiKey, IdentityPrincipal, IdentityRole, IdentityRoleProposal,
-    IdentityUser, Input, IssuedSession, LoginInput, LoginResult, Permits, RegisterInput,
-    RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview, Service, SessionUser,
-    SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
-    PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE, PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
+    IdentitySession, IdentityUser, Input, IssuedSession, LoginInput, LoginResult, Permits,
+    RegisterInput, RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview,
+    Service, SessionUser, SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH,
+    DEFAULT_PERMISSION_PREFIX, PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE,
+    PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
 };
 #[cfg(all(feature = "identity-postgres", feature = "postgres"))]
 pub use sql::PostgresPool;

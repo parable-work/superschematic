@@ -144,6 +144,36 @@ pub const ACCOUNT_REGISTER: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// account.listSessions (`GET /api/auth/sessions`), which the identity
+/// runtime serves (D50).
+pub const ACCOUNT_LIST_SESSIONS: OperationInfo = OperationInfo {
+    namespace: "account",
+    name: "listSessions",
+    method: "GET",
+    path: "/api/auth/sessions",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    service: None,
+};
+
+/// account.revokeSession (`DELETE /api/auth/sessions/{id}`), which the identity
+/// runtime serves (D50).
+pub const ACCOUNT_REVOKE_SESSION: OperationInfo = OperationInfo {
+    namespace: "account",
+    name: "revokeSession",
+    method: "DELETE",
+    path: "/api/auth/sessions/{id}",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    service: None,
+};
+
 /// account-admin.listRoles (`GET /api/auth/admin/roles`), which the identity
 /// runtime serves (D50).
 pub const ACCOUNT_ADMIN_LIST_ROLES: OperationInfo = OperationInfo {
@@ -394,6 +424,8 @@ pub const ALL: &[OperationInfo] = &[
     ACCOUNT_ME,
     ACCOUNT_CHANGE_PASSWORD,
     ACCOUNT_REGISTER,
+    ACCOUNT_LIST_SESSIONS,
+    ACCOUNT_REVOKE_SESSION,
     ACCOUNT_ADMIN_LIST_ROLES,
     ACCOUNT_ADMIN_CREATE_ROLE,
     ACCOUNT_ADMIN_DELETE_ROLE,

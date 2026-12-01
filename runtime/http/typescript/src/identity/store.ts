@@ -227,6 +227,17 @@ export interface IdentityStore {
   touchSession(sessionId: string, at: Date, staleBefore: Date): Promise<void>;
   /** Sets the session's revokedAt when it is null. */
   revokeSession(sessionId: string, at: Date): Promise<void>;
+  /**
+   * The user's sessions that are not revoked, newest first: by createdAt
+   * descending, then by the database's key descending (#656).
+   */
+  listSessions(userId: string): Promise<StoredSession[]>;
+  /**
+   * Sets revokedAt on the user's session with sessionId when it is null
+   * (#656). A session that does not exist, is another user's or is revoked
+   * already is not_found.
+   */
+  revokeUserSession(userId: string, sessionId: string, at: Date): Promise<void>;
   /** Revokes every live session of the user but exceptSession (none when empty). */
   revokeUserSessions(userId: string, exceptSession: string, at: Date): Promise<void>;
 

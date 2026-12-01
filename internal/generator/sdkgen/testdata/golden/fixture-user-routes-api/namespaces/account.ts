@@ -9,6 +9,7 @@ import type {
   CreateApiKeyInput,
   CreatedApiKey,
   CurrentUser,
+  IdentitySession,
   LoginInput,
   LoginResult,
   RegisterInput,
@@ -20,6 +21,7 @@ import {
   parseCapabilitiesFromJSON,
   parseCreatedApiKeyFromJSON,
   parseCurrentUserFromJSON,
+  parseIdentitySessionFromJSON,
   parseLoginResultFromJSON,
   parseRegisterResultFromJSON,
   validateChangePasswordInput,
@@ -262,5 +264,48 @@ export class AccountNamespace {
       { ...toRequestOptions(signal) }
     );
     return parseRegisterResultFromJSON(result);
+  }
+
+  /**
+   * Lists the caller's active sessions, newest first, never a token or hash.
+   * @requires Authentication
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Array of IdentitySession
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async listSessions(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<IdentitySession[]> {
+    // Make GET request
+    const result = await this.client.get<IdentitySession[]>(
+      `/api/auth/sessions`,
+      { ...toRequestOptions(signal) }
+    );
+    return Array.isArray(result) ? result.map(parseIdentitySessionFromJSON) : result;
+  }
+
+  /**
+   * Revokes a session of the caller's, which authenticates no request after. It answers true.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns boolean
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async revokeSession(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<boolean> {
+    // Make DELETE request; config.data carries its input or its arguments as
+    // the body, where the route reads them.
+    const result = await this.client.delete<boolean>(
+      `/api/auth/sessions/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return result;
   }
 }

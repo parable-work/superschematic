@@ -306,6 +306,14 @@ type Store interface {
 	TouchSession(ctx context.Context, sessionID string, at, staleBefore time.Time) error
 	// RevokeSession sets the session's revokedAt when it is null.
 	RevokeSession(ctx context.Context, sessionID string, at time.Time) error
+	// ListSessions returns the user's sessions that are not revoked, newest
+	// first: by createdAt descending, then by the database's key descending
+	// (#656).
+	ListSessions(ctx context.Context, userID string) ([]Session, error)
+	// RevokeUserSession sets revokedAt on the user's session with sessionID
+	// when it is null (#656). A session that does not exist, is another
+	// user's or is revoked already is ErrNotFound.
+	RevokeUserSession(ctx context.Context, userID, sessionID string, at time.Time) error
 	// RevokeUserSessions revokes every live session of the user but
 	// exceptSession (none when empty).
 	RevokeUserSessions(ctx context.Context, userID, exceptSession string, at time.Time) error

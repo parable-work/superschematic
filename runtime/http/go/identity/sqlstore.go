@@ -777,6 +777,17 @@ func (s *SQLStore) TouchSession(ctx context.Context, sessionID string, at, stale
 	return nil
 }
 
+// sameSessionID reports whether a and b name the same session id, whether in
+// base62 or hyphenated UUID form.
+func sameSessionID(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := superscalar.ParseUUID(a)
+	ub, errB := superscalar.ParseUUID(b)
+	return errA == nil && errB == nil && ua == ub
+}
+
 // RevokeSession implements Store.
 func (s *SQLStore) RevokeSession(ctx context.Context, sessionID string, at time.Time) error {
 	id, ok := s.sessionKey.toDB(sessionID)
@@ -787,6 +798,67 @@ func (s *SQLStore) RevokeSession(ctx context.Context, sessionID string, at time.
 	if _, err := s.db.ExecContext(ctx, s.bind("UPDATE "+t.session+" SET "+t.revokedAt+" = ? WHERE "+t.sessionID+" = ? AND "+t.revokedAt+" IS NULL"),
 		s.timeArg(at), id); err != nil {
 		return fmt.Errorf("identity: revoke a session: %w", err)
+	}
+	return nil
+}
+
+// ListSessions implements Store.
+func (s *SQLStore) ListSessions(ctx context.Context, userID string) ([]Session, error) {
+	user, ok := s.userKey.toDB(userID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	t := s.t
+	query := "SELECT s." + t.sessionID + ", s." + t.sessionUser + ", s." + t.createdAt + ", s." + t.expiresAt + ", s." + t.lastSeenAt + ", s." + t.revokedAt +
+		" FROM " + t.session + " s WHERE s." + t.sessionUser + " = ? AND s." + t.revokedAt + " IS NULL" +
+		" ORDER BY s." + t.createdAt + " DESC, s." + t.sessionID + " DESC"
+	rows, err := s.db.QueryContext(ctx, s.bind(query), user)
+	if err != nil {
+		return nil, fmt.Errorf("identity: list sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	sessions := []Session{}
+	for rows.Next() {
+		var id, userDB string
+		var created, expires, lastSeen, revoked timeScan
+		if err := rows.Scan(&id, &userDB, &created, &expires, &lastSeen, &revoked); err != nil {
+			return nil, fmt.Errorf("identity: list sessions: %w", err)
+		}
+		sessions = append(sessions, Session{
+			ID:         s.sessionKey.toWire(id),
+			UserID:     s.userKey.toWire(userDB),
+			CreatedAt:  created.t,
+			ExpiresAt:  expires.t,
+			LastSeenAt: lastSeen.ptr(),
+			RevokedAt:  revoked.ptr(),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("identity: list sessions: %w", err)
+	}
+	return sessions, nil
+}
+
+// RevokeUserSession implements Store.
+func (s *SQLStore) RevokeUserSession(ctx context.Context, userID, sessionID string, at time.Time) error {
+	user, ok := s.userKey.toDB(userID)
+	if !ok {
+		return ErrNotFound
+	}
+	id, ok := s.sessionKey.toDB(sessionID)
+	if !ok {
+		return ErrNotFound
+	}
+	t := s.t
+	res, err := s.db.ExecContext(ctx, s.bind("UPDATE "+t.session+" SET "+t.revokedAt+" = ? WHERE "+t.sessionID+" = ? AND "+t.sessionUser+" = ? AND "+t.revokedAt+" IS NULL"),
+		s.timeArg(at), id, user)
+	if err != nil {
+		return fmt.Errorf("identity: revoke a session: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("identity: revoke a session: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

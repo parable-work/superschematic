@@ -147,6 +147,41 @@
       }
     },
     {
+      "name": "account.listSessions",
+      "operationId": "AccountListSessionsHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)",
+      "namespace": "account",
+      "methodName": "list_sessions",
+      "httpMethod": "GET",
+      "httpPath": "/api/auth/sessions",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+        }
+      },
+      "returns": {
+        "type": "array",
+        "description": "Array of IdentitySession",
+        "items": {
+          "type": "object",
+          "description": "IdentitySession object"
+        }
+      }
+    },
+    {
       "name": "account.login",
       "operationId": "AccountLoginHandler",
       "title": "",
@@ -302,6 +337,39 @@
       "methodName": "revoke_api_key",
       "httpMethod": "DELETE",
       "httpPath": "/api/auth/keys/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "boolean",
+        "description": "A boolean value (true or false)"
+      }
+    },
+    {
+      "name": "account.revokeSession",
+      "operationId": "AccountRevokeSessionHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Revokes a session of the caller's, which authenticates no request after. It answers true. (Requires authentication)",
+      "namespace": "account",
+      "methodName": "revoke_session",
+      "httpMethod": "DELETE",
+      "httpPath": "/api/auth/sessions/{id}",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,

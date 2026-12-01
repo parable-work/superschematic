@@ -40,7 +40,7 @@ use super::permissions::{
 };
 use super::store::{
     ApiKey, FirstUser, NewApiKey, NewRoleProposal, NewSession, NewUser, NewUserGrants, Role,
-    RoleProposal, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
+    RoleProposal, Session, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
     ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
     ROLE_PROPOSAL_STATUS_PENDING,
 };
@@ -521,6 +521,19 @@ pub struct Capabilities {
     pub operations: BTreeMap<String, bool>,
 }
 
+/// An active session as `listSessions` answers one (#656), the contract's
+/// `IdentitySession`: never its token or its hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentitySession {
+    pub id: String,
+    pub created_at: String,
+    pub expires_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
+    pub current: bool,
+}
+
 /// A user as the administration routes answer one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IdentityUser {
@@ -662,6 +675,16 @@ fn identity_api_key(key: ApiKey) -> IdentityApiKey {
         created_at: format_rfc3339(key.created_at),
         expires_at: format_rfc3339(key.expires_at),
         last_used_at: key.last_used_at.map(format_rfc3339),
+    }
+}
+
+fn identity_session(session: Session, current_session_id: &str) -> IdentitySession {
+    IdentitySession {
+        current: session.id == current_session_id,
+        id: session.id,
+        created_at: format_rfc3339(session.created_at),
+        expires_at: format_rfc3339(session.expires_at),
+        last_seen_at: session.last_seen_at.map(format_rfc3339),
     }
 }
 
@@ -1363,6 +1386,63 @@ impl Service {
             .revoke_session(&caller.session_id, self.now())
             .await
             .map_err(|err| internal(&err))
+    }
+
+    /// Lists the caller's active sessions, newest first (#656): non-revoked,
+    /// unexpired and within the idle timeout, with `current` set on the
+    /// session that authenticated the request. An API key's or OAuth token's
+    /// principal is 403 `forbidden`.
+    pub async fn list_sessions(
+        &self,
+        caller: &IdentityPrincipal,
+    ) -> Result<Vec<IdentitySession>, ApiError> {
+        if caller.id.is_empty() {
+            return Err(unauthenticated());
+        }
+        require_session(caller)?;
+        if caller.session_id.is_empty() {
+            return Err(unauthenticated());
+        }
+        let sessions = self
+            .store
+            .list_sessions(&caller.id)
+            .await
+            .map_err(|err| store_error(err, "User"))?;
+        let now = self.now();
+        let idle = self.config.idle_timeout();
+        let mut out = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            if session.revoked_at.is_some() || now >= session.expires_at {
+                continue;
+            }
+            let last_seen = session.last_seen_at.unwrap_or(session.created_at);
+            if !idle.is_zero() && since(now, last_seen) >= idle {
+                continue;
+            }
+            out.push(identity_session(session, &caller.session_id));
+        }
+        Ok(out)
+    }
+
+    /// Revokes the caller's session with `session_id` (#656). A session that
+    /// does not exist, is another user's or is revoked already is 404. An
+    /// API key's or OAuth token's principal is 403 `forbidden`.
+    pub async fn revoke_session(
+        &self,
+        caller: &IdentityPrincipal,
+        session_id: &str,
+    ) -> Result<(), ApiError> {
+        if caller.id.is_empty() {
+            return Err(unauthenticated());
+        }
+        require_session(caller)?;
+        if caller.session_id.is_empty() {
+            return Err(unauthenticated());
+        }
+        self.store
+            .revoke_user_session(&caller.id, session_id, self.now())
+            .await
+            .map_err(|err| store_error(err, "Session"))
     }
 
     /// The caller's user, roles and permissions.

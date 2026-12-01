@@ -65,11 +65,11 @@ func generateUserRoutesAPI(t *testing.T, schema *ir.Schema) *apigen.APIOutput {
 // and the tool manifest read them.
 func TestUserRoutesAreEndpoints(t *testing.T) {
 	output := generateUserRoutesAPI(t, loadUserRoutesAPI(t))
-	// The six session routes and the three API key routes of Account, the
+	// The eight session routes and the three API key routes of Account, the
 	// thirteen administration routes and the two API key routes of
 	// AccountAdmin (D114), and greet.
-	if len(output.Endpoints) != 25 {
-		t.Fatalf("got %d endpoints, want 25", len(output.Endpoints))
+	if len(output.Endpoints) != 27 {
+		t.Fatalf("got %d endpoints, want 27", len(output.Endpoints))
 	}
 	byName := map[string]apigen.EndpointInfo{}
 	for _, endpoint := range output.Endpoints {
@@ -104,6 +104,15 @@ func TestUserRoutesAreEndpoints(t *testing.T) {
 	}
 	if list := byName["listUsers"]; len(list.ScalarArgs) != 1 || list.ScalarArgs[0].Name != "pending" || list.ArgumentsInBody() {
 		t.Errorf("listUsers' arguments = %+v, want pending in the query", list.ScalarArgs)
+	}
+	if list := byName["listSessions"]; list.Path != "/api/auth/sessions" || list.Method != "GET" || !list.RequiresAuth ||
+		list.OutputType != "IdentitySession" || !list.OutputIsArray || list.RateLimit != nil || len(list.RequiredPerms) != 0 || list.MCP != nil {
+		t.Errorf("listSessions = %+v", list)
+	}
+	if revoke := byName["revokeSession"]; revoke.Path != "/api/auth/sessions/{id}" || revoke.Method != "DELETE" || !revoke.RequiresAuth ||
+		revoke.OutputType != "boolean" || revoke.RateLimit != nil || len(revoke.RequiredPerms) != 0 || revoke.MCP != nil ||
+		len(revoke.PathParams) != 1 || revoke.PathParams[0].Name != ir.IdentityIDArgument {
+		t.Errorf("revokeSession = %+v", revoke)
 	}
 	// The API key routes (D114): a signed-in user's own under auth/keys,
 	// createApiKey rate-limited and hidden as a tool for the credential it
@@ -176,7 +185,7 @@ func TestImplementedOutputLeavesOutUserRoutes(t *testing.T) {
 	if len(view.Endpoints) != 1 || view.Endpoints[0].Name != "greet" {
 		t.Fatalf("view endpoints = %+v", view.Endpoints)
 	}
-	if len(view.IdentityEndpoints) != 24 || len(view.RoutedEndpoints()) != 25 {
+	if len(view.IdentityEndpoints) != 26 || len(view.RoutedEndpoints()) != 27 {
 		t.Fatalf("view: %d identity endpoints, %d routed", len(view.IdentityEndpoints), len(view.RoutedEndpoints()))
 	}
 	// The administration routes' permission check is the identity
@@ -188,7 +197,7 @@ func TestImplementedOutputLeavesOutUserRoutes(t *testing.T) {
 	if !view.Auth.Identity || !view.AuthWired() || view.IsPublic {
 		t.Errorf("view: Auth %+v, AuthWired %v, IsPublic %v; want the identity wiring without public", view.Auth, view.AuthWired(), view.IsPublic)
 	}
-	if view.OpenAPISpecRaw != output.OpenAPISpecRaw || len(output.Endpoints) != 25 {
+	if view.OpenAPISpecRaw != output.OpenAPISpecRaw || len(output.Endpoints) != 27 {
 		t.Error("the view changed the output, or its OpenAPI document")
 	}
 	plain := generateServiceAuthFixtureAPI(t)
@@ -205,7 +214,7 @@ func TestImplementedOutputLeavesOutUserRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(alone.Endpoints) != 0 || len(alone.IdentityEndpoints) != 24 || !alone.HasAuth || alone.HasPermissionEndpoints || !alone.RoutesNeedTime {
+	if len(alone.Endpoints) != 0 || len(alone.IdentityEndpoints) != 26 || !alone.HasAuth || alone.HasPermissionEndpoints || !alone.RoutesNeedTime {
 		t.Errorf("the route sets alone: %d endpoints, %d identity endpoints, HasAuth %v, HasPermissionEndpoints %v, RoutesNeedTime %v", len(alone.Endpoints), len(alone.IdentityEndpoints), alone.HasAuth, alone.HasPermissionEndpoints, alone.RoutesNeedTime)
 	}
 }
@@ -268,6 +277,8 @@ func TestOpenAPIUserRoutesGolden(t *testing.T) {
 		// key, beside the cross-origin refusal (D114).
 		{"/api/auth/logout", "post", []string{"200", "400", "401", "403", "500"}},
 		{"/api/auth/password", "post", []string{"200", "400", "401", "403", "500"}},
+		{"/api/auth/sessions", "get", []string{"200", "400", "401", "403", "500"}},
+		{"/api/auth/sessions/{id}", "delete", []string{"200", "400", "401", "403", "404", "500"}},
 		// The API key routes: createApiKey answers 422 for a malformed
 		// permission, and a revoke 404 for a key that is not there.
 		{"/api/auth/keys", "post", []string{"200", "400", "401", "403", "422", "500"}},
@@ -293,6 +304,7 @@ func TestOpenAPIUserRoutesGolden(t *testing.T) {
 	// (D114).
 	for _, route := range [][2]string{
 		{"/api/auth/logout", "post"}, {"/api/auth/password", "post"},
+		{"/api/auth/sessions", "get"}, {"/api/auth/sessions/{id}", "delete"},
 		{"/api/auth/keys", "post"}, {"/api/auth/keys", "get"}, {"/api/auth/keys/{id}", "delete"},
 	} {
 		if got := spec.Paths[route[0]][route[1]].Responses["403"].Description; !strings.HasPrefix(got, ir.IdentityCodeForbidden+": ") {
@@ -303,6 +315,7 @@ func TestOpenAPIUserRoutesGolden(t *testing.T) {
 		t.Errorf("createApiKey's 422 = %q", got)
 	}
 	for _, route := range [][2]string{
+		{"/api/auth/sessions/{id}", "delete"},
 		{"/api/auth/keys/{id}", "delete"}, {"/api/auth/admin/users/{id}/keys", "get"}, {"/api/auth/admin/users/{id}/keys/{keyId}", "delete"},
 	} {
 		if got := spec.Paths[route[0]][route[1]].Responses["404"].Description; !strings.HasPrefix(got, ir.IdentityCodeNotFound+": ") {
@@ -311,7 +324,7 @@ func TestOpenAPIUserRoutesGolden(t *testing.T) {
 	}
 	for _, route := range [][2]string{
 		{"/api/auth/login", "post"}, {"/api/auth/logout", "post"}, {"/api/auth/me", "get"}, {"/api/auth/capabilities", "get"},
-		{"/api/auth/password", "post"}, {"/api/auth/register", "post"}, {"/api/auth/admin/users/{id}/roles/{roleId}", "delete"},
+		{"/api/auth/password", "post"}, {"/api/auth/sessions", "get"}, {"/api/auth/sessions/{id}", "delete"}, {"/api/auth/register", "post"}, {"/api/auth/admin/users/{id}/roles/{roleId}", "delete"},
 		{"/api/auth/keys", "post"}, {"/api/auth/keys", "get"}, {"/api/auth/keys/{id}", "delete"},
 		{"/api/auth/admin/users/{id}/keys", "get"}, {"/api/auth/admin/users/{id}/keys/{keyId}", "delete"},
 		{"/api/greeting", "get"},
@@ -320,13 +333,13 @@ func TestOpenAPIUserRoutesGolden(t *testing.T) {
 			t.Errorf("the OpenAPI document has no %s %s", route[1], route[0])
 		}
 	}
-	// Each operation is a path's method, once: the 25 endpoints.
+	// Each operation is a path's method, once: the 27 endpoints.
 	operations := 0
 	for _, methods := range spec.Paths {
 		operations += len(methods)
 	}
-	if operations != 25 {
-		t.Errorf("the OpenAPI document describes %d operations, want 25", operations)
+	if operations != 27 {
+		t.Errorf("the OpenAPI document describes %d operations, want 27", operations)
 	}
 }
 
@@ -367,6 +380,8 @@ func TestWriteAPIGoldenUserRoutes(t *testing.T) {
 		`Handler: identityHandler(cfg.Identity, "grantRole"),`,
 		`cfg.Identity.RequirePermissions("identity.roles.write"),`,
 		`runtimemiddleware.RateLimit(10, time.Minute, LoggerFromContext, runtimemiddleware.WithClientRateLimits(cfg.ClientRateLimits, "POST /api/auth/login")),`,
+		"\t\t\tPath:    \"/auth/sessions\",\n\t\t\tHandler: identityHandler(cfg.Identity, \"listSessions\"),\n\t\t},\n",
+		"\t\t\tPath:    \"/auth/sessions/{id}\",\n\t\t\tHandler: identityHandler(cfg.Identity, \"revokeSession\"),\n\t\t},\n",
 		// The API key routes (D114), createApiKey behind its rate limit and
 		// an administrator's behind users.read and users.write.
 		"\t\t\tPath:    \"/auth/keys\",\n\t\t\tHandler: identityHandler(cfg.Identity, \"createApiKey\"),\n\t\t\tMiddlewares: []runtimerouting.Middleware{\n\t\t\t\truntimemiddleware.RateLimit(10, time.Minute, LoggerFromContext, runtimemiddleware.WithClientRateLimits(cfg.ClientRateLimits, \"POST /api/auth/keys\")),\n",
@@ -387,6 +402,8 @@ func TestWriteAPIGoldenUserRoutes(t *testing.T) {
 		`{OperationID: "AccountLoginHandler"},`,
 		`{OperationID: "AccountMeHandler", RequiresAuth: true},`,
 		`{OperationID: "AccountAdminGrantRoleHandler", RequiresAuth: true, Permissions: []string{"identity.roles.write"}},`,
+		`{OperationID: "AccountListSessionsHandler", RequiresAuth: true},`,
+		`{OperationID: "AccountRevokeSessionHandler", RequiresAuth: true},`,
 		`{OperationID: "AccountCreateApiKeyHandler", RequiresAuth: true},`,
 		`{OperationID: "AccountListApiKeysHandler", RequiresAuth: true},`,
 		`{OperationID: "AccountRevokeApiKeyHandler", RequiresAuth: true},`,

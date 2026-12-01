@@ -150,6 +150,7 @@ export type {
   IdentityRole,
   IdentityRoleProposal,
   IdentityServiceOptions,
+  IdentitySession,
   IdentityUser,
   IssuedSession,
   LoginInput,

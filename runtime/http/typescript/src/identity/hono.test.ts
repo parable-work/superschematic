@@ -606,6 +606,8 @@ describe('identity routes', () => {
       'GET /api/auth/me caller 600',
       'GET /api/auth/capabilities caller 600',
       'POST /api/auth/password caller 10',
+      'GET /api/auth/sessions caller 600',
+      'DELETE /api/auth/sessions/{id} caller 600',
       'POST /api/auth/register public 5',
       'POST /api/auth/admin/users identity.users.write 600',
       'GET /api/auth/admin/users identity.users.read 600',

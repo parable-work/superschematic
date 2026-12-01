@@ -503,6 +503,9 @@ func testSessions(t *testing.T, s *server) {
 		"AccountAdminListUsersHandler": false,
 		"AccountAdminListRolesHandler": true,
 		"AccountAdminCreateRoleHandler": false,
+		// Session management routes (#656).
+		"AccountListSessionsHandler":  true,
+		"AccountRevokeSessionHandler": true,
 		// The API key routes (D114): her own need a caller alone, and an
 		// administrator's need users.read and users.write, which member
 		// lacks.
@@ -516,8 +519,8 @@ func testSessions(t *testing.T, s *server) {
 			t.Errorf("capabilities[%s] = %v (listed %v), want %v", operation, got, ok, want)
 		}
 	}
-	if len(capabilities.Operations) != 25 {
-		t.Errorf("capabilities lists %d operations, want 25", len(capabilities.Operations))
+	if len(capabilities.Operations) != 27 {
+		t.Errorf("capabilities lists %d operations, want 27", len(capabilities.Operations))
 	}
 
 	greeting, err := ada.GreetingNamespace.Greet(ctx)
@@ -697,6 +700,10 @@ func testAPIKeys(t *testing.T, s *server) {
 	expect(t, "revokeApiKey with a key", err, 403, "forbidden")
 	_, err = agent.AccountNamespace.Logout(ctx)
 	expect(t, "logout with a key", err, 403, "forbidden")
+	_, err = agent.AccountNamespace.ListSessions(ctx)
+	expect(t, "listSessions with a key", err, 403, "forbidden")
+	_, err = agent.AccountNamespace.RevokeSession(ctx, whole.Id.String())
+	expect(t, "revokeSession with a key", err, 403, "forbidden")
 	_, err = everything.AccountNamespace.ChangePassword(ctx, types.ChangePasswordInput{Current: adminPassword, Password: "a new password"})
 	expect(t, "changePassword with a key", err, 403, "forbidden")
 

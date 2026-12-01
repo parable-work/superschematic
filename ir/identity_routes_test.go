@@ -10,7 +10,7 @@ import (
 // caller's copy does not change the table.
 func TestIdentityOperationErrors(t *testing.T) {
 	ops := []string{
-		IdentityOpLogin, IdentityOpLogout, IdentityOpMe, IdentityOpCapabilities, IdentityOpChangePassword, IdentityOpRegister,
+		IdentityOpLogin, IdentityOpLogout, IdentityOpMe, IdentityOpCapabilities, IdentityOpChangePassword, IdentityOpListSessions, IdentityOpRevokeSession, IdentityOpRegister,
 		IdentityOpCreateUser, IdentityOpListUsers, IdentityOpGetUser, IdentityOpDisableUser, IdentityOpEnableUser, IdentityOpApproveUser,
 		IdentityOpSetUserPassword,
 		IdentityOpListRoles, IdentityOpCreateRole, IdentityOpUpdateRole, IdentityOpDeleteRole, IdentityOpGrantRole, IdentityOpRevokeRole,
@@ -47,7 +47,7 @@ func TestIdentityOperationErrors(t *testing.T) {
 	}
 	// An operation of a caller's own account refuses an API key (D114).
 	for _, op := range []string{
-		IdentityOpLogout, IdentityOpChangePassword, IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRevokeAPIKey,
+		IdentityOpLogout, IdentityOpChangePassword, IdentityOpListSessions, IdentityOpRevokeSession, IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRevokeAPIKey,
 		// And the consent and connected-app routes an API key or an OAuth
 		// token (#695).
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants, IdentityOpRevokeOAuthGrant,

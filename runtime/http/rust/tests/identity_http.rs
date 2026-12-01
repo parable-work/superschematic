@@ -26,9 +26,9 @@ use superschematic_http_runtime::access::{team_subjects, TeamAuthenticator, Team
 use superschematic_http_runtime::access::{AccessLog, AccessLogEntry, AccessLogKind, Logged};
 use superschematic_http_runtime::identity::{
     hash_password, hash_token, new_api_key, Argon2Params, Config, CreateApiKeyInput,
-    IdentityAuthenticator, IdentityPrincipal, NewApiKey, NewUser, NewUserGrants, Route, Service,
-    SqlStore, Store, Transport, UserAdministration, UserSessions, API_KEY_LENGTH, API_KEY_PREFIX,
-    CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
+    IdentityAuthenticator, IdentityPrincipal, NewApiKey, NewSession, NewUser, NewUserGrants, Route,
+    Service, SqlStore, Store, Transport, UserAdministration, UserSessions, API_KEY_LENGTH,
+    API_KEY_PREFIX, CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
     CODE_INVALID_PERMISSION, CODE_NOT_FOUND, CODE_UNAUTHORIZED, HOST_COOKIE_NAME, OPERATIONS,
     OP_CREATE_API_KEY, OP_LIST_API_KEYS, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_ME,
     OP_REVOKE_API_KEY, OP_REVOKE_USER_API_KEY, TOKEN_LENGTH,
@@ -3096,4 +3096,300 @@ async fn identity_authenticator_wrap_composes_extension_grants_teams_and_logging
     let mut forged = admin_principal.to_principal();
     forged.kind = PrincipalKind::Extension;
     assert!(IdentityPrincipal::from_principal(&forged).is_none());
+}
+
+/// `listSessions` lists the caller's active sessions newest first (excluding
+/// revoked, expired and idle sessions, marking `current`, never leaking token
+/// hashes); `revokeSession` revokes one of the caller's sessions, enforces
+/// cross-origin on cookie `DELETE`, clears the session cookie only when
+/// revoking the current session, and both refuse API keys and OAuth tokens
+/// with 403 `forbidden` (#656).
+#[tokio::test]
+async fn list_and_revoke_sessions() {
+    const CFG: &str = r#"{"sessionTtlSeconds": 3600, "idleTimeoutSeconds": 600, "touchIntervalSeconds": 60, "password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}, "trustedOrigins": ["https://app.example.com"]}"#;
+    for db in databases().await {
+        let h = harness_over(db, &support::descriptor(|_| {}), CFG, with_api_keys).await;
+
+        // Unauthenticated requests are 401.
+        expect(
+            &h.send("GET", "/auth/sessions", None, &[]).await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+        expect(
+            &h.send("DELETE", &format!("/auth/sessions/{MISSING}"), None, &[])
+                .await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+
+        // Older session (will become idle), middle bearer session, newest cookie session.
+        let idle_token = h.login("member@example.com", USER_PASSWORD).await;
+        h.clock.advance(Duration::from_secs(120));
+        let mid_token = h.login("member@example.com", USER_PASSWORD).await;
+        h.clock.advance(Duration::from_secs(120));
+        let cookie_login = h
+            .send(
+                "POST",
+                "/auth/login",
+                Some(json!({"login": "member@example.com", "password": USER_PASSWORD, "session": "cookie"})),
+                &[("sec-fetch-site", "same-origin")],
+            )
+            .await;
+        expect(&cookie_login, 200, "");
+        let cookie_val = cookie_login.cookies[0]
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+
+        // Admin's session must never be visible or revocable by member.
+        let admin_token = h.login("admin@example.com", ADMIN_PASSWORD).await;
+        let admin_auth = bearer(&admin_token);
+        let admin_sessions = h.call("GET", "/auth/sessions", None, &admin_auth).await;
+        expect(&admin_sessions, 200, "");
+        let admin_sess_id = admin_sessions.data().as_array().unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Advance 7m (now = 11m): idle_token idle 11m >= 10m; mid_token idle 9m < 10m; cookie 7m < 10m.
+        h.clock.advance(Duration::from_secs(420));
+        // Insert an explicitly expired session row (expiresAt == now).
+        h.store
+            .create_session(NewSession {
+                user_id: h.member_id.clone(),
+                token_hash: "e".repeat(64),
+                created_at: h.clock.now() - Duration::from_secs(60),
+                expires_at: h.clock.now(),
+            })
+            .await
+            .unwrap();
+
+        let listed = h
+            .send(
+                "GET",
+                "/auth/sessions",
+                None,
+                &[("cookie", cookie_val.as_str())],
+            )
+            .await;
+        expect(&listed, 200, "");
+        let items = listed.data().as_array().unwrap();
+        assert_eq!(items.len(), 2, "got {items:?}");
+        assert_eq!(items[0]["current"], true);
+        assert_eq!(items[1]["current"], false);
+        assert!(items[0].get("lastSeenAt").is_some(), "{:?}", items[0]);
+        assert!(items[1].get("lastSeenAt").is_none(), "{:?}", items[1]);
+        for item in items {
+            assert!(item.get("tokenHash").is_none(), "leaked tokenHash: {item}");
+            assert!(item.get("token").is_none(), "leaked token: {item}");
+        }
+        let cookie_sess_id = items[0]["id"].as_str().unwrap().to_owned();
+        let mid_sess_id = items[1]["id"].as_str().unwrap().to_owned();
+
+        // Idle session itself is rejected 401.
+        let idle_auth = bearer(&idle_token);
+        expect(
+            &h.call("GET", "/auth/me", None, &idle_auth).await,
+            401,
+            CODE_UNAUTHORIZED,
+        );
+
+        let mid_auth = bearer(&mid_token);
+        assert_non_session_callers_refused(&h, &mid_auth, &mid_sess_id).await;
+        assert_session_revocations(
+            &h,
+            &cookie_val,
+            &cookie_sess_id,
+            &mid_auth,
+            &mid_sess_id,
+            &admin_auth,
+            &admin_sess_id,
+        )
+        .await;
+    }
+}
+
+/// API keys and OAuth tokens are refused 403 `forbidden` on session management.
+async fn assert_non_session_callers_refused(h: &Harness, session_auth: &str, sess_id: &str) {
+    let key_res = h
+        .call(
+            "POST",
+            "/auth/keys",
+            Some(json!({"name": "ci"})),
+            session_auth,
+        )
+        .await;
+    expect(&key_res, 200, "");
+    let key_auth = bearer(key_res.data()["token"].as_str().unwrap());
+    expect(
+        &h.call("GET", "/auth/sessions", None, &key_auth).await,
+        403,
+        CODE_FORBIDDEN,
+    );
+    expect(
+        &h.call(
+            "DELETE",
+            &format!("/auth/sessions/{sess_id}"),
+            None,
+            &key_auth,
+        )
+        .await,
+        403,
+        CODE_FORBIDDEN,
+    );
+
+    let oauth_principal = IdentityPrincipal {
+        id: h.member_id.clone(),
+        login: "member@example.com".to_owned(),
+        name: "Member".to_owned(),
+        roles: Vec::new(),
+        permissions: Vec::new(),
+        session_id: String::new(),
+        api_key_id: String::new(),
+        oauth_grant_id: "grant-1".to_owned(),
+        transport: Transport::Bearer,
+        signed_in_at: None,
+    };
+    assert_eq!(
+        h.service
+            .list_sessions(&oauth_principal)
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.service
+            .revoke_session(&oauth_principal, sess_id)
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// Verifies cross-origin refusal, 404 ownership/invalid checks, revoking another
+/// session without clearing cookie, revoking current cookie session with cookie
+/// clear, and revoking current bearer session without Set-Cookie.
+async fn assert_session_revocations(
+    h: &Harness,
+    cookie_val: &str,
+    cookie_sess_id: &str,
+    mid_auth: &str,
+    mid_sess_id: &str,
+    admin_auth: &str,
+    admin_sess_id: &str,
+) {
+    // Cross-origin cookie DELETE is refused 403 cross_origin and does not revoke.
+    expect(
+        &h.send(
+            "DELETE",
+            &format!("/auth/sessions/{mid_sess_id}"),
+            None,
+            &[
+                ("cookie", cookie_val),
+                ("origin", "https://evil.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+        )
+        .await,
+        403,
+        CODE_CROSS_ORIGIN,
+    );
+    expect(&h.call("GET", "/auth/me", None, mid_auth).await, 200, "");
+
+    // Another user's session, missing UUID, and invalid id are 404.
+    let same_cookie = [("cookie", cookie_val), ("sec-fetch-site", "same-origin")];
+    for bad in [admin_sess_id, MISSING, "not-a-uuid"] {
+        expect(
+            &h.send(
+                "DELETE",
+                &format!("/auth/sessions/{bad}"),
+                None,
+                &same_cookie,
+            )
+            .await,
+            404,
+            CODE_NOT_FOUND,
+        );
+    }
+    expect(&h.call("GET", "/auth/me", None, admin_auth).await, 200, "");
+
+    // Revoking another session returns true, does not clear cookie, and invalidates it.
+    let rev_other = h
+        .send(
+            "DELETE",
+            &format!("/auth/sessions/{mid_sess_id}"),
+            None,
+            &same_cookie,
+        )
+        .await;
+    expect_true(&rev_other);
+    assert!(rev_other.cookies.is_empty(), "{:?}", rev_other.cookies);
+    expect(
+        &h.call("GET", "/auth/me", None, mid_auth).await,
+        401,
+        CODE_UNAUTHORIZED,
+    );
+    expect(
+        &h.send(
+            "DELETE",
+            &format!("/auth/sessions/{mid_sess_id}"),
+            None,
+            &same_cookie,
+        )
+        .await,
+        404,
+        CODE_NOT_FOUND,
+    );
+
+    // Revoking current cookie session returns true AND clears the cookie.
+    let rev_self = h
+        .send(
+            "DELETE",
+            &format!("/auth/sessions/{cookie_sess_id}"),
+            None,
+            &same_cookie,
+        )
+        .await;
+    expect_true(&rev_self);
+    assert_eq!(rev_self.cookies.len(), 1, "{:?}", rev_self.cookies);
+    assert!(
+        rev_self.cookies[0].contains("Max-Age=0"),
+        "{:?}",
+        rev_self.cookies
+    );
+    expect(
+        &h.send("GET", "/auth/me", None, &[("cookie", cookie_val)])
+            .await,
+        401,
+        CODE_UNAUTHORIZED,
+    );
+
+    // Bearer revoking current session returns true without Set-Cookie and invalidates token.
+    let fresh_token = h.login("member@example.com", USER_PASSWORD).await;
+    let fresh_auth = bearer(&fresh_token);
+    let fresh_list = h.call("GET", "/auth/sessions", None, &fresh_auth).await;
+    expect(&fresh_list, 200, "");
+    let fresh_id = fresh_list.data().as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev_bearer = h
+        .call(
+            "DELETE",
+            &format!("/auth/sessions/{fresh_id}"),
+            None,
+            &fresh_auth,
+        )
+        .await;
+    expect_true(&rev_bearer);
+    assert!(rev_bearer.cookies.is_empty(), "{:?}", rev_bearer.cookies);
+    expect(
+        &h.call("GET", "/auth/me", None, &fresh_auth).await,
+        401,
+        CODE_UNAUTHORIZED,
+    );
 }

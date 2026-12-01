@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         CreateApiKeyInput,
         CreatedApiKey,
         CurrentUser,
+        IdentitySession,
         LoginInput,
         LoginResult,
         RegisterInput,
@@ -449,6 +450,19 @@ class AccountNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "ApiKey", True)
+    def list_sessions(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[IdentitySession]:
+        path = "/api/auth/sessions"
+        query_params: dict[str, Any] | None = None
+        response = self._client.request(
+            method="GET",
+            path=path,
+            body=None,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "IdentitySession", True)
     def login(self, input_data: LoginInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> LoginResult:
         path = "/api/auth/login"
         if input_data is None:
@@ -515,6 +529,19 @@ class AccountNamespace:
         return self._coerce_response(response, "RegisterResult", False)
     def revoke_api_key(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
         path = f"/api/auth/keys/{path_segment(id)}"
+        query_params: dict[str, Any] | None = None
+        response = self._client.request(
+            method="DELETE",
+            path=path,
+            body=None,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "", False)
+    def revoke_session(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        path = f"/api/auth/sessions/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
             method="DELETE",

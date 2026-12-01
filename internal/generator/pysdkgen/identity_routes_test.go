@@ -67,8 +67,8 @@ func TestTheSDKHasAMethodForEachUserRoute(t *testing.T) {
 		}
 	}
 	want := []string{
-		"account.capabilities", "account.change_password", "account.create_api_key", "account.list_api_keys", "account.login",
-		"account.logout", "account.me", "account.register", "account.revoke_api_key",
+		"account.capabilities", "account.change_password", "account.create_api_key", "account.list_api_keys", "account.list_sessions", "account.login",
+		"account.logout", "account.me", "account.register", "account.revoke_api_key", "account.revoke_session",
 		"account_admin.approve_user", "account_admin.create_role", "account_admin.create_user", "account_admin.delete_role",
 		"account_admin.disable_user", "account_admin.enable_user", "account_admin.get_user",
 		"account_admin.grant_role", "account_admin.list_roles", "account_admin.list_user_api_keys", "account_admin.list_users",

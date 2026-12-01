@@ -4,6 +4,7 @@ import { honoPath, mountManualOperation, type RouterRuntimeOptions } from '../ho
 import type { OperationAuth, OperationSpec, RequestContext } from '../operation.js';
 import { HttpProblem, badRequest, internal, problemResponse } from '../problem.js';
 import { readCapped } from '../read-capped.js';
+import { idKey } from '../uuid.js';
 import { identityAuthenticator, identityPrincipalOf } from './authenticator.js';
 import { hasNonIntegerLexeme } from './config.js';
 import { corsAnswer, requestHost, type CorsAnswer } from './crossorigin.js';
@@ -112,6 +113,8 @@ export type IdentityOperationName =
   | 'me'
   | 'capabilities'
   | 'changePassword'
+  | 'listSessions'
+  | 'revokeSession'
   | 'register'
   | 'createApiKey'
   | 'listApiKeys'
@@ -158,6 +161,8 @@ export const identityOperations: readonly IdentityOperation[] = [
   { name: 'me', administration: false, method: 'GET', path: 'me', rule: 'caller' },
   { name: 'capabilities', administration: false, method: 'GET', path: 'capabilities', rule: 'caller' },
   { name: 'changePassword', administration: false, method: 'POST', path: 'password', rule: 'caller', rateLimitPerMinute: CHANGE_PASSWORD_RATE_LIMIT },
+  { name: 'listSessions', administration: false, method: 'GET', path: 'sessions', rule: 'caller' },
+  { name: 'revokeSession', administration: false, method: 'DELETE', path: 'sessions/{id}', rule: 'caller' },
   { name: 'register', administration: false, method: 'POST', path: 'register', rule: 'public', rateLimitPerMinute: REGISTER_RATE_LIMIT },
   { name: 'createApiKey', administration: false, apiKeys: true, method: 'POST', path: 'keys', rule: 'caller', rateLimitPerMinute: CREATE_API_KEY_RATE_LIMIT },
   { name: 'listApiKeys', administration: false, apiKeys: true, method: 'GET', path: 'keys', rule: 'caller' },
@@ -391,6 +396,14 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
         await service.changePassword(p, await decodeBody<ChangePasswordInput>(c.req.raw, CHANGE_PASSWORD_FIELDS));
         return done(requestId);
       });
+    case 'listSessions':
+      return authed(async (_c, requestId, p) => ok(await service.listSessions(p), requestId));
+    case 'revokeSession':
+      return authed(async (c, requestId, p) => {
+        const id = pathParam(c, 'id');
+        await service.revokeSession(p, id);
+        return done(requestId, p.transport === 'cookie' && idKey(id) === idKey(p.sessionId) ? { 'set-cookie': service.clearCookie() } : {});
+      });
     case 'createUser':
       return authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS)), requestId));
     case 'listUsers':
@@ -545,7 +558,17 @@ export function identityRoutes<E extends Env = Env>(service: IdentityService, op
       base = administration.path || DEFAULT_USER_ADMINISTRATION_PATH;
     } else {
       if (!sessions) continue;
-      if (sessions.noLogin && (op.name === 'login' || op.name === 'logout' || op.name === 'changePassword' || op.name === 'register')) continue;
+      if (
+        sessions.noLogin &&
+        (op.name === 'login' ||
+          op.name === 'logout' ||
+          op.name === 'changePassword' ||
+          op.name === 'listSessions' ||
+          op.name === 'revokeSession' ||
+          op.name === 'register')
+      ) {
+        continue;
+      }
       if (!sessions.register && op.name === 'register') continue;
       if (op.apiKeys && !service.apiKeys) continue;
       if (op.oauth && (sessions.noLogin || !service.oauth)) continue;

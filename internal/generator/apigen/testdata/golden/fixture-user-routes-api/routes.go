@@ -371,6 +371,18 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 				runtimemiddleware.RateLimit(10, time.Minute, LoggerFromContext, runtimemiddleware.WithClientRateLimits(cfg.ClientRateLimits, "POST /api/auth/password")),
 			},
 		},
+		// Lists the caller's active sessions, newest first, never a token or hash.
+		{
+			Method:  "GET",
+			Path:    "/auth/sessions",
+			Handler: identityHandler(cfg.Identity, "listSessions"),
+		},
+		// Revokes a session of the caller's, which authenticates no request after. It answers true.
+		{
+			Method:  "DELETE",
+			Path:    "/auth/sessions/{id}",
+			Handler: identityHandler(cfg.Identity, "revokeSession"),
+		},
 		{
 			Method:  "GET",
 			Path:    "/greeting",

@@ -76,6 +76,7 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 	for _, want := range []string{
 		"const SIGN_IN_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_LOGIN;",
 		"const CHANGE_PASSWORD_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_CHANGE_PASSWORD;",
+		`#[page(POST "/console/account/sessions/revoke")]`,
 	} {
 		if !strings.Contains(pages, want) {
 			t.Errorf("the default pages lack %s", want)
@@ -510,6 +511,96 @@ async fn changing_the_password_ends_the_other_sessions() {
     let reply = send(&router, "GET", "/console/account", Some(&there), &[]).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
     sign_in(&router, "member@example.com", "a new password").await;
+}
+
+// Extracts every hidden session input value from the account page's revoke forms.
+fn session_ids(body: &str) -> Vec<String> {
+    let needle = r#"<input type="hidden" name="session" value=""#;
+    let mut ids = Vec::new();
+    let mut rest = body;
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let end = after.find('"').expect("closing quote on session input");
+        ids.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    ids
+}
+
+#[tokio::test]
+async fn the_account_page_lists_and_revokes_sessions() {
+    let router = app().await;
+    let first = sign_in(&router, "member@example.com", PASSWORD).await;
+    let second = sign_in(&router, "member@example.com", PASSWORD).await;
+    let admin = sign_in(&router, "admin@example.com", PASSWORD).await;
+
+    let admin_account = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert_eq!(admin_account.status, StatusCode::OK, "{}", admin_account.body);
+    let admin_ids = session_ids(&admin_account.body);
+    assert_eq!(admin_ids.len(), 1, "{}", admin_account.body);
+
+    let account = send(&router, "GET", "/console/account", Some(&second), &[]).await;
+    assert_eq!(account.status, StatusCode::OK, "{}", account.body);
+    assert!(account.body.contains(r#"<table class="ss-table" data-type="Session">"#), "{}", account.body);
+    assert!(account.body.contains(r#"action="/console/account/sessions/revoke""#), "{}", account.body);
+    assert_eq!(account.body.matches(r#"<td data-field="current">Current</td>"#).count(), 1, "{}", account.body);
+    assert_eq!(account.body.matches(r#"<td data-field="current">Active</td>"#).count(), 1, "{}", account.body);
+    assert!(account.body.contains(r#"aria-label="Revoke current session""#), "{}", account.body);
+    let first_token = first.split_once('=').unwrap().1;
+    let second_token = second.split_once('=').unwrap().1;
+    assert!(!account.body.contains(first_token) && !account.body.contains(second_token), "{}", account.body);
+
+    let ids = session_ids(&account.body);
+    assert_eq!(ids.len(), 2, "{}", account.body);
+    // Find which id is the current session (whose form carries aria-label="Revoke current session")
+    // and which is the other session.
+    let (current_id, other_id) = if account.body.contains(&format!(r#"value="{}"><button type="submit" aria-label="Revoke current session""#, ids[0])) {
+        (ids[0].clone(), ids[1].clone())
+    } else {
+        (ids[1].clone(), ids[0].clone())
+    };
+
+    // Missing session id is 422 and re-renders the account page.
+    let empty = send(&router, "POST", "/console/account/sessions/revoke", Some(&second), &[("session", "")]).await;
+    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", empty.body);
+    assert!(empty.body.contains("session is required") && empty.body.contains("<h1>Account</h1>"), "{}", empty.body);
+
+    // Revoking another user's session is 404 and leaves their session intact.
+    let foreign = send(&router, "POST", "/console/account/sessions/revoke", Some(&second), &[("session", &admin_ids[0])]).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(send(&router, "GET", "/console/account", Some(&admin), &[]).await.status, StatusCode::OK);
+
+    // Cross-origin POST is refused 403 and leaves the session intact.
+    let cross = http::Request::builder()
+        .method("POST")
+        .uri("/console/account/sessions/revoke")
+        .header("host", "app.example.com")
+        .header("cookie", second.as_str())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("origin", "https://evil.example.com")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::from(format!("session={}", encode(&other_id))))
+        .unwrap();
+    assert_eq!(router.handle(cross).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(send(&router, "GET", "/console/account", Some(&first), &[]).await.status, StatusCode::OK);
+
+    // Revoking another session redirects 303 without clearing the caller's cookie.
+    let revoked_other = send(&router, "POST", "/console/account/sessions/revoke", Some(&second), &[("session", &other_id)]).await;
+    assert_eq!(revoked_other.status, StatusCode::SEE_OTHER, "{}", revoked_other.body);
+    assert_eq!(revoked_other.location.as_deref(), Some("/console/account"));
+    assert!(!revoked_other.clears(), "{:?}", revoked_other.cookies);
+    assert_eq!(send(&router, "GET", "/console/account", Some(&first), &[]).await.status, StatusCode::UNAUTHORIZED);
+    let after_other = send(&router, "GET", "/console/account", Some(&second), &[]).await;
+    assert_eq!(after_other.status, StatusCode::OK, "{}", after_other.body);
+    assert_eq!(session_ids(&after_other.body), vec![current_id.clone()]);
+    assert_eq!(send(&router, "POST", "/console/account/sessions/revoke", Some(&second), &[("session", &other_id)]).await.status, StatusCode::NOT_FOUND);
+
+    // Revoking the current session redirects 303 AND clears the session cookie.
+    let revoked_self = send(&router, "POST", "/console/account/sessions/revoke", Some(&second), &[("session", &current_id)]).await;
+    assert_eq!(revoked_self.status, StatusCode::SEE_OTHER, "{}", revoked_self.body);
+    assert_eq!(revoked_self.location.as_deref(), Some("/console/account"));
+    assert!(revoked_self.clears(), "{:?}", revoked_self.cookies);
+    assert_eq!(send(&router, "GET", "/console/account", Some(&second), &[]).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

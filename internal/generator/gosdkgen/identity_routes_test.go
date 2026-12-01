@@ -85,6 +85,8 @@ func TestUserRoutesAreSDKMethods(t *testing.T) {
 			"Me":             {"GET", "/api/auth/me"},
 			"Capabilities":   {"GET", "/api/auth/capabilities"},
 			"ChangePassword": {"POST", "/api/auth/password"},
+			"ListSessions":   {"GET", "/api/auth/sessions"},
+			"RevokeSession":  {"DELETE", "/api/auth/sessions/%v"},
 			"Register":       {"POST", "/api/auth/register"},
 			"CreateApiKey":   {"POST", "/api/auth/keys"},
 			"ListApiKeys":    {"GET", "/api/auth/keys"},
@@ -176,7 +178,7 @@ func TestUserRoutesAreTools(t *testing.T) {
 		"account.createApiKey": credential,
 	}
 	want := []string{
-		"account.login", "account.logout", "account.me", "account.capabilities", "account.changePassword", "account.register",
+		"account.login", "account.logout", "account.me", "account.capabilities", "account.changePassword", "account.listSessions", "account.revokeSession", "account.register",
 		"account.createApiKey", "account.listApiKeys", "account.revokeApiKey",
 		"account-admin.createUser", "account-admin.listUsers", "account-admin.getUser", "account-admin.disableUser",
 		"account-admin.enableUser", "account-admin.approveUser", "account-admin.setUserPassword", "account-admin.listRoles", "account-admin.createRole",

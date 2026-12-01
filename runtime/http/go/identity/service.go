@@ -314,6 +314,15 @@ type (
 		Current  string `json:"current"`
 		Password string `json:"password"`
 	}
+	// IdentitySession is the contract's IdentitySession (#656): an active
+	// session as listSessions shows one, never its token or its hash.
+	IdentitySession struct {
+		ID         string     `json:"id"`
+		CreatedAt  time.Time  `json:"createdAt"`
+		ExpiresAt  time.Time  `json:"expiresAt"`
+		LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
+		Current    bool       `json:"current"`
+	}
 	CreateUserInput struct {
 		Login    string `json:"login"`
 		Name     string `json:"name,omitempty"`
@@ -923,6 +932,65 @@ func (s *Service) ChangePassword(ctx context.Context, p Principal, in ChangePass
 		return err
 	}
 	return s.store.SetPassword(ctx, p.ID, hash, s.now(), p.SessionID)
+}
+
+// ListSessions lists the caller's active sessions, newest first (#656):
+// non-revoked, unexpired and within the idle timeout, with Current set on
+// the session that authenticated the request. An API key's or OAuth
+// token's principal is 403 forbidden.
+func (s *Service) ListSessions(ctx context.Context, p Principal) ([]IdentitySession, error) {
+	if p.ID == "" {
+		return nil, unauthenticated(errors.New("the caller is not authenticated"))
+	}
+	if err := sessionOnly(p); err != nil {
+		return nil, err
+	}
+	if p.SessionID == "" {
+		return nil, unauthenticated(errors.New("the caller has no session"))
+	}
+	sessions, err := s.store.ListSessions(ctx, p.ID)
+	if err != nil {
+		return nil, storeError(err, "User")
+	}
+	now := s.now().UTC()
+	idle := s.cfg.IdleTimeout()
+	out := make([]IdentitySession, 0, len(sessions))
+	for _, sess := range sessions {
+		if sess.RevokedAt != nil || !now.Before(sess.ExpiresAt) {
+			continue
+		}
+		lastSeen := sess.CreatedAt
+		if sess.LastSeenAt != nil {
+			lastSeen = *sess.LastSeenAt
+		}
+		if idle > 0 && now.Sub(lastSeen) >= idle {
+			continue
+		}
+		out = append(out, IdentitySession{
+			ID:         sess.ID,
+			CreatedAt:  sess.CreatedAt,
+			ExpiresAt:  sess.ExpiresAt,
+			LastSeenAt: sess.LastSeenAt,
+			Current:    sess.ID == p.SessionID,
+		})
+	}
+	return out, nil
+}
+
+// RevokeSession revokes the caller's session with sessionID (#656). A
+// session that does not exist, is another user's or is revoked already is
+// 404. An API key's or OAuth token's principal is 403 forbidden.
+func (s *Service) RevokeSession(ctx context.Context, p Principal, sessionID string) error {
+	if p.ID == "" {
+		return unauthenticated(errors.New("the caller is not authenticated"))
+	}
+	if err := sessionOnly(p); err != nil {
+		return err
+	}
+	if p.SessionID == "" {
+		return unauthenticated(errors.New("the caller has no session"))
+	}
+	return storeError(s.store.RevokeUserSession(ctx, p.ID, sessionID, s.now()), "Session")
 }
 
 // require refuses a caller the matcher does not give the administration
