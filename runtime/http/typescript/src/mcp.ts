@@ -195,6 +195,8 @@ export class McpUnknownToolError extends Error {
 
 /** The tools one request is served: those its caller is offered, and how a call runs. */
 export interface McpToolSet {
+  /** Optional server-level domain instructions (e.g., `outputs.api.mcpInstructions`). */
+  readonly instructions?: string;
   list(): readonly McpTool[] | Promise<readonly McpTool[]>;
   call(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallOutcome>;
   /**
@@ -1228,6 +1230,8 @@ export interface RouterMcpBridgeOptions<E extends Env = any> {
   readonly baseUrl?: string;
   readonly served?: readonly McpServedTool[];
   readonly gate?: McpCallGate;
+  /** Optional server-level MCP domain instructions (`outputs.api.mcpInstructions`). */
+  readonly instructions?: string;
 }
 
 /** Per-invocation context passed to a RouterMcpBridge factory (e.g., from createAgents). */
@@ -1301,7 +1305,8 @@ export function createRouterMcpBridge<E extends Env = any>(
       true,
       true
     );
-    return withServedTools(set, served, ctx);
+    const combined = withServedTools(set, served, ctx);
+    return options.instructions ? { ...combined, instructions: options.instructions } : combined;
   };
 }
 

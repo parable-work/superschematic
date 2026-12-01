@@ -399,7 +399,9 @@ func TestMCPInstructionsEmittedInTSRouter(t *testing.T) {
 	}
 	for _, want := range []string{
 		"import { mcpInstructions, mcpTools } from './mcp';",
+		"export { mcpInstructions };",
 		"{ ...options.mcp, instructions: options.mcp?.instructions ?? mcpInstructions }",
+		"instructions: mcpInstructions,",
 	} {
 		if !strings.Contains(string(routerSrc), want) {
 			t.Errorf("router.ts missing %q:\n%s", want, routerSrc)

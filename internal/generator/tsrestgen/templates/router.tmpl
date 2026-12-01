@@ -226,6 +226,9 @@ import type { {{ join .GraphFacades ", " }} } from '{{ .GraphFacadeModule }}';
 import type { Implementations{{ range .FilterTypeNames }}, {{ . }}{{ end }} } from './interfaces';
 {{- if .MCP }}
 import { {{ if .MCP.Instructions }}mcpInstructions, {{ end }}mcpTools } from './mcp';
+{{- if .MCP.Instructions }}
+export { mcpInstructions };
+{{- end }}
 {{- end }}
 import { openAPIJSON } from './openapi';
 
@@ -1001,6 +1004,9 @@ export function mcpBridge<E extends Env = Env>(
       requiresAuth: {{ .MCP.RequiresAuth }},
     },
     ...(options.served ? { served: options.served } : {}),
+{{- if .MCP.Instructions }}
+    instructions: mcpInstructions,
+{{- end }}
   });
 }
 {{- end }}

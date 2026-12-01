@@ -1571,8 +1571,35 @@ describe('platform harness: generated MCP CRUD delegation, lazy discovery, live 
       threadId: 'iMessage;+;chat-db-steer',
     });
     expect(ok).toEqual({ steered: true, runId: 'run-steer-1' });
-    // attachMcp works after construction
-    agents.attachMcp({ list: () => [], call: async () => ({ result: null }) });
+    // userMcpTools returns null before attachMcp
+    const principal = { subject: 'user-allowed', kind: 'user' as const, permissions: ['finances.read', 'tasks.task.create'] };
+    expect(await agents.userMcpTools(principal)).toBeNull();
+    // attachMcp works after construction and powers userMcpTools with readOnly/allowWrite/instructions filtering
+    const called: string[] = [];
+    agents.attachMcp(() => ({
+      instructions: 'Amounts are integer cents.',
+      list: () => [
+        { name: 'list_transactions', description: 'List txns', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+        { name: 'create_task', description: 'Create task', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: false } },
+        { name: 'delete_account', description: 'Delete account', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: false } },
+        { name: 'platform_deploy', description: 'Plane 2', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      ],
+      call: async (name, args) => {
+        called.push(name);
+        return { result: { name, args } };
+      },
+    }));
+    const readSet = await agents.userMcpTools(principal, { readOnly: true, allowWrite: ['create_task'] });
+    expect(readSet).not.toBeNull();
+    expect(readSet!.instructions).toBe('Amounts are integer cents.');
+    expect((await readSet!.list()).map(t => t.name)).toEqual(['list_transactions', 'create_task']);
+    expect(await readSet!.call('list_transactions', { start: '2026-09-01' })).toEqual({ result: { name: 'list_transactions', args: { start: '2026-09-01' } } });
+    expect(await readSet!.call('create_task', { title: 'Check Misc' })).toEqual({ result: { name: 'create_task', args: { title: 'Check Misc' } } });
+    const blockedWrite = await readSet!.call('delete_account', {});
+    expect('problem' in blockedWrite && blockedWrite.problem.status).toBe(404);
+    const blockedPlane2 = await readSet!.call('platform_deploy', {});
+    expect('problem' in blockedPlane2 && blockedPlane2.problem.status).toBe(403);
+    expect(called).toEqual(['list_transactions', 'create_task']);
   });
 
   test('alignment: diff_preview block, discover_tools alias, browser fill_secret & submit moneyMovement gate, GET /steer SSE, and expireDue wake', async () => {

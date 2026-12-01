@@ -496,6 +496,21 @@ export interface Agents {
   /** The MCP tool set a run's principal is served. */
   mcpTools(principal: Principal, request?: Request): Promise<McpToolSet>;
   /**
+   * The attached generated API MCP tool set for an interactive (non-run) caller principal,
+   * e.g., an in-app chat assistant acting as the signed-in user. Enforces caller RBAC,
+   * `@audience`, and `Grant` reach through the router's in-process MCP bridge; returns null
+   * when no MCP bridge has been attached.
+   */
+  userMcpTools(
+    principal: Principal,
+    options?: {
+      readonly request?: Request;
+      readonly readOnly?: boolean;
+      readonly allow?: readonly string[];
+      readonly allowWrite?: readonly string[];
+    }
+  ): Promise<McpToolSet | null>;
+  /**
    * Attaches a generated API MCP CRUD bridge (e.g., `createRouterMcpBridge(...)`) after router
    * construction when `options.mcp` was not already explicitly configured.
    */
@@ -2101,6 +2116,58 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const attachMcp: Agents['attachMcp'] = mcp => {
     if (!attachedMcp && mcp) attachedMcp = mcp;
+  };
+
+  const userMcpTools: Agents['userMcpTools'] = async (principal, opts) => {
+    if (!attachedMcp) return null;
+    if (plane === 'platform') {
+      requirePlane2Caller(principal, PLATFORM_PERMISSIONS.develop);
+    }
+    const bridgedSet =
+      typeof attachedMcp === 'function'
+        ? await attachedMcp({ principal, run: {}, ...(opts?.request ? { request: opts.request } : {}) })
+        : attachedMcp;
+    const rawList = await bridgedSet.list();
+    const permitted = rawList.filter(tool => {
+      if (plane === 'product' && isPlatformToolName(tool.name)) return false;
+      if (opts?.allow && !isToolAllowed(opts.allow, tool.name)) return false;
+      if (opts?.readOnly) {
+        const isReadOnly = Boolean(tool.annotations?.readOnlyHint);
+        const explicitlyAllowedWrite = opts.allowWrite !== undefined && isToolAllowed(opts.allowWrite, tool.name);
+        if (!isReadOnly && !explicitlyAllowedWrite) return false;
+      }
+      return true;
+    });
+    const permittedNames = new Set(permitted.map(t => t.name));
+    return {
+      ...(bridgedSet.instructions ? { instructions: bridgedSet.instructions } : {}),
+      list: () => permitted,
+      call: async (name, args) => {
+        if (plane === 'product' && isPlatformToolName(name)) {
+          return {
+            problem: {
+              type: 'about:blank',
+              title: 'plane_escalation_forbidden',
+              status: 403,
+              detail: `Plane 1 caller cannot invoke Plane 2 tool ${name}`,
+              code: 'plane_escalation_forbidden',
+            },
+          };
+        }
+        if (!permittedNames.has(name)) {
+          return {
+            problem: {
+              type: 'about:blank',
+              title: 'not_found',
+              status: 404,
+              detail: `no tool ${name}`,
+              code: 'not_found',
+            },
+          };
+        }
+        return withCaller(principal, () => bridgedSet.call(name, args));
+      },
+    };
   };
 
   const replyActions = {
@@ -4048,6 +4115,7 @@ export function createAgents(options: AgentsOptions): Agents {
     routes,
     actionRoutes,
     mcpTools,
+    userMcpTools,
     attachMcp,
     steer,
     steerFromInbound,
