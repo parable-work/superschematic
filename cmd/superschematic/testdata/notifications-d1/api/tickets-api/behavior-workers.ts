@@ -26,9 +26,9 @@ complete does nothing, since the handler completes the message in the
 transaction that runs it. A message the handler fails is due again after
 the queue's backoff, and dead once its retries are spent. The queues are
 claimed over the SqlDatabase, a SQLite file or a D1 binding, each claim in
-the connection's turn with the repositories' (claimsOver, D189, #702); a
-queue on SQLite has no slot and no next due time, so a wake's run on
-Workers (D151) stops once its queues were idle a while.
+the connection's turn with the repositories' (claimsOver, D189, #702); nextDue
+tells a run that drains when the next falls due, and a queue on SQLite has no
+slot.
 */
 
 import type { Logger } from '@superschematic/http-runtime';
@@ -76,6 +76,7 @@ export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers:
       fail: (id, token, cause) => deadlines.fail(id, token, cause),
       release: (id, token) => deadlines.release(id, token),
       prune: limit => deadlines.prune(limit),
+      nextDue: () => deadlines.nextDue(),
     },
     {
       name: changes.name,
@@ -96,6 +97,7 @@ export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers:
       fail: (id, token, cause) => changes.fail(id, token, cause),
       release: (id, token) => changes.release(id, token),
       prune: limit => changes.prune(limit),
+      nextDue: () => changes.nextDue(),
     },
     {
       name: events.name,
@@ -118,6 +120,7 @@ export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, workers:
       fail: (id, token, cause) => events.fail(id, token, cause),
       release: (id, token) => events.release(id, token),
       prune: limit => events.prune(limit),
+      nextDue: () => events.nextDue(),
     },
   ];
 }
