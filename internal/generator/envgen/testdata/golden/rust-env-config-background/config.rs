@@ -139,6 +139,9 @@ fn problems_of(err: stackconfig::StackConfigError) -> Vec<String> {
 /// Reads the identity config field `field`: the JSON the identity runtimes
 /// read alike, which `Config::parse` reads strictly. Unset or empty, it is
 /// the runtime's defaults.
+// A project's clippy.toml may ban reading the environment
+// (disallowed_methods): the loader is where it is read.
+#[allow(clippy::disallowed_methods)]
 fn load_identity(field: &str) -> Result<identity::Config, Vec<String>> {
     match env::var(field) {
         Ok(value) if value.trim().is_empty() => Ok(identity::Config::default()),

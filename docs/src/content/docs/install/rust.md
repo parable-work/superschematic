@@ -647,7 +647,11 @@ calls no other server, awaits nothing that needs a reactor.
 A schema with an `@envVars` class (see
 [Modeling types](/superschematic/guides/modeling-types/)) also gets the
 crate's `config` module, whose `load_config()` reads the class's
-variables from the environment and a `.env` file.
+variables from the environment and a `.env` file. It refuses a number
+outside its range, and a `{:?}` of the config prints `[secret]` for each
+`Secret<T>` field
+([Secrets](/superschematic/guides/modeling-types/#secrets)). A schema
+with no operations gets the same `src/config.rs` and no crate around it.
 
 ### The implementation crate
 

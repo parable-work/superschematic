@@ -2,6 +2,7 @@ package envgen
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,6 +60,9 @@ func rustTemplateFuncs() template.FuncMap {
 		"usesRustBool":      usesRustBool,
 		"usesRustFloat":     usesRustFloat,
 		"usesRustEnum":      usesRustEnum,
+		"boundsRustInt":     func(fields []ConfigField) bool { return boundsRust(fields, "Int") },
+		"boundsRustFloat":   func(fields []ConfigField) bool { return boundsRust(fields, "Float") },
+		"hasSecret":         hasSecret,
 		"hasRuntime":        hasRuntime,
 	}
 }
@@ -129,16 +133,17 @@ func rustLoaderExpr(field ConfigField) string {
 
 	switch loaderPrimitive(field) {
 	case "Int":
-		if field.Required && !field.HasDefault {
-			return fmt.Sprintf("require_i64(lookup, %s)?", keyLiteral)
-		}
-		defaultInt := int64(0)
-		if field.HasDefault {
-			if parsed, err := strconv.ParseInt(field.DefaultValue, 10, 64); err == nil {
-				defaultInt = parsed
+		read := fmt.Sprintf("require_i64(lookup, %s)?", keyLiteral)
+		if !field.Required || field.HasDefault {
+			defaultInt := int64(0)
+			if field.HasDefault {
+				if parsed, err := strconv.ParseInt(field.DefaultValue, 10, 64); err == nil {
+					defaultInt = parsed
+				}
 			}
+			read = fmt.Sprintf("i64_or_default(lookup, %s, %d)?", keyLiteral, defaultInt)
 		}
-		return fmt.Sprintf("i64_or_default(lookup, %s, %d)?", keyLiteral, defaultInt)
+		return rustRangeCheck("i64", field, read, rustI64Literal)
 	case "Boolean":
 		if field.Required && !field.HasDefault {
 			return fmt.Sprintf("require_bool(lookup, %s)?", keyLiteral)
@@ -151,16 +156,17 @@ func rustLoaderExpr(field ConfigField) string {
 		}
 		return fmt.Sprintf("bool_or_default(lookup, %s, %t)?", keyLiteral, defaultBool)
 	case "Float":
-		if field.Required && !field.HasDefault {
-			return fmt.Sprintf("require_f64(lookup, %s)?", keyLiteral)
-		}
-		defaultFloat := float64(0)
-		if field.HasDefault {
-			if parsed, err := strconv.ParseFloat(field.DefaultValue, 64); err == nil {
-				defaultFloat = parsed
+		read := fmt.Sprintf("require_f64(lookup, %s)?", keyLiteral)
+		if !field.Required || field.HasDefault {
+			defaultFloat := float64(0)
+			if field.HasDefault {
+				if parsed, err := strconv.ParseFloat(field.DefaultValue, 64); err == nil {
+					defaultFloat = parsed
+				}
 			}
+			read = fmt.Sprintf("f64_or_default(lookup, %s, %s)?", keyLiteral, rustF64Literal(defaultFloat))
 		}
-		return fmt.Sprintf("f64_or_default(lookup, %s, %s)?", keyLiteral, strconv.FormatFloat(defaultFloat, 'g', -1, 64))
+		return rustRangeCheck("f64", field, read, rustF64Literal)
 	default:
 		if field.Required && !field.HasDefault {
 			return fmt.Sprintf("require_string(lookup, %s)?", keyLiteral)
@@ -171,6 +177,55 @@ func rustLoaderExpr(field ConfigField) string {
 		}
 		return fmt.Sprintf("string_or_default(lookup, %s, %s)", keyLiteral, defaultLiteral)
 	}
+}
+
+// rustRangeCheck wraps read, the expression that reads a number field of
+// type kind (i64 or f64), in the helper that refuses a value outside the
+// field's range (ConfigField.Minimum and Maximum). A field without a bound
+// keeps the bare read. An optional field without a default reads as 0 when
+// unset, which is no value to check, so it reads through
+// optional_<kind>_in_range, which checks a set value only.
+func rustRangeCheck(kind string, field ConfigField, read string, literal func(float64) string) string {
+	if field.Minimum == nil && field.Maximum == nil {
+		return read
+	}
+	bound := func(value *float64) string {
+		if value == nil {
+			return "None"
+		}
+		return "Some(" + literal(*value) + ")"
+	}
+	key, minimum, maximum := fmt.Sprintf("%q", field.Key), bound(field.Minimum), bound(field.Maximum)
+	check, args := kind+"_in_range", []string{key, read, minimum, maximum}
+	if !field.Required && !field.HasDefault {
+		check, args = "optional_"+check, []string{"lookup", key, minimum, maximum}
+	}
+	// One argument per line, as rustfmt lays out a call this long in the
+	// struct literal load_config_from returns.
+	const indent = "\n            "
+	return check + "(" + indent + strings.Join(args, ","+indent) + ",\n        )?"
+}
+
+// rustI64Literal writes an integer field's bound, a whole number, as an
+// i64 literal. A bound past the ends of i64 is the end.
+func rustI64Literal(value float64) string {
+	switch {
+	case value >= math.MaxInt64:
+		return "i64::MAX"
+	case value <= math.MinInt64:
+		return "i64::MIN"
+	}
+	return strconv.FormatInt(int64(value), 10)
+}
+
+// rustF64Literal writes value as a Rust f64 literal, which needs a decimal
+// point or an exponent: 1 is an integer literal, 1.0 is not.
+func rustF64Literal(value float64) string {
+	literal := strconv.FormatFloat(value, 'g', -1, 64)
+	if !strings.ContainsAny(literal, ".e") {
+		literal += ".0"
+	}
+	return literal
 }
 
 func formatRustStrings(values []string) string {
@@ -207,6 +262,18 @@ func usesRustBool(fields []ConfigField) bool {
 func usesRustFloat(fields []ConfigField) bool {
 	for _, field := range fields {
 		if !field.IsEnum && loaderPrimitive(field) == "Float" {
+			return true
+		}
+	}
+	return false
+}
+
+// boundsRust reports whether a field the loader reads as primitive, "Int"
+// or "Float", has a bound, so the loader declares that primitive's range
+// helpers.
+func boundsRust(fields []ConfigField, primitive string) bool {
+	for _, field := range fields {
+		if !field.IsEnum && loaderPrimitive(field) == primitive && (field.Minimum != nil || field.Maximum != nil) {
 			return true
 		}
 	}
@@ -427,6 +494,19 @@ func wrapRustDoc(text string) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// hasSecret reports whether any field is Secret<T>. The Rust loader then
+// writes Debug by hand for each struct that holds the settings, with
+// `[secret]` in place of each such field, as the TypeScript loader's
+// SecretValue prints it; a config without one keeps the derived Debug.
+func hasSecret(fields []ConfigField) bool {
+	for _, field := range fields {
+		if field.Secret {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRuntime reports whether any field is Runtime<T>. The Rust loader then

@@ -19,7 +19,8 @@ import (
 // test on the crate: lib.rs declares the src/config.rs envgen writes beside
 // it, the crate depends on dotenvy, and load_config reports the first
 // required variable it lacks. The build also writes the crate's
-// openapi.json.
+// openapi.json. The class has secrets, which the Debug of the config and
+// of the API's EnvConfig mask.
 func TestRustAPIWithEnvVarsCompilesItsConfigModule(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -124,11 +125,37 @@ fn live_config_applies_runtime_fields() {
 	if err := os.WriteFile(filepath.Join(apiDir, "tests", "live.rs"), []byte(live), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The class has Secret<T> fields, so neither it nor the EnvConfig that
+	// holds its settings derives Debug: a `{:?}` of either prints
+	// `[secret]` for a secret and the value of every other field. This too
+	// sets the environment, in a test binary of its own.
+	debug := `#[test]
+fn debug_of_the_config_masks_its_secrets() {
+    use ` + crate + `::config::{load_config, load_env_config};
+    std::env::set_var("SERVICE_NAME", "fixture");
+    std::env::set_var("SIGNING_KEY", "fake-key");
+    std::env::set_var("PROVIDER_API_KEY", "fake-provider-key");
+    std::env::set_var("UPSTREAM_URL", "http://upstream.internal:9000");
+    let settings = format!("{:?}", load_config().unwrap());
+    let config = format!("{:?}", load_env_config().unwrap());
+    assert!(settings.starts_with("FixtureEnvConfig {"), "{settings}");
+    assert!(config.starts_with("EnvConfig {"), "{config}");
+    for debug in [settings, config] {
+        assert!(!debug.contains("fake-key") && !debug.contains("fake-provider-key"), "{debug}");
+        assert!(debug.contains("signing_key: [secret]"), "{debug}");
+        assert!(debug.contains("provider_api_key: [secret]"), "{debug}");
+        assert!(debug.contains("service_name: \"fixture\""), "{debug}");
+    }
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "tests", "debug.rs"), []byte(debug), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	targetDir := os.Getenv("CARGO_TARGET_DIR")
 	if targetDir == "" {
 		targetDir = filepath.Join(t.TempDir(), "target")
 	}
-	cmd := exec.Command(cargoPath, "test", "--quiet", "--test", "config", "--test", "live")
+	cmd := exec.Command(cargoPath, "test", "--quiet", "--test", "config", "--test", "live", "--test", "debug")
 	cmd.Dir = apiDir
 	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+targetDir)
 	if out, err := cmd.CombinedOutput(); err != nil {

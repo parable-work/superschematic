@@ -7,6 +7,7 @@ package envgen
 import (
 	"embed"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -249,6 +250,14 @@ type ConfigField struct {
 	// optional number without a default too, *float64
 	// (codegen.GoOptionalShapes); the loader leaves it nil when unset.
 	OptionalBool bool
+	// Minimum and Maximum are the range of a number field: its scalar's
+	// own range, narrowed by the field's Validate<> min and max. Nil is no
+	// bound, and an integer field's bounds are whole numbers. The Rust
+	// loader refuses a value outside the range. The Go loader checks the
+	// scalar's part through the scalar's Validate, and the TypeScript
+	// loader checks both through the type's validator.
+	Minimum *float64
+	Maximum *float64
 }
 
 // Options configures env-config generation.
@@ -581,7 +590,42 @@ func extractConfigFieldIR(field *ir.FieldDef, schema *ir.Schema, enumMap map[str
 	configField.DefaultValue = defaultValue
 	configField.HasDefault = hasDefault
 
+	if !isEnum && !isNamedConfigField(configField) {
+		setNumberRange(&configField, field, scalarConfig, isScalar)
+	}
+
 	return configField, nil
+}
+
+// setNumberRange sets the range of a field a loader reads as an integer or
+// a float: the scalar's Minimum and Maximum, narrowed by the field's
+// Validate<> min and max. An integer field's bounds round inward to whole
+// numbers.
+func setNumberRange(configField *ConfigField, field *ir.FieldDef, scalar scalarInfo, isScalar bool) {
+	primitive := loaderPrimitive(*configField)
+	if primitive != "Int" && primitive != "Float" {
+		return
+	}
+	minimum, maximum := field.ValidateMin, field.ValidateMax
+	if isScalar && scalar.Minimum != nil {
+		if bound := float64(*scalar.Minimum); minimum == nil || bound > *minimum {
+			minimum = &bound
+		}
+	}
+	if isScalar && scalar.Maximum != nil {
+		if bound := float64(*scalar.Maximum); maximum == nil || bound < *maximum {
+			maximum = &bound
+		}
+	}
+	if primitive == "Int" {
+		if minimum != nil {
+			minimum = new(math.Ceil(*minimum))
+		}
+		if maximum != nil {
+			maximum = new(math.Floor(*maximum))
+		}
+	}
+	configField.Minimum, configField.Maximum = minimum, maximum
 }
 
 // enumMapping holds enum value information.
@@ -597,6 +641,10 @@ type scalarInfo struct {
 	GoType            string
 	Primitive         string
 	IntegerLike       bool
+	// Minimum and Maximum are the scalar's own number range, from the
+	// scalar library. Nil is no bound.
+	Minimum *int64
+	Maximum *int64
 }
 
 // buildEnumMapIR creates a map of enum types to their values from codegen.EnumInfo.
@@ -685,6 +733,8 @@ func buildScalarMapIR(schema *ir.Schema) map[string]scalarInfo {
 			GoType:            "string",
 			Primitive:         scalarDef.Primitive,
 			IntegerLike:       codegen.BuildScalarTraits(scalarDef, codegen.BuildScalarTokens(name), "").IsIntegerLike,
+			Minimum:           scalarDef.Minimum,
+			Maximum:           scalarDef.Maximum,
 		}
 
 		if info.LanguagePrimitive == "" {
