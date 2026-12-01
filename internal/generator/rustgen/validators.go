@@ -159,6 +159,22 @@ type TypeValidator struct {
 	AllowsUnknownFields bool
 }
 
+// CollectsErrors reports whether validate_<type> can add an error: a
+// @strictJSON type's can, and so can that of a type with a field that has
+// a check. Only then is its errors binding `let mut`: rustc's unused_mut
+// lint warns about a `let mut` that nothing changes.
+func (t TypeValidator) CollectsErrors() bool {
+	if t.Strict {
+		return true
+	}
+	for _, f := range t.Fields {
+		if f.HasChecks(t.Strict) {
+			return true
+		}
+	}
+	return false
+}
+
 // UnionValidator is validate_<union>, prepare_<union> and parse_<union>:
 // a union's value is validated as the member the union picks, as the
 // TypeScript validate<Union> validates it. A union gets one when every

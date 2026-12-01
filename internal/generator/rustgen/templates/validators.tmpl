@@ -227,7 +227,7 @@ static {{.RulesID}}: &[rt::Rule] = &[{{join .Rules ", "}}];
 /// Validates a JSON value as `{{.Name}}`. A null value passes; the errors
 /// are empty when the value is valid.
 pub fn {{.Fn}}(value: &Value) -> ValidationErrors {
-    let mut errors = ValidationErrors::new();
+    let {{if .CollectsErrors}}mut {{end}}errors = ValidationErrors::new();
     if value.is_null() {
         return errors;
     }
