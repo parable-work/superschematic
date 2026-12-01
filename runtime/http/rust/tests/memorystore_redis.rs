@@ -495,3 +495,766 @@ async fn iam_sends_the_metadata_servers_token_over_tls() {
     assert!(!store.available());
     store.close().await;
 }
+
+#[cfg(feature = "otel")]
+mod metrics_tests {
+    use super::*;
+    use opentelemetry::KeyValue;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+    use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
+    use std::collections::HashMap;
+    use superschematic_http_runtime::memorystore::{
+        ATTR_DECLARATION, ATTR_OP, ATTR_OUTCOME, ATTR_STORE, METRIC_CONNECTION_UP,
+        METRIC_DECODE_FAILURE, METRIC_KEY, METRIC_PUBLISH, METRIC_RECEIVE, OP_CLAIM, OP_COUNT,
+        OP_DELETE, OP_INCREMENT, OUTCOME_ERROR, OUTCOME_OK, OUTCOME_TOO_LARGE, OUTCOME_UNAVAILABLE,
+    };
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::mpsc;
+
+    #[derive(Clone, Debug)]
+    struct CapturedMetric {
+        name: String,
+        unit: String,
+        is_gauge: bool,
+        points: Vec<(u64, Vec<(String, String)>)>,
+    }
+
+    #[derive(Clone, Default)]
+    struct CaptureExporter(Arc<Mutex<Vec<CapturedMetric>>>);
+
+    fn attrs_of<'a>(attrs: impl Iterator<Item = &'a KeyValue>) -> Vec<(String, String)> {
+        attrs
+            .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+            .collect()
+    }
+
+    impl PushMetricExporter for CaptureExporter {
+        async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+            let mut out = Vec::new();
+            for sm in metrics.scope_metrics() {
+                for metric in sm.metrics() {
+                    let (is_gauge, points) = match metric.data() {
+                        AggregatedMetrics::U64(MetricData::Sum(sum)) => (
+                            false,
+                            sum.data_points()
+                                .map(|p| (p.value(), attrs_of(p.attributes())))
+                                .collect(),
+                        ),
+                        AggregatedMetrics::U64(MetricData::Gauge(gauge)) => (
+                            true,
+                            gauge
+                                .data_points()
+                                .map(|p| (p.value(), attrs_of(p.attributes())))
+                                .collect(),
+                        ),
+                        _ => continue,
+                    };
+                    out.push(CapturedMetric {
+                        name: metric.name().to_string(),
+                        unit: metric.unit().to_string(),
+                        is_gauge,
+                        points,
+                    });
+                }
+            }
+            *self.0.lock().unwrap() = out;
+            Ok(())
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
+
+    struct MetricHarness {
+        provider: SdkMeterProvider,
+        exporter: CaptureExporter,
+    }
+
+    impl MetricHarness {
+        fn new() -> Self {
+            let exporter = CaptureExporter::default();
+            let reader = PeriodicReader::builder(exporter.clone())
+                .with_interval(Duration::from_secs(3600))
+                .build();
+            let provider = SdkMeterProvider::builder().with_reader(reader).build();
+            Self { provider, exporter }
+        }
+
+        fn collect(&self) -> Vec<CapturedMetric> {
+            self.exporter.0.lock().unwrap().clear();
+            self.provider.force_flush().unwrap();
+            self.exporter.0.lock().unwrap().clone()
+        }
+
+        fn unit(&self, name: &str) -> Option<String> {
+            self.collect()
+                .into_iter()
+                .find(|m| m.name == name)
+                .map(|m| m.unit)
+        }
+
+        fn counter_sum(
+            &self,
+            name: &str,
+            store: &str,
+            declaration: &str,
+            op: Option<&str>,
+            outcome: Option<&str>,
+        ) -> u64 {
+            self.collect()
+                .into_iter()
+                .filter(|m| !m.is_gauge && m.name == name)
+                .flat_map(|m| m.points)
+                .filter(|(_, attrs)| {
+                    has_attr(attrs, ATTR_STORE, store)
+                        && has_attr(attrs, ATTR_DECLARATION, declaration)
+                        && op.is_none_or(|want| has_attr(attrs, ATTR_OP, want))
+                        && outcome.is_none_or(|want| has_attr(attrs, ATTR_OUTCOME, want))
+                })
+                .map(|(value, _)| value)
+                .sum()
+        }
+
+        fn connection_up(&self, store: &str) -> Option<u64> {
+            self.collect()
+                .into_iter()
+                .filter(|m| m.is_gauge && m.name == METRIC_CONNECTION_UP)
+                .flat_map(|m| m.points)
+                .find(|(_, attrs)| has_attr(attrs, ATTR_STORE, store))
+                .map(|(value, _)| value)
+        }
+
+        fn assert_no_part(&self, part: &str) {
+            for metric in self.collect() {
+                for (_, attrs) in metric.points {
+                    for (key, value) in attrs {
+                        assert!(
+                            !value.contains(part),
+                            "metric {} attribute {key} holds part {part:?}: {value:?}",
+                            metric.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for MetricHarness {
+        fn drop(&mut self) {
+            let _ = self.provider.shutdown();
+        }
+    }
+
+    fn has_attr(attrs: &[(String, String)], key: &str, value: &str) -> bool {
+        attrs.iter().any(|(k, v)| k == key && v == value)
+    }
+
+    type Subscribers = Arc<Mutex<HashMap<String, Vec<mpsc::UnboundedSender<Vec<u8>>>>>>;
+
+    struct FakeRespServer {
+        address: SocketAddr,
+        subscribers: Subscribers,
+        tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    }
+
+    impl FakeRespServer {
+        async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let subscribers: Subscribers = Arc::default();
+            let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
+            let accept_subs = Arc::clone(&subscribers);
+            let accept_tasks = Arc::clone(&tasks);
+            let accept = tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let subs = Arc::clone(&accept_subs);
+                    let handle = tokio::spawn(serve_resp_client(socket, subs));
+                    accept_tasks.lock().unwrap().push(handle);
+                }
+            });
+            tasks.lock().unwrap().push(accept);
+            Self {
+                address,
+                subscribers,
+                tasks,
+            }
+        }
+
+        fn is_subscribed(&self, channel: &str) -> bool {
+            self.subscribers
+                .lock()
+                .unwrap()
+                .get(channel)
+                .is_some_and(|list| !list.is_empty())
+        }
+
+        fn stop(&self) {
+            for task in self.tasks.lock().unwrap().drain(..) {
+                task.abort();
+            }
+            self.subscribers.lock().unwrap().clear();
+        }
+    }
+
+    impl Drop for FakeRespServer {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn resp_bulk(s: &[u8]) -> Vec<u8> {
+        let mut out = format!("${}\r\n", s.len()).into_bytes();
+        out.extend_from_slice(s);
+        out.extend_from_slice(b"\r\n");
+        out
+    }
+
+    fn find_crlf(buf: &[u8], start: usize) -> Option<usize> {
+        buf[start..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .map(|p| start + p)
+    }
+
+    fn parse_resp_command(buf: &[u8]) -> Option<(Vec<Vec<u8>>, usize)> {
+        if *buf.first()? != b'*' {
+            return None;
+        }
+        let header_end = find_crlf(buf, 0)?;
+        let count: usize = std::str::from_utf8(&buf[1..header_end])
+            .ok()?
+            .parse()
+            .ok()?;
+        let mut pos = header_end + 2;
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            if *buf.get(pos)? != b'$' {
+                return None;
+            }
+            let len_end = find_crlf(buf, pos)?;
+            let len: usize = std::str::from_utf8(&buf[pos + 1..len_end])
+                .ok()?
+                .parse()
+                .ok()?;
+            let start = len_end + 2;
+            let end = start + len;
+            if buf.len() < end + 2 {
+                return None;
+            }
+            args.push(buf[start..end].to_vec());
+            pos = end + 2;
+        }
+        Some((args, pos))
+    }
+
+    fn handle_resp_command(
+        args: &[Vec<u8>],
+        in_multi: &mut bool,
+        tx: &mpsc::UnboundedSender<Vec<u8>>,
+        subscribers: &Subscribers,
+    ) -> Vec<u8> {
+        let cmd = String::from_utf8_lossy(args.first().map_or(&[][..], Vec::as_slice))
+            .to_ascii_uppercase();
+        if cmd == "MULTI" {
+            *in_multi = true;
+            return b"+OK\r\n".to_vec();
+        }
+        if cmd == "EXEC" {
+            *in_multi = false;
+            return b"*2\r\n:1\r\n:1\r\n".to_vec();
+        }
+        if *in_multi {
+            return b"+QUEUED\r\n".to_vec();
+        }
+        match cmd.as_str() {
+            "PING" => b"+PONG\r\n".to_vec(),
+            "GET" => {
+                let key = String::from_utf8_lossy(args.get(1).map_or(&[][..], Vec::as_slice));
+                if key.contains(":oom:") {
+                    b"-ERR OOM command not allowed\r\n".to_vec()
+                } else {
+                    b"$1\r\n1\r\n".to_vec()
+                }
+            }
+            "SET" => b"$-1\r\n".to_vec(),
+            "DEL" => b":1\r\n".to_vec(),
+            "SUBSCRIBE" => handle_subscribe(&args[1..], tx, subscribers),
+            "UNSUBSCRIBE" => handle_unsubscribe(&args[1..], subscribers),
+            "PUBLISH" => handle_publish(args, subscribers),
+            _ => b"+OK\r\n".to_vec(),
+        }
+    }
+
+    fn handle_subscribe(
+        channels: &[Vec<u8>],
+        tx: &mpsc::UnboundedSender<Vec<u8>>,
+        subscribers: &Subscribers,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut map = subscribers.lock().unwrap();
+        for ch_bytes in channels {
+            let ch = String::from_utf8_lossy(ch_bytes).into_owned();
+            let list = map.entry(ch).or_default();
+            list.push(tx.clone());
+            out.extend_from_slice(b"*3\r\n");
+            out.extend_from_slice(&resp_bulk(b"subscribe"));
+            out.extend_from_slice(&resp_bulk(ch_bytes));
+            out.extend_from_slice(format!(":{}\r\n", list.len()).as_bytes());
+        }
+        out
+    }
+
+    fn handle_unsubscribe(channels: &[Vec<u8>], subscribers: &Subscribers) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut map = subscribers.lock().unwrap();
+        for ch_bytes in channels {
+            let ch = String::from_utf8_lossy(ch_bytes).into_owned();
+            map.remove(&ch);
+            out.extend_from_slice(b"*3\r\n");
+            out.extend_from_slice(&resp_bulk(b"unsubscribe"));
+            out.extend_from_slice(&resp_bulk(ch_bytes));
+            out.extend_from_slice(b":0\r\n");
+        }
+        out
+    }
+
+    fn handle_publish(args: &[Vec<u8>], subscribers: &Subscribers) -> Vec<u8> {
+        let ch_bytes = args.get(1).map_or(&[][..], Vec::as_slice);
+        let payload = args.get(2).map_or(&[][..], Vec::as_slice);
+        let ch = String::from_utf8_lossy(ch_bytes);
+        if ch.contains(":oom-ch:") {
+            return b"-ERR OOM command not allowed\r\n".to_vec();
+        }
+        let mut frame = b"*3\r\n".to_vec();
+        frame.extend_from_slice(&resp_bulk(b"message"));
+        frame.extend_from_slice(&resp_bulk(ch_bytes));
+        frame.extend_from_slice(&resp_bulk(payload));
+        let mut count = 0usize;
+        if let Some(list) = subscribers.lock().unwrap().get(ch.as_ref()) {
+            for sub in list {
+                if sub.send(frame.clone()).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        format!(":{count}\r\n").into_bytes()
+    }
+
+    async fn serve_resp_client(socket: TcpStream, subscribers: Subscribers) {
+        let (mut reader, mut writer) = socket.into_split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let writer_task = tokio::spawn(async move {
+            while let Some(bytes) = rx.recv().await {
+                if writer.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut pending = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut in_multi = false;
+        while let Ok(n) = reader.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            pending.extend_from_slice(&chunk[..n]);
+            while let Some((args, consumed)) = parse_resp_command(&pending) {
+                pending.drain(..consumed);
+                let reply = handle_resp_command(&args, &mut in_multi, &tx, &subscribers);
+                if tx.send(reply).is_err() {
+                    break;
+                }
+            }
+        }
+        writer_task.abort();
+    }
+
+    #[tokio::test]
+    async fn metrics_recorded_on_down_server_and_gauge_stops_on_close() {
+        let nowhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = nowhere.local_addr().unwrap();
+        drop(nowhere);
+
+        let harness = MetricHarness::new();
+        let mut conn = connection("shop-cache", &format!("redis://{address}/1"));
+        conn.member = Some("pr-7".to_string());
+        let store = open_with(
+            &conn,
+            RedisOptions::new()
+                .with_timings(quick())
+                .with_meter_provider(harness.provider.clone()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(harness.connection_up("shop-cache@pr-7"), Some(0));
+        let views = Key::new("views", "views:secret-part", Duration::from_secs(60));
+        let ch = Channel::signal("stock-changed", "stock-changed:secret-part");
+        assert_eq!(
+            views.increment(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.count(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.claim(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.delete(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            ch.publish(&store, &Signal).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-7",
+                "views",
+                Some(OP_INCREMENT),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-7",
+                "views",
+                Some(OP_COUNT),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-7",
+                "views",
+                Some(OP_CLAIM),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-7",
+                "views",
+                Some(OP_DELETE),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache@pr-7",
+                "stock-changed",
+                None,
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        harness.assert_no_part("secret-part");
+
+        store.close().await;
+        assert_eq!(harness.connection_up("shop-cache@pr-7"), None);
+    }
+
+    #[tokio::test]
+    async fn metrics_recorded_against_resp_server() {
+        let server = FakeRespServer::start().await;
+        let harness = MetricHarness::new();
+        let mut conn = connection("shop-cache", &format!("redis://{}/0", server.address));
+        conn.member = Some("pr-12".to_string());
+        let store = open_with(
+            &conn,
+            RedisOptions::new()
+                .with_timings(quick())
+                .with_meter_provider(harness.provider.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(store.available());
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(1));
+
+        let views = Key::new("views", "views:secret-p1", Duration::from_secs(60));
+        assert_eq!(views.increment(&store).await, Ok(1));
+        assert_eq!(views.count(&store).await, Ok(1));
+        assert_eq!(views.claim(&store).await, Ok(true));
+        views.delete(&store).await.unwrap();
+
+        // Server error replies map to outcome=error and keep the store up.
+        let oom_key = Key::new("oom", "oom:secret-p1", Duration::from_secs(60));
+        assert!(matches!(
+            oom_key.count(&store).await,
+            Err(MemoryStoreError::Failed(_))
+        ));
+        let oom_ch = Channel::signal("oom-ch", "oom-ch:secret-p1");
+        assert!(matches!(
+            oom_ch.publish(&store, &Signal).await,
+            Err(MemoryStoreError::Failed(_))
+        ));
+        assert!(store.available());
+
+        // Over 64 KiB maps to outcome=too_large.
+        let big: Channel<String> = Channel::new("samples", "samples:secret-p1");
+        assert!(matches!(
+            big.publish(&store, &"x".repeat(MAX_MESSAGE_BYTES)).await,
+            Err(MemoryStoreError::TooLarge(_))
+        ));
+
+        // Two typed subscribers on one channel: receive counts once per message,
+        // decode_failure counts once per handler dropping an undecodable message.
+        let samples: Channel<Vec<u32>> = Channel::new("samples", "samples:secret-p1");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen_a = Arc::clone(&got);
+        let sub_a = samples
+            .subscribe(&store, move |m| seen_a.lock().unwrap().push(("a", m)))
+            .await
+            .unwrap();
+        let seen_b = Arc::clone(&got);
+        let sub_b = samples
+            .subscribe(&store, move |m| seen_b.lock().unwrap().push(("b", m)))
+            .await
+            .unwrap();
+        eventually("subscriber registered", || {
+            server.is_subscribed("shop-cache@pr-12:samples:secret-p1")
+        })
+        .await;
+
+        samples.publish(&store, &vec![4]).await.unwrap();
+        store
+            .publish(samples.reference(), b"\"not a list\"")
+            .await
+            .unwrap();
+        eventually("both handlers received valid message", || {
+            got.lock().unwrap().len() == 2
+        })
+        .await;
+        eventually("both handlers recorded decode failure", || {
+            harness.counter_sum(
+                METRIC_DECODE_FAILURE,
+                "shop-cache@pr-12",
+                "samples",
+                None,
+                None,
+            ) == 2
+        })
+        .await;
+        sub_a.unsubscribe();
+        sub_b.unsubscribe();
+
+        assert_eq!(harness.unit(METRIC_CONNECTION_UP).as_deref(), Some("1"));
+        assert_eq!(harness.unit(METRIC_PUBLISH).as_deref(), Some("{message}"));
+        assert_eq!(harness.unit(METRIC_RECEIVE).as_deref(), Some("{message}"));
+        assert_eq!(
+            harness.unit(METRIC_DECODE_FAILURE).as_deref(),
+            Some("{message}")
+        );
+        assert_eq!(harness.unit(METRIC_KEY).as_deref(), Some("{operation}"));
+
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "views",
+                Some(OP_INCREMENT),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "views",
+                Some(OP_COUNT),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "views",
+                Some(OP_CLAIM),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "views",
+                Some(OP_DELETE),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "oom",
+                Some(OP_COUNT),
+                Some(OUTCOME_ERROR)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache@pr-12",
+                "oom-ch",
+                None,
+                Some(OUTCOME_ERROR)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache@pr-12",
+                "samples",
+                None,
+                Some(OUTCOME_TOO_LARGE)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache@pr-12",
+                "samples",
+                None,
+                Some(OUTCOME_OK)
+            ),
+            2
+        );
+        assert_eq!(
+            harness.counter_sum(METRIC_RECEIVE, "shop-cache@pr-12", "samples", None, None),
+            2
+        );
+
+        // Stopping the server marks the store down and records unavailable.
+        server.stop();
+        assert_eq!(
+            views.count(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        eventually("store goes unavailable", || !store.available()).await;
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(0));
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache@pr-12",
+                "views",
+                Some(OP_COUNT),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        harness.assert_no_part("secret-p1");
+
+        store.close().await;
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), None);
+    }
+
+    #[tokio::test]
+    async fn default_uses_global_meter_provider_and_disabled_records_nothing() {
+        use superschematic_http_runtime::memorystore::{DisabledMemoryStore, InProcessMemoryStore};
+
+        let harness = MetricHarness::new();
+        opentelemetry::global::set_meter_provider(harness.provider.clone());
+
+        let inproc = InProcessMemoryStore::new("global-inproc");
+        let views = Key::new("views", "views:p1", Duration::from_secs(60));
+        assert_eq!(views.increment(&inproc).await, Ok(1));
+        assert_eq!(harness.connection_up("global-inproc"), Some(1));
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "global-inproc",
+                "views",
+                Some(OP_INCREMENT),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        inproc.close().await;
+        assert_eq!(harness.connection_up("global-inproc"), None);
+
+        let nowhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = nowhere.local_addr().unwrap();
+        drop(nowhere);
+        let redis_store = open_with(
+            &connection("global-redis", &format!("redis://{address}/1")),
+            RedisOptions::new().with_timings(quick()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(harness.connection_up("global-redis"), Some(0));
+        assert_eq!(
+            views.count(&redis_store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "global-redis",
+                "views",
+                Some(OP_COUNT),
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+        redis_store.close().await;
+        assert_eq!(harness.connection_up("global-redis"), None);
+
+        let disabled = DisabledMemoryStore::new("global-disabled");
+        let ch = Channel::signal("stock-changed", "stock-changed:p1");
+        assert_eq!(
+            views.increment(&disabled).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            ch.publish(&disabled, &Signal).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(harness.connection_up("global-disabled"), None);
+        assert_eq!(
+            harness.counter_sum(METRIC_KEY, "global-disabled", "views", None, None),
+            0
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "global-disabled",
+                "stock-changed",
+                None,
+                None
+            ),
+            0
+        );
+    }
+}

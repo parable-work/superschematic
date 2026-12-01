@@ -52,9 +52,13 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::metrics::Metrics;
+#[cfg(feature = "otel")]
+use super::DecodeFailureRecorder;
 use super::{
     check_message, prefix, ttl_millis, DisabledMemoryStore, Handler, MemoryStore, MemoryStoreError,
-    Ref, Subscription,
+    Ref, Subscription, OP_CLAIM, OP_COUNT, OP_DELETE, OP_INCREMENT, OUTCOME_ERROR, OUTCOME_OK,
+    OUTCOME_TOO_LARGE, OUTCOME_UNAVAILABLE,
 };
 use crate::gcs::{GcsClient, GcsOptions};
 use crate::stackconfig::{self, MemoryStoreAuth};
@@ -93,10 +97,23 @@ impl Default for Timings {
 }
 
 /// What [`open_with`] changes from [`open`]'s defaults.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RedisOptions {
     metadata_host: Option<String>,
     timings: Timings,
+    #[cfg(feature = "otel")]
+    meter_provider: Option<Arc<dyn opentelemetry::metrics::MeterProvider + Send + Sync>>,
+}
+
+impl std::fmt::Debug for RedisOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("RedisOptions");
+        s.field("metadata_host", &self.metadata_host)
+            .field("timings", &self.timings);
+        #[cfg(feature = "otel")]
+        s.field("meter_provider", &self.meter_provider.is_some());
+        s.finish()
+    }
 }
 
 impl RedisOptions {
@@ -116,6 +133,18 @@ impl RedisOptions {
     #[must_use]
     pub fn with_timings(mut self, timings: Timings) -> Self {
         self.timings = timings;
+        self
+    }
+
+    /// Records the store's metrics on `provider` in place of OpenTelemetry's
+    /// global meter provider.
+    #[cfg(feature = "otel")]
+    #[must_use]
+    pub fn with_meter_provider<P>(mut self, provider: P) -> Self
+    where
+        P: opentelemetry::metrics::MeterProvider + Send + Sync + 'static,
+    {
+        self.meter_provider = Some(Arc::new(provider));
         self
     }
 }
@@ -164,23 +193,37 @@ pub async fn open_with(
         }
     };
     let (commands, receiver) = mpsc::unbounded_channel();
-    let inner = Arc::new(Inner {
-        name,
-        base,
-        auth,
-        url: connection.url.clone(),
-        timings: options.timings,
-        conn: Mutex::new(None),
-        available: AtomicBool::new(false),
-        closed: AtomicBool::new(false),
-        wake: Notify::new(),
-        stop: CancellationToken::new(),
-        channels: Mutex::new(HashMap::new()),
-        channels_changed: Notify::new(),
-        commands,
-        next_id: AtomicU64::new(1),
-        tokens: Mutex::new(Vec::new()),
-        tasks: Mutex::new(Vec::new()),
+    #[cfg(feature = "otel")]
+    let meter_provider = options.meter_provider;
+    let inner = Arc::new_cyclic(|weak: &Weak<Inner>| {
+        let up_weak = weak.clone();
+        let up = move || up_weak.upgrade().is_some_and(|inner| inner.is_available());
+        #[cfg(feature = "otel")]
+        let metrics = match meter_provider {
+            Some(provider) => Metrics::with_meter_provider(provider.as_ref(), &name, up),
+            None => Metrics::new(&name, up),
+        };
+        #[cfg(not(feature = "otel"))]
+        let metrics = Metrics::new(&name, up);
+        Inner {
+            name,
+            base,
+            auth,
+            url: connection.url.clone(),
+            timings: options.timings,
+            conn: Mutex::new(None),
+            available: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            wake: Notify::new(),
+            stop: CancellationToken::new(),
+            channels: Mutex::new(HashMap::new()),
+            channels_changed: Notify::new(),
+            commands,
+            next_id: AtomicU64::new(1),
+            tokens: Mutex::new(Vec::new()),
+            tasks: Mutex::new(Vec::new()),
+            metrics,
+        }
     });
     let up = match tokio::time::timeout(inner.timings.ping, inner.reconnect()).await {
         Ok(Ok(())) => true,
@@ -298,6 +341,11 @@ enum Command {
     Unsubscribe(String),
 }
 
+struct ChannelSubscriptions {
+    declaration: String,
+    handlers: Vec<(u64, Handler)>,
+}
+
 struct Inner {
     name: String,
     base: ConnectionInfo,
@@ -311,15 +359,16 @@ struct Inner {
     /// Wakes the health task after a call failed on the connection.
     wake: Notify,
     stop: CancellationToken,
-    /// Each channel's handlers, by full name, which the subscriber
-    /// connection subscribes to.
-    channels: Mutex<HashMap<String, Vec<(u64, Handler)>>>,
+    /// Each channel's declaration and handlers, by full name, which the
+    /// subscriber connection subscribes to.
+    channels: Mutex<HashMap<String, ChannelSubscriptions>>,
     channels_changed: Notify,
     commands: mpsc::UnboundedSender<Command>,
     next_id: AtomicU64,
     /// The access tokens the store sent, which no log line holds.
     tokens: Mutex<Vec<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    metrics: Metrics,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -536,22 +585,54 @@ impl Inner {
     fn shut(&self) {
         self.closed.store(true, Ordering::Release);
         self.available.store(false, Ordering::Release);
+        self.metrics.close();
         self.stop.cancel();
         *locked(&self.conn) = None;
         locked(&self.channels).clear();
     }
 
-    /// Calls the handlers of the channel a message came on.
+    fn record_key<T>(
+        &self,
+        declaration: &str,
+        op: &'static str,
+        result: &Result<T, MemoryStoreError>,
+    ) {
+        let outcome = match result {
+            Ok(_) => OUTCOME_OK,
+            Err(err) => error_outcome(err),
+        };
+        self.metrics.key(declaration, op, outcome);
+    }
+
+    /// Calls the handlers of the channel a message came on, recording
+    /// `memorystore.receive` once per message by declaration alone.
     fn dispatch(&self, channel: &str, payload: &[u8]) {
-        let handlers: Vec<Handler> = locked(&self.channels)
-            .get(channel)
-            .map(|handlers| handlers.iter().map(|(_, h)| Arc::clone(h)).collect())
-            .unwrap_or_default();
+        let dispatched = locked(&self.channels).get(channel).map(|entry| {
+            (
+                entry.declaration.clone(),
+                entry
+                    .handlers
+                    .iter()
+                    .map(|(_, h)| Arc::clone(h))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let Some((declaration, handlers)) = dispatched else {
+            return;
+        };
+        if handlers.is_empty() {
+            return;
+        }
         for handler in handlers {
             if std::panic::catch_unwind(AssertUnwindSafe(|| handler(payload))).is_err() {
-                tracing::error!(store = %self.name, "memory store handler panicked; the message is dropped");
+                tracing::error!(
+                    store = %self.name,
+                    declaration = %declaration,
+                    "memory store handler panicked; the message is dropped"
+                );
             }
         }
+        self.metrics.receive(&declaration);
     }
 
     /// The channels the subscriber connection holds.
@@ -687,6 +768,14 @@ fn claim_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn error_outcome(err: &MemoryStoreError) -> &'static str {
+    match err {
+        MemoryStoreError::Unavailable => OUTCOME_UNAVAILABLE,
+        MemoryStoreError::TooLarge(_) => OUTCOME_TOO_LARGE,
+        _ => OUTCOME_ERROR,
+    }
+}
+
 #[async_trait]
 impl MemoryStore for RedisMemoryStore {
     fn name(&self) -> &str {
@@ -699,12 +788,21 @@ impl MemoryStore for RedisMemoryStore {
 
     async fn publish(&self, channel: &Ref, data: &[u8]) -> Result<(), MemoryStoreError> {
         if !self.inner.is_available() {
+            self.inner
+                .metrics
+                .publish(&channel.declaration, OUTCOME_UNAVAILABLE);
             return Err(MemoryStoreError::Unavailable);
         }
-        check_message(data)?;
+        if let Err(err) = check_message(data) {
+            self.inner
+                .metrics
+                .publish(&channel.declaration, OUTCOME_TOO_LARGE);
+            return Err(err);
+        }
         let name = self.inner.full_name(channel);
         let data = data.to_vec();
-        self.inner
+        let result = self
+            .inner
             .run(|mut conn| {
                 let (name, data) = (name.clone(), data.clone());
                 async move {
@@ -716,7 +814,13 @@ impl MemoryStore for RedisMemoryStore {
                 }
             })
             .await
-            .map(|_| ())
+            .map(|_| ());
+        let outcome = match &result {
+            Ok(()) => OUTCOME_OK,
+            Err(err) => error_outcome(err),
+        };
+        self.inner.metrics.publish(&channel.declaration, outcome);
+        result
     }
 
     async fn subscribe(
@@ -732,9 +836,14 @@ impl MemoryStore for RedisMemoryStore {
         let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut channels = locked(&inner.channels);
-            let handlers = channels.entry(full.clone()).or_default();
-            handlers.push((id, handler));
-            if handlers.len() == 1 {
+            let entry = channels
+                .entry(full.clone())
+                .or_insert_with(|| ChannelSubscriptions {
+                    declaration: channel.declaration.clone(),
+                    handlers: Vec::new(),
+                });
+            entry.handlers.push((id, handler));
+            if entry.handlers.len() == 1 {
                 let _ = inner.commands.send(Command::Subscribe(full.clone()));
             }
         }
@@ -745,9 +854,9 @@ impl MemoryStore for RedisMemoryStore {
                 return;
             };
             let mut channels = locked(&inner.channels);
-            if let Some(handlers) = channels.get_mut(&full) {
-                handlers.retain(|(other, _)| *other != id);
-                if handlers.is_empty() {
+            if let Some(entry) = channels.get_mut(&full) {
+                entry.handlers.retain(|(other, _)| *other != id);
+                if entry.handlers.is_empty() {
                     channels.remove(&full);
                     let _ = inner.commands.send(Command::Unsubscribe(full));
                 }
@@ -758,7 +867,8 @@ impl MemoryStore for RedisMemoryStore {
     async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
         let ms = ttl_millis(ttl)?;
         let name = self.inner.full_name(key);
-        self.inner
+        let result = self
+            .inner
             .run(|mut conn| {
                 let name = name.clone();
                 async move {
@@ -778,12 +888,15 @@ impl MemoryStore for RedisMemoryStore {
                     Ok(count)
                 }
             })
-            .await
+            .await;
+        self.inner
+            .record_key(&key.declaration, OP_INCREMENT, &result);
+        result
     }
 
     async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
         let name = self.inner.full_name(key);
-        let value = self
+        let result = match self
             .inner
             .run(|mut conn| {
                 let name = name.clone();
@@ -794,20 +907,23 @@ impl MemoryStore for RedisMemoryStore {
                         .await
                 }
             })
-            .await?;
-        match value {
-            None => Ok(0),
-            Some(text) => text.parse().map_err(|_| {
+            .await
+        {
+            Ok(None) => Ok(0),
+            Ok(Some(text)) => text.parse().map_err(|_| {
                 MemoryStoreError::Failed(format!("a {} key holds no count", key.declaration))
             }),
-        }
+            Err(err) => Err(err),
+        };
+        self.inner.record_key(&key.declaration, OP_COUNT, &result);
+        result
     }
 
     async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
         let ms = ttl_millis(ttl)?;
         let name = self.inner.full_name(key);
         let token = claim_token();
-        let previous = self
+        let result = self
             .inner
             .run(|mut conn| {
                 let (name, token) = (name.clone(), token.clone());
@@ -823,15 +939,18 @@ impl MemoryStore for RedisMemoryStore {
                         .await
                 }
             })
-            .await?;
+            .await
+            .map(|previous| previous.is_none_or(|previous| previous == token));
+        self.inner.record_key(&key.declaration, OP_CLAIM, &result);
         // No key existed, so this call set it; or a retry reads back the
         // token the first attempt set.
-        Ok(previous.is_none_or(|previous| previous == token))
+        result
     }
 
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
         let name = self.inner.full_name(key);
-        self.inner
+        let result = self
+            .inner
             .run(|mut conn| {
                 let name = name.clone();
                 async move {
@@ -842,7 +961,9 @@ impl MemoryStore for RedisMemoryStore {
                 }
             })
             .await
-            .map(|_| ())
+            .map(|_| ());
+        self.inner.record_key(&key.declaration, OP_DELETE, &result);
+        result
     }
 
     async fn close(&self) {
@@ -851,5 +972,19 @@ impl MemoryStore for RedisMemoryStore {
         for task in tasks {
             let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
         }
+    }
+
+    fn record_decode_failure(&self, declaration: &str) {
+        self.inner.metrics.decode_failure(declaration);
+    }
+
+    #[cfg(feature = "otel")]
+    fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
+        let inner = Arc::downgrade(&self.inner);
+        Some(Arc::new(move |declaration: &str| {
+            if let Some(inner) = inner.upgrade() {
+                inner.metrics.decode_failure(declaration);
+            }
+        }))
     }
 }

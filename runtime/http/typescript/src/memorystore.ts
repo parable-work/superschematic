@@ -26,6 +26,20 @@ parameterized environment, `<store>@<member>`, then ':' and the name a Ref
 holds.
 */
 
+import {
+  createMemoryStoreMetrics,
+  OP_CLAIM,
+  OP_COUNT,
+  OP_DELETE,
+  OP_INCREMENT,
+  OUTCOME_OK,
+  OUTCOME_TOO_LARGE,
+  OUTCOME_UNAVAILABLE,
+  type MemoryStoreKeyOp,
+  type MemoryStoreMetrics,
+  type MeterProvider,
+} from './memorystore-metrics.js';
+
 /** The most bytes one encoded message of a channel holds: 64 KiB. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
@@ -212,6 +226,13 @@ export interface InProcessMemoryStoreOptions {
   readonly now?: () => number;
   /** Called with a handler's failure, which drops the message. */
   readonly onHandlerError?: (error: unknown, ref: Ref) => void;
+  /** Records the store's metrics in place of the default meter provider. */
+  readonly meterProvider?: MeterProvider;
+}
+
+/** A store that counts its typed channels' decode failures, mirroring Go's decodeFailureRecorder. */
+interface DecodeFailureRecorder {
+  recordDecodeFailure?(declaration: string): void;
 }
 
 interface Entry {
@@ -231,6 +252,7 @@ export class InProcessMemoryStore implements MemoryStore {
   readonly name: string;
   private readonly now: () => number;
   private readonly onHandlerError: (error: unknown, ref: Ref) => void;
+  private readonly metrics: MemoryStoreMetrics;
   private readonly keys = new Map<string, Entry>();
   private readonly channels = new Map<string, Set<{ ref: Ref; handler: MessageHandler }>>();
   private up = true;
@@ -240,6 +262,7 @@ export class InProcessMemoryStore implements MemoryStore {
     this.name = name;
     this.now = options.now ?? Date.now;
     this.onHandlerError = options.onHandlerError ?? (() => undefined);
+    this.metrics = createMemoryStoreMetrics(options.meterProvider, this.name, () => this.available());
   }
 
   available(): boolean {
@@ -251,22 +274,41 @@ export class InProcessMemoryStore implements MemoryStore {
     this.up = up;
   }
 
+  /** Counts a received message of declaration that a typed channel could not decode. @internal */
+  recordDecodeFailure(declaration: string): void {
+    this.metrics.decodeFailure(declaration);
+  }
+
   async publish(ref: Ref, data: Uint8Array): Promise<void> {
-    checkMessage(data);
-    this.check();
+    if (!this.available()) {
+      this.metrics.publish(ref.declaration, OUTCOME_UNAVAILABLE);
+      this.check();
+    }
+    try {
+      checkMessage(data);
+    } catch (error) {
+      this.metrics.publish(ref.declaration, OUTCOME_TOO_LARGE);
+      throw error;
+    }
+    this.metrics.publish(ref.declaration, OUTCOME_OK);
     const subs = this.channels.get(this.full(ref));
-    if (!subs) return;
+    if (!subs || subs.size === 0) return;
     const copy = data.slice();
-    for (const sub of [...subs]) {
-      queueMicrotask(() => {
-        if (!subs.has(sub)) return;
+    const snapshot = [...subs];
+    queueMicrotask(() => {
+      if (!this.available()) return;
+      let delivered = false;
+      for (const sub of snapshot) {
+        if (!subs.has(sub)) continue;
+        delivered = true;
         try {
           Promise.resolve(sub.handler(copy.slice())).catch(error => this.onHandlerError(error, sub.ref));
         } catch (error) {
           this.onHandlerError(error, sub.ref);
         }
-      });
-    }
+      }
+      if (delivered) this.metrics.receive(ref.declaration);
+    });
   }
 
   async subscribe(ref: Ref, handler: MessageHandler): Promise<Subscription> {
@@ -289,40 +331,50 @@ export class InProcessMemoryStore implements MemoryStore {
 
   async increment(ref: Ref, ttlMs: number): Promise<number> {
     checkTtl(ttlMs);
-    this.check();
+    this.checkKey(ref.declaration, OP_INCREMENT);
     const name = this.full(ref);
     const entry = this.live(name);
     if (entry) {
       entry.value += 1;
+      this.metrics.key(ref.declaration, OP_INCREMENT, OUTCOME_OK);
       return entry.value;
     }
     this.keys.set(name, { value: 1, expiresAt: this.now() + ttlMs });
+    this.metrics.key(ref.declaration, OP_INCREMENT, OUTCOME_OK);
     return 1;
   }
 
   async count(ref: Ref): Promise<number> {
-    this.check();
-    return this.live(this.full(ref))?.value ?? 0;
+    this.checkKey(ref.declaration, OP_COUNT);
+    const value = this.live(this.full(ref))?.value ?? 0;
+    this.metrics.key(ref.declaration, OP_COUNT, OUTCOME_OK);
+    return value;
   }
 
   async claim(ref: Ref, ttlMs: number): Promise<boolean> {
     checkTtl(ttlMs);
-    this.check();
+    this.checkKey(ref.declaration, OP_CLAIM);
     const name = this.full(ref);
-    if (this.live(name)) return false;
+    if (this.live(name)) {
+      this.metrics.key(ref.declaration, OP_CLAIM, OUTCOME_OK);
+      return false;
+    }
     this.keys.set(name, { value: 1, expiresAt: this.now() + ttlMs });
+    this.metrics.key(ref.declaration, OP_CLAIM, OUTCOME_OK);
     return true;
   }
 
   async delete(ref: Ref): Promise<void> {
-    this.check();
+    this.checkKey(ref.declaration, OP_DELETE);
     this.keys.delete(this.full(ref));
+    this.metrics.key(ref.declaration, OP_DELETE, OUTCOME_OK);
   }
 
   async close(): Promise<void> {
     this.closed = true;
     this.channels.clear();
     this.keys.clear();
+    this.metrics.close();
   }
 
   /** The milliseconds the key ref has left, or undefined when it is absent: what PTTL answers, for tests. */
@@ -342,6 +394,13 @@ export class InProcessMemoryStore implements MemoryStore {
       return undefined;
     }
     return entry;
+  }
+
+  private checkKey(declaration: string, op: MemoryStoreKeyOp): void {
+    if (!this.available()) {
+      this.metrics.key(declaration, op, OUTCOME_UNAVAILABLE);
+      this.check();
+    }
   }
 
   private check(): void {
@@ -407,17 +466,20 @@ export class Channel<T> {
 
   /** Publishes message. Throws MemoryStoreUnavailableError while the store is unavailable, RangeError past MAX_MESSAGE_BYTES. */
   publish(store: MemoryStore, message: T): Promise<void> {
+    if (!store.available()) return store.publish(this.ref, new Uint8Array());
     return store.publish(this.ref, this.codec.encode(message));
   }
 
   /** Delivers each message that decodes to handler until the subscription ends. */
   subscribe(store: MemoryStore, handler: (message: T) => void | Promise<void>, options: ChannelSubscribeOptions = {}): Promise<Subscription> {
+    const declaration = this.ref.declaration;
     return store.subscribe(this.ref, data => {
       let message: T;
       try {
         message = this.codec.decode(data);
       } catch (error) {
         this.decodeFailures++;
+        (store as DecodeFailureRecorder).recordDecodeFailure?.(declaration);
         options.onDecodeFailure?.(error);
         return;
       }

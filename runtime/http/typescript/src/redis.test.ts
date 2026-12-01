@@ -1,8 +1,33 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { createClient } from '@redis/client';
+import { createClient, ErrorReply } from '@redis/client';
 import { readFileSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
-import { MemoryStoreUnavailableError, signal, signalChannel, Key, type Logger, type LogFields, type MemoryStore } from './index';
+import {
+  Channel,
+  Key,
+  MAX_MESSAGE_BYTES,
+  METRIC_CONNECTION_UP,
+  METRIC_DECODE_FAILURE,
+  METRIC_KEY,
+  METRIC_PUBLISH,
+  METRIC_RECEIVE,
+  MemoryStoreUnavailableError,
+  OP_CLAIM,
+  OP_COUNT,
+  OP_DELETE,
+  OP_INCREMENT,
+  OUTCOME_ERROR,
+  OUTCOME_OK,
+  OUTCOME_TOO_LARGE,
+  OUTCOME_UNAVAILABLE,
+  jsonCodec,
+  signal,
+  signalChannel,
+  type Logger,
+  type LogFields,
+  type MemoryStore,
+} from './index';
+import { createRecordingMeterProvider } from './memorystore-metrics.testing.js';
 import { MemoryStoreConfigError, metadataTokenSource, openRedisMemoryStore, type RedisMemoryStoreTimings } from './redis';
 
 /*
@@ -119,7 +144,256 @@ describe('openRedisMemoryStore', () => {
     }
     await expect(store.count({ declaration: 'views', name: 'views:p1' })).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
   });
+
+  test('records metrics on a down server and unregisters the gauge on close', async () => {
+    const provider = createRecordingMeterProvider();
+    const store = await openRedisMemoryStore(
+      { store: 'shop-cache', member: 'pr-7', url: 'redis://127.0.0.1:1/1', auth: 'none' },
+      { timings: FAST, meterProvider: provider }
+    );
+    try {
+      expect(provider.connectionUp('shop-cache@pr-7')).toBe(0);
+      const views = new Key({ declaration: 'views', name: 'views:secret-part' }, 60_000);
+      const ch = signalChannel({ declaration: 'stock-changed', name: 'stock-changed:secret-part' });
+      await expect(views.increment(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(views.count(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(views.claim(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(views.delete(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      await expect(ch.publish(store, signal)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-7', declaration: 'views', op: OP_INCREMENT, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-7', declaration: 'views', op: OP_COUNT, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-7', declaration: 'views', op: OP_CLAIM, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-7', declaration: 'views', op: OP_DELETE, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      expect(provider.counterSum(METRIC_PUBLISH, { store: 'shop-cache@pr-7', declaration: 'stock-changed', outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      provider.assertNoPart('secret-part');
+    } finally {
+      await store.close();
+    }
+    expect(provider.connectionUp('shop-cache@pr-7')).toBeUndefined();
+  });
+
+  test('records ok, error, too_large, receive (once per message), decode_failure and connection gauge against a RESP server', async () => {
+    const fake = await startFakeRespServer();
+    const provider = createRecordingMeterProvider();
+    const store = await openRedisMemoryStore(
+      { store: 'shop-cache', member: 'pr-12', url: `redis://127.0.0.1:${fake.port}`, auth: 'none' },
+      { timings: FAST, meterProvider: provider }
+    );
+    try {
+      expect(store.available()).toBe(true);
+      expect(provider.instruments.get(METRIC_CONNECTION_UP)?.unit).toBe('1');
+      expect(provider.instruments.get(METRIC_PUBLISH)?.unit).toBe('{message}');
+      expect(provider.instruments.get(METRIC_RECEIVE)?.unit).toBe('{message}');
+      expect(provider.instruments.get(METRIC_DECODE_FAILURE)?.unit).toBe('{message}');
+      expect(provider.instruments.get(METRIC_KEY)?.unit).toBe('{operation}');
+      expect(provider.connectionUp('shop-cache@pr-12')).toBe(1);
+
+      const views = new Key({ declaration: 'views', name: 'views:secret-p1' }, 60_000);
+      expect(await views.increment(store)).toBe(1);
+      expect(await views.count(store)).toBe(1);
+      expect(await views.claim(store)).toBe(true);
+      await views.delete(store);
+
+      // Server ErrorReply maps to outcome=error and leaves the store available.
+      const oomKey = { declaration: 'oom', name: 'oom:secret-p1' };
+      await expect(store.count(oomKey)).rejects.toBeInstanceOf(ErrorReply);
+      await expect(store.publish({ declaration: 'oom-ch', name: 'oom-ch:secret-p1' }, new Uint8Array())).rejects.toBeInstanceOf(ErrorReply);
+      expect(store.available()).toBe(true);
+
+      // Over 64 KiB maps to outcome=too_large.
+      await expect(store.publish({ declaration: 'samples', name: 'samples:secret-p1' }, new Uint8Array(MAX_MESSAGE_BYTES + 1))).rejects.toBeInstanceOf(
+        RangeError
+      );
+
+      // Two typed subscribers on one channel: receive counts once per message,
+      // decode_failure counts once per typed handler dropping a bad message.
+      const samples = new Channel(
+        { declaration: 'samples', name: 'samples:secret-p1' },
+        jsonCodec(value => {
+          if (typeof value !== 'object' || value === null || typeof (value as { onHand?: unknown }).onHand !== 'number') {
+            throw new Error('bad');
+          }
+          return value as { onHand: number };
+        })
+      );
+      const got: string[] = [];
+      let bad = 0;
+      const subA = await samples.subscribe(store, m => void got.push(`a:${m.onHand}`), { onDecodeFailure: () => void bad++ });
+      const subB = await samples.subscribe(store, m => void got.push(`b:${m.onHand}`), { onDecodeFailure: () => void bad++ });
+      await until(() => fake.subscribedChannels().includes('shop-cache@pr-12:samples:secret-p1'));
+
+      await samples.publish(store, { onHand: 4 });
+      await store.publish(samples.ref, new TextEncoder().encode('"not an object"'));
+      await until(() => got.length === 2 && bad === 2);
+      expect(got.sort()).toEqual(['a:4', 'b:4']);
+      await subA.unsubscribe();
+      await subB.unsubscribe();
+
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'views', op: OP_INCREMENT, outcome: OUTCOME_OK })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'views', op: OP_COUNT, outcome: OUTCOME_OK })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'views', op: OP_CLAIM, outcome: OUTCOME_OK })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'views', op: OP_DELETE, outcome: OUTCOME_OK })).toBe(1);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'oom', op: OP_COUNT, outcome: OUTCOME_ERROR })).toBe(1);
+      expect(provider.counterSum(METRIC_PUBLISH, { store: 'shop-cache@pr-12', declaration: 'oom-ch', outcome: OUTCOME_ERROR })).toBe(1);
+      expect(provider.counterSum(METRIC_PUBLISH, { store: 'shop-cache@pr-12', declaration: 'samples', outcome: OUTCOME_TOO_LARGE })).toBe(1);
+      expect(provider.counterSum(METRIC_PUBLISH, { store: 'shop-cache@pr-12', declaration: 'samples', outcome: OUTCOME_OK })).toBe(2);
+      expect(provider.counterSum(METRIC_RECEIVE, { store: 'shop-cache@pr-12', declaration: 'samples' })).toBe(2);
+      expect(provider.counterSum(METRIC_DECODE_FAILURE, { store: 'shop-cache@pr-12', declaration: 'samples' })).toBe(2);
+
+      // Stopping the server drops the connection gauge to 0 and records unavailable.
+      await fake.stop();
+      await until(() => !store.available());
+      expect(provider.connectionUp('shop-cache@pr-12')).toBe(0);
+      await expect(views.count(store)).rejects.toBeInstanceOf(MemoryStoreUnavailableError);
+      expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache@pr-12', declaration: 'views', op: OP_COUNT, outcome: OUTCOME_UNAVAILABLE })).toBe(1);
+      provider.assertNoPart('secret-p1');
+    } finally {
+      await store.close();
+      await fake.stop();
+    }
+    expect(provider.connectionUp('shop-cache@pr-12')).toBeUndefined();
+  });
 });
+
+/** Minimal loopback RESP2 server for testing RedisMemoryStore metrics without Valkey. */
+function startFakeRespServer(): Promise<{ port: number; subscribedChannels: () => string[]; stop: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const subscribers = new Map<string, Set<Socket>>();
+  let server: Server | undefined;
+  let stopped = false;
+
+  const parseCommands = (buf: Buffer): { commands: string[][]; rest: Buffer } => {
+    const commands: string[][] = [];
+    let offset = 0;
+    while (offset < buf.length) {
+      if (buf[offset] !== 42) break; // '*'
+      const crlf = buf.indexOf('\r\n', offset);
+      if (crlf < 0) break;
+      const count = Number(buf.subarray(offset + 1, crlf).toString('utf8'));
+      let pos = crlf + 2;
+      const args: string[] = [];
+      let complete = true;
+      for (let i = 0; i < count; i++) {
+        if (pos >= buf.length || buf[pos] !== 36) {
+          complete = false;
+          break;
+        }
+        const lenEnd = buf.indexOf('\r\n', pos);
+        if (lenEnd < 0) {
+          complete = false;
+          break;
+        }
+        const len = Number(buf.subarray(pos + 1, lenEnd).toString('utf8'));
+        const argStart = lenEnd + 2;
+        if (argStart + len + 2 > buf.length) {
+          complete = false;
+          break;
+        }
+        args.push(buf.subarray(argStart, argStart + len).toString('utf8'));
+        pos = argStart + len + 2;
+      }
+      if (!complete) break;
+      commands.push(args);
+      offset = pos;
+    }
+    return { commands, rest: buf.subarray(offset) };
+  };
+
+  const bulk = (s: string): string => `$${Buffer.byteLength(s)}\r\n${s}\r\n`;
+
+  return new Promise(resolve => {
+    server = createServer(socket => {
+      sockets.add(socket);
+      let pending: Buffer = Buffer.alloc(0);
+      let inMulti = false;
+      socket.on('data', chunk => {
+        pending = Buffer.concat([pending, chunk]);
+        const { commands, rest } = parseCommands(pending);
+        pending = rest;
+        for (const args of commands) {
+          const cmd = (args[0] ?? '').toUpperCase();
+          if (cmd === 'PING') {
+            socket.write('+PONG\r\n');
+          } else if (cmd === 'MULTI') {
+            inMulti = true;
+            socket.write('+OK\r\n');
+          } else if (cmd === 'EXEC') {
+            inMulti = false;
+            socket.write('*2\r\n:1\r\n:1\r\n');
+          } else if (inMulti) {
+            socket.write('+QUEUED\r\n');
+          } else if (cmd === 'GET') {
+            if ((args[1] ?? '').includes(':oom:')) socket.write("-ERR OOM command not allowed\r\n");
+            else socket.write('$1\r\n1\r\n');
+          } else if (cmd === 'SET') {
+            socket.write('$-1\r\n');
+          } else if (cmd === 'DEL') {
+            socket.write(':1\r\n');
+          } else if (cmd === 'SUBSCRIBE') {
+            for (const ch of args.slice(1)) {
+              let set = subscribers.get(ch);
+              if (!set) {
+                set = new Set();
+                subscribers.set(ch, set);
+              }
+              set.add(socket);
+              socket.write(`*3\r\n${bulk('subscribe')}${bulk(ch)}:${set.size}\r\n`);
+            }
+          } else if (cmd === 'UNSUBSCRIBE') {
+            for (const ch of args.slice(1)) {
+              subscribers.get(ch)?.delete(socket);
+              if (subscribers.get(ch)?.size === 0) subscribers.delete(ch);
+              socket.write(`*3\r\n${bulk('unsubscribe')}${bulk(ch)}:0\r\n`);
+            }
+          } else if (cmd === 'PUBLISH') {
+            const ch = args[1] ?? '';
+            const payload = args[2] ?? '';
+            if (ch.includes(':oom-ch:')) {
+              socket.write("-ERR OOM command not allowed\r\n");
+              continue;
+            }
+            const targets = subscribers.get(ch);
+            const count = targets?.size ?? 0;
+            if (targets) {
+              const frame = `*3\r\n${bulk('message')}${bulk(ch)}${bulk(payload)}`;
+              for (const sub of targets) sub.write(frame);
+            }
+            socket.write(`:${count}\r\n`);
+          } else {
+            socket.write('+OK\r\n');
+          }
+        }
+      });
+      const cleanup = () => {
+        sockets.delete(socket);
+        for (const [ch, set] of subscribers) {
+          set.delete(socket);
+          if (set.size === 0) subscribers.delete(ch);
+        }
+      };
+      socket.on('close', cleanup).on('error', cleanup);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const port = (server!.address() as { port: number }).port;
+      resolve({
+        port,
+        subscribedChannels: () => [...subscribers.keys()],
+        stop: () =>
+          new Promise(done => {
+            if (stopped) {
+              done();
+              return;
+            }
+            stopped = true;
+            for (const s of sockets) s.destroy();
+            sockets.clear();
+            server?.close(() => done());
+          }),
+      });
+    });
+  });
+}
 
 describe('metadataTokenSource', () => {
   test('asks the metadata server for the default account token, with Metadata-Flavor', async () => {

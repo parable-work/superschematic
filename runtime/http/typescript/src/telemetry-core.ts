@@ -13,6 +13,7 @@ import {
   context,
   diag,
   DiagLogLevel,
+  metrics,
   propagation,
   ROOT_CONTEXT,
   SpanKind,
@@ -37,6 +38,7 @@ import {
 import type { Context as HonoContext, MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import type { Logger } from './logger.js';
+import { setDefaultMeterProvider } from './memorystore-metrics.js';
 
 /** The one OTLP protocol the runtime exports over. */
 export const OTLP_PROTOCOL = 'http/protobuf';
@@ -154,6 +156,7 @@ export function installTelemetry(provider: TracerProvider, contextManager: Conte
   context.setGlobalContextManager(contextManager.enable());
   propagation.setGlobalPropagator(config.propagator);
   trace.setGlobalTracerProvider(provider);
+  setDefaultMeterProvider(() => metrics.getMeterProvider());
   const tracer = () => trace.getTracer(SCOPE);
   return {
     middleware: () => async (c, next) => {
@@ -260,6 +263,7 @@ export function loggedEndpoint(endpoint: string): string {
 
 /** Removes the globals installTelemetry set. */
 export function uninstallTelemetry(): void {
+  setDefaultMeterProvider(undefined);
   trace.disable();
   propagation.disable();
   context.disable();

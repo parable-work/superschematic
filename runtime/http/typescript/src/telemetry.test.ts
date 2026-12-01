@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { trace } from '@opentelemetry/api';
+import { metrics, trace, type MeterProvider as OTelMeterProvider } from '@opentelemetry/api';
 import { Hono } from 'hono';
+import { InProcessMemoryStore, METRIC_KEY, OP_COUNT, OUTCOME_OK } from './index.js';
+import { createRecordingMeterProvider } from './memorystore-metrics.testing.js';
 import { startReceiver, type ReceivedSpan, type Receiver } from './otlp.testing.js';
 import { loggedEndpoint, spanURL } from './telemetry-core.js';
 import { googleAuth, googleAuthHeaders, startTelemetry, type Telemetry } from './telemetry.js';
@@ -257,6 +259,36 @@ describe('startTelemetry', () => {
     await t.shutdown();
     expect(traceparent).toBeNull();
     expect(receiver!.spans).toHaveLength(0);
+  });
+
+  test('wires the global OpenTelemetry MeterProvider into memory stores while installed', async () => {
+    const provider = createRecordingMeterProvider();
+    metrics.disable();
+    metrics.setGlobalMeterProvider(provider as unknown as OTelMeterProvider);
+    try {
+      const t = start();
+      const store = new InProcessMemoryStore('shop-cache');
+      try {
+        expect(provider.connectionUp('shop-cache')).toBe(1);
+        await store.count({ declaration: 'views', name: 'views:p1' });
+        expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache', declaration: 'views', op: OP_COUNT, outcome: OUTCOME_OK })).toBe(1);
+      } finally {
+        await store.close();
+      }
+      await t.shutdown();
+
+      // After uninstallTelemetry, new stores without meterProvider record nothing.
+      const after = new InProcessMemoryStore('shop-cache-after');
+      try {
+        expect(provider.connectionUp('shop-cache-after')).toBeUndefined();
+        await after.count({ declaration: 'views', name: 'views:p1' });
+        expect(provider.counterSum(METRIC_KEY, { store: 'shop-cache-after', declaration: 'views', op: OP_COUNT, outcome: OUTCOME_OK })).toBe(0);
+      } finally {
+        await after.close();
+      }
+    } finally {
+      metrics.disable();
+    }
   });
 });
 

@@ -87,6 +87,38 @@ export type {
   Subscription,
 } from './memorystore.js';
 export {
+  ATTR_DECLARATION,
+  ATTR_OP,
+  ATTR_OUTCOME,
+  ATTR_STORE,
+  METRIC_CONNECTION_UP,
+  METRIC_DECODE_FAILURE,
+  METRIC_KEY,
+  METRIC_PUBLISH,
+  METRIC_RECEIVE,
+  OP_CLAIM,
+  OP_COUNT,
+  OP_DELETE,
+  OP_INCREMENT,
+  OUTCOME_CANCELED,
+  OUTCOME_ERROR,
+  OUTCOME_OK,
+  OUTCOME_TOO_LARGE,
+  OUTCOME_UNAVAILABLE,
+} from './memorystore-metrics.js';
+export type {
+  MemoryStoreKeyOp,
+  MemoryStoreOutcome,
+  MeterProvider,
+  MetricAttributes,
+  MetricCounter,
+  MetricMeter,
+  MetricObservableCallback,
+  MetricObservableGauge,
+  MetricObservableResult,
+  MetricOptions,
+} from './memorystore-metrics.js';
+export {
   MemoryStoreRateLimitStore,
   RATE_LIMIT_DECLARATION,
   RATE_LIMIT_SLACK_MS,

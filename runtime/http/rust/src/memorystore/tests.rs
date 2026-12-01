@@ -193,3 +193,466 @@ fn a_name_refuses_a_segment_without_naming_its_value() {
     assert!(prefix("shop-cache", Some("pr-7")).unwrap() == "shop-cache@pr-7");
     assert!(prefix("shop-cache", Some("a@b")).is_err());
 }
+
+#[cfg(feature = "otel")]
+mod metrics_tests {
+    use super::*;
+    use opentelemetry::KeyValue;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+    use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
+
+    #[derive(Clone, Debug)]
+    struct CapturedMetric {
+        name: String,
+        unit: String,
+        is_gauge: bool,
+        points: Vec<(u64, Vec<(String, String)>)>,
+    }
+
+    #[derive(Clone, Default)]
+    struct CaptureExporter(Arc<Mutex<Vec<CapturedMetric>>>);
+
+    fn attrs_of<'a>(attrs: impl Iterator<Item = &'a KeyValue>) -> Vec<(String, String)> {
+        attrs
+            .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+            .collect()
+    }
+
+    impl PushMetricExporter for CaptureExporter {
+        async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+            let mut out = Vec::new();
+            for sm in metrics.scope_metrics() {
+                for metric in sm.metrics() {
+                    let (is_gauge, points) = match metric.data() {
+                        AggregatedMetrics::U64(MetricData::Sum(sum)) => (
+                            false,
+                            sum.data_points()
+                                .map(|p| (p.value(), attrs_of(p.attributes())))
+                                .collect(),
+                        ),
+                        AggregatedMetrics::U64(MetricData::Gauge(gauge)) => (
+                            true,
+                            gauge
+                                .data_points()
+                                .map(|p| (p.value(), attrs_of(p.attributes())))
+                                .collect(),
+                        ),
+                        _ => continue,
+                    };
+                    out.push(CapturedMetric {
+                        name: metric.name().to_string(),
+                        unit: metric.unit().to_string(),
+                        is_gauge,
+                        points,
+                    });
+                }
+            }
+            *self.0.lock().unwrap() = out;
+            Ok(())
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
+
+    struct MetricHarness {
+        provider: SdkMeterProvider,
+        exporter: CaptureExporter,
+    }
+
+    impl MetricHarness {
+        fn new() -> Self {
+            let exporter = CaptureExporter::default();
+            let reader = PeriodicReader::builder(exporter.clone())
+                .with_interval(Duration::from_secs(3600))
+                .build();
+            let provider = SdkMeterProvider::builder().with_reader(reader).build();
+            Self { provider, exporter }
+        }
+
+        fn collect(&self) -> Vec<CapturedMetric> {
+            self.exporter.0.lock().unwrap().clear();
+            self.provider.force_flush().unwrap();
+            self.exporter.0.lock().unwrap().clone()
+        }
+
+        fn unit(&self, name: &str) -> Option<String> {
+            self.collect()
+                .into_iter()
+                .find(|m| m.name == name)
+                .map(|m| m.unit)
+        }
+
+        fn counter_sum(
+            &self,
+            name: &str,
+            store: &str,
+            declaration: &str,
+            op: Option<&str>,
+            outcome: Option<&str>,
+        ) -> u64 {
+            self.collect()
+                .into_iter()
+                .filter(|m| !m.is_gauge && m.name == name)
+                .flat_map(|m| m.points)
+                .filter(|(_, attrs)| {
+                    has_attr(attrs, ATTR_STORE, store)
+                        && has_attr(attrs, ATTR_DECLARATION, declaration)
+                        && op.is_none_or(|want| has_attr(attrs, ATTR_OP, want))
+                        && outcome.is_none_or(|want| has_attr(attrs, ATTR_OUTCOME, want))
+                })
+                .map(|(value, _)| value)
+                .sum()
+        }
+
+        fn connection_up(&self, store: &str) -> Option<u64> {
+            self.collect()
+                .into_iter()
+                .filter(|m| m.is_gauge && m.name == METRIC_CONNECTION_UP)
+                .flat_map(|m| m.points)
+                .find(|(_, attrs)| has_attr(attrs, ATTR_STORE, store))
+                .map(|(value, _)| value)
+        }
+
+        fn assert_no_part(&self, part: &str) {
+            for metric in self.collect() {
+                for (_, attrs) in metric.points {
+                    for (key, value) in attrs {
+                        assert!(
+                            !value.contains(part),
+                            "metric {} attribute {key} holds part {part:?}: {value:?}",
+                            metric.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for MetricHarness {
+        fn drop(&mut self) {
+            let _ = self.provider.shutdown();
+        }
+    }
+
+    fn has_attr(attrs: &[(String, String)], key: &str, value: &str) -> bool {
+        attrs.iter().any(|(k, v)| k == key && v == value)
+    }
+
+    #[tokio::test]
+    async fn metrics_channels_publish_receive_decode_failure_and_too_large() {
+        let harness = MetricHarness::new();
+        let store = InProcessMemoryStore::new("shop-cache").with_meter_provider(&harness.provider);
+
+        let samples: Channel<Vec<i64>> = Channel::new("stock-samples", "stock-samples:p1");
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let seen_a = Arc::clone(&got);
+        let first = samples
+            .subscribe(&store, move |m| seen_a.lock().unwrap().push(("a", m)))
+            .await
+            .unwrap();
+        let seen_b = Arc::clone(&got);
+        let second = samples
+            .subscribe(&store, move |m| seen_b.lock().unwrap().push(("b", m)))
+            .await
+            .unwrap();
+
+        samples.publish(&store, &vec![4]).await.unwrap();
+        // Undecodable message dropped by both typed handlers.
+        store
+            .publish(samples.reference(), b"\"not a list\"")
+            .await
+            .unwrap();
+        first.unsubscribe();
+        samples.publish(&store, &vec![6]).await.unwrap();
+        second.unsubscribe();
+        // No subscribers: counts publish ok, not receive.
+        samples.publish(&store, &vec![7]).await.unwrap();
+
+        assert_eq!(
+            *got.lock().unwrap(),
+            vec![("a", vec![4]), ("b", vec![4]), ("b", vec![6])]
+        );
+
+        // Signal channel with two local handlers (typed + raw): 2 messages => 2 receives.
+        let changed = Channel::signal("stock-changed", "stock-changed:p1");
+        let woke = Arc::new(AtomicI64::new(0));
+        let w1 = Arc::clone(&woke);
+        let _sub = changed
+            .subscribe(&store, move |Signal| {
+                w1.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+            .unwrap();
+        let w2 = Arc::clone(&woke);
+        let raw_sub = store
+            .subscribe(
+                changed.reference(),
+                Arc::new(move |_| {
+                    w2.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .await
+            .unwrap();
+        changed.publish(&store, &Signal).await.unwrap();
+        raw_sub.unsubscribe();
+        store
+            .publish(changed.reference(), br#"{"any":"thing"}"#)
+            .await
+            .unwrap();
+        assert_eq!(woke.load(Ordering::SeqCst), 3);
+
+        // Oversized messages via Channel::publish and raw publish both count too_large.
+        let big_channel: Channel<String> = Channel::new("stock-samples", "stock-samples:p1");
+        assert!(matches!(
+            big_channel
+                .publish(&store, &"x".repeat(MAX_MESSAGE_BYTES))
+                .await,
+            Err(MemoryStoreError::TooLarge(_))
+        ));
+        assert!(matches!(
+            store
+                .publish(samples.reference(), &vec![b'a'; MAX_MESSAGE_BYTES + 1])
+                .await,
+            Err(MemoryStoreError::TooLarge(_))
+        ));
+
+        assert_eq!(harness.unit(METRIC_CONNECTION_UP).as_deref(), Some("1"));
+        assert_eq!(harness.unit(METRIC_PUBLISH).as_deref(), Some("{message}"));
+        assert_eq!(harness.unit(METRIC_RECEIVE).as_deref(), Some("{message}"));
+        assert_eq!(
+            harness.unit(METRIC_DECODE_FAILURE).as_deref(),
+            Some("{message}")
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache",
+                "stock-samples",
+                None,
+                Some(OUTCOME_OK)
+            ),
+            4
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache",
+                "stock-samples",
+                None,
+                Some(OUTCOME_TOO_LARGE)
+            ),
+            2
+        );
+        assert_eq!(
+            harness.counter_sum(METRIC_RECEIVE, "shop-cache", "stock-samples", None, None),
+            3
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_DECODE_FAILURE,
+                "shop-cache",
+                "stock-samples",
+                None,
+                None
+            ),
+            2
+        );
+        assert_eq!(
+            harness.counter_sum(METRIC_RECEIVE, "shop-cache", "stock-changed", None, None),
+            2
+        );
+        harness.assert_no_part("p1");
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn metrics_keys_unavailable_and_disabled_records_nothing() {
+        let harness = MetricHarness::new();
+        let store = InProcessMemoryStore::new("shop-cache").with_meter_provider(&harness.provider);
+
+        let views = Key::new("views", "views:p1", Duration::from_secs(60));
+        let receipt = Key::new("receipt-sent", "receipt-sent:o1", Duration::from_secs(60));
+        assert_eq!(views.increment(&store).await, Ok(1));
+        assert_eq!(views.count(&store).await, Ok(1));
+        assert_eq!(receipt.claim(&store).await, Ok(true));
+        assert_eq!(receipt.claim(&store).await, Ok(false));
+        receipt.delete(&store).await.unwrap();
+
+        // Invalid TTL records nothing.
+        assert!(matches!(
+            store.increment(views.reference(), Duration::ZERO).await,
+            Err(MemoryStoreError::Ttl(_))
+        ));
+
+        assert_eq!(harness.unit(METRIC_KEY).as_deref(), Some("{operation}"));
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache",
+                "views",
+                Some(OP_INCREMENT),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache",
+                "views",
+                Some(OP_COUNT),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache",
+                "receipt-sent",
+                Some(OP_CLAIM),
+                Some(OUTCOME_OK)
+            ),
+            2
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache",
+                "receipt-sent",
+                Some(OP_DELETE),
+                Some(OUTCOME_OK)
+            ),
+            1
+        );
+
+        // Down store records unavailable for key ops and Channel::publish,
+        // while holding subscriptions until it comes back up.
+        store.set_available(false);
+        let ch = Channel::signal("stock-changed", "stock-changed:p1");
+        let heard = Arc::new(AtomicI64::new(0));
+        let counted = Arc::clone(&heard);
+        let _held = ch
+            .subscribe(&store, move |Signal| {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            views.increment(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.count(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.claim(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.delete(&store).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            ch.publish(&store, &Signal).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_KEY,
+                "shop-cache",
+                "views",
+                None,
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            4
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "shop-cache",
+                "stock-changed",
+                None,
+                Some(OUTCOME_UNAVAILABLE)
+            ),
+            1
+        );
+
+        store.set_available(true);
+        ch.publish(&store, &Signal).await.unwrap();
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+
+        // DisabledMemoryStore records nothing.
+        let disabled = DisabledMemoryStore::new("disabled-store");
+        assert_eq!(
+            views.increment(&disabled).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.count(&disabled).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.claim(&disabled).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            views.delete(&disabled).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        assert_eq!(
+            ch.publish(&disabled, &Signal).await,
+            Err(MemoryStoreError::Unavailable)
+        );
+        disabled.record_decode_failure("stock-samples");
+        assert!(disabled.decode_failure_recorder().is_none());
+        assert_eq!(
+            harness.counter_sum(METRIC_KEY, "disabled-store", "views", None, None),
+            0
+        );
+        assert_eq!(
+            harness.counter_sum(
+                METRIC_PUBLISH,
+                "disabled-store",
+                "stock-changed",
+                None,
+                None
+            ),
+            0
+        );
+        assert_eq!(harness.connection_up("disabled-store"), None);
+
+        harness.assert_no_part("p1");
+        harness.assert_no_part("o1");
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn metrics_connection_gauge_tracks_availability_and_stops_on_close() {
+        let harness = MetricHarness::new();
+        let store =
+            InProcessMemoryStore::new("shop-cache@pr-12").with_meter_provider(&harness.provider);
+
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(1));
+        store.set_available(false);
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(0));
+        store.set_available(true);
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(1));
+        store.close().await;
+        assert_eq!(harness.connection_up("shop-cache@pr-12"), None);
+    }
+}

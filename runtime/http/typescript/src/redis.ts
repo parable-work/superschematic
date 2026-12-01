@@ -44,6 +44,20 @@ import {
   type Ref,
   type Subscription,
 } from './memorystore.js';
+import {
+  createMemoryStoreMetrics,
+  OP_CLAIM,
+  OP_COUNT,
+  OP_DELETE,
+  OP_INCREMENT,
+  OUTCOME_ERROR,
+  OUTCOME_OK,
+  OUTCOME_TOO_LARGE,
+  OUTCOME_UNAVAILABLE,
+  type MemoryStoreMetrics,
+  type MemoryStoreOutcome,
+  type MeterProvider,
+} from './memorystore-metrics.js';
 import type { MemoryStoreConnection } from './stackconfig.js';
 
 /** The durations that bound the store's calls. Tests shorten them. */
@@ -87,6 +101,8 @@ export interface RedisMemoryStoreOptions {
   readonly timings?: Partial<RedisMemoryStoreTimings>;
   /** The source of access tokens for auth iam; the metadata server's (metadataTokenSource) by default. */
   readonly tokenSource?: () => Promise<AccessToken>;
+  /** Records the store's metrics in place of the default meter provider. */
+  readonly meterProvider?: MeterProvider;
 }
 
 /** The connection is one no store can be opened on: a CA that holds no certificate, say. */
@@ -193,6 +209,7 @@ class RedisMemoryStore implements MemoryStore {
   readonly name: string;
   private readonly timings: RedisMemoryStoreTimings;
   private readonly logger: Logger;
+  private readonly metrics: MemoryStoreMetrics;
   /** The command connection, which the health ping replaces when it is half-open. */
   private client: Client;
   private readonly clientOptions: Parameters<typeof createClient>[0];
@@ -227,6 +244,7 @@ class RedisMemoryStore implements MemoryStore {
     this.logger = (options.logger ?? noLogger).child({ memoryStore: this.name });
     this.clientOptions = this.options(options);
     this.client = this.newClient('store');
+    this.metrics = createMemoryStoreMetrics(options.meterProvider, this.name, () => this.available());
   }
 
   /** The node-redis options of the connection, which every connection of the store shares. */
@@ -366,9 +384,26 @@ class RedisMemoryStore implements MemoryStore {
     return this.up && !this.closed;
   }
 
+  /** Counts a received message of declaration that a typed channel could not decode. @internal */
+  recordDecodeFailure(declaration: string): void {
+    this.metrics.decodeFailure(declaration);
+  }
+
   async publish(ref: Ref, data: Uint8Array): Promise<void> {
-    checkMessage(data);
-    await this.call(client => client.sendCommand(['PUBLISH', this.full(ref), Buffer.from(data)]));
+    if (!this.available()) {
+      this.metrics.publish(ref.declaration, OUTCOME_UNAVAILABLE);
+      throw new MemoryStoreUnavailableError(this.name, this.closed ? 'closed' : 'not connected');
+    }
+    try {
+      checkMessage(data);
+    } catch (error) {
+      this.metrics.publish(ref.declaration, OUTCOME_TOO_LARGE);
+      throw error;
+    }
+    await this.call(
+      outcome => this.metrics.publish(ref.declaration, outcome),
+      client => client.sendCommand(['PUBLISH', this.full(ref), Buffer.from(data)])
+    );
   }
 
   async subscribe(ref: Ref, handler: MessageHandler): Promise<Subscription> {
@@ -397,12 +432,18 @@ class RedisMemoryStore implements MemoryStore {
   async increment(ref: Ref, ttlMs: number): Promise<number> {
     checkTtl(ttlMs);
     const name = this.full(ref);
-    const replies = await this.call(client => client.multi().incr(name).pExpire(name, ttlMs, 'NX').exec());
+    const replies = await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_INCREMENT, outcome),
+      client => client.multi().incr(name).pExpire(name, ttlMs, 'NX').exec()
+    );
     return Number(replies[0]);
   }
 
   async count(ref: Ref): Promise<number> {
-    const reply = await this.call(client => client.get(this.full(ref)));
+    const reply = await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_COUNT, outcome),
+      client => client.get(this.full(ref))
+    );
     return reply === null ? 0 : Number(reply);
   }
 
@@ -413,18 +454,25 @@ class RedisMemoryStore implements MemoryStore {
     // claim is already held: a retry of a claim the first attempt took
     // reads its own token back, and still holds the claim.
     const token = crypto.randomUUID();
-    const reply = await this.call(client => client.sendCommand(['SET', name, token, 'PX', String(ttlMs), 'NX', 'GET']));
+    const reply = await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_CLAIM, outcome),
+      client => client.sendCommand(['SET', name, token, 'PX', String(ttlMs), 'NX', 'GET'])
+    );
     return reply === null || String(reply) === token;
   }
 
   async delete(ref: Ref): Promise<void> {
-    await this.call(client => client.del(this.full(ref)));
+    await this.call(
+      outcome => this.metrics.key(ref.declaration, OP_DELETE, outcome),
+      client => client.del(this.full(ref))
+    );
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.up = false;
+    this.metrics.close();
     clearTimeout(this.healthTimer);
     clearTimeout(this.subscriberTimer);
     this.channels.clear();
@@ -442,21 +490,33 @@ class RedisMemoryStore implements MemoryStore {
   }
 
   /** Runs a command, once more on a connection failure, refusing at once while the store is unavailable. */
-  private async call<T>(run: (client: Client) => Promise<T>): Promise<T> {
-    if (this.closed) throw new MemoryStoreUnavailableError(this.name, 'closed');
-    if (!this.up) throw new MemoryStoreUnavailableError(this.name, 'not connected');
+  private async call<T>(record: (outcome: MemoryStoreOutcome) => void, run: (client: Client) => Promise<T>): Promise<T> {
+    if (this.closed) {
+      record(OUTCOME_UNAVAILABLE);
+      throw new MemoryStoreUnavailableError(this.name, 'closed');
+    }
+    if (!this.up) {
+      record(OUTCOME_UNAVAILABLE);
+      throw new MemoryStoreUnavailableError(this.name, 'not connected');
+    }
     let last: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return await within(run(this.client), this.timings.opMs, 'a memory store call');
+        const result = await within(run(this.client), this.timings.opMs, 'a memory store call');
+        record(OUTCOME_OK);
+        return result;
       } catch (error) {
         // A reply that is an error is the server's answer, not the
         // connection's failure.
-        if (error instanceof ErrorReply) throw error;
+        if (error instanceof ErrorReply) {
+          record(OUTCOME_ERROR);
+          throw error;
+        }
         last = error;
         if (this.closed || !this.client.isReady) break;
       }
     }
+    record(OUTCOME_UNAVAILABLE);
     this.markDown(last);
     throw new MemoryStoreUnavailableError(this.name, 'not connected', { cause: new Error(this.scrub(last)) });
   }
@@ -585,7 +645,7 @@ class RedisMemoryStore implements MemoryStore {
   private dispatch(name: string, message: Buffer): void {
     this.heardAt = Date.now();
     const channel = this.channels.get(name);
-    if (!channel) return;
+    if (!channel || channel.handlers.size === 0) return;
     const { declaration, handlers } = channel;
     const data = new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
     for (const handler of [...handlers]) {
@@ -595,6 +655,7 @@ class RedisMemoryStore implements MemoryStore {
         this.logger.error('memory store handler failed; the message is dropped', { declaration, error: this.scrub(error) });
       }
     }
+    this.metrics.receive(declaration);
   }
 
   /** The next health ping, after ms. */

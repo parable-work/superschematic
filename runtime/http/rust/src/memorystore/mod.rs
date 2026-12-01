@@ -44,10 +44,18 @@ use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod metrics;
 #[cfg(feature = "memorystore-redis")]
 pub mod redis;
 #[cfg(test)]
 mod tests;
+
+pub use metrics::{
+    ATTR_DECLARATION, ATTR_OP, ATTR_OUTCOME, ATTR_STORE, METRIC_CONNECTION_UP,
+    METRIC_DECODE_FAILURE, METRIC_KEY, METRIC_PUBLISH, METRIC_RECEIVE, OP_CLAIM, OP_COUNT,
+    OP_DELETE, OP_INCREMENT, OUTCOME_CANCELED, OUTCOME_ERROR, OUTCOME_OK, OUTCOME_TOO_LARGE,
+    OUTCOME_UNAVAILABLE,
+};
 
 /// The most bytes one segment holds: a store's name, a member's, a
 /// declaration's and each part's value.
@@ -148,6 +156,10 @@ impl Ref {
 /// slow work to a task of its own.
 pub type Handler = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
+/// Hook that records a typed channel's decode failure by declaration name.
+#[doc(hidden)]
+pub type DecodeFailureRecorder = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A subscription to a channel. Dropping it, or [`Subscription::unsubscribe`],
 /// stops its handler; the store unsubscribes from the channel when its last
 /// subscription stops.
@@ -234,6 +246,18 @@ pub trait MemoryStore: Send + Sync {
     /// Stops the store: every later call is unavailable. Calling it again
     /// does nothing.
     async fn close(&self);
+
+    /// Counts a received message of `declaration` that a typed channel could
+    /// not decode. A disabled store leaves this a no-op.
+    fn record_decode_failure(&self, _declaration: &str) {}
+
+    /// Returns a `'static` hook that counts decode failures for subscription
+    /// handlers. Built-in stores override this; disabled and custom stores
+    /// leave it `None`.
+    #[doc(hidden)]
+    fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
+        None
+    }
 }
 
 /// Checks one segment of a full name: 1 to [`SEGMENT_MAX_BYTES`] bytes,
@@ -610,12 +634,11 @@ impl<T: Serialize + 'static> Channel<T> {
         message: &T,
     ) -> Result<(), MemoryStoreError> {
         if !store.available() {
-            return Err(MemoryStoreError::Unavailable);
+            return store.publish(&self.reference, &[]).await;
         }
         let data = serde_json::to_vec(message).map_err(|err| {
             MemoryStoreError::Encode(format!("a {} message: {err}", self.declaration()))
         })?;
-        check_message(&data)?;
         store.publish(&self.reference, &data).await
     }
 
@@ -633,9 +656,13 @@ impl<T: Serialize + 'static> Channel<T> {
     ) -> Result<Subscription, MemoryStoreError> {
         let decode = self.decode;
         let declaration = self.reference.declaration.clone();
+        let on_decode_failure = store.decode_failure_recorder();
         let deliver: Handler = Arc::new(move |data: &[u8]| match decode(data) {
             Ok(message) => handler(message),
             Err(err) => {
+                if let Some(record) = &on_decode_failure {
+                    record(&declaration);
+                }
                 tracing::debug!(
                     declaration = %declaration,
                     error = %err,
@@ -789,9 +816,28 @@ pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 pub struct InProcessMemoryStore {
     name: String,
     clock: Clock,
-    closed: AtomicBool,
+    status: Arc<InProcessStatus>,
     next_id: AtomicU64,
     state: Arc<Mutex<InProcessState>>,
+    metrics: Arc<metrics::Metrics>,
+}
+
+struct InProcessStatus {
+    available: AtomicBool,
+    closed: AtomicBool,
+}
+
+impl InProcessStatus {
+    fn new() -> Self {
+        Self {
+            available: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn is_available(&self) -> bool {
+        !self.closed.load(Ordering::Acquire) && self.available.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
@@ -813,13 +859,45 @@ impl InProcessMemoryStore {
         name: impl Into<String>,
         clock: impl Fn() -> SystemTime + Send + Sync + 'static,
     ) -> Self {
+        let name = name.into();
+        let status = Arc::new(InProcessStatus::new());
+        let up_status = Arc::clone(&status);
+        let metrics = Arc::new(metrics::Metrics::new(&name, move || {
+            up_status.is_available()
+        }));
         Self {
-            name: name.into(),
+            name,
             clock: Arc::new(clock),
-            closed: AtomicBool::new(false),
+            status,
             next_id: AtomicU64::new(1),
             state: Arc::new(Mutex::new(InProcessState::default())),
+            metrics,
         }
+    }
+
+    /// Records the store's metrics on `provider` in place of OpenTelemetry's
+    /// global meter provider.
+    #[cfg(feature = "otel")]
+    #[must_use]
+    pub fn with_meter_provider<P>(mut self, provider: &P) -> Self
+    where
+        P: opentelemetry::metrics::MeterProvider + ?Sized,
+    {
+        self.metrics.close();
+        let up_status = Arc::clone(&self.status);
+        self.metrics = Arc::new(metrics::Metrics::with_meter_provider(
+            provider,
+            &self.name,
+            move || up_status.is_available(),
+        ));
+        self
+    }
+
+    /// Stands for the store going down (`false`) or coming back (`true`).
+    /// While down, calls fail with [`MemoryStoreError::Unavailable`] while
+    /// subscriptions and keys remain intact.
+    pub fn set_available(&self, up: bool) {
+        self.status.available.store(up, Ordering::Release);
     }
 
     fn full_name(&self, reference: &Ref) -> String {
@@ -832,8 +910,9 @@ impl InProcessMemoryStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn ready(&self) -> Result<(), MemoryStoreError> {
-        if self.closed.load(Ordering::Acquire) {
+    fn ready_key(&self, declaration: &str, op: &'static str) -> Result<(), MemoryStoreError> {
+        if !self.status.is_available() {
+            self.metrics.key(declaration, op, OUTCOME_UNAVAILABLE);
             return Err(MemoryStoreError::Unavailable);
         }
         Ok(())
@@ -856,7 +935,8 @@ impl fmt::Debug for InProcessMemoryStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InProcessMemoryStore")
             .field("name", &self.name)
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("available", &self.status.is_available())
+            .field("closed", &self.status.closed.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
 }
@@ -868,20 +948,32 @@ impl MemoryStore for InProcessMemoryStore {
     }
 
     fn available(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
+        self.status.is_available()
     }
 
     async fn publish(&self, channel: &Ref, data: &[u8]) -> Result<(), MemoryStoreError> {
-        self.ready()?;
-        check_message(data)?;
+        if !self.status.is_available() {
+            self.metrics
+                .publish(&channel.declaration, OUTCOME_UNAVAILABLE);
+            return Err(MemoryStoreError::Unavailable);
+        }
+        if let Err(err) = check_message(data) {
+            self.metrics
+                .publish(&channel.declaration, OUTCOME_TOO_LARGE);
+            return Err(err);
+        }
+        self.metrics.publish(&channel.declaration, OUTCOME_OK);
         let handlers: Vec<Handler> = self
             .state()
             .channels
             .get(&self.full_name(channel))
             .map(|handlers| handlers.iter().map(|(_, h)| Arc::clone(h)).collect())
             .unwrap_or_default();
-        for handler in handlers {
-            handler(data);
+        if !handlers.is_empty() {
+            for handler in handlers {
+                handler(data);
+            }
+            self.metrics.receive(&channel.declaration);
         }
         Ok(())
     }
@@ -891,7 +983,9 @@ impl MemoryStore for InProcessMemoryStore {
         channel: &Ref,
         handler: Handler,
     ) -> Result<Subscription, MemoryStoreError> {
-        self.ready()?;
+        if self.status.closed.load(Ordering::Acquire) {
+            return Err(MemoryStoreError::Unavailable);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let full = self.full_name(channel);
         self.state()
@@ -919,8 +1013,8 @@ impl MemoryStore for InProcessMemoryStore {
     }
 
     async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
-        self.ready()?;
         let ttl = Duration::from_millis(ttl_millis(ttl)?);
+        self.ready_key(&key.declaration, OP_INCREMENT)?;
         let now = (self.clock)();
         let full = self.full_name(key);
         let mut state = self.state();
@@ -937,40 +1031,60 @@ impl MemoryStore for InProcessMemoryStore {
                 1
             }
         };
+        self.metrics.key(&key.declaration, OP_INCREMENT, OUTCOME_OK);
         Ok(next)
     }
 
     async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
-        self.ready()?;
+        self.ready_key(&key.declaration, OP_COUNT)?;
         let now = (self.clock)();
         let full = self.full_name(key);
-        Ok(Self::live(&mut self.state(), &full, now).unwrap_or(0))
+        let value = Self::live(&mut self.state(), &full, now).unwrap_or(0);
+        self.metrics.key(&key.declaration, OP_COUNT, OUTCOME_OK);
+        Ok(value)
     }
 
     async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
-        self.ready()?;
         let ttl = Duration::from_millis(ttl_millis(ttl)?);
+        self.ready_key(&key.declaration, OP_CLAIM)?;
         let now = (self.clock)();
         let full = self.full_name(key);
         let mut state = self.state();
-        if Self::live(&mut state, &full, now).is_some() {
-            return Ok(false);
-        }
-        state.keys.insert(full, (1, now + ttl));
-        Ok(true)
+        let won = if Self::live(&mut state, &full, now).is_some() {
+            false
+        } else {
+            state.keys.insert(full, (1, now + ttl));
+            true
+        };
+        self.metrics.key(&key.declaration, OP_CLAIM, OUTCOME_OK);
+        Ok(won)
     }
 
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
-        self.ready()?;
+        self.ready_key(&key.declaration, OP_DELETE)?;
         let full = self.full_name(key);
         self.state().keys.remove(&full);
+        self.metrics.key(&key.declaration, OP_DELETE, OUTCOME_OK);
         Ok(())
     }
 
     async fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.status.closed.store(true, Ordering::Release);
+        self.metrics.close();
         let mut state = self.state();
         state.keys.clear();
         state.channels.clear();
+    }
+
+    fn record_decode_failure(&self, declaration: &str) {
+        self.metrics.decode_failure(declaration);
+    }
+
+    #[cfg(feature = "otel")]
+    fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
+        let metrics = Arc::clone(&self.metrics);
+        Some(Arc::new(move |declaration: &str| {
+            metrics.decode_failure(declaration);
+        }))
     }
 }
