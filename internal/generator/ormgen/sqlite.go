@@ -89,14 +89,16 @@ type SQLiteColumn struct {
 
 	// UUID, Timestamp, Boolean, Interval and Numeric say how the column,
 	// or each element of a list, holds its value; JSON is a column that
-	// holds a JSON value as its text, and List one that holds a list as a
-	// JSON array.
+	// holds a JSON value as its text, JSONNull is a required Generic.JSON
+	// column whose explicit JSON null is preserved in history images, and
+	// List one that holds a list as a JSON array.
 	UUID      bool
 	Timestamp bool
 	Boolean   bool
 	Interval  bool
 	Numeric   bool
 	JSON      bool
+	JSONNull  bool
 	List      bool
 
 	// Key is the primary key, which a create writes only when set; Auto a
@@ -240,6 +242,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			f := member.Field
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
+			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
 			if f.FilterKind != "" {
 				out.Filters = append(out.Filters, SQLiteFilter{
 					Field:      "f." + codegen.ToPascalCase(f.Name),
@@ -425,4 +428,15 @@ func (o *ORMOutput) SQLiteRefused() []Repository {
 // dialect: sqlite.go and a sqlite_<table>.go per repository are written.
 func (o *ORMOutput) HasSQLiteRepositories() bool {
 	return o.SQLite && len(o.Repositories) > 0
+}
+
+// HasSQLiteVersionedRepositories reports whether any repository served on
+// SQLite is @versioned and therefore needs the SQLite history read helpers.
+func (o *ORMOutput) HasSQLiteVersionedRepositories() bool {
+	for _, repo := range o.Repositories {
+		if repo.Versioned && repo.SQLite != nil && repo.SQLite.Refusal == "" {
+			return true
+		}
+	}
+	return false
 }

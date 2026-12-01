@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 {{- with rustDoc .Doc 0}}
 {{.}}
 {{- end}}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum {{$enumName}} {
 {{- range .Values}}
 {{- with rustDoc .Doc 1}}

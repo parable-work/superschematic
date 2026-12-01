@@ -530,6 +530,10 @@ async fn run_on<M: Serialize + DeserializeOwned + Send + 'static>(descriptor: &s
             let limit: usize = arg(rest, 0)?.parse().map_err(|err| format!("limit: {err}"))?;
             Value::from(queue.prune(limit).await.map_err(refused)?)
         }
+        "next_due" => match queue.next_due().await.map_err(refused)? {
+            Some(wait) => json!(wait.as_secs_f64()),
+            None => Value::Null,
+        },
         other => return Err(format!("no step {other}")),
     };
     pool.close();
@@ -601,6 +605,10 @@ async fn run_on_sqlite<M: Serialize + DeserializeOwned + Send + 'static>(
             let limit: usize = arg(rest, 0)?.parse().map_err(|err| format!("limit: {err}"))?;
             Value::from(queue.prune(limit).await.map_err(refused)?)
         }
+        "next_due" => match queue.next_due().await.map_err(refused)? {
+            Some(wait) => json!(wait.as_secs_f64()),
+            None => Value::Null,
+        },
         other => return Err(format!("no step {other}")),
     })
 }
@@ -668,6 +676,11 @@ try {
     case 'prune':
       result = await queue.prune(Number(args[0]));
       break;
+    case 'next_due': {
+      const wait = await queue.nextDue();
+      result = wait === undefined ? null : wait;
+      break;
+    }
     case 'slot': {
       // Takes one of that many slots of the queue, prints whether it took
       // one, and gives it back (D145).
@@ -743,6 +756,7 @@ type side struct {
 	extend   func(id, token string, seconds int) error
 	release  func(id, token string) error
 	prune    func(limit int) (int, error)
+	nextDue  func() (float64, bool, error)
 }
 
 // orderQueue is the Go ORM's queue OrderPlaced: OrderPlacedQueue on
@@ -754,6 +768,7 @@ type orderQueue interface {
 	Extend(ctx context.Context, id, token string, lease time.Duration) error
 	Release(ctx context.Context, id, token string) error
 	Prune(ctx context.Context, limit int) (int, error)
+	NextDue(ctx context.Context) (time.Duration, bool, error)
 }
 
 // sqliteDialect is QUEUE_PARITY_DIALECT's value that runs the parity on
@@ -1051,6 +1066,10 @@ func (p *parity) sides() map[string]side {
 		},
 		release: func(id, token string) error { return p.queue.Release(ctx, id, token) },
 		prune:   func(limit int) (int, error) { return p.queue.Prune(ctx, limit) },
+		nextDue: func() (float64, bool, error) {
+			wait, ok, err := p.queue.NextDue(ctx)
+			return wait.Seconds(), ok, err
+		},
 	}
 	process := func(name string) side {
 		return side{
@@ -1097,6 +1116,20 @@ func (p *parity) sides() map[string]side {
 					return 0, fmt.Errorf("the %s prune printed %q", name, out)
 				}
 				return n, nil
+			},
+			nextDue: func() (float64, bool, error) {
+				out, err := p.step(name, "next_due")
+				if err != nil {
+					return 0, false, err
+				}
+				if out == "null" {
+					return 0, false, nil
+				}
+				var secs float64
+				if err := json.Unmarshal([]byte(out), &secs); err != nil {
+					return 0, false, fmt.Errorf("the %s next_due printed %q: %w", name, out, err)
+				}
+				return secs, true, nil
 			},
 		}
 	}
@@ -1402,6 +1435,11 @@ func (p *parity) rowOf(order string) string {
 func testDelayedMessagesWait(t *testing.T) {
 	p := newParity(t)
 	sides := p.sides()
+	for name, s := range sides {
+		if wait, ok, err := s.nextDue(); err != nil || ok {
+			t.Fatalf("%s nextDue on an empty queue = (%.3fs, %v, %v), want none", name, wait, ok, err)
+		}
+	}
 	delayed := map[string]string{
 		"Go":         "d0000000-0000-4000-8000-000000000001",
 		"TypeScript": "d0000000-0000-4000-8000-000000000002",
@@ -1441,6 +1479,10 @@ func testDelayedMessagesWait(t *testing.T) {
 		if got := s.claim(5); len(got) != 0 {
 			t.Fatalf("%s claimed %d delayed message(s) before they were due: %+v", name, len(got), got)
 		}
+		wait, ok, err := s.nextDue()
+		if err != nil || !ok || wait > 301 || wait < 285 {
+			t.Fatalf("%s nextDue with 300s-delayed messages = (%.3fs, %v, %v), want in [285s, 301s]", name, wait, ok, err)
+		}
 	}
 	// A message with no delay is due at once, past the ones that wait.
 	const now = "d0000000-0000-4000-8000-00000000000f"
@@ -1474,6 +1516,11 @@ func testDelayedMessagesWait(t *testing.T) {
 	}
 	if !seen[mustUUID(soon)] {
 		t.Errorf("the message delayed by a fraction of a second was not claimed once due")
+	}
+	for name, s := range sides {
+		if wait, ok, err := s.nextDue(); err != nil || ok {
+			t.Fatalf("%s nextDue once all delayed messages are claimed = (%.3fs, %v, %v), want none", name, wait, ok, err)
+		}
 	}
 }
 

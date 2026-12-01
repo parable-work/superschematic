@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Status filter for listTenants: an enum array query parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TenantListStatus {
     #[serde(rename = "active")]
     Active,

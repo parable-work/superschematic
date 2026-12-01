@@ -134,6 +134,15 @@ type FieldInfo struct {
 	// reports the field as required.
 	OmitsUnsetEnum bool
 
+	// WriteNull writes the optional field's no-value as null (@writeNull):
+	// its tag has neither omitempty nor omitzero, its Go type has a nil
+	// under either go.optional_zero, and MarshalJSON keeps a nil list nil.
+	WriteNull bool
+
+	// OmitEmpty leaves the required list or map out when it is empty
+	// (@omitEmpty): its tag has omitempty.
+	OmitEmpty bool
+
 	// LimitConsts are the constants of the limits the field declares with
 	// Validate<>, written with go.limit_constants = "on" (D160).
 	LimitConsts []LimitConst
@@ -1044,6 +1053,15 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 		if !isInput && shapes.PrimitiveIsPointer(cf.Type, cf.Required, cf.IsArray, cf.IsMap, cf.Default, envVars) {
 			goType = "*" + goType
 		}
+		// A @writeNull field writes null for no value, so its Go type needs
+		// a nil that is not a value. A list, a map, a union and every
+		// pointer have one. Text is a plain string under either
+		// go.optional_zero, and a number is one under "omit": both become
+		// pointers here, so "" and 0 are written as themselves.
+		writeNull := cf.WriteNull && !cf.Required && !cf.RequiredNull && !usesWrapper
+		if writeNull && codegen.WriteNullNeedsPointer(cf.Type, cf.IsArray, cf.IsMap) && !strings.HasPrefix(goType, "*") {
+			goType = "*" + goType
+		}
 		if usesWrapper {
 			innerType := goType
 			if cf.IsScalar || (isUnion && !cf.IsArray && !cf.IsMap) {
@@ -1075,6 +1093,8 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			ScalarInfo:       scalarInfo,
 			Validations:      cf.Validations,
 			Digits:           cf.Digits,
+			WriteNull:        writeNull,
+			OmitEmpty:        cf.OmitEmpty && cf.Required && (cf.IsArray || cf.IsMap),
 		}
 
 		if cf.Default != nil {

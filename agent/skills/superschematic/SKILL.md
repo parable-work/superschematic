@@ -362,6 +362,18 @@ path for when the store is unavailable.
   `@allowUnknownFields`, rather than a manual route to read the body. A
   member that must be present and null is typed `RequiredNull`, not
   `Nullable<T>`, which also allows it absent (D130).
+- **Bytes another program compares.** When a stored or hashed JSON
+  document must have the same bytes from every writer, say so on the
+  field, from `@superschematic/schema`, rather than hand-write a
+  serializer: `@writeNull` on a `Nullable<T>` writes `null` for no value
+  in place of leaving the key out; `@omitEmpty` on a
+  `Default<T[], '[]'>` or `Default<Record<string, T>, '{}'>` leaves an
+  empty list or map out, and the field must declare that empty default
+  itself; `@orderedKeys` on a `Record<string, T>` writes its keys in
+  order (a `BTreeMap` in Rust). They change what the Go and Rust types
+  write and nothing any language reads. Not on a field of a table, a
+  `@source` view or an `@envVars` class, and no `@writeNull` on an input
+  type's field or a single `Generic.JSON` (`guides/modeling-types/`).
 - **Your own HTTP program is an app.** Pages or a back office over a Rust
   API is `@app` on an empty API class: the stack runs the crate at
   `[implementation_paths] rust_app` (`apps/{app}`), whose `serve(parts)`

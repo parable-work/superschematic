@@ -596,9 +596,13 @@ func unionImports(names []string, modules map[string]string) []ModuleImport {
 // typeNeedsJSONParse returns true if the type has any fields that need
 // runtime transformation when parsing from JSON: DateTime-like scalars that
 // must be converted from string to Date, nested object types that need
-// recursive parsing, or unions, whose member is read by its own parser.
+// recursive parsing, unions, whose member is read by its own parser, or an
+// @omitEmpty list or map, whose absent key reads as empty.
 func typeNeedsJSONParse(t *TypeInfo, generatedTypeNames map[string]bool) bool {
 	for _, f := range t.Fields {
+		if f.OmitEmpty {
+			return true
+		}
 		if f.IsScalar && f.ScalarInfo != nil &&
 			f.ScalarInfo.TSType() == "JSDate" && f.ScalarInfo.HasParseFromJSON {
 			return true
@@ -611,6 +615,20 @@ func typeNeedsJSONParse(t *TypeInfo, generatedTypeNames map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// OmittedEmptyFields returns the fields of t a Go or Rust writer leaves out
+// when they are empty (@omitEmpty), in field order. parse<Type>FromJSON
+// reads the absent key of each as its empty default, as the validating
+// parse does for every default.
+func (t TypeInfo) OmittedEmptyFields() []FieldInfo {
+	var fields []FieldInfo
+	for _, f := range t.Fields {
+		if f.OmitEmpty {
+			fields = append(fields, f)
+		}
+	}
+	return fields
 }
 
 // typeParserScalarsUsed returns scalars that need parse-from-library calls in

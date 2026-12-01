@@ -2,6 +2,9 @@
 
 {{if gt (len .Types) 0 -}}
 use serde::{Deserialize, Serialize};
+{{if .UsesBTreeMap -}}
+use std::collections::BTreeMap;
+{{end -}}
 {{if .UsesHashMap -}}
 use std::collections::HashMap;
 {{end -}}
@@ -166,6 +169,40 @@ where
 }
 
 {{end}}
+{{- if .UsesOrderedJSONMap}}
+/// A map of Generic.JSON values that is written in key order
+/// (`@orderedKeys`): the BTreeMap a field holds, or the Option of it.
+trait OrderedJsonMap: Sized {
+    /// The map the lossless adapter reads, before its keys are ordered.
+    type Unordered: {{.JSONFieldTrait}};
+    fn from_unordered(unordered: Self::Unordered) -> Self;
+}
+
+impl<V: {{.JSONFieldTrait}}> OrderedJsonMap for BTreeMap<String, V> {
+    type Unordered = HashMap<String, V>;
+    fn from_unordered(unordered: Self::Unordered) -> Self {
+        unordered.into_iter().collect()
+    }
+}
+
+impl<T: OrderedJsonMap> OrderedJsonMap for Option<T> {
+    type Unordered = Option<T::Unordered>;
+    fn from_unordered(unordered: Self::Unordered) -> Self {
+        unordered.map(T::from_unordered)
+    }
+}
+
+/// Reads an `@orderedKeys` map of Generic.JSON values through the lossless
+/// adapter, which reads a HashMap, and then orders its keys.
+fn {{.OrderedJSONMapAdapter}}<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: OrderedJsonMap,
+{
+    {{.JSONFieldAdapter}}::<D, T::Unordered>(deserializer).map(T::from_unordered)
+}
+
+{{end}}
 {{- range .CompositeDefaults}}
 /// Returns a fresh [`{{.Type}}`] platform default.
 pub fn {{.FunctionName}}() -> {{.Type}} {
@@ -181,23 +218,25 @@ pub fn {{.FunctionName}}() -> {{.Type}} {
 {{- end}}
 {{- if .HasDefault}}
 {{- if .SerdeRename}}
-    #[serde(default = "{{.DefaultFnName}}", rename = "{{escapeString .SerdeRename}}"{{if .SkipSerializing}}, skip_serializing{{else if not .Required}}, skip_serializing_if = "Option::is_none"{{end}})]
+    #[serde(default = "{{.DefaultFnName}}", rename = "{{escapeString .SerdeRename}}"{{if .SkipSerializing}}, skip_serializing{{else if not .Required}}{{if not .WriteNull}}, skip_serializing_if = "Option::is_none"{{end}}{{else if .SkipIfEmpty}}, skip_serializing_if = "{{.SkipIfEmpty}}"{{end}})]
 {{- else}}
-    #[serde(default = "{{.DefaultFnName}}"{{if .SkipSerializing}}, skip_serializing{{else if not .Required}}, skip_serializing_if = "Option::is_none"{{end}})]
+    #[serde(default = "{{.DefaultFnName}}"{{if .SkipSerializing}}, skip_serializing{{else if not .Required}}{{if not .WriteNull}}, skip_serializing_if = "Option::is_none"{{end}}{{else if .SkipIfEmpty}}, skip_serializing_if = "{{.SkipIfEmpty}}"{{end}})]
 {{- end}}
 {{- else if .IsVersion}}
     #[serde(default{{if .SerdeRename}}, rename = "{{escapeString .SerdeRename}}"{{end}})]
 {{- else if and .SerdeRename (not .Required)}}
-    #[serde(default, rename = "{{escapeString .SerdeRename}}", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "{{escapeString .SerdeRename}}"{{if not .WriteNull}}, skip_serializing_if = "Option::is_none"{{end}})]
 {{- else if .SerdeRename}}
     #[serde(rename = "{{escapeString .SerdeRename}}"{{if .SkipSerializing}}, skip_serializing{{end}})]
 {{- else if not .Required}}
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default{{if not .WriteNull}}, skip_serializing_if = "Option::is_none"{{end}})]
 {{- else if .SkipSerializing}}
     #[serde(skip_serializing)]
 {{- end}}
 {{- if .KeepsJSONNull}}
     #[serde(deserialize_with = "{{$.OptionalJSONFieldAdapter}}")]
+{{- else if and .PreserveJSON .OrderedKeys}}
+    #[serde(deserialize_with = "{{$.OrderedJSONMapAdapter}}")]
 {{- else if .PreserveJSON}}
     #[serde(deserialize_with = "{{$.JSONFieldAdapter}}")]
 {{- end}}

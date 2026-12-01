@@ -185,6 +185,13 @@ default that breaks them fails the build. A new order starts `Placed`:
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" from="export abstract class Order extends" to="status: Default" />
 
+A list and a map take one default each, the empty one:
+`Default<T[], '[]'>` and `Default<Record<string, T>, '{}'>`. A payload
+that leaves the key out then reads as an empty list or an empty map in
+all four languages, in the type's decoder and in the validating parse. A
+map without the default is read as before: Go leaves it nil, and
+TypeScript, Python and Rust refuse a payload without it.
+
 `Default<T, "now">` on a required `Temporal.DateTime`, `Temporal.Date` or
 `Temporal.Time` field of a DB table is the time of the insert, which the
 database writes: its column's `DEFAULT` is `CURRENT_TIMESTAMP`,
@@ -347,13 +354,92 @@ has the rules.
   Python and `Vec<T>` in Rust. `T[][]` is a list of lists; see
   [arrays of arrays](/superschematic/reference/arrays-of-arrays/).
 - `Record<string, T>` is a map with string keys: `map[string]T`,
-  `Record<string, T>`, `Dict[str, T]` and `HashMap<String, T>`. Its values
+  `Record<string, T>`, `Dict[str, T]` and `HashMap<String, T>`, or
+  `BTreeMap<String, T>` with
+  [`@orderedKeys`](#what-a-writer-writes). Its values
   may be scalars, enums, object types or lists. A map is stored as `JSONB`
   in a table, and an API takes one only in a request body.
 
 Here is `FeedItem` as the Rust types crate declares it:
 
 <Snippet file="testdata/generated/types/rust/shop-common/src/types.rs" symbol="FeedItem" />
+
+## What a writer writes
+
+Three field decorators of `@superschematic/schema` say what the JSON
+writer of a generated Go or Rust type writes for a field. Use them when
+the bytes matter: a document another program compares, hashes or stores
+as text. They change nothing a reader reads. Every language decodes the
+same JSON with a rule or without it, and the TypeScript and Python types,
+which have no generated writer, stay as they are.
+
+```ts
+import { Default, Nullable, omitEmpty, orderedKeys, writeNull } from "@superschematic/schema";
+
+export abstract class Manifest {
+  label: string;
+
+  // Written as null when nobody set it, in place of leaving the key out.
+  @writeNull
+  sealedBy: Nullable<string>;
+
+  // Left out when it is empty. An absent key reads as an empty list.
+  @omitEmpty
+  holds: Default<string[], "[]">;
+
+  // Written in key order, and left out when it is empty.
+  @omitEmpty
+  @orderedKeys
+  labels: Default<Record<string, string>, "{}">;
+
+  // Written in key order.
+  @orderedKeys
+  digests: Record<string, string>;
+}
+```
+
+| Decorator | On | A writer |
+| --- | --- | --- |
+| `@writeNull` | a `Nullable<T>` field with no default | writes `null` when the field has no value. A reader reads an absent key and `null` the same, so use it when a document must say "unknown" itself, apart from a document written before the field existed |
+| `@omitEmpty` | a `Default<T[], '[]'>` or `Default<Record<string, T>, '{}'>` field | leaves the key out when the list or map is empty. The field declares the empty default itself: the default is what reads the absent key as empty, and the decorator adds only the omission |
+| `@orderedKeys` | a `Record<string, T>` field | writes the map's keys in order, so the same map always has the same bytes. It orders the map's own keys, not those of a JSON value in it |
+
+| Language | `@writeNull` | `@omitEmpty` | `@orderedKeys` |
+| --- | --- | --- | --- |
+| Go | no `omitempty`; text and a number become `*string` and `*float64`, under either `go.optional_zero`, so `""` and `0` are written as themselves; a list stays `[]T`, whose nil `MarshalJSON` writes as `null` | `omitempty` on the list or map | nothing: `encoding/json` sorts a map's keys |
+| Rust | the `Option<T>` has no `skip_serializing_if` | `skip_serializing_if` with `Vec::is_empty`, `HashMap::is_empty` or `BTreeMap::is_empty` | the map is a `BTreeMap<String, T>` in place of a `HashMap` |
+| TypeScript, Python | no change | no change; `parse<Type>FromJSON`, which an SDK reads a response with, and the Python model read the absent key as empty | no change |
+
+A Go type with a `@writeNull` list has a `MarshalJSON` whose receiver is a
+value, where every other generated type's is a pointer, so `encoding/json`
+writes the `null` wherever the type is held: as a value, behind a pointer,
+in a list and in a map.
+
+The build refuses a rule on a field that cannot carry it, and names what to
+declare:
+
+- Any rule on a field of a table, of a `@source` view or of an `@envVars`
+  class. Repositories, the routes that copy a table's row into its view and
+  the env loaders write or fill those field by field. A plain class a table
+  stores in a `@jsonField` column takes the rules.
+- `@writeNull` on a required field, on a field with a default, on a
+  generated or relation field, on an input type's field, whose reader keeps
+  an absent key apart from `null`, and on a single `Generic.JSON`, whose
+  `null` is a value.
+- `@omitEmpty` on a field that is no list or map, without the empty
+  default, or on a list whose `listMin` refuses an empty list.
+- `@orderedKeys` on a field that is no map.
+
+An `@omitEmpty` field is not in the `required` list of the type's OpenAPI
+schema, since a document without it is valid, and the Rust validators do
+not ask for it. The TypeScript validating parse, `parse<Type>Json`, fills
+the defaults of the document's own type and not those of a value nested in
+it, as for every default: read a document whose nested values may leave an
+`@omitEmpty` field out with `parse<Type>FromJSON`.
+
+Each rule is `writeNull`, `omitEmpty` or `orderedKeys: true` on the field
+in a JSON or YAML schema. The TypeScript writer (`format --to=ts`) writes
+the decorators, but has no form for a map field.
 
 ## A field whose shape another field picks
 

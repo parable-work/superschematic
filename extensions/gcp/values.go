@@ -45,10 +45,13 @@ const (
 	TypeServiceConnectionPolicy = "gcp:networkconnectivity/serviceConnectionPolicy:ServiceConnectionPolicy"
 
 	// The types of a site (D55): the bucket that holds its files
-	// (TypeBucket), the load balancer's backend for it, and the HTTP proxy
-	// of a site with no domain.
-	TypeBackendBucket = "gcp:compute/backendBucket:BackendBucket"
-	TypeHTTPProxy     = "gcp:compute/targetHttpProxy:TargetHttpProxy"
+	// (TypeBucket), the load balancer's backend for it, the HTTP proxy
+	// of a site with no domain, and the global internet network endpoint
+	// group and endpoint for an API of its origin on another provider (D91).
+	TypeBackendBucket       = "gcp:compute/backendBucket:BackendBucket"
+	TypeHTTPProxy           = "gcp:compute/targetHttpProxy:TargetHttpProxy"
+	TypeGlobalEndpointGroup = "gcp:compute/globalNetworkEndpointGroup:GlobalNetworkEndpointGroup"
+	TypeGlobalEndpoint      = "gcp:compute/globalNetworkEndpoint:GlobalNetworkEndpoint"
 
 	// The types of the bootstrap graph (BootstrapEnvironment). A bucket
 	// edge's grants (connectBucket) are of the last two too (D54).

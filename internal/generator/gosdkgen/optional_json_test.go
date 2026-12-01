@@ -33,7 +33,26 @@ func runAgainstBodyArgsRoutes(t *testing.T, name, serverTest string) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
 	}
-	const service = "body-args-api"
+	routesTest, err := os.ReadFile(filepath.Join("..", "apigen", "testdata", "body_args_routes_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runAgainstRoutes(t, "body-args-api", map[string][]byte{
+		"body_args_routes_test.go": routesTest,
+		"sdk_client_test.go":       []byte(sdkClientTest),
+		name:                       []byte(serverTest),
+	})
+}
+
+// runAgainstRoutes generates the Go types module, the Go API module and
+// the Go SDK of service, a schema of apigen's testdata, into one temp tree.
+// It writes files into the API module, with the SDK replaced in, and runs
+// their tests named TestTheSDK. It skips in -short mode.
+func runAgainstRoutes(t *testing.T, service string, files map[string][]byte) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping compile check in -short mode")
+	}
 	schema, err := loader.LoadService(filepath.Join("..", "apigen", "testdata", "services", service))
 	if err != nil {
 		t.Fatalf("load %s: %v", service, err)
@@ -81,15 +100,7 @@ func runAgainstBodyArgsRoutes(t *testing.T, name, serverTest string) {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
 
-	routesTest, err := os.ReadFile(filepath.Join("..", "apigen", "testdata", "body_args_routes_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for file, content := range map[string][]byte{
-		"body_args_routes_test.go": routesTest,
-		"sdk_client_test.go":       []byte(sdkClientTest),
-		name:                       []byte(serverTest),
-	} {
+	for file, content := range files {
 		if err := os.WriteFile(filepath.Join(apiDir, file), content, 0o644); err != nil {
 			t.Fatal(err)
 		}

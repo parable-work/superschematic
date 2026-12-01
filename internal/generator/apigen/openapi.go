@@ -808,7 +808,9 @@ func openAPITypeSchema(typeDef *ir.TypeDef, schemas map[string]interface{}, sche
 
 		properties[field.Name] = fieldSchema
 
-		if field.Required {
+		// A writer leaves an @omitEmpty list or map out when it is empty,
+		// so a document without the key is valid: the key is not required.
+		if field.Required && !field.OmitEmpty {
 			required = append(required, field.Name)
 		}
 

@@ -74,6 +74,7 @@ func TestLoadServiceGolden(t *testing.T) {
 		"fixture-blueprint-db",
 		"fixture-blueprint-api",
 		"fixture-seed-rows-db",
+		"fixture-wire-rules",
 	}
 	for _, svc := range services {
 		t.Run(svc, func(t *testing.T) {

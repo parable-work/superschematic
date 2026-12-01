@@ -194,7 +194,10 @@ use api::database_types::orm::{Equals, FindOptions, IssueFilter, Text};
 use api::runtime::postgres::{self, Pool};
 use api::runtime::stackconfig::Database;
 use api::runtime::{ApiError, Authenticator, Principal, RequestContext};
-use api::{build_router, Handlers, Implementations, TeamsImplementation, TeamsSummarizeTeamArgs};
+use api::{
+    build_router, Handlers, Implementations, LabelsImplementation, LabelsMergeLabelArgs,
+    TeamsImplementation, TeamsSummarizeTeamArgs,
+};
 use async_trait::async_trait;
 
 /// The scenario's authenticator: Authorization: Bearer
@@ -216,6 +219,20 @@ impl Authenticator for Bearer {
             let permissions: Vec<&str> = held.split(',').filter(|p| !p.is_empty()).collect();
             Principal::new(subject, permissions)
         }))
+    }
+}
+
+/// Stub for mergeLabel, which Rust leaves to the implementation (D147).
+struct Labels;
+
+#[async_trait]
+impl LabelsImplementation for Labels {
+    async fn merge_label(
+        &self,
+        _ctx: RequestContext,
+        _args: LabelsMergeLabelArgs,
+    ) -> Result<api::types::LabelView, ApiError> {
+        Err(ApiError::not_implemented("labels.merge_label is not implemented"))
     }
 }
 
@@ -260,6 +277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = std::env::var("TABLE_OPERATIONS_DATABASE_URL")?;
     let pool = postgres::connect(&Database::Url(url))?;
     let handlers = Handlers {
+        labels: Arc::new(Labels),
         teams: Arc::new(Teams { pool: pool.clone() }),
         authenticator: Arc::new(Bearer),
     };

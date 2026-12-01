@@ -1119,29 +1119,103 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 	return page, nil
 }
 
-// The history of Agent, a @versioned table, on SQLite: the SQLite
-// DDL's triggers keep it as Postgres's do (D189), and the repository reads
-// the row and its version, as the TypeScript repository does there, and no
-// history (#618), whose reads are refused with ErrSQLiteUnsupported.
-
-func (r *AgentSQLiteRepository) GetVersion(context.Context, types.IdentityUUID, int64) (*types.Agent, error) {
-	return nil, sqliteRefused("Agent", "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)")
+// GetVersion retrieves a historical Agent value by version. A delete
+// tombstone's version is not a value of the row, so it reads as ErrNotFound.
+func (r *AgentSQLiteRepository) GetVersion(ctx context.Context, id types.IdentityUUID, version int64) (*types.Agent, error) {
+	key, err := agentSQLite.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	query := `SELECT data FROM agent_history WHERE id = ?1 AND _version = ?2 AND operation <> 'DELETE'`
+	return sqliteHistoryOne[types.Agent](ctx, r.q(), agentSQLite, query, key, version)
 }
 
-func (r *AgentSQLiteRepository) GetVersions(context.Context, []VersionKey[types.IdentityUUID]) ([]*types.Agent, error) {
-	return nil, sqliteRefused("Agent", "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)")
+// GetVersions retrieves many historical Agent values in chunked queries
+// (D166). Entry i of the result is the value GetVersion(ctx, keys[i].ID,
+// keys[i].Version) returns, or nil where GetVersion returns ErrNotFound: no
+// such version, or a delete tombstone. A key named twice fills both entries.
+func (r *AgentSQLiteRepository) GetVersions(ctx context.Context, keys []VersionKey[types.IdentityUUID]) ([]*types.Agent, error) {
+	if len(keys) == 0 {
+		return make([]*types.Agent, 0), nil
+	}
+	bound := make([]sqliteVersionKey, len(keys))
+	for i, k := range keys {
+		key, err := agentSQLite.keyArg(k.ID)
+		if err != nil {
+			return nil, err
+		}
+		bound[i] = sqliteVersionKey{key: key, version: k.Version}
+	}
+	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, nil)
 }
 
-func (r *AgentSQLiteRepository) GetVersionsWithFields(context.Context, []VersionKey[types.IdentityUUID], AgentFields) ([]*types.Agent, error) {
-	return nil, sqliteRefused("Agent", "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)")
+// GetVersionsWithFields is GetVersions reading only the selected fields of
+// each history image (D166): the fields left out keep their zero values.
+// A selected relation returns the key it stored, with no row behind it. It
+// refuses an empty selection and a nested selection of a relation, which a
+// history image cannot hydrate.
+func (r *AgentSQLiteRepository) GetVersionsWithFields(ctx context.Context, keys []VersionKey[types.IdentityUUID], fields AgentFields) ([]*types.Agent, error) {
+	if len(fields.ToStringSlice()) == 0 {
+		return nil, fmt.Errorf("orm: GetVersionsWithFields of Agent selects no field")
+	}
+	if len(keys) == 0 {
+		return make([]*types.Agent, 0), nil
+	}
+	bound := make([]sqliteVersionKey, len(keys))
+	for i, k := range keys {
+		key, err := agentSQLite.keyArg(k.ID)
+		if err != nil {
+			return nil, err
+		}
+		bound[i] = sqliteVersionKey{key: key, version: k.Version}
+	}
+	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, agentSQLiteMembers(fields))
 }
 
-func (r *AgentSQLiteRepository) ListVersions(context.Context, types.IdentityUUID, *AgentHistoryOptions) ([]types.HistoryRecord[*types.Agent], error) {
-	return nil, sqliteRefused("Agent", "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)")
+// ListVersions retrieves historical Agent values ordered by version.
+func (r *AgentSQLiteRepository) ListVersions(ctx context.Context, id types.IdentityUUID, opts *AgentHistoryOptions) ([]types.HistoryRecord[*types.Agent], error) {
+	key, err := agentSQLite.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	if opts == nil {
+		opts = &AgentHistoryOptions{}
+	}
+	query := `SELECT _version, operation, recorded_at, data FROM agent_history WHERE id = ?1 ORDER BY _version ASC`
+	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	return sqliteHistoryRecords[types.Agent](ctx, r.q(), agentSQLite, query, key)
 }
 
-func (r *AgentSQLiteRepository) GetAsOf(context.Context, types.IdentityUUID, time.Time) (*types.Agent, error) {
-	return nil, sqliteRefused("Agent", "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)")
+// GetAsOf retrieves the latest historical Agent value at or before ts.
+// It returns ErrNotFound when the row did not exist then: no history row at
+// or before ts, or the latest one is a delete tombstone.
+func (r *AgentSQLiteRepository) GetAsOf(ctx context.Context, id types.IdentityUUID, ts time.Time) (*types.Agent, error) {
+	key, err := agentSQLite.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	query := `SELECT data
+FROM (
+  SELECT operation, data
+  FROM agent_history
+  WHERE id = ?1 AND recorded_at <= ?2
+  ORDER BY recorded_at DESC, _version DESC
+  LIMIT 1
+) latest
+WHERE operation <> 'DELETE'`
+	return sqliteHistoryOne[types.Agent](ctx, r.q(), agentSQLite, query, key, sqliteTimeText(ts))
 }
 
 // stampCreate sets the audit fields of who wrote input, as the Postgres

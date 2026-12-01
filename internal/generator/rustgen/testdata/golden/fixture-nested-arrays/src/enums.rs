@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The shade of one grid cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Shade {
     #[serde(rename = "light")]
     Light,

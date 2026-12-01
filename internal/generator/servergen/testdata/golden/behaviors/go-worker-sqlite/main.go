@@ -20,8 +20,8 @@
 // environment names an OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT), it exports
 // a span per message (D67). When the platform runs it in drain mode
 // (WORKER_MODE is drain, D145), it exits 0 once none of its queues held or
-// found a message for WORKER_IDLE_SECONDS: fixture-timers-db is a SQLite file, which
-// holds no slot locks and keeps no next due time (#717).
+// found a message for WORKER_IDLE_SECONDS and none falls due within five
+// minutes: fixture-timers-db is a SQLite file, which holds no slot locks (#717).
 package main
 
 import (

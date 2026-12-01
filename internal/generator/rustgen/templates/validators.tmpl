@@ -245,7 +245,13 @@ pub fn {{.Fn}}(value: &Value) -> ValidationErrors {
 {{- end}}
 {{- range .Fields}}
 {{- if .HasChecks $type.Strict}}
+{{- if .OmitEmpty}}
+    // A writer leaves this list or map out when it is empty (`@omitEmpty`),
+    // and a reader reads the absent key as empty.
+    if value.get({{rustString .Name}}).is_some() {
+{{- else}}
     {
+{{- end}}
         let field = value.get({{rustString .Name}});
 {{- template "fieldChecks" (fieldData . $type)}}
     }

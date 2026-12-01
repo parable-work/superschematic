@@ -181,6 +181,7 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Interval }}, interval: true{{ end }}
 		{{- if .Numeric }}, numeric: true{{ end }}
 		{{- if .JSON }}, json: true{{ end }}
+		{{- if .JSONNull }}, jsonNull: true{{ end }}
 		{{- if .List }}, list: true{{ end }}
 		{{- if .Key }}, key: true{{ end }}
 		{{- if .Auto }}, auto: true{{ end }}
@@ -633,37 +634,149 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	return page, nil
 }
 {{- if .Versioned }}
-{{- $history := printf "sqliteRefused(%q, %q)" .TypeName "has its history read on Postgres alone: on SQLite the DDL's triggers keep it (D189), and the Go repositories read the row and its version, and no history, as the TypeScript ones do (#618)" }}
 
-// The history of {{ .TypeName }}, a @versioned table, on SQLite: the SQLite
-// DDL's triggers keep it as Postgres's do (D189), and the repository reads
-// the row and its version, as the TypeScript repository does there, and no
-// history (#618), whose reads are refused with ErrSQLiteUnsupported.
-
-func (r *{{ $repo }}) GetVersion(context.Context, {{ .PrimaryKeyType }}, int64) (*types.{{ .TypeName }}, error) {
-	return nil, {{ $history }}
+// GetVersion retrieves a historical {{ .TypeName }} value by version. A delete
+// tombstone's version is not a value of the row, so it reads as ErrNotFound.
+func (r *{{ $repo }}) GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, version int64) (*types.{{ .TypeName }}, error) {
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	query := `SELECT {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1 AND _version = ?2 AND {{ .HistoryOperationCol }} <> 'DELETE'`
+	return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key, version)
 }
 
-func (r *{{ $repo }}) GetVersions(context.Context, []VersionKey[{{ .PrimaryKeyType }}]) ([]*types.{{ .TypeName }}, error) {
-	return nil, {{ $history }}
+// GetVersions retrieves many historical {{ .TypeName }} values in chunked queries
+// (D166). Entry i of the result is the value GetVersion(ctx, keys[i].ID,
+// keys[i].Version) returns, or nil where GetVersion returns ErrNotFound: no
+// such version, or a delete tombstone. A key named twice fills both entries.
+func (r *{{ $repo }}) GetVersions(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}]) ([]*types.{{ .TypeName }}, error) {
+	if len(keys) == 0 {
+		return make([]*types.{{ .TypeName }}, 0), nil
+	}
+	bound := make([]sqliteVersionKey, len(keys))
+	for i, k := range keys {
+		key, err := {{ $v }}.keyArg(k.ID)
+		if err != nil {
+			return nil, err
+		}
+		bound[i] = sqliteVersionKey{key: key, version: k.Version}
+	}
+	return sqliteReadVersions[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, {{ goRawString .QuotedHistoryTableName }}, {{ goRawString .QuotedPrimaryKey }}, {{ goRawString .HistoryOperationCol }}, {{ goRawString .HistoryDataCol }}, bound, nil)
 }
 
-func (r *{{ $repo }}) GetVersionsWithFields(context.Context, []VersionKey[{{ .PrimaryKeyType }}], {{ .TypeName }}Fields) ([]*types.{{ .TypeName }}, error) {
-	return nil, {{ $history }}
+// GetVersionsWithFields is GetVersions reading only the selected fields of
+// each history image (D166): the fields left out keep their zero values.
+// A selected relation returns the key it stored, with no row behind it. It
+// refuses an empty selection and a nested selection of a relation, which a
+// history image cannot hydrate.
+func (r *{{ $repo }}) GetVersionsWithFields(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}], fields {{ .TypeName }}Fields) ([]*types.{{ .TypeName }}, error) {
+	if len(fields.ToStringSlice()) == 0 {
+		return nil, fmt.Errorf("orm: GetVersionsWithFields of {{ .TypeName }} selects no field")
+	}
+	{{- range .Relationships }}
+	{{- if .IsArray }}
+	if fields.{{ toGoName .FieldName }}Nested != nil && !fields.{{ toGoName .FieldName }}Nested.IsZero() {
+	{{- else if .NestedByPointer }}
+	if fields.{{ toGoName .FieldName }}Nested != nil && !fields.{{ toGoName .FieldName }}Nested.IsZero() {
+	{{- else }}
+	if !fields.{{ toGoName .FieldName }}Nested.IsZero() {
+	{{- end }}
+		return nil, fmt.Errorf("orm: GetVersionsWithFields of {{ $.TypeName }} cannot hydrate {{ .FieldName }} from a history image")
+	}
+	{{- end }}
+	if len(keys) == 0 {
+		return make([]*types.{{ .TypeName }}, 0), nil
+	}
+	bound := make([]sqliteVersionKey, len(keys))
+	for i, k := range keys {
+		key, err := {{ $v }}.keyArg(k.ID)
+		if err != nil {
+			return nil, err
+		}
+		bound[i] = sqliteVersionKey{key: key, version: k.Version}
+	}
+	return sqliteReadVersions[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, {{ goRawString .QuotedHistoryTableName }}, {{ goRawString .QuotedPrimaryKey }}, {{ goRawString .HistoryOperationCol }}, {{ goRawString .HistoryDataCol }}, bound, {{ $v }}Members(fields))
 }
 
-func (r *{{ $repo }}) ListVersions(context.Context, {{ .PrimaryKeyType }}, *{{ .TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ .TypeName }}], error) {
-	return nil, {{ $history }}
+// ListVersions retrieves historical {{ .TypeName }} values ordered by version.
+func (r *{{ $repo }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}, opts *{{ .TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ .TypeName }}], error) {
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	if opts == nil {
+		opts = &{{ .TypeName }}HistoryOptions{}
+	}
+	query := `SELECT _version, {{ .HistoryOperationCol }}, {{ .HistoryRecordedAtCol }}, {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1 ORDER BY _version ASC`
+	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	return sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key)
 }
 
-func (r *{{ $repo }}) GetAsOf(context.Context, {{ .PrimaryKeyType }}, time.Time) (*types.{{ .TypeName }}, error) {
-	return nil, {{ $history }}
+// GetAsOf retrieves the latest historical {{ .TypeName }} value at or before ts.
+// It returns ErrNotFound when the row did not exist then: no history row at
+// or before ts, or the latest one is a delete tombstone{{ if .HasSoftDelete }} or a soft-deleted image{{ end }}.
+func (r *{{ $repo }}) GetAsOf(ctx context.Context, id {{ .PrimaryKeyType }}, ts time.Time) (*types.{{ .TypeName }}, error) {
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	// The history of a row the caller does not see is not there (D156).
+	if err := r.requireReach(ctx, key, false); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	query := `SELECT {{ .HistoryDataCol }}
+FROM (
+  SELECT {{ .HistoryOperationCol }}, {{ .HistoryDataCol }}
+  FROM {{ .QuotedHistoryTableName }}
+  WHERE {{ .QuotedPrimaryKey }} = ?1 AND {{ .HistoryRecordedAtCol }} <= ?2
+  ORDER BY {{ .HistoryRecordedAtCol }} DESC, _version DESC
+  LIMIT 1
+) latest
+WHERE {{ .HistoryOperationCol }} <> 'DELETE'{{ if .HasSoftDelete }} AND json_extract({{ .HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }}`
+	return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key, sqliteTimeText(ts))
 }
 {{- range .Relationships }}
 {{- if not .IsArray }}
 
-func (r *{{ $repo }}) ListAsOfBy{{ toGoName .FieldName }}ID(context.Context, {{ $.UUIDGoType }}, time.Time, *{{ $.TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ $.TypeName }}], error) {
-	return nil, {{ $history }}
+// ListAsOfBy{{ toGoName .FieldName }}ID retrieves the latest historical {{ $.TypeName }} values for {{ .FieldName }} at or before ts.
+// A row whose latest history row at ts is a delete tombstone{{ if $.HasSoftDelete }} or a soft-deleted
+// image{{ end }} is left out.
+func (r *{{ $repo }}) ListAsOfBy{{ toGoName .FieldName }}ID(ctx context.Context, {{ lowerFirst .FieldName }}ID {{ $.UUIDGoType }}, ts time.Time, opts *{{ $.TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ $.TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if accessHeld(ctx, {{ printf "%q" $.TypeName }}) {
+		return nil, fmt.Errorf("orm: ListAsOfBy{{ toGoName .FieldName }}ID of {{ $.TypeName }}: the table's rows keep to the operation's caller (D156), and the history of rows by their {{ .FieldName }} is read as the system actor alone so far (D180)")
+	}
+	{{- end }}
+	if opts == nil {
+		opts = &{{ $.TypeName }}HistoryOptions{}
+	}
+	query := `WITH latest AS (
+  SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }},
+         ROW_NUMBER() OVER (PARTITION BY {{ $.QuotedPrimaryKey }} ORDER BY {{ $.HistoryRecordedAtCol }} DESC, _version DESC) AS rn
+  FROM {{ $.QuotedHistoryTableName }}
+  WHERE {{ $.HistoryRecordedAtCol }} <= ?1
+)
+SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }}
+FROM latest
+WHERE rn = 1 AND {{ $.HistoryOperationCol }} <> 'DELETE'{{ if $.HasSoftDelete }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ .DBColumnName }}') = ?2
+ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
+	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	return sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, sqliteTimeText(ts), sqliteUUIDText({{ lowerFirst .FieldName }}ID))
 }
 {{- end }}
 {{- end }}

@@ -364,3 +364,84 @@ func TestNewServiceRefuses(t *testing.T) {
 	_, err = runCoreCmd(t, "new", "service", "notes-db", "--kind", "DB")
 	require.ErrorContains(t, err, "/schemas has no tsconfig.base.json for the service's tsconfig.json to extend; superschematic init writes a schemas root, or --root names one")
 }
+
+// TestNewServiceAPILanguage verifies --language on `new service --kind API`:
+// typescript and rust scaffold only that language's server, types and SDK;
+// go (and omitted) keep the default Go server with Go and TypeScript types
+// and SDKs; invalid languages and non-API kinds are refused.
+func TestNewServiceAPILanguage(t *testing.T) {
+	project := initTestProject(t)
+	services := filepath.Join(project, "schemas", "services")
+	dist := filepath.Join(project, "schemas", "dist")
+
+	t.Run("typescript", func(t *testing.T) {
+		out, err := runCoreCmd(t, "new", "service", "ts-api", "--kind", "API", "--language", "typescript")
+		require.NoError(t, err, out)
+		cfg := readFile(t, filepath.Join(services, "ts-api", "schema.config.ts"))
+		assert.Contains(t, cfg, `api: { enabled: true, language: "TYPESCRIPT" },`)
+		assert.Contains(t, cfg, "[TargetLanguage.TypeScript]: { enabled: true }")
+		assert.NotContains(t, cfg, "TargetLanguage.Go")
+		assert.NotContains(t, cfg, "TargetLanguage.Rust")
+		assert.FileExists(t, filepath.Join(services, "ts-api", "src", "service.generated.ts"))
+		assert.FileExists(t, filepath.Join(dist, "api", "ts-api", "package.json"))
+		assert.FileExists(t, filepath.Join(dist, "api", "ts-api", "router.ts"))
+		assert.NoFileExists(t, filepath.Join(dist, "api", "ts-api", "go.mod"))
+		assert.FileExists(t, filepath.Join(dist, "types", "typescript", "ts-api", "package.json"))
+		assert.FileExists(t, filepath.Join(dist, "sdk", "typescript", "ts-api", "package.json"))
+		assert.NoDirExists(t, filepath.Join(dist, "types", "go", "ts-api"))
+		assert.NoDirExists(t, filepath.Join(dist, "sdk", "go", "ts-api"))
+	})
+
+	t.Run("rust", func(t *testing.T) {
+		out, err := runCoreCmd(t, "new", "service", "rs-api", "--kind", "API", "--language", "rust")
+		require.NoError(t, err, out)
+		cfg := readFile(t, filepath.Join(services, "rs-api", "schema.config.ts"))
+		assert.Contains(t, cfg, `api: { enabled: true, language: "RUST" },`)
+		assert.Contains(t, cfg, "[TargetLanguage.Rust]: { enabled: true }")
+		assert.NotContains(t, cfg, "TargetLanguage.Go")
+		assert.NotContains(t, cfg, "TargetLanguage.TypeScript")
+		assert.FileExists(t, filepath.Join(services, "rs-api", "src", "service.generated.ts"))
+		assert.FileExists(t, filepath.Join(dist, "api", "rs-api", "Cargo.toml"))
+		assert.FileExists(t, filepath.Join(dist, "api", "rs-api", "src", "lib.rs"))
+		assert.NoFileExists(t, filepath.Join(dist, "api", "rs-api", "go.mod"))
+		assert.FileExists(t, filepath.Join(dist, "types", "rust", "rs-api", "Cargo.toml"))
+		assert.FileExists(t, filepath.Join(dist, "sdk", "rust", "rs-api", "Cargo.toml"))
+		assert.NoDirExists(t, filepath.Join(dist, "types", "go", "rs-api"))
+		assert.NoDirExists(t, filepath.Join(dist, "types", "typescript", "rs-api"))
+	})
+
+	t.Run("explicit go matches default", func(t *testing.T) {
+		out, err := runCoreCmd(t, "new", "service", "go-api", "--kind", "API", "--language", "GO")
+		require.NoError(t, err, out)
+		outDefault, err := runCoreCmd(t, "new", "service", "default-api", "--kind", "API")
+		require.NoError(t, err, outDefault)
+
+		goCfg := readFile(t, filepath.Join(services, "go-api", "schema.config.ts"))
+		defCfg := readFile(t, filepath.Join(services, "default-api", "schema.config.ts"))
+		assert.Equal(t, strings.ReplaceAll(defCfg, "default-api", "go-api"), goCfg)
+		assert.FileExists(t, filepath.Join(dist, "api", "go-api", "go.mod"))
+		assert.FileExists(t, filepath.Join(dist, "types", "go", "go-api", "go.mod"))
+		assert.FileExists(t, filepath.Join(dist, "types", "typescript", "go-api", "package.json"))
+		assert.FileExists(t, filepath.Join(dist, "sdk", "go", "go-api", "go.mod"))
+		assert.FileExists(t, filepath.Join(dist, "sdk", "typescript", "go-api", "package.json"))
+	})
+
+	t.Run("refusals", func(t *testing.T) {
+		_, err := runCoreCmd(t, "new", "service", "bad-lang", "--kind", "API", "--language", "python")
+		require.EqualError(t, err, `--language "python": want go, typescript or rust`)
+		assert.NoDirExists(t, filepath.Join(services, "bad-lang"))
+
+		_, err = runCoreCmd(t, "new", "service", "empty-lang", "--kind", "API", "--language", "")
+		require.EqualError(t, err, `--language "": want go, typescript or rust`)
+		assert.NoDirExists(t, filepath.Join(services, "empty-lang"))
+
+		_, err = runCoreCmd(t, "new", "service", "bad-kind", "--kind", "DB", "--language", "typescript")
+		require.EqualError(t, err, "--language applies only to --kind API, not DB")
+		assert.NoDirExists(t, filepath.Join(services, "bad-kind"))
+	})
+
+	// All four API services build cleanly together with build-all.
+	out, err := runCoreCmd(t, "build-all", services)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "All 4 schema services built successfully")
+}

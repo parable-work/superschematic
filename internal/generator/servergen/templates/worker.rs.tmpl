@@ -33,8 +33,8 @@
 //! message (D67). When the platform runs it in drain mode (WORKER_MODE is
 {{- if .Worker.OnSQLite }}
 //! drain, D145), it exits 0 once no message was ready or held for
-//! WORKER_IDLE_SECONDS: on {{ $db.Service }}'s SQLite file (D116, #725) its queue
-//! takes no slot and reads no next due time.
+//! WORKER_IDLE_SECONDS and none falls due within five minutes: on
+//! {{ $db.Service }}'s SQLite file (D116, #725) its queue takes no slot.
 {{- else }}
 //! drain, D145), it takes one of WORKER_SLOTS locks named for its queue as
 //! it starts, exiting 0 at once when none is free, and exits 0 once no

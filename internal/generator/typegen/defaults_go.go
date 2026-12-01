@@ -56,6 +56,11 @@ func formatGoDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field F
 			return field.GoType + "{}", true
 		}
 		return "", false
+	case codegen.DefaultLiteralEmptyMap:
+		if strings.HasPrefix(field.GoType, "map[") {
+			return field.GoType + "{}", true
+		}
+		return "", false
 	}
 	return "", false
 }

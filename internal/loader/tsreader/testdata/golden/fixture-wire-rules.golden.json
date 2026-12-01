@@ -1,0 +1,270 @@
+{
+  "name": "fixture-wire-rules",
+  "kind": "General",
+  "scalars": {
+    "Generic.Int64": {
+      "name": "Generic.Int64",
+      "languagePrimitive": "number",
+      "typeMappings": {
+        "sql": "BIGINT"
+      }
+    },
+    "Generic.JSON": {
+      "name": "Generic.JSON",
+      "languagePrimitive": "object",
+      "typeMappings": {
+        "json_schema": "any",
+        "sql": "JSONB"
+      }
+    }
+  },
+  "types": {
+    "DispatchInput": {
+      "name": "DispatchInput",
+      "owner": "src/manifest.schema.ts",
+      "comment": "An input type's list and map take @omitEmpty and @orderedKeys. Its\noptional fields take no @writeNull: its reader keeps an absent key apart\nfrom a null.",
+      "role": "APIInput",
+      "fields": [
+        {
+          "name": "dock",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "note",
+          "typeRef": {
+            "name": "string"
+          }
+        },
+        {
+          "name": "names",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "required": true,
+          "default": "[]",
+          "omitEmpty": true
+        },
+        {
+          "name": "labels",
+          "typeRef": {
+            "name": "string",
+            "isMap": true
+          },
+          "required": true,
+          "default": "{}",
+          "omitEmpty": true,
+          "orderedKeys": true
+        }
+      ]
+    },
+    "Manifest": {
+      "name": "Manifest",
+      "owner": "src/manifest.schema.ts",
+      "comment": "A shipment's manifest: one field for each wire rule and value shape.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "label",
+          "comment": "A required field with no rule.",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "note",
+          "comment": "Optional fields that write null for no value: text, a number, a\nboolean, an enum, a list, an object and an integer scalar.",
+          "typeRef": {
+            "name": "string"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "weight",
+          "typeRef": {
+            "name": "number"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "sealed",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "state",
+          "typeRef": {
+            "name": "ManifestState"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "tags",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "writeNull": true
+        },
+        {
+          "name": "entry",
+          "typeRef": {
+            "name": "ManifestEntry"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "count",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "writeNull": true
+        },
+        {
+          "name": "entries",
+          "comment": "Lists and a map that are left out when they are empty.",
+          "typeRef": {
+            "name": "ManifestEntry",
+            "isArray": true
+          },
+          "required": true,
+          "default": "[]",
+          "omitEmpty": true
+        },
+        {
+          "name": "names",
+          "typeRef": {
+            "name": "string",
+            "isArray": true
+          },
+          "required": true,
+          "default": "[]",
+          "omitEmpty": true
+        },
+        {
+          "name": "extensions",
+          "typeRef": {
+            "name": "Generic.JSON",
+            "isMap": true
+          },
+          "required": true,
+          "default": "{}",
+          "omitEmpty": true,
+          "orderedKeys": true
+        },
+        {
+          "name": "digests",
+          "comment": "Maps written in key order: a required map with no default, a map with\nthe empty default that is still written when it is empty, an optional\nmap of objects, and an optional map that writes null for no value.",
+          "typeRef": {
+            "name": "string",
+            "isMap": true
+          },
+          "required": true,
+          "orderedKeys": true
+        },
+        {
+          "name": "payloads",
+          "typeRef": {
+            "name": "Generic.JSON",
+            "isMap": true
+          },
+          "required": true,
+          "default": "{}",
+          "orderedKeys": true
+        },
+        {
+          "name": "entriesByName",
+          "typeRef": {
+            "name": "ManifestEntry",
+            "isMap": true
+          },
+          "orderedKeys": true
+        },
+        {
+          "name": "codes",
+          "typeRef": {
+            "name": "Generic.Int64",
+            "isMap": true
+          },
+          "writeNull": true,
+          "orderedKeys": true
+        }
+      ]
+    },
+    "ManifestEntry": {
+      "name": "ManifestEntry",
+      "owner": "src/manifest.schema.ts",
+      "comment": "One entry of a manifest's lists and maps. Its rule makes validate() walk\nan ordered map down to it.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "validateMinLength": 1
+        }
+      ]
+    },
+    "Shipment": {
+      "name": "Shipment",
+      "owner": "src/manifest.schema.ts",
+      "comment": "A shipment holds manifests each way a type holds another: a value, an\noptional value, a list and a map. A writer of a shipment writes each\nmanifest by the manifest's rules.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "manifest",
+          "typeRef": {
+            "name": "Manifest"
+          },
+          "required": true
+        },
+        {
+          "name": "previous",
+          "typeRef": {
+            "name": "Manifest"
+          }
+        },
+        {
+          "name": "history",
+          "typeRef": {
+            "name": "Manifest",
+            "isArray": true
+          },
+          "required": true
+        },
+        {
+          "name": "byDock",
+          "typeRef": {
+            "name": "Manifest",
+            "isMap": true
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "enums": {
+    "ManifestState": {
+      "name": "ManifestState",
+      "owner": "fixture-wire-rules",
+      "values": [
+        {
+          "name": "Draft",
+          "serializedAs": "draft"
+        },
+        {
+          "name": "Sealed",
+          "serializedAs": "sealed"
+        }
+      ]
+    }
+  }
+}

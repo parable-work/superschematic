@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
+	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sentinel"
 	"github.com/parable-work/superschematic/internal/stackinit"
 	ir "github.com/parable-work/superschematic/ir"
@@ -39,6 +40,7 @@ writes its boilerplate by hand. Each refuses to replace a file that exists.`,
 // newServiceFlags holds `new service`'s flag values.
 type newServiceFlags struct {
 	kind       string
+	language   string
 	root       string
 	namingPath string
 }
@@ -67,8 +69,10 @@ func newNewServiceCmd(a *app) *cobra.Command {
                        a task for Tasks
 
 A DB gets Go and TypeScript types, the Go types every DB needs. An API
-gets Go and TypeScript types, a Go server and Go and TypeScript SDKs,
-since a server or an SDK in a language needs the types in it. A General
+gets a Go server with Go and TypeScript types and SDKs by default; pass
+--language typescript or --language rust for a TypeScript or Rust server
+with that language's types and SDK, since a server or an SDK in a
+language needs the types in it. A General
 schema gets Go and TypeScript types. A Bucket and a Site declare nothing
 in schema files, so they get the config, the package files and
 src/index.ts alone: an API lists a bucket in its buckets, and a site's
@@ -88,13 +92,15 @@ superschematic.toml, else ./schemas.
 
 Examples:
   superschematic new service shop-db --kind DB
-  superschematic new service shop-api --kind API --root ./schemas`,
+  superschematic new service shop-api --kind API --root ./schemas
+  superschematic new service shop-api --kind API --language typescript`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runNewService(cmd, a, flags, args[0])
 		},
 	}
 	cmd.Flags().StringVar(&flags.kind, "kind", "", "the service's kind: DB, API, General, Bucket, Site, MemoryStore or Tasks")
+	cmd.Flags().StringVar(&flags.language, "language", "", "the API server's language: go, typescript or rust (API only; default go)")
 	cmd.Flags().StringVar(&flags.root, "root", "", "the schemas root (default: the working directory when it holds superschematic.toml, else ./schemas)")
 	addNamingFlag(cmd, &flags.namingPath, "(default <schemas-root>/superschematic.toml)")
 	_ = cmd.MarkFlagRequired("kind")
@@ -133,8 +139,32 @@ func newServiceRoot(flag string) (string, error) {
 	return filepath.Abs(root)
 }
 
+// newServiceLanguage validates --language for kind, accepting any case.
+// Only --kind API takes --language; when omitted, an API defaults to GO.
+func newServiceLanguage(kind ir.SchemaKind, value string, set bool) (string, error) {
+	if !set && value == "" {
+		if kind == ir.SchemaKindAPI {
+			return registry.APILanguageGo, nil
+		}
+		return "", nil
+	}
+	if kind != ir.SchemaKindAPI {
+		return "", fmt.Errorf("--language applies only to --kind API, not %s", kind)
+	}
+	lang := strings.ToUpper(strings.TrimSpace(value))
+	switch lang {
+	case registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust:
+		return lang, nil
+	}
+	return "", fmt.Errorf("--language %q: want go, typescript or rust", value)
+}
+
 func runNewService(cmd *cobra.Command, a *app, flags *newServiceFlags, name string) error {
 	kind, err := newServiceKind(flags.kind)
+	if err != nil {
+		return err
+	}
+	apiLanguage, err := newServiceLanguage(kind, flags.language, cmd.Flags().Changed("language"))
 	if err != nil {
 		return err
 	}
@@ -166,7 +196,7 @@ func runNewService(cmd *cobra.Command, a *app, flags *newServiceFlags, name stri
 		}
 	}
 
-	files := newServiceFiles(name, kind, names)
+	files := newServiceFiles(name, kind, apiLanguage, names)
 	var exist []string
 	for _, f := range files {
 		path := filepath.Join(dir, filepath.FromSlash(f.Path))
@@ -263,10 +293,10 @@ func newServiceNext(name string, kind ir.SchemaKind, names naming.Naming, dir st
 
 // newServiceFiles returns the files of a new service, in the order the
 // command writes them.
-func newServiceFiles(name string, kind ir.SchemaKind, names naming.Naming) []stackinit.File {
+func newServiceFiles(name string, kind ir.SchemaKind, apiLanguage string, names naming.Naming) []stackinit.File {
 	pkg, _ := json.MarshalIndent(map[string]any{"name": names.NpmServicePackage(name), "private": true}, "", "  ")
 	files := []stackinit.File{
-		{Path: "schema.config.ts", Content: newServiceConfig(name, kind, names)},
+		{Path: "schema.config.ts", Content: newServiceConfig(name, kind, apiLanguage, names)},
 		{Path: "package.json", Content: append(pkg, '\n')},
 		{Path: "tsconfig.json", Content: []byte(newServiceTSConfig)},
 	}
@@ -298,7 +328,7 @@ const newServiceTSConfig = `{
 // a DB has Go types, each server and SDK language has its types, and a
 // MemoryStore has its definitions in Go and TypeScript, as a DB lists
 // both (D71).
-func newServiceConfig(name string, kind ir.SchemaKind, names naming.Naming) []byte {
+func newServiceConfig(name string, kind ir.SchemaKind, apiLanguage string, names naming.Naming) []byte {
 	config := names.Specifier("@superschematic/schema-config")
 	types := `    types: {
       [TargetLanguage.Go]: { enabled: true },
@@ -313,14 +343,39 @@ func newServiceConfig(name string, kind ir.SchemaKind, names naming.Naming) []by
 		body = "  outputs: {\n" + types + "\n  }"
 	case ir.SchemaKindAPI:
 		language = true
-		comment = "// An API: a Go server, and SDKs its callers use. A server or an SDK in a\n// language needs the types in it. authDb names the DB its sessions live\n// in, and calls the APIs it calls."
-		body = "  outputs: {\n" + types + `,
+		switch apiLanguage {
+		case registry.APILanguageTypeScript:
+			comment = "// An API: a TypeScript server, and the TypeScript SDK its callers use. A\n// server or an SDK in a language needs the types in it. authDb names the DB\n// its sessions live in, and calls the APIs it calls."
+			body = "  outputs: {\n" +
+				"    types: {\n" +
+				"      [TargetLanguage.TypeScript]: { enabled: true }\n" +
+				"    },\n" +
+				"    api: { enabled: true, language: \"TYPESCRIPT\" },\n" +
+				"    sdk: {\n" +
+				"      [TargetLanguage.TypeScript]: { enabled: true }\n" +
+				"    }\n" +
+				"  }"
+		case registry.APILanguageRust:
+			comment = "// An API: a Rust server, and the Rust SDK its callers use. A server or an\n// SDK in a language needs the types in it. authDb names the DB its sessions\n// live in, and calls the APIs it calls."
+			body = "  outputs: {\n" +
+				"    types: {\n" +
+				"      [TargetLanguage.Rust]: { enabled: true }\n" +
+				"    },\n" +
+				"    api: { enabled: true, language: \"RUST\" },\n" +
+				"    sdk: {\n" +
+				"      [TargetLanguage.Rust]: { enabled: true }\n" +
+				"    }\n" +
+				"  }"
+		default:
+			comment = "// An API: a Go server, and SDKs its callers use. A server or an SDK in a\n// language needs the types in it. authDb names the DB its sessions live\n// in, and calls the APIs it calls."
+			body = "  outputs: {\n" + types + `,
     api: { enabled: true },
     sdk: {
       [TargetLanguage.Go]: { enabled: true },
       [TargetLanguage.TypeScript]: { enabled: true }
     }
   }`
+		}
 	case ir.SchemaKindGeneral:
 		language = true
 		comment = "// Plain types, which other schemas import and every language decodes and\n// validates the same way."

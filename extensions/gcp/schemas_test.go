@@ -75,13 +75,17 @@ func TestRenames(t *testing.T) {
 			"template.containers.ports.containerPort": "container_port",
 			"template.vpcAccess.networkInterfaces":    "network_interfaces",
 		},
-		gcp.TypeBackendService: {"backends": "backend"},
-		gcp.TypeInstance:       {"settings.ipConfiguration.authorizedNetworks": "authorized_networks"},
+		gcp.TypeBackendService:      {"backends": "backend"},
+		gcp.TypeGlobalEndpointGroup: {"defaultPort": "default_port", "networkEndpointType": "network_endpoint_type"},
+		gcp.TypeGlobalEndpoint:      {"globalNetworkEndpointGroup": "global_network_endpoint_group"},
+		gcp.TypeInstance:            {"settings.ipConfiguration.authorizedNetworks": "authorized_networks"},
 	}
 	terraform := map[string]string{
-		gcp.TypeService:        "google_cloud_run_v2_service",
-		gcp.TypeBackendService: "google_compute_backend_service",
-		gcp.TypeInstance:       "google_sql_database_instance",
+		gcp.TypeService:             "google_cloud_run_v2_service",
+		gcp.TypeBackendService:      "google_compute_backend_service",
+		gcp.TypeGlobalEndpointGroup: "google_compute_global_network_endpoint_group",
+		gcp.TypeGlobalEndpoint:      "google_compute_global_network_endpoint",
+		gcp.TypeInstance:            "google_sql_database_instance",
 	}
 	for token, renames := range cases {
 		s, err := schemas.Load(token)

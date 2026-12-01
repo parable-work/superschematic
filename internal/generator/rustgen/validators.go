@@ -214,6 +214,10 @@ type FieldValidator struct {
 	Required, InternalMetadata      bool
 	IsArray, IsArrayOfArrays, IsMap bool
 
+	// OmitEmpty is a required list or map a writer leaves out when it is
+	// empty (@omitEmpty): its checks run only when the key is there.
+	OmitEmpty bool
+
 	// Check is the validator a scalar or enum value runs, and Nested the
 	// type validator of a nested object; both are Rust paths without the
 	// _required suffix.
@@ -379,6 +383,7 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				IsArray:          f.IsArray,
 				IsArrayOfArrays:  f.IsArrayOfArrays,
 				IsMap:            f.IsMap,
+				OmitEmpty:        f.OmitEmpty && f.Required && (f.IsArray || f.IsMap),
 			}
 			switch {
 			case f.IsScalar && scalarFns[f.Type] != "":
@@ -683,8 +688,6 @@ func digitRuleExprs(d *codegen.DigitRules) []string {
 
 // defaultJSON is the field's @default as JSON text, for a parse to fill in
 // when the key is missing: the literals tsgen and rustgen render, as JSON.
-// A map's `{}` is not one of them: the Rust type's serde default alone
-// fills it, and a parse reports the missing map as every validator does.
 func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ...[]codegen.EnumInfo) (string, bool) {
 	if f.Default == nil {
 		return "", false
@@ -722,6 +725,8 @@ func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ..
 		}
 	case codegen.DefaultLiteralEmptyArray:
 		return "[]", true
+	case codegen.DefaultLiteralEmptyMap:
+		return "{}", true
 	}
 	return "", false
 }

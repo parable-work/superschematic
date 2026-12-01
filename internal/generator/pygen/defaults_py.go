@@ -14,8 +14,9 @@ import (
 // Booleans are translated to Python's True/False capitalization. Strings are
 // double-quoted with escaping. Enums are emitted as the raw string value (the
 // generated pydantic enum classes accept the string form via
-// use_enum_values). An empty array becomes the [] literal, which is safe as a
-// pydantic Field default: pydantic deep-copies mutable defaults per instance.
+// use_enum_values). An empty array becomes the [] literal and an empty map
+// the {} literal, which are safe as a pydantic Field default: pydantic
+// deep-copies mutable defaults per instance.
 func pythonFieldDefaultExpr(field codegen.FieldInfo, enumLookup codegen.EnumLookup) (string, bool) {
 	kind := codegen.ClassifyDefault(field, enumLookup)
 	if kind == codegen.DefaultLiteralUnknown {
@@ -47,6 +48,8 @@ func pythonFieldDefaultExpr(field codegen.FieldInfo, enumLookup codegen.EnumLook
 		return pythonQuote(raw), true
 	case codegen.DefaultLiteralEmptyArray:
 		return "[]", true
+	case codegen.DefaultLiteralEmptyMap:
+		return "{}", true
 	}
 	return "", false
 }

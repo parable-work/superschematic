@@ -261,9 +261,9 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 		Release:  deadlines.Release,
 		Prune:    deadlines.Prune,
 {{- if $.Deps.SQLite }}
-		// On SQLite (#717) there are no advisory locks and no next due
-		// time: in drain mode the worker takes no slot and stops once its
-		// queues are idle (D145).
+		// On SQLite (#717) there are no advisory locks: in drain mode the
+		// worker takes no slot, and waits for a message due soon (D145).
+		NextDue: deadlines.NextDue,
 {{- else }}
 		// In drain mode the worker takes one slot, its first queue's, and
 		// waits for a message due soon (D145).
@@ -314,8 +314,8 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 		Prune:    changes.Prune,
 {{- if not $.Deps.SQLite }}
 		Slot:     changes.Slot,
-		NextDue:  changes.NextDue,
 {{- end }}
+		NextDue:  changes.NextDue,
 	})
 {{- end }}
 {{- if .Behavior.Emits }}
@@ -363,8 +363,8 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 		Prune:    events.Prune,
 {{- if not $.Deps.SQLite }}
 		Slot:     events.Slot,
-		NextDue:  events.NextDue,
 {{- end }}
+		NextDue:  events.NextDue,
 	})
 {{- end }}
 {{- end }}

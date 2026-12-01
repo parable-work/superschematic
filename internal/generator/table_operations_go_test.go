@@ -269,6 +269,14 @@ func authenticate(next http.Handler) http.Handler {
 	})
 }
 
+// labels is the stub for mergeLabel, which Go leaves to the implementation
+// (D147).
+type labels struct{}
+
+func (labels) MergeLabel(ctx context.Context, id types.IdentityUUID, into types.IdentityUUID) (*types.LabelView, error) {
+	return nil, api.NotImplementedError("Labels.MergeLabel")
+}
+
 // teams is the project's implementation of summarizeTeam, the one
 // operation no generated handler serves: the team's open issues, counted
 // through the ORM.
@@ -553,7 +561,7 @@ func TestTableOperations(t *testing.T) {
 		if err := api.RegisterRoutes(router, api.Config{
 			DB:              db,
 			Logger:          zap.NewNop(),
-			Implementations: api.Implementations{Teams: teams{db: db}},
+			Implementations: api.Implementations{Labels: labels{}, Teams: teams{db: db}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -626,8 +634,12 @@ func TestTableOperations(t *testing.T) {
 	}
 
 	t.Run("the interface holds only the operation the project writes", func(t *testing.T) {
-		if got := reflect.TypeOf(api.Implementations{}); got.NumField() != 1 || got.Field(0).Name != "Teams" {
-			t.Errorf("Implementations = %v, want Teams alone", got)
+		got := reflect.TypeOf(api.Implementations{})
+		if got.NumField() != 2 || got.Field(0).Name != "Labels" || got.Field(1).Name != "Teams" {
+			t.Errorf("Implementations = %v, want Labels and Teams alone", got)
+		}
+		if got := reflect.TypeOf((*api.LabelsImplementation)(nil)).Elem(); got.NumMethod() != 1 || got.Method(0).Name != "MergeLabel" {
+			t.Errorf("LabelsImplementation = %v, want MergeLabel alone", got)
 		}
 		if got := reflect.TypeOf((*api.TeamsImplementation)(nil)).Elem(); got.NumMethod() != 1 || got.Method(0).Name != "SummarizeTeam" {
 			t.Errorf("TeamsImplementation = %v, want SummarizeTeam alone", got)

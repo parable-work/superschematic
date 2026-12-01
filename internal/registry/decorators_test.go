@@ -15,7 +15,7 @@ func TestNewRegistersCoreDecoratorsForEveryWalkerCase(t *testing.T) {
 	reg := New(naming.Naming{})
 	want := map[DecoratorTarget][]string{
 		TargetType:         {"trait", "source", "envVars", "jsonField", "denyUnknownFields", "strictJSON", "allowUnknownFields", "versioned", "optimistic", "versionGraph", "graphMember", "index", "rawSql", "table", "projection", "join", "behavior", "display", "stack", "server", "database", "network", "environment", "tasks", "task", "job", "queue", "worker", "enqueueOnChange", "notifyChanges", "stateMachine", "fenced", "audience", "accessGrants", "accessLog", "team", "teamMembers", "calendarSource", "event", "notifier", "channelIdentities", "party", "conversations", "runRequests", "agents", "references", "attachments", "searchable", "query", "seedRoles", "seedRows", "deriver", "channel", "key", "app", "behaviorWorker", "providers"},
-		TargetField:        {"key", "unique", "searchField", "jsonField", "uiHidden", "internalMetadata", "temporalFormat", "conflictUnit", "virtual", "decrypted", "sourceMustProject", "docs", "purpose", "icon", "uiControl", "display", "column"},
+		TargetField:        {"key", "unique", "searchField", "jsonField", "uiHidden", "internalMetadata", "temporalFormat", "writeNull", "omitEmpty", "orderedKeys", "conflictUnit", "virtual", "decrypted", "sourceMustProject", "docs", "purpose", "icon", "uiControl", "display", "column"},
 		TargetOperationSet: {"rateLimit", "bodyLimit", "timeout", "requireService", "allowService", "userSessions", "userAdministration", "behaviorOperations", "graphOperations", "rowFeatureOperations", "triageOperations", "accessGrantsOperations", "auth", "publicRoute", "requirePermission"},
 		TargetOperation:    {"rest", "requirePermission", "requireOwnership", "auth", "encrypted", "publicRoute", "webhook", "hmacVerified", "manualRouteRegistration", "rateLimit", "bodyLimit", "timeout", "requireService", "allowService", "paginated", "subscribable", "tableOperation", "docs", "mcp", "icon", "idempotent", "httpBinaryStream", "autonomy"},
 	}
@@ -119,6 +119,55 @@ func TestRegisterDecoratorValidatesSpec(t *testing.T) {
 		if err := reg.RegisterDecorator(spec); err == nil {
 			t.Errorf("%s: expected registration error", name)
 		}
+	}
+}
+
+// TestAnExtensionCannotRegisterACoreWireRule: a decorator is registered once
+// for a name and a target, whatever package declares it. An extension that
+// registered a field decorator named writeNull, omitEmpty or orderedKeys
+// before the core had them is refused when the registry is assembled, with
+// an error that names the decorator and the extension, and the registry
+// stays failed. The extension's spec never stands in for the core's, so a
+// schema's rule is not dropped: nothing loads until the extension stops
+// registering the name. The same holds for every other core decorator.
+func TestAnExtensionCannotRegisterACoreWireRule(t *testing.T) {
+	for _, name := range []string{"writeNull", "omitEmpty", "orderedKeys", "uiHidden"} {
+		reg := New(naming.Naming{PackageAliases: map[string]string{"@acme/schema": pkgSchema}})
+		err := reg.Use(fakeExtension{name: "acme", register: func(r *Registry) error {
+			return r.RegisterDecorator(DecoratorSpec{
+				Name: name, Extension: "acme", Packages: []string{"@acme/schema"}, Target: TargetField,
+				// A flag in the field's extension slot, which no generator
+				// reads.
+				Apply: func(n Node, _ []any, _ Site) error {
+					return ir.UpdateExtension(n.Field, "acme", func(data *map[string]bool) {
+						if *data == nil {
+							*data = map[string]bool{}
+						}
+						(*data)[name] = true
+					})
+				},
+			})
+		}})
+		want := "registry: extension acme: registry: decorator @" + name + " is already registered for that target"
+		if err == nil || err.Error() != want {
+			t.Fatalf("@%s: Use = %v, want %q", name, err, want)
+		}
+		if err := reg.Finalize(); err == nil || err.Error() != want {
+			t.Errorf("@%s: Finalize = %v, want the registration's error", name, err)
+		}
+		spec, ok := reg.Decorator(name, TargetField)
+		if !ok || spec.Extension != "" || !spec.DeclaredIn(pkgSchema) {
+			t.Errorf("@%s: the core's spec is not the one registered: %+v", name, spec)
+		}
+	}
+	// The name is free on another target: a class decorator named as a
+	// field's is a different decorator.
+	reg := New(naming.Naming{})
+	if err := reg.RegisterDecorator(DecoratorSpec{
+		Name: "writeNull", Extension: "acme", Packages: []string{"@acme/schema"}, Target: TargetType,
+		Apply: func(Node, []any, Site) error { return nil },
+	}); err != nil {
+		t.Errorf("@writeNull on a class: %v", err)
 	}
 }
 

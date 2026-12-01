@@ -28,8 +28,8 @@ const (
 	DefaultLiteralString
 	DefaultLiteralEnum
 	DefaultLiteralEmptyArray
-	// DefaultLiteralEmptyMap is `{}` on a map field. A generator without
-	// an empty-map literal of its own skips it, as it skips Unknown.
+	// DefaultLiteralEmptyMap is `{}` on a map field: an absent key reads
+	// as an empty map in every language.
 	DefaultLiteralEmptyMap
 )
 

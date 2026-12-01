@@ -23,7 +23,7 @@
 // The operations marked @tableOperation (D106) each read or write the rows
 // of one table of fixture-tracker-db and have no implementation method: the route
 // runs the runtime's handler of the operation's kind, a read, a list, a
-// create, an update or a delete, with the operation's entry of
+// create, an update, a delete or a merge, with the operation's entry of
 // tableOperations, through options.orm, the database's repositories, in
 // one transaction, as the request's caller, and answers the row's view,
 // the members the operation's result lists. A key that holds no live row
@@ -32,7 +32,7 @@
 // body's member.
 
 import { Hono, type Env } from 'hono';
-import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
+import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableMerge, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';
 import {
   mountOperation,
   type RouterRuntimeOptions,
@@ -46,6 +46,8 @@ import {
   parseCreateCommentInputJson,
   parseCreateIssueInputFromJSON,
   parseCreateIssueInputJson,
+  parseCreateLabelInputFromJSON,
+  parseCreateLabelInputJson,
   parseCreateMemberInputFromJSON,
   parseCreateMemberInputJson,
   parseCreateNoteInputFromJSON,
@@ -73,6 +75,9 @@ export type OperationName =
   | 'createComment'
   | 'deleteComment'
   | 'createNote'
+  | 'createLabel'
+  | 'getLabel'
+  | 'mergeLabel'
   | 'listMembers'
   | 'createMember'
   | 'listNotes'
@@ -173,6 +178,40 @@ export const operationSpecs = {
     bodyParams: [],
     input: { parse: (value: unknown) => parseCreateNoteInputFromJSON(parseCreateNoteInputJson(value)), required: true },
     auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  createLabel: {
+    name: 'createLabel',
+    namespace: 'labels',
+    method: 'POST',
+    path: '/api/labels',
+    pathParams: [],
+    queryParams: [],
+    bodyParams: [],
+    input: { parse: (value: unknown) => parseCreateLabelInputFromJSON(parseCreateLabelInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: ['labels.write'] },
+    manual: false,
+  },
+  getLabel: {
+    name: 'getLabel',
+    namespace: 'labels',
+    method: 'GET',
+    path: '/api/labels/{id}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  mergeLabel: {
+    name: 'mergeLabel',
+    namespace: 'labels',
+    method: 'POST',
+    path: '/api/labels/{id}/merge/{into}',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'into', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: ['labels.write'] },
     manual: false,
   },
   listMembers: {
@@ -421,6 +460,9 @@ export const tableOperations = {
   createComment: { kind: 'create', type: 'Comment', repository: 'comment', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'], body: ['body'] },
   deleteComment: { kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] },
   createNote: { kind: 'create', type: 'Note', repository: 'note', parents: ['issueId'], view: ['id', 'issueId', 'owner', 'sharedWith', 'text', 'createdAt', 'createdBy'], body: ['text', 'sharedWith'], by: ['owner'] },
+  createLabel: { kind: 'create', type: 'Label', repository: 'label', view: ['id', 'name'], body: ['name'] },
+  getLabel: { kind: 'read', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] },
+  mergeLabel: { kind: 'merge', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] },
   listMembers: { kind: 'list', type: 'Member', repository: 'member', view: ['id', 'name'] },
   createMember: { kind: 'create', type: 'Member', repository: 'member', view: ['id', 'name'], body: ['name'] },
   listNotes: { kind: 'list', type: 'Note', repository: 'note', view: ['id', 'issueId', 'owner', 'sharedWith', 'text', 'createdAt', 'createdBy'], by: ['owner', 'sharedWith'], overridePermission: 'notes.admin' },
@@ -572,6 +614,48 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.createNote,
       rateLimitPerMinute: rateLimits.createNote,
       timeoutSeconds: timeouts.createNote,
+    }
+  );
+  // A create of Label (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.createLabel,
+    (ctx, request) => tableCreate(options.orm, tableOperations.createLabel, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.createLabel,
+      rateLimitPerMinute: rateLimits.createLabel,
+      timeoutSeconds: timeouts.createLabel,
+    }
+  );
+  // A read of Label (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.getLabel,
+    (ctx, request) => tableRead(options.orm, tableOperations.getLabel, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.getLabel,
+      rateLimitPerMinute: rateLimits.getLabel,
+      timeoutSeconds: timeouts.getLabel,
+    }
+  );
+  // A merge of Label (D106): the runtime's handler runs it through the
+  // repositories in one transaction, as the request's caller, and answers
+  // the row's view.
+  mountOperation(
+    router,
+    operationSpecs.mergeLabel,
+    (ctx, request) => tableMerge(options.orm, tableOperations.mergeLabel, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.mergeLabel,
+      rateLimitPerMinute: rateLimits.mergeLabel,
+      timeoutSeconds: timeouts.mergeLabel,
     }
   );
   // A list of Member (D106): the runtime's handler runs it through the

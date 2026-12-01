@@ -379,7 +379,7 @@ type sqliteColumn struct {
 	// key a to-one relation's column holds, under member.
 	name, quoted, member, relationKey string
 	// How the column, or each element of a list, holds its value.
-	uuid, timestamp, boolean, interval, numeric, json, list bool
+	uuid, timestamp, boolean, interval, numeric, json, jsonNull, list bool
 	// key is the primary key, written only when set; auto a column the
 	// database fills on a create; zeroUnset one a create leaves to its
 	// default when it holds its zero value; enumDefault the schema
@@ -601,6 +601,9 @@ func sqliteDurationListJSON(durations []time.Duration) string {
 // sqliteCellOf is the value a member's JSON, raw, writes to its column c.
 func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 	if sqliteIsNull(raw) {
+		if c.jsonNull {
+			return "null", nil
+		}
 		return nil, nil
 	}
 	switch {

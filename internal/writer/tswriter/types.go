@@ -826,6 +826,15 @@ func (e *emitter) fieldDecorators(fd *ir.FieldDef, owner string) []string {
 	if fd.TemporalFormat != "" {
 		out = append(out, e.use("temporalFormat")+fmt.Sprintf("(%s)", quote(fd.TemporalFormat)))
 	}
+	if fd.WriteNull {
+		out = append(out, e.use("writeNull"))
+	}
+	if fd.OmitEmpty {
+		out = append(out, e.use("omitEmpty"))
+	}
+	if fd.OrderedKeys {
+		out = append(out, e.use("orderedKeys"))
+	}
 	if fd.ConflictUnit != "" {
 		out = append(out, e.use("conflictUnit")+fmt.Sprintf("(%s)", quote(fd.ConflictUnit)))
 	}
@@ -885,6 +894,7 @@ func (e *emitter) checkStructField(fd *ir.FieldDef, owner string) {
 	rest.UIControl = ""
 	rest.SourceMustProject = false
 	rest.TemporalFormat = ""
+	rest.WriteNull, rest.OmitEmpty, rest.OrderedKeys = false, false, false
 	rest.ConflictUnit = ""
 	rest.Relation = nil
 	rest.References = nil

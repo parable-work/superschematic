@@ -72,7 +72,7 @@ export interface QueueStatements {
   readonly prune: string;
   /** On Postgres alone: takes slot $1 of the locks a worker in drain mode holds while it runs, and returns whether it took it. */
   readonly slot?: string;
-  /** On Postgres alone: the seconds until the first ready message that is not due yet falls due, or NULL when none waits. */
+  /** The seconds until the first ready message that is not due yet falls due, or NULL when none waits. */
   readonly nextDue?: string;
   /** On SQLite alone: whether a message is due, which a claim reads before it takes the write lock. */
   readonly due?: string;
@@ -199,6 +199,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM notice_work_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM notice_work_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -301,6 +302,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM reference_cleared_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM reference_cleared_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,

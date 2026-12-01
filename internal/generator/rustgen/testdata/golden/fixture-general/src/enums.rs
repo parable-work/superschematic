@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Runtime environment classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FixtureEnvironment {
     #[serde(rename = "development")]
     Development,

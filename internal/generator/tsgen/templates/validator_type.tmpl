@@ -879,7 +879,18 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
   if (input == null || typeof input !== 'object') {
     {{if .Type.StrictJSON}}return parse{{.Type.Name}}Json(input);{{else}}return input as {{.Type.Name}};{{end}}
   }
+{{- if .Type.OmittedEmptyFields}}
+  // A writer leaves an @omitEmpty list or map out when it is empty: its
+  // absent key reads as empty.
+  const obj: Record<string, unknown> = { ...({{if .Type.AllowUnknownFields}}declared{{.Type.Name}}Fields(input as Record<string, unknown>){{else}}input as Record<string, unknown>{{end}}) };
+  {{- range .Type.OmittedEmptyFields}}
+  if (obj[{{jsonString .Name}}] === undefined) {
+    obj[{{jsonString .Name}}] = {{.DefaultLiteral}};
+  }
+  {{- end}}
+{{- else}}
   const obj = {{if .Type.AllowUnknownFields}}declared{{.Type.Name}}Fields(input as Record<string, unknown>){{else}}input as Record<string, unknown>{{end}};
+{{- end}}
   {{if .Type.StrictJSON}}const result = { {{else}}return { {{end}}
     ...(obj as unknown as {{.Type.Name}}),
     {{range .Type.Fields}}

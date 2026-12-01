@@ -653,6 +653,9 @@ func (r run) generateTypeScriptAPI() error {
 		return err
 	}
 	dir := APIDir(r.Options.OutputRoot, r.Config.Name)
+	if err := r.cleanForeignAPIDir(dir, APILanguageTypeScript); err != nil {
+		return fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
+	}
 	if output != nil {
 		if err := r.measure("output.api.write", func() error {
 			if err := tsrestgen.WriteAPI(output, dir); err != nil {
@@ -1188,6 +1191,9 @@ func (r run) generateGoAPI() error {
 		apigen.SetReleasePins(output, r.releasePins())
 		return apigen.SetReplacePaths(output, r.Options.Paths, dir)
 	}); err != nil {
+		return fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
+	}
+	if err := r.cleanForeignAPIDir(dir, APILanguageGo); err != nil {
 		return fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
 	}
 	if err := r.measure("output.api.write", func() error {
@@ -1986,6 +1992,9 @@ func (r run) generateRustAPI() error {
 	if err := rustrestgen.SetReplacePaths(output, r.Options.Paths, dir); err != nil {
 		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
 	}
+	if err := r.cleanForeignAPIDir(dir, APILanguageRust); err != nil {
+		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
+	}
 	if err := rustrestgen.WriteAPI(output, dir); err != nil {
 		return fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
 	}
@@ -2057,6 +2066,20 @@ func (r run) generateEnvConfig(languages ...string) error {
 	}
 
 	dir := APIDir(r.Options.OutputRoot, r.Config.Name)
+	targetLangs := make([]string, 0, len(languages))
+	for _, lang := range languages {
+		switch lang {
+		case LangGo:
+			targetLangs = append(targetLangs, APILanguageGo)
+		case LangRust:
+			targetLangs = append(targetLangs, APILanguageRust)
+		default:
+			return fmt.Errorf("generator: env config for %s: no env loader is written in %q", r.Config.Name, lang)
+		}
+	}
+	if err := r.cleanForeignAPIDir(dir, targetLangs...); err != nil {
+		return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+	}
 	for _, lang := range languages {
 		switch lang {
 		case LangGo:
@@ -2070,8 +2093,6 @@ func (r run) generateEnvConfig(languages ...string) error {
 			err = envgen.WriteConfigModule(output, dir)
 		case LangRust:
 			err = envgen.WriteRustConfig(output, dir)
-		default:
-			err = fmt.Errorf("no env loader is written in %q", lang)
 		}
 		if err != nil {
 			return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)

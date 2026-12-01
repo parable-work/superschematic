@@ -88,6 +88,7 @@ func (c *Config) Validate() error {
 //		DB:     db,
 //		Logger: logger,
 //		Implementations: fixturetrackerapi.Implementations{
+//			Labels: &myLabelsImpl{},
 //			Teams: &myTeamsImpl{},
 //		},
 //	})
@@ -209,6 +210,30 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Method:  "POST",
 			Path:    "/issues/{issueId}/notes",
 			Handler: requireTableCaller(createNotesCreateNoteHandler(cfg.DB)),
+		},
+		// A new label.
+		{
+			Method:  "POST",
+			Path:    "/labels",
+			Handler: createLabelsCreateLabelHandler(cfg.DB),
+			Middlewares: []runtimerouting.Middleware{
+				runtimesession.RequirePermissions("labels.write"),
+			},
+		},
+		// One label.
+		{
+			Method:  "GET",
+			Path:    "/labels/{id}",
+			Handler: requireTableCaller(createLabelsGetLabelHandler(cfg.DB)),
+		},
+		// Folds one label into another (D147).
+		{
+			Method:  "POST",
+			Path:    "/labels/{id}/merge/{into}",
+			Handler: createLabelsMergeLabelHandler(cfg.Implementations.Labels),
+			Middlewares: []runtimerouting.Middleware{
+				runtimesession.RequirePermissions("labels.write"),
+			},
 		},
 		// The members, a page at a time.
 		{
@@ -731,6 +756,157 @@ func createNotesCreateNoteHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
 		result, err := tableNotesCreateNote(r.Context(), db, IssueId, &input, rawInput)
 		if err != nil {
 			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createLabelsCreateLabelHandler creates a handler for POST /api/labels
+//
+// A new label.
+//
+// It serves the create of Label, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createLabelsCreateLabelHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Parse and validate input: a body, JSON, an object with only the
+		// keys the input type declares, then the type's decoding and rules,
+		// each refused with the 400 every generated server sends.
+		var input types.CreateLabelInput
+		rawInput, refusal := bodyargs.ReadInput(r.Body, input.JSONFieldNames())
+		if refusal != nil {
+			RespondInputRefusal(w, r, refusal)
+			return
+		}
+		if err := json.Unmarshal(rawInput, &input); err != nil {
+			// A string an enum lacks, which its decoder refuses, is "enum"
+			// at its path beside the type's other rules, as every server
+			// answers it.
+			RespondInputRefusal(w, r, bodyargs.DecodeRefusal(rawInput, &input, err))
+			return
+		}
+
+		// Validate input
+		if validationErrors := input.Validate(); validationErrors.HasErrors() {
+			RespondInputRefusal(w, r, bodyargs.Mismatch("validation failed", validationErrors))
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableLabelsCreateLabel(r.Context(), db, &input, rawInput)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createLabelsGetLabelHandler creates a handler for GET /api/labels/{id}
+//
+// One label.
+//
+// It serves the read of Label, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createLabelsGetLabelHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableLabelsGetLabel(r.Context(), db, Id)
+		if err != nil {
+			respondTableError(w, r, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createLabelsMergeLabelHandler creates a handler for POST /api/labels/{id}/merge/{into}
+//
+// Folds one label into another (D147).
+func createLabelsMergeLabelHandler(impl LabelsImplementation) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		IntoStr, err := runtimerouting.PathParam(r, "into")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "into must be percent-encoded UTF-8")
+			return
+		}
+		if IntoStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "into is required")
+			return
+		}
+		Into, err := types.ParseIdentityUUID(IntoStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "into must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Call implementation
+		result, err := impl.MergeLabel(callerContext(r.Context()), Id, Into)
+		if err != nil {
+			// Get logger from context and use proper error handling
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
 			return
 		}
 

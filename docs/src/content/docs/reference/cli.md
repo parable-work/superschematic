@@ -94,14 +94,16 @@ It writes `<schemas-root>/services/<name>/`:
 | Kind | `outputs` |
 | --- | --- |
 | `DB` | Go and TypeScript types; a DB always needs Go types |
-| `API` | Go and TypeScript types, a Go server (`api`), Go and TypeScript SDKs |
+| `API` | Go and TypeScript types, a Go server (`api`), Go and TypeScript SDKs (default `--language go`); with `--language typescript` or `--language rust`, that language's types, server and SDK |
 | `General` | Go and TypeScript types |
 | `Bucket` | `{}` |
 | `Site` | none |
 | `MemoryStore` | Go and TypeScript `types`, its definitions in each ([Memory stores](/superschematic/guides/memory-stores/#declare-a-store)) |
 | `Tasks` | `{}`; `tasks: { install }` commits its task file, and `tasks: { ci: { github: {} } }` writes a workflow that runs its tasks ([Tasks](/superschematic/guides/tasks/#declare-the-service)) |
 
-A Bucket and a Site declare nothing in schema files, so they get no
+With `--kind API`, `--language` picks the server's language (`go`,
+`typescript` or `rust`, default `go`); passing it with another kind is
+an error. A Bucket and a Site declare nothing in schema files, so they get no
 starter schema: an API lists a bucket in its `buckets`, and a site's
 config lists the APIs its browser code calls in `calls`. An API lists a
 MemoryStore in its `memoryStores`. Nothing names a Tasks service, so it
@@ -121,11 +123,13 @@ service's config has, and a schemas root with no `tsconfig.base.json`.
 ```
 superschematic new service shop-db --kind DB
 superschematic new service shop-api --kind API --root ./schemas
+superschematic new service shop-api --kind API --language typescript
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--kind` | (required) | the service's kind: `DB`, `API`, `General`, `Bucket`, `Site`, `MemoryStore` or `Tasks` |
+| `--language` | `go` (for `API`) | the API server's language: `go`, `typescript` or `rust` (API only) |
 | `--root` | the working directory when it holds `superschematic.toml`, else `./schemas` | the schemas root |
 | `--naming` | `<schemas-root>/superschematic.toml` | naming config file |
 
@@ -445,9 +449,16 @@ to `<output-root>/.deps.json`, and the same bytes to `--deps-copy` or
 `[deps] copy` when one is set. The output root is usually ignored by
 version control; the copy can be committed so a tool reads the graph
 without building. Each package in the graph carries `service`, the
-service whose build produced it. A package directory under the output
-root that no discovered service writes, such as one a removed service
-left behind, fails the build with its path named; delete it and rebuild.
+service whose build produced it. Each build records a service's output
+directories under `<output-root>/.build-outputs/<service>.json`, and the
+next `build` or `build-all` (with or without `--cache`) removes any
+recorded output directory that the service's config no longer produces,
+as well as stale files from a previous server language under
+`api/<service>` when `outputs.api.language` changes (keeping
+`node_modules` and `target`). A package directory under the output root
+that no discovered service writes and no service's record owns, such as
+one a removed service left behind, fails the build with its path named;
+delete it and rebuild.
 
 ```
 superschematic build-all ./schemas/services

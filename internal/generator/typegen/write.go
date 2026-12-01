@@ -86,6 +86,52 @@ func (t TypeInfo) ListFields() []FieldInfo {
 	return fields
 }
 
+// WritesNullList reports whether the field is a list that writes null when
+// it is nil (@writeNull on T[] or T[][]).
+func (f FieldInfo) WritesNullList() bool {
+	return f.WriteNull && f.IsArray && !f.IsMap
+}
+
+// JSONTagOptions is what follows the field's name in its json struct tag:
+// ",omitempty", ",omitzero" or nothing.
+//
+// A @writeNull field has no option, so encoding/json writes its nil as
+// null. A @writeNull list is the exception: it keeps the omitzero of every
+// optional list, which is what stops normalizeNilSlices, in this module and
+// in one that holds the type, from making the nil list an empty one. The
+// type's MarshalJSON writes its null (WriteNullLists).
+func (f FieldInfo) JSONTagOptions() string {
+	switch {
+	case f.WriteNull && !f.WritesNullList():
+		return ""
+	case !f.Required:
+		if f.UsesWrapper || (f.IsArray && !f.IsMap) {
+			return ",omitzero"
+		}
+		if !f.KeepsZeroValue {
+			return ",omitempty"
+		}
+	case f.OmitEmpty:
+		return ",omitempty"
+	case f.OmitsUnsetEnum:
+		return ",omitzero"
+	}
+	return ""
+}
+
+// WriteNullLists returns the lists of t that write null when they are nil,
+// in field order. MarshalJSON encodes a type that has one through a copy of
+// its fields whose tags leave those lists' omitzero out.
+func (t TypeInfo) WriteNullLists() []FieldInfo {
+	var fields []FieldInfo
+	for _, field := range t.Fields {
+		if field.WritesNullList() {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
 // KeptNullJSONFields returns the optional single Generic.JSON fields of t
 // that are pointers (*GenericJSON), in field order. JSON null is a value
 // there, apart from absent, but encoding/json leaves the pointer nil for

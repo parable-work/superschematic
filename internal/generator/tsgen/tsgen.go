@@ -118,6 +118,12 @@ type FieldInfo struct {
 	// TypeScript literal could be produced for it.
 	HasDefault bool
 
+	// OmitEmpty is a required list or map with the empty default that a
+	// Go or Rust writer leaves out when it is empty (@omitEmpty). The
+	// TypeScript type does not change; parse<Type>FromJSON reads its
+	// absent key as empty.
+	OmitEmpty bool
+
 	// DefaultLiteral is the TypeScript expression for the field's @default.
 	DefaultLiteral string
 
@@ -857,7 +863,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			kind := codegen.ClassifyDefault(f, enumLookup)
 			if kind != codegen.DefaultLiteralUnknown {
 				if literal, ok := formatTSDefaultLiteral(*f.Default, kind, field); ok && literal != "" {
-					if field.IsScalar && kind != codegen.DefaultLiteralEmptyArray {
+					if field.IsScalar && kind != codegen.DefaultLiteralEmptyArray && kind != codegen.DefaultLiteralEmptyMap {
 						// A literal does not assign to a branded scalar, so
 						// it is cast the way an enum default is.
 						literal += " as " + field.TSType
@@ -865,6 +871,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 					}
 					field.HasDefault = true
 					field.DefaultLiteral = literal
+					field.OmitEmpty = f.OmitEmpty && f.Required && (kind == codegen.DefaultLiteralEmptyArray || kind == codegen.DefaultLiteralEmptyMap)
 				}
 			}
 		}

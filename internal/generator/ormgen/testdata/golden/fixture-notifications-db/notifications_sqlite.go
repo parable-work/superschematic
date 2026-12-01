@@ -109,10 +109,9 @@ func (h notifierHost) sqliteEnqueue(ctx context.Context, msg *types.NoticeWork, 
 }
 
 // sqliteClaims are a queue's claims on SQLite as a worker of the notifier
-// or the orchestration drains them. A queue on SQLite has no slots and no
-// next due time (D145), as the TypeScript worker's has none there (D189):
+// or the orchestration drains them. A queue on SQLite has no slots (D145):
 // SQLite has one writer, and each claim one UPDATE ... RETURNING, so every
-// worker takes its slot, and none waits on a next message.
+// worker takes its slot; NextDue reads the next waiting message from SQLite.
 type sqliteClaims[C any] struct {
 	queue interface {
 		Claim(ctx context.Context, n int, lease time.Duration) ([]C, error)
@@ -121,6 +120,7 @@ type sqliteClaims[C any] struct {
 		Extend(ctx context.Context, id, token string, lease time.Duration) error
 		Release(ctx context.Context, id, token string) error
 		Prune(ctx context.Context, limit int) (int, error)
+		NextDue(ctx context.Context) (time.Duration, bool, error)
 	}
 }
 
@@ -152,6 +152,6 @@ func (sqliteClaims[C]) Slot(context.Context, int) (func(), bool, error) {
 	return func() {}, true, nil
 }
 
-func (sqliteClaims[C]) NextDue(context.Context) (time.Duration, bool, error) {
-	return 0, false, nil
+func (q sqliteClaims[C]) NextDue(ctx context.Context) (time.Duration, bool, error) {
+	return q.queue.NextDue(ctx)
 }

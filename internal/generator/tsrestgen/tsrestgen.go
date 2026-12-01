@@ -247,8 +247,8 @@ type TableRoute struct {
 	// Repository is the member of the ORM that holds the type's
 	// repository, as tsgen names it.
 	Repository string
-	// Key is the table's key, the path parameter of a read, an update and
-	// a delete; empty for a list and a create.
+	// Key is the table's key, the path parameter of a read, an update,
+	// a delete and a merge; empty for a list and a create.
 	Key string
 	// Parents are the path parameters beside the key, each the row's
 	// member that holds a to-one relation's key.
@@ -281,7 +281,7 @@ type TableRoute struct {
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
-// tableList, tableCreate, tableUpdate or tableDelete.
+// tableList, tableCreate, tableUpdate, tableDelete or tableMerge.
 func (r *TableRoute) Handler() string {
 	return "table" + codegen.ToPascalCase(r.Kind)
 }
@@ -1691,6 +1691,14 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	if len(op.By) > 0 && op.Projection {
 		return refuse("whose row rule is over a projection")
 	}
+	if op.Kind == ir.TableOperationMerge {
+		if op.Projection {
+			return refuse("whose merge is over a projection")
+		}
+		if len(op.By) > 0 || len(op.Parents) > 0 {
+			return refuse("whose merge takes a row rule or a parent in its path")
+		}
+	}
 	if !identifierPattern.MatchString(route.Repository) {
 		return endpoint, fmt.Errorf("tsrestgen: %s is a %s of %s, and the repository's member %q is no identifier the router can name it by", owner, op.Kind, op.Type, route.Repository)
 	}
@@ -1704,6 +1712,9 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	case !keyed && op.Key != "":
 		return refuse("whose %s names a key, %s", op.Kind, op.Key)
 	}
+	if op.Kind == ir.TableOperationMerge && !inPath(ir.TableOperationInto) {
+		return refuse("whose route, %s %s, has no path parameter %q for the row merged into", endpoint.Method, endpoint.Path, ir.TableOperationInto)
+	}
 	for _, parent := range op.Parents {
 		if parent.Param == "" || !inPath(parent.Param) {
 			return refuse("whose route, %s %s, has no path parameter %q, a parent's", endpoint.Method, endpoint.Path, parent.Param)
@@ -1714,7 +1725,13 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	if keyed {
 		named++
 	}
+	if op.Kind == ir.TableOperationMerge {
+		named++
+	}
 	if len(endpoint.PathParams) != named {
+		if op.Kind == ir.TableOperationMerge {
+			return refuse("whose route, %s %s, has a path parameter that is neither its key nor %q", endpoint.Method, endpoint.Path, ir.TableOperationInto)
+		}
 		return refuse("whose route, %s %s, has a path parameter that is neither its key nor a parent", endpoint.Method, endpoint.Path)
 	}
 

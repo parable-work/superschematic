@@ -7,9 +7,13 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net/netip"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -28,10 +32,11 @@ import (
 //
 // A site with an origin (D91) serves the APIs of it on the same load
 // balancer: each API's path, `/api/<service>` and every path under it,
-// goes to a serverless network endpoint group of its Cloud Run service,
-// without Cloud CDN, with the path taken off, so the page, its config and
-// its APIs share one host and one certificate, and a cookie session needs
-// no CORS, no trusted origin and no shared domain.
+// goes to a serverless network endpoint group of its Cloud Run service (or
+// a global internet network endpoint group for a server on another
+// provider), without Cloud CDN, with the path taken off, so the page, its
+// config and its APIs share one host and one certificate, and a cookie
+// session needs no CORS, no trusted origin and no shared domain.
 //
 // A backend bucket reads only objects the public can read: Cloud CDN's own
 // account reads a private bucket for signed requests alone, and a
@@ -246,33 +251,40 @@ var wellKnownOAuthPaths = []string{
 // on its origin (D91), the rules' priorities from first, before the rule
 // that serves the site's files for every other path. For each API:
 //
-//   - a serverless network endpoint group of its Cloud Run service, and a
-//     backend service over it, without Cloud CDN, so no answer of an API
-//     is cached; both in the site's rollout step, after the server's;
+//   - on Cloud Run, a serverless network endpoint group of its Cloud Run
+//     service, and a backend service over it, without Cloud CDN, so no
+//     answer of an API is cached; both in the site's rollout step, after
+//     the server's;
+//   - on another provider, where the generic connector derives the server's
+//     public address as ir.SiteEndpoint.Upstream, a global internet network
+//     endpoint group (INTERNET_FQDN_PORT), its global network endpoint with
+//     the upstream's FQDN and port, and a backend service over it with the
+//     upstream's protocol (HTTPS or HTTP) and without Cloud CDN, all in the
+//     site's rollout step; dynamic output upstreams, non-FQDN hosts,
+//     unsupported schemes and non-root paths/queries/fragments are refused;
 //   - two rules, one for the API's path and one for every path under it,
-//     that send the request there with the path taken off, its query
-//     kept, and X-Forwarded-Prefix the path, as `stack dev`'s proxy
-//     forwards it. The load balancer passes the browser's Host and sets
-//     X-Forwarded-Proto, so the identity runtime's cross-origin check sees
-//     the page's origin;
-//   - when the API has OAuth enabled (#695), rules without urlRewrite that
-//     forward the path-suffixed /.well-known discovery paths for the API
-//     (and bare /.well-known discovery paths for the first OAuth API) with
-//     the path intact and X-Forwarded-Prefix set to the API's path.
-//
-// An API whose server is on another provider, which the generic connector
-// reaches at its public address (ir.SiteEndpoint.Upstream), is refused: a
-// serverless network endpoint group reaches Cloud Run alone.
+//     that send the request there with the path taken off, its query kept,
+//     X-Forwarded-Prefix the path (as `stack dev`'s proxy forwards it), and
+//     for an internet NEG hostRewrite set to the upstream's FQDN. For a
+//     Cloud Run backend the load balancer passes the browser's Host and
+//     sets X-Forwarded-Proto, so the identity runtime's cross-origin check
+//     sees the page's origin;
+//   - when the API has OAuth enabled (#695), rules without pathPrefixRewrite
+//     that forward the path-suffixed /.well-known discovery paths for the
+//     API (and bare /.well-known discovery paths for the first OAuth API)
+//     with the path intact, X-Forwarded-Prefix set to the API's path, and
+//     hostRewrite set for an internet NEG.
 func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) ([]*ir.Resource, []any, error) {
 	var nodes []*ir.Resource
 	var rules []any
 	type oauthBackend struct {
-		backend any
-		path    string
+		backend     any
+		path        string
+		hostRewrite any
 	}
 	var firstOAuth *oauthBackend
-	wellKnownRule := func(priority int, backend any, apiPath string, matches []any) map[string]any {
-		return map[string]any{
+	wellKnownRule := func(priority int, backend any, apiPath string, hostRewrite any, matches []any) map[string]any {
+		rule := map[string]any{
 			"priority":   priority,
 			"matchRules": matches,
 			"service":    backend,
@@ -280,11 +292,17 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 				"headerName": originPrefixHeader, "headerValue": apiPath, "replace": true,
 			}}},
 		}
+		if hostRewrite != nil {
+			rule["routeAction"] = map[string]any{"urlRewrite": map[string]any{"hostRewrite": hostRewrite}}
+		}
+		return rule
 	}
 	for _, api := range d.Site.Origin {
+		var upstream any
 		for _, b := range d.Bindings {
 			if value, _ := b.Value.(map[string]any); b.Field == api.Service && value["upstream"] != nil {
-				return nil, nil, registry.Unrealizable("site %s serves %s on its origin, and %s's server %s is on another provider; the site's load balancer reaches an API of its origin through a serverless network endpoint group of its Cloud Run service, so place %s on Cloud Run or leave it out of the origin", d.Name, api.Service, api.Service, api.Server, api.Server)
+				upstream = value["upstream"]
+				break
 			}
 		}
 		// The nodes are named after the site and the API; a name over 63
@@ -303,25 +321,62 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 			return props
 		}
 		part := "api." + api.Service + "."
-		group := lb.node(part+"endpoint-group", TypeEndpointGroup, service+"-neg", described(map[string]any{
-			"region":              v.region,
-			"networkEndpointType": "SERVERLESS",
-			"cloudRun":            map[string]any{"service": ir.Output{Resource: api.Server + ".service", Name: "name"}},
-		}))
-		backend := lb.node(part+"backend", TypeBackendService, service+"-api", described(map[string]any{
-			"loadBalancingScheme": "EXTERNAL_MANAGED",
-			"backends":            []any{map[string]any{"group": lb.out(part+"endpoint-group", "id")}},
-			"enableCdn":           false,
-		}))
-		group.Phase, backend.Phase = ir.PhaseRollout, ir.PhaseRollout
-		nodes = append(nodes, group, backend)
+		var hostRewrite any
+		if upstream != nil {
+			u, err := parseOriginUpstream(d.Name, api.Service, api.Server, upstream)
+			if err != nil {
+				return nil, nil, err
+			}
+			group := lb.node(part+"endpoint-group", TypeGlobalEndpointGroup, service+"-neg", described(map[string]any{
+				"networkEndpointType": "INTERNET_FQDN_PORT",
+				"defaultPort":         u.port,
+			}))
+			endpoint := &ir.Resource{
+				ID:    lb.id(part + "endpoint"),
+				Type:  TypeGlobalEndpoint,
+				Phase: ir.PhaseRollout,
+				Properties: map[string]any{
+					"project":                    v.project,
+					"globalNetworkEndpointGroup": lb.out(part+"endpoint-group", "name"),
+					"fqdn":                       u.fqdn,
+					"port":                       u.port,
+				},
+			}
+			backend := lb.node(part+"backend", TypeBackendService, service+"-api", described(map[string]any{
+				"loadBalancingScheme": "EXTERNAL_MANAGED",
+				"protocol":            u.protocol,
+				"backends":            []any{map[string]any{"group": lb.out(part+"endpoint-group", "id")}},
+				"enableCdn":           false,
+			}))
+			backend.DependsOn = []string{endpoint.ID}
+			group.Phase, backend.Phase = ir.PhaseRollout, ir.PhaseRollout
+			nodes = append(nodes, group, endpoint, backend)
+			hostRewrite = u.fqdn
+		} else {
+			group := lb.node(part+"endpoint-group", TypeEndpointGroup, service+"-neg", described(map[string]any{
+				"region":              v.region,
+				"networkEndpointType": "SERVERLESS",
+				"cloudRun":            map[string]any{"service": ir.Output{Resource: api.Server + ".service", Name: "name"}},
+			}))
+			backend := lb.node(part+"backend", TypeBackendService, service+"-api", described(map[string]any{
+				"loadBalancingScheme": "EXTERNAL_MANAGED",
+				"backends":            []any{map[string]any{"group": lb.out(part+"endpoint-group", "id")}},
+				"enableCdn":           false,
+			}))
+			group.Phase, backend.Phase = ir.PhaseRollout, ir.PhaseRollout
+			nodes = append(nodes, group, backend)
+		}
 		backendID := lb.out(part+"backend", "id")
 		route := func(priority int, match map[string]any) map[string]any {
+			urlRewrite := map[string]any{"pathPrefixRewrite": "/"}
+			if hostRewrite != nil {
+				urlRewrite["hostRewrite"] = hostRewrite
+			}
 			return map[string]any{
 				"priority":    priority,
 				"matchRules":  []any{match},
 				"service":     backendID,
-				"routeAction": map[string]any{"urlRewrite": map[string]any{"pathPrefixRewrite": "/"}},
+				"routeAction": map[string]any{"urlRewrite": urlRewrite},
 				"headerAction": map[string]any{"requestHeadersToAdds": []any{map[string]any{
 					"headerName": originPrefixHeader, "headerValue": api.Path, "replace": true,
 				}}},
@@ -331,26 +386,198 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 		first += 2
 		if api.OAuth {
 			for _, doc := range wellKnownOAuthPaths {
-				rules = append(rules, wellKnownRule(first, backendID, api.Path, []any{
+				rules = append(rules, wellKnownRule(first, backendID, api.Path, hostRewrite, []any{
 					map[string]any{"fullPathMatch": doc + api.Path},
 					map[string]any{"prefixMatch": doc + api.Path + "/"},
 				}))
 				first++
 			}
 			if firstOAuth == nil {
-				firstOAuth = &oauthBackend{backend: backendID, path: api.Path}
+				firstOAuth = &oauthBackend{backend: backendID, path: api.Path, hostRewrite: hostRewrite}
 			}
 		}
 	}
 	if firstOAuth != nil {
 		for _, doc := range wellKnownOAuthPaths {
-			rules = append(rules, wellKnownRule(first, firstOAuth.backend, firstOAuth.path, []any{
+			rules = append(rules, wellKnownRule(first, firstOAuth.backend, firstOAuth.path, firstOAuth.hostRewrite, []any{
 				map[string]any{"fullPathMatch": doc},
 			}))
 			first++
 		}
 	}
 	return nodes, rules, nil
+}
+
+// originUpstream is the parsed static upstream of an API on another
+// provider behind a GCP site's load balancer (D91).
+type originUpstream struct {
+	fqdn     any    // string or ir.Concat of strings and ir.Parameter
+	port     int    // 1..65535
+	protocol string // "HTTPS" or "HTTP"
+}
+
+// parseOriginUpstream parses an upstream public address from the generic
+// connector (ir.SiteEndpoint.Upstream) into the FQDN, port and protocol a
+// GCP internet network endpoint group (INTERNET_FQDN_PORT) needs. It
+// accepts literal https:// and http:// root URLs (and parameterized ones
+// whose parameters appear inside the FQDN), and refuses dynamic ir.Output
+// references, unsupported schemes, missing hosts, IP literals, non-FQDN
+// hostnames, invalid ports, userinfo, and non-root paths, queries or
+// fragments that GlobalNetworkEndpoint cannot express statically.
+func parseOriginUpstream(site, service, server string, upstream any) (originUpstream, error) {
+	fail := func(reason string) (originUpstream, error) {
+		return originUpstream{}, registry.Unrealizable("site %s serves %s on its origin, and %s's server %s is on another provider whose upstream %s; a GCP internet network endpoint group (INTERNET_FQDN_PORT) requires a static http:// or https:// root URL with an FQDN host", site, service, service, server, reason)
+	}
+	var pieces []any
+	switch v := upstream.(type) {
+	case string:
+		pieces = []any{v}
+	case ir.Concat:
+		pieces = v
+	case ir.Output:
+		return fail("references a dynamic resource output")
+	default:
+		return fail("is not a static URL")
+	}
+	if len(pieces) == 0 {
+		return fail("is empty")
+	}
+	var probe strings.Builder
+	for i, piece := range pieces {
+		switch p := piece.(type) {
+		case string:
+			probe.WriteString(p)
+		case ir.Parameter:
+			fmt.Fprintf(&probe, "p%d", i)
+		case ir.Output:
+			return fail("references a dynamic resource output")
+		default:
+			return fail("is not a static URL")
+		}
+	}
+	raw := probe.String()
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return fail("contains whitespace")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fail("is not a valid URL")
+	}
+	var protocol string
+	var port int
+	switch u.Scheme {
+	case "https":
+		protocol, port = "HTTPS", 443
+	case "http":
+		protocol, port = "HTTP", 80
+	default:
+		return fail("uses unsupported scheme " + fmt.Sprintf("%q", u.Scheme))
+	}
+	prefix := u.Scheme + "://"
+	if u.Opaque != "" || len(raw) < len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return fail("must be an authority URL with " + prefix)
+	}
+	if u.User != nil {
+		return fail("includes userinfo")
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "?") {
+		return fail("includes a query string")
+	}
+	if u.Fragment != "" || u.RawFragment != "" || strings.Contains(raw, "#") {
+		return fail("includes a fragment")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawPath != "" {
+		return fail("has non-root path " + fmt.Sprintf("%q", u.Path))
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fail("has no host")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return fail("has an empty port")
+	}
+	if rawPort := u.Port(); rawPort != "" {
+		p, err := strconv.Atoi(rawPort)
+		if err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != rawPort {
+			return fail("has invalid port " + fmt.Sprintf("%q", rawPort))
+		}
+		port = p
+	}
+	if _, err := netip.ParseAddr(host); err == nil || strings.ContainsAny(u.Host, "[]") {
+		return fail("uses IP address " + fmt.Sprintf("%q", host) + " instead of an FQDN")
+	}
+	if !isValidFQDN(host) {
+		return fail("uses host " + fmt.Sprintf("%q", host) + ", which is not a valid FQDN")
+	}
+	suffix := ""
+	if rawPort := u.Port(); rawPort != "" {
+		suffix += ":" + rawPort
+	}
+	if u.Path == "/" {
+		suffix += "/"
+	}
+	fqdnParts := slices.Clone(pieces)
+	first, ok := fqdnParts[0].(string)
+	if !ok || len(first) < len(prefix) || !strings.EqualFold(first[:len(prefix)], prefix) {
+		return fail("has a dynamic scheme")
+	}
+	fqdnParts[0] = first[len(prefix):]
+	lastIdx := len(fqdnParts) - 1
+	last, ok := fqdnParts[lastIdx].(string)
+	if !ok || !strings.HasSuffix(last, suffix) {
+		return fail("has a dynamic port or path")
+	}
+	fqdnParts[lastIdx] = strings.TrimSuffix(last, suffix)
+	for i, part := range fqdnParts {
+		if s, ok := part.(string); ok {
+			fqdnParts[i] = strings.ToLower(s)
+		}
+	}
+	fqdn := join(fqdnParts...)
+	if fqdn == "" {
+		return fail("has no host")
+	}
+	if n, refs := literalLength(fqdn); (!refs && n > 253) || (refs && n >= 253) {
+		return fail("has an FQDN over 253 characters")
+	}
+	return originUpstream{fqdn: fqdn, port: port, protocol: protocol}, nil
+}
+
+// isValidFQDN reports whether host is a syntactically valid multi-label DNS
+// domain name acceptable to GCP's INTERNET_FQDN_PORT endpoint type.
+func isValidFQDN(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	isAlpha := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	isAlphaNum := func(c byte) bool { return isAlpha(c) || isDigit(c) }
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if !isAlphaNum(label[0]) || !isAlphaNum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if !isAlphaNum(label[i]) && label[i] != '-' {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	hasLetter := false
+	for i := 0; i < len(tld); i++ {
+		if isAlpha(tld[i]) {
+			hasLetter = true
+			break
+		}
+	}
+	return hasLetter
 }
 
 // connectSite realizes a site edge to a Cloud Run server (D55): the site's

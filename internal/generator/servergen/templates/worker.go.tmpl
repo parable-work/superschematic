@@ -27,8 +27,8 @@
 {{- if $db.SQLite }}
 // When the platform runs it in drain mode (WORKER_MODE is drain, D145), it
 // exits 0 once none of its queues held or found a message for
-// WORKER_IDLE_SECONDS: {{ $db.Service }} is a SQLite file, which holds no
-// slot locks and keeps no next due time (#717).
+// WORKER_IDLE_SECONDS and none falls due within five minutes: {{ $db.Service }} is
+// a SQLite file, which holds no slot locks (#717).
 {{- else }}
 // When the platform runs it in drain mode (WORKER_MODE is drain, D145), it
 // takes one of WORKER_SLOTS locks named for its first queue as it starts,
@@ -62,8 +62,8 @@ package main
 // a span per message (D67). When the platform runs it in drain mode
 {{- if $db.SQLite }}
 // (WORKER_MODE is drain, D145), it exits 0 once none of its queues held or
-// found a message for WORKER_IDLE_SECONDS: {{ $db.Service }} is a SQLite file, which
-// holds no slot locks and keeps no next due time (#717).
+// found a message for WORKER_IDLE_SECONDS and none falls due within five
+// minutes: {{ $db.Service }} is a SQLite file, which holds no slot locks (#717).
 {{- else }}
 // (WORKER_MODE is drain, D145), it takes one of WORKER_SLOTS locks named for
 // its first queue as it starts, exiting 0 at once when none is free, and
@@ -290,8 +290,9 @@ func run(logger *zap.Logger) error {
 		Release:  queue.Release,
 		Prune:    queue.Prune,
 {{- if $db.SQLite }}
-		// SQLite holds no advisory locks and keeps no next due time: in
-		// drain mode the worker takes no slot and stops once idle (D145).
+		// SQLite holds no advisory locks: in drain mode the worker takes no
+		// slot, and waits for a message due within its horizon (D145).
+		NextDue:  queue.NextDue,
 {{- else }}
 		Slot:     queue.Slot,
 		NextDue:  queue.NextDue,

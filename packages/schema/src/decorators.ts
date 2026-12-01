@@ -244,3 +244,36 @@ export type TemporalWireFormat =
 export function temporalFormat(_format: TemporalWireFormat): PropertyDecorator {
   return noopPropertyDecorator;
 }
+
+// Wire rules. Each changes what the JSON writer of a generated Go or Rust
+// type writes for the field, and nothing a reader reads: every language
+// decodes the same JSON with the rule or without it. The TypeScript and
+// Python types have no generated writer and do not change. A rule belongs on
+// a field of a plain data class or a trait; the build refuses one on a
+// table's field, a `@source` view's and an `@envVars` class's.
+
+/**
+ * A writer writes the optional field as `null` when it has no value, in
+ * place of leaving the key out. A reader reads an absent key and `null` the
+ * same: no value. Use it when a stored document must say "unknown" itself,
+ * apart from a document written before the field existed. On a
+ * `Nullable<T>` field without a default; not on an input type's field, nor
+ * on a single `Generic.JSON`, whose null is a value.
+ */
+export const writeNull: PropertyDecorator = noopPropertyDecorator;
+
+/**
+ * A writer leaves the list or map out when it is empty. The field declares
+ * the empty default itself, `Default<T[], '[]'>` or
+ * `Default<Record<string, T>, '{}'>`, so a reader reads the absent key as
+ * empty: the decorator adds only the omission.
+ */
+export const omitEmpty: PropertyDecorator = noopPropertyDecorator;
+
+/**
+ * A writer writes the map's keys in order, so the same map always has the
+ * same bytes. The Rust type holds the map in a `BTreeMap` in place of a
+ * `HashMap`; Go's encoding/json sorts a map's keys already. On a
+ * `Record<string, T>` field.
+ */
+export const orderedKeys: PropertyDecorator = noopPropertyDecorator;

@@ -183,6 +183,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
         fail: (id, token, cause) => queue.fail(id, token, cause),
         release: (id, token) => queue.release(id, token),
         prune: limit => queue.prune(limit),
+        nextDue: () => queue.nextDue(),
       },
     ],
     { windowMs: drainSeconds * 1000, concurrency, graceMs: GRACE_MS, logger, ...(on.wake === undefined ? {} : { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }) }

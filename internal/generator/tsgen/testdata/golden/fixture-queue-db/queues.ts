@@ -70,7 +70,7 @@ export interface QueueStatements {
   readonly prune: string;
   /** On Postgres alone: takes slot $1 of the locks a worker in drain mode holds while it runs, and returns whether it took it. */
   readonly slot?: string;
-  /** On Postgres alone: the seconds until the first ready message that is not due yet falls due, or NULL when none waits. */
+  /** The seconds until the first ready message that is not due yet falls due, or NULL when none waits. */
   readonly nextDue?: string;
   /** On SQLite alone: whether a message is due, which a claim reads before it takes the write lock. */
   readonly due?: string;
@@ -205,6 +205,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_changed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM order_changed_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM order_changed_queue AS o WHERE o.order_id = m.order_id AND o.id <> m.id
@@ -310,6 +311,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_placed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM order_placed_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -407,6 +409,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM ping_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -510,6 +513,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_checked_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM stock_checked_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
@@ -620,6 +624,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_moved_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM stock_moved_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM stock_moved_queue AS o WHERE o.warehouse = m.warehouse AND o.sku = m.sku AND o.id <> m.id
@@ -725,6 +730,7 @@ WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
   ORDER BY updated_at
   LIMIT ?2
 )`,
+    nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM sync_requested_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     due: `SELECT 1 FROM sync_requested_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM sync_requested_queue AS o WHERE o.account_id = m.account_id AND o.id <> m.id

@@ -70,6 +70,16 @@ var rowsOfIssue = tableRows{
 	},
 }
 
+// rowsOfLabel is Label as the refusals of its writes name it.
+var rowsOfLabel = tableRows{
+	Type: "Label",
+	Members: map[string]string{
+		"id":   "id",
+		"name": "name",
+	},
+	Related: map[string]string{},
+}
+
 // rowsOfMember is Member as the refusals of its writes name it.
 var rowsOfMember = tableRows{
 	Type: "Member",
@@ -483,6 +493,17 @@ func asIssueView(row *fixturetrackerdb.Issue) types.IssueView {
 	return view
 }
 
+// asLabelView is row, a row of Label, as LabelView shows it: each field the
+// row's member of its name, a relation's key the row it points at.
+func asLabelView(row *fixturetrackerdb.Label) types.LabelView {
+	var view types.LabelView
+	if row.Id != nil {
+		view.Id = *row.Id
+	}
+	view.Name = row.Name
+	return view
+}
+
 // asMemberView is row, a row of Member, as MemberView shows it: each field the
 // row's member of its name, a relation's key the row it points at.
 func asMemberView(row *fixturetrackerdb.Member) types.MemberView {
@@ -803,6 +824,49 @@ func tableNotesCreateNote(ctx context.Context, db orm.DatabaseInterface, IssueId
 	})
 	if err != nil {
 		return nil, tableWriteError(err, rowsOfNote, "issue_id")
+	}
+	return result, nil
+}
+
+// tableLabelsCreateLabel serves POST /api/labels from Label (D106):
+// a new row of the members the body sets, each
+// member left out or null left to its column's default, as its view.
+func tableLabelsCreateLabel(ctx context.Context, db orm.DatabaseInterface, input *types.CreateLabelInput, raw json.RawMessage) (*types.LabelView, error) {
+	var result *types.LabelView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetLabelRepository()
+		row := &fixturetrackerdb.Label{}
+		row.Name = input.Name
+		created, err := repo.CreateOne(ctx, row)
+		if err != nil {
+			return err
+		}
+		view := asLabelView(created)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableWriteError(err, rowsOfLabel)
+	}
+	return result, nil
+}
+
+// tableLabelsGetLabel serves GET /api/labels/{id} from Label (D106):
+// the live row whose key is the path's, as its view.
+func tableLabelsGetLabel(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID) (*types.LabelView, error) {
+	var result *types.LabelView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetLabelRepository()
+		row, err := repo.FindOne(ctx, &orm.LabelFilter{Id: &orm.UUIDFilter{Eq: &Id}}, nil)
+		if err != nil {
+			return err
+		}
+		view := asLabelView(row)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableReadError(err, rowsOfLabel)
 	}
 	return result, nil
 }

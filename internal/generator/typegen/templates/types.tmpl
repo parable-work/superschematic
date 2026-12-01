@@ -1201,7 +1201,7 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 {{formatComment .Name .Doc}}
 type {{.Name}} struct {
 	{{range .Fields}}
-	{{.GoName}} {{.GoType}} `json:"{{.Name}}{{if not .Required}}{{if or .UsesWrapper (and .IsArray (not .IsMap))}},omitzero{{else if not .KeepsZeroValue}},omitempty{{end}}{{else if .OmitsUnsetEnum}},omitzero{{end}}"`
+	{{.GoName}} {{.GoType}} `json:"{{.Name}}{{.JSONTagOptions}}"`
 	{{end}}
 {{- if .JSONObjectFields}}
 
@@ -1272,7 +1272,7 @@ func (t *{{.Name}}) applyDefaults() {
 	{{else if hasPrefix .GoType "*"}}if t.{{.GoName}} == nil {
 		t.{{.GoName}} = {{.DefaultLiteral}}
 	}
-	{{else if .IsArray}}if t.{{.GoName}} == nil {
+	{{else if or .IsArray .IsMap}}if t.{{.GoName}} == nil {
 		t.{{.GoName}} = {{.DefaultLiteral}}
 	}
 	{{else}}var zero{{.GoName}} {{.GoType}}
@@ -2042,6 +2042,35 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 	return errors
 }
 
+{{if .WriteNullLists -}}
+// MarshalJSON marshals {{.Name}} to JSON. A nil {{range $i, $f := .WriteNullLists}}{{if $i}}, {{end}}{{$f.GoName}}{{end}} is written as
+// null (@writeNull).
+//
+// The receiver is a value, so encoding/json calls the method wherever a
+// {{.Name}} is held: as a value, behind a pointer, in a list and in a map.
+// The list keeps omitzero in its tag, so that no MarshalJSON, this one or
+// one of a type that holds a {{.Name}}, makes the nil list an empty one.
+// wire has the fields of {{.Name}} with that tag alone changed, and writes
+// the null.
+func (t {{.Name}}) MarshalJSON() ([]byte, error) {
+	normalizeNilSlices(&t)
+	type wire struct {
+		{{range .Fields}}
+		{{.GoName}} {{.GoType}} `json:"{{.Name}}{{if not .WritesNullList}}{{.JSONTagOptions}}{{end}}"`
+		{{end}}
+{{- if .JSONObjectFields}}
+		jsonObjects *jsonObjectDecode
+{{- end}}
+{{- if .DurationFields}}
+		durations *durationDecode
+{{- end}}
+{{- if .RequiredStringFields}}
+		requiredStrings *requiredStringDecode
+{{- end}}
+	}
+	return json.Marshal((*wire)(&t))
+}
+{{- else -}}
 // MarshalJSON marshals {{.Name}} to JSON
 func (t *{{.Name}}) MarshalJSON() ([]byte, error) {
 	if t != nil {
@@ -2050,6 +2079,7 @@ func (t *{{.Name}}) MarshalJSON() ([]byte, error) {
 	type Alias {{.Name}}
 	return json.Marshal((*Alias)(t))
 }
+{{- end}}
 
 {{- if .ListFields}}
 // listFieldsOf{{.Name}} are the list fields of {{.Name}}; UnmarshalJSON
