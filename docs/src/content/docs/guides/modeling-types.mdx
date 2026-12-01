@@ -622,7 +622,7 @@ reports every one that is missing or invalid at once, never a value:
 | Language | Loader | Where |
 | --- | --- | --- |
 | Go | `LoadConfig() (*ServiceConfig, error)`; it also reads a `.env` file when one is present | `api/<service>`, when `outputs.types` lists Go |
-| Rust | `load_config()` | `api/<service>`, when `outputs.types` lists Rust but not Go |
+| Rust | `load_config()`; it also reads a `.env` file when one is present | `api/<service>/src/config.rs`, when `outputs.types` lists Rust, beside the Go loader when it lists Go too |
 | TypeScript | `loadServiceConfig()`, from the types package's `./config` export; it reads no `.env` file | the TypeScript types package ([TypeScript](/superschematic/install/typescript/#load-environment-variables)) |
 
 The Rust loader holds a number as an `i64` or an `f64` and a scalar's
