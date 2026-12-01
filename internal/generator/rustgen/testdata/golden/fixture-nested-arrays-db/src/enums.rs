@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The state of one board cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CellState {
     #[serde(rename = "empty")]
     Empty,

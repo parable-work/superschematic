@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Where a customer's account stands. A closed account stays closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AccountStatus {
     #[serde(rename = "active")]
     Active,

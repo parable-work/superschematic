@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// What a step does, which picks the shape of its result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StepKind {
     #[serde(rename = "verify")]
     Verify,
@@ -32,7 +32,7 @@ impl std::fmt::Display for StepKind {
 }
 
 /// How a review ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Verdict {
     #[serde(rename = "approved")]
     Approved,

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The entity kinds of the Recipe version graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RecipeEntityKind {
     #[serde(rename = "cover")]
     Cover,
@@ -44,7 +44,7 @@ impl std::fmt::Display for RecipeEntityKind {
 }
 
 /// What a patch of the Recipe version graph does to one entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RecipePatchOperation {
     #[serde(rename = "ADD")]
     Add,
@@ -73,7 +73,7 @@ impl std::fmt::Display for RecipePatchOperation {
 }
 
 /// How a tasting went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Verdict {
     #[serde(rename = "again")]
     Again,
