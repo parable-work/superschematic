@@ -217,7 +217,11 @@ entrypoint puts its answer in `deps.providers`, and the notifier sends on
 its channel slots, the agent dispatcher runs on its sandbox and model
 slots ([agent runs](/superschematic/guides/agent-runs/)). A server's image
 holds each package listed by its directory: its Dockerfile's context takes
-the directory in, and its last stage copies it beside the workspace. A
+the directory in, and its last stage copies it beside the workspace. After
+`bun install`, both the image and `stack dev` link the workspace's
+installed HTTP runtime into each directory-listed provider's
+`node_modules` when its `package.json` does not declare it, so a provider
+outside the project resolves the same runtime copy the server runs. A
 listed provider
 of a Rust crate alone is no package the server links: a slot that names
 it is refused at start.
@@ -494,7 +498,10 @@ its manifest to its code. Start from the stub of your interface, under
    - TypeScript: an npm package whose default export is the definition.
      It imports `@superschematic/http-runtime/providers` from the copy the
      server uses (a peer dependency, once the runtime is published), so
-     an `Injection` it seals is one the runtime opens.
+     an `Injection` it seals is one the runtime opens. When a provider
+     listed by its directory omits the runtime from its `package.json`,
+     `stack dev` and a server's image both link the workspace's copy into
+     the provider's `node_modules` after `bun install`.
    - Go: a module whose root package exports `Definition()`, in the same
      directory as the `package.json`, or alone with a
      `superschematic.json`. Drop the stub's `replace` block, which points

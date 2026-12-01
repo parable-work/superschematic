@@ -20,6 +20,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -1255,6 +1256,11 @@ var binaryNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // partial workspace runs with --no-save: it installs the versions the
 // lockfile pins and leaves it as it is, pinning the whole workspace, as
 // the project commits it.
+//
+// After `bun install`, any directory-listed runtime provider package whose
+// package.json omits the workspace's HTTP runtime package gets a symlink to
+// the workspace's installed copy under its own node_modules, matching a
+// server's Docker image (#807).
 func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun string) error {
 	p.mu.Lock()
 	done := p.installed[outputRoot]
@@ -1275,6 +1281,9 @@ func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun stri
 	}
 	if _, err := p.runner().Run(ctx, Command{Path: bun, Args: args, Dir: outputRoot, Env: os.Environ()}); err != nil {
 		return fmt.Errorf("local: install the TypeScript workspace at %s: %w", outputRoot, err)
+	}
+	if err := tsgen.LinkWorkspaceProviderRuntime(outputRoot); err != nil {
+		return fmt.Errorf("local: link HTTP runtime into path providers for %s: %w", outputRoot, err)
 	}
 	p.mu.Lock()
 	if p.installed == nil {

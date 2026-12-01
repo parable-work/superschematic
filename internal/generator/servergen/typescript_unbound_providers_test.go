@@ -496,3 +496,93 @@ const testerWorker :Workerd.Worker = (
 		}
 	}
 }
+
+// TestPlanTypeScriptDockerSkipsRuntimeLinkWhenProviderDeclaresIt (#807):
+// PlanTypeScript uses tsgen.PathProvidersNeedingRuntimeLink so a directory-listed
+// provider whose package.json declares the configured HTTP runtime package does
+// not get a redundant Dockerfile symlink, while one omitting it still does.
+func TestPlanTypeScriptDockerSkipsRuntimeLinkWhenProviderDeclaresIt(t *testing.T) {
+	repoRoot := t.TempDir()
+	outRoot := filepath.Join(repoRoot, "schemas", "dist")
+	apiDir := filepath.Join(outRoot, "api", "notes-api")
+	implDir := filepath.Join(repoRoot, "typescript", "notes-api")
+	serverDir := servergen.ServerDir(outRoot, "notes-stack", "notes-api")
+	omitsDir := filepath.Join(repoRoot, "providers", "omits-runtime")
+	depsDir := filepath.Join(repoRoot, "providers", "declares-deps")
+	peerDir := filepath.Join(repoRoot, "providers", "declares-peer")
+	for _, d := range []string{apiDir, implDir, serverDir, omitsDir, depsDir, peerDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(omitsDir, "package.json"), []byte(`{"name": "@ex/omits", "version": "0.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(depsDir, "package.json"), []byte(`{"name": "@ex/deps", "dependencies": {"@acme/http-runtime": "*"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(peerDir, "package.json"), []byte(`{"name": "@ex/peer", "peerDependencies": {"@acme/http-runtime": "*"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	names := naming.Naming{HTTPRuntimeNpmPackage: "@acme/http-runtime"}
+	output := &tsrestgen.APIOutput{
+		SchemaName:   "notes-api",
+		PackageName:  "@schemas/notes-api-api",
+		HasEnvConfig: true,
+		Deps: tsrestgen.DepsInfo{
+			Providers: &tsrestgen.DepsProviders{
+				Slots: []tsrestgen.DepsProviderSlot{{Slot: "FILES", Interface: ir.RuntimeFiles}},
+				Packages: []tsrestgen.DepsProviderPackage{
+					{Name: "omits-runtime", Ident: "omitsProvider", Import: "../../../../providers/omits-runtime", Dir: omitsDir},
+					{Name: "declares-deps", Ident: "depsProvider", Import: "../../../../providers/declares-deps", Dir: depsDir},
+					{Name: "declares-peer", Ident: "peerProvider", Import: "../../../../providers/declares-peer", Dir: peerDir},
+				},
+			},
+		},
+	}
+
+	s, err := servergen.PlanTypeScript(servergen.TypeScriptInput{
+		Stack:              "notes-stack",
+		Server:             "notes-api",
+		Dir:                serverDir,
+		OutputRoot:         outRoot,
+		RepositoryRoot:     repoRoot,
+		ImplementationRoot: repoRoot,
+		Naming:             names,
+		Paths:              tsFakePaths(repoRoot),
+		PackageDirs: map[string]string{
+			"@schemas/notes-api-api":            apiDir,
+			"@schemas/notes-api-implementation": implDir,
+			"provider omits-runtime":            omitsDir,
+			"provider declares-deps":            depsDir,
+			"provider declares-peer":            peerDir,
+		},
+		ProviderDirs: []string{omitsDir, depsDir, peerDir},
+		APIs: []servergen.TypeScriptAPIInput{{
+			Output:         output,
+			Routes:         &apigen.APIOutput{SchemaName: "notes-api"},
+			Config:         &envgen.ConfigOutput{SchemaName: "notes-api"},
+			Implementation: servergen.TypeScriptImplementation{Dir: implDir, Package: "@schemas/notes-api-implementation"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("PlanTypeScript: %v", err)
+	}
+	if err := servergen.WriteTypeScript(s, serverDir); err != nil {
+		t.Fatalf("WriteTypeScript: %v", err)
+	}
+	dockerfile, err := os.ReadFile(filepath.Join(serverDir, servergen.DockerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLink := "if [ ! -e /src/providers/omits-runtime/node_modules/@acme/http-runtime ]; then"
+	if !strings.Contains(string(dockerfile), wantLink) {
+		t.Errorf("Dockerfile missing link for provider omitting runtime:\n%s", dockerfile)
+	}
+	for _, skip := range []string{"declares-deps/node_modules/@acme/http-runtime", "declares-peer/node_modules/@acme/http-runtime"} {
+		if strings.Contains(string(dockerfile), skip) {
+			t.Errorf("Dockerfile unexpectedly linked provider declaring runtime (%s):\n%s", skip, dockerfile)
+		}
+	}
+}

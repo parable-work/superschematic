@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -138,7 +139,7 @@ func TestNotificationsOnD1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, out := buildTicketsOnD1(t)
+	_, out := buildTicketsOnD1(t)
 	read := func(parts ...string) string {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(append([]string{out}, parts...)...))
@@ -205,17 +206,7 @@ func TestNotificationsOnD1(t *testing.T) {
 	if output, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
 	}
-	// The provider packages import the runtime as an installed package: the
-	// copy the workspace installed for the implementation.
-	runtime, err := filepath.EvalSymlinks(filepath.Join(project, "typescript", "tickets-api", "node_modules", "@superschematic", "http-runtime"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := filepath.Join(filepath.Dir(project), "runtime-providers", "node_modules", "@superschematic")
-	if err := os.MkdirAll(modules, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(runtime, filepath.Join(modules, "http-runtime")); err != nil {
+	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
 		t.Fatal(err)
 	}
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")

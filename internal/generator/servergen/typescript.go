@@ -2085,9 +2085,13 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	}
 	// Directory-listed providers served by this server get a fallback link
 	// to the server's HTTP runtime copy in Dockerfile when their own
-	// package.json omits @superschematic/http-runtime (#608, #702).
+	// package.json omits the HTTP runtime (#608, #702, #807).
+	needRuntimeLink, err := tsgen.PathProvidersNeedingRuntimeLink(in.ProviderDirs, s.Naming.HTTPRuntimeNpmPackage)
+	if err != nil {
+		return nil, "", err
+	}
 	seenProvider := map[string]bool{}
-	for _, pdir := range in.ProviderDirs {
+	for _, pdir := range needRuntimeLink {
 		r, ok := rel(pdir)
 		if !ok || seenProvider[r] {
 			continue

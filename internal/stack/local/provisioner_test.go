@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1430,5 +1432,254 @@ func checkServiceCredential(t *testing.T, f *fixture, api, orders []string) {
 		if bytes.Contains(data, []byte(private.D)) {
 			t.Errorf("%s holds the private key", name)
 		}
+	}
+}
+
+// TestApplyLinksHTTPRuntimeIntoExternalPathProvider (#807): when a TypeScript
+// API lists a runtime provider by a path outside the project whose package.json
+// does not declare @superschematic/http-runtime, stack dev's installWorkspace
+// links the workspace's installed runtime into the provider's node_modules
+// after bun install so Bun resolves @superschematic/http-runtime/providers to
+// the same runtime module instance the server runs.
+func TestApplyLinksHTTPRuntimeIntoExternalPathProvider(t *testing.T) {
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skipf("bun is not available: %v", err)
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Self-contained HTTP runtime package in a sibling directory, overridden
+	// in the workspace root as a local checkout is, so bun install runs offline.
+	runtimeCheckout := filepath.Join(root, "runtime-checkout")
+	if err := os.MkdirAll(runtimeCheckout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(runtimeCheckout, "package.json"), `{
+  "name": "@superschematic/http-runtime",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./providers": "./providers.js"
+  }
+}
+`)
+	writeFile(filepath.Join(runtimeCheckout, "index.js"), "export const runtimeSeal = Symbol('http-runtime');\n")
+	writeFile(filepath.Join(runtimeCheckout, "providers.js"), `import { runtimeSeal } from './index.js';
+export { runtimeSeal };
+export function defineProvider(def) { return def; }
+`)
+
+	// Path provider outside the project whose package.json omits
+	// @superschematic/http-runtime, matching examples/runtime-providers/providers/text-preview.
+	providerDir := filepath.Join(root, "external-providers", "text-preview")
+	writeFile(filepath.Join(providerDir, "package.json"), `{
+  "name": "@example-providers/text-preview",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "superschematic": {
+    "provider": {
+      "name": "text-preview",
+      "implements": "files"
+    }
+  }
+}
+`)
+	writeFile(filepath.Join(providerDir, "src", "index.ts"), `import { defineProvider, runtimeSeal } from '@superschematic/http-runtime/providers';
+
+export default defineProvider({
+  name: 'text-preview',
+  implements: 'files',
+  seal: runtimeSeal,
+});
+`)
+
+	// Place a stale broken symlink in the provider's node_modules to verify
+	// installWorkspace replaces it cleanly.
+	staleLink := filepath.Join(providerDir, "node_modules", "@superschematic", "http-runtime")
+	if err := os.MkdirAll(filepath.Dir(staleLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "stale-nonexistent-runtime"), staleLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project workspace under root/project/schemas/dist.
+	stackName := fmt.Sprintf("local-path-provider-%d", os.Getpid())
+	port := freePort(t)
+	apiRef := ir.ServiceRef{Name: "notes-api", Kind: ir.SchemaKindAPI}
+	services := []stack.Service{{
+		Name:       "notes-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageTypeScript,
+		Operations: []stack.Operation{{Name: "Notes.getHealth"}},
+	}}
+	st := &ir.Stack{
+		Name:   stackName,
+		Deploy: []ir.ServiceRef{apiRef},
+		Environments: []*ir.Environment{{
+			Name:     "Dev",
+			Target:   local.Target,
+			Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &apiRef}, Values: map[string]any{"port": float64(port)}}},
+		}},
+	}
+	reg, err := registry.Assemble(registry.DefaultNaming())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: st, Services: services, Environment: "Dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir := filepath.Join(root, "project")
+	outputRoot := filepath.Join(projectDir, "schemas", "dist")
+	apiDir := filepath.Join(outputRoot, "api", "notes-api")
+	serverDir := filepath.Join(outputRoot, local.ModulePath(stackName, "notes-api"))
+
+	relFromAPI, err := filepath.Rel(apiDir, providerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relProviderFromOut, err := filepath.Rel(outputRoot, providerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relRuntimeFromOut, err := filepath.Rel(outputRoot, runtimeCheckout)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(filepath.Join(apiDir, "package.json"), `{
+  "name": "@schemas/notes-api-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "providers.ts",
+  "peerDependencies": {
+    "@superschematic/http-runtime": "*"
+  }
+}
+`)
+	writeFile(filepath.Join(apiDir, "providers.ts"), fmt.Sprintf(`import { runtimeSeal } from '@superschematic/http-runtime/providers';
+import textPreviewProvider from '%s';
+
+export { runtimeSeal, textPreviewProvider };
+`, filepath.ToSlash(relFromAPI)))
+
+	writeFile(filepath.Join(serverDir, "package.json"), `{
+  "name": "@schemas/notes-api-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@schemas/notes-api-api": "workspace:*",
+    "@superschematic/http-runtime": "*"
+  }
+}
+`)
+	writeFile(filepath.Join(serverDir, "main.ts"), `import { runtimeSeal } from '@superschematic/http-runtime/providers';
+import { textPreviewProvider } from '@schemas/notes-api-api';
+
+const port = Number(process.env.PORT);
+const server = Bun.serve({
+  hostname: '127.0.0.1',
+  port,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/readyz') return new Response('ok');
+    if (url.pathname === '/provider') {
+      return Response.json({
+        name: textPreviewProvider.name,
+        sameRuntime: textPreviewProvider.seal === runtimeSeal,
+      });
+    }
+    return new Response('not found', { status: 404 });
+  },
+});
+process.on('SIGTERM', () => {
+  server.stop(true);
+  process.exit(0);
+});
+`)
+
+	writeFile(filepath.Join(outputRoot, "package.json"), fmt.Sprintf(`{
+  "name": "@schemas/workspace",
+  "private": true,
+  "workspaces": [
+    "api/*",
+    "server/*/*",
+    %q
+  ],
+  "overrides": {
+    "@superschematic/http-runtime": %q
+  }
+}
+`, filepath.ToSlash(relProviderFromOut), "file:"+filepath.ToSlash(relRuntimeFromOut)))
+
+	stateDir, err := local.EnsureStateDir(filepath.Join(projectDir, "schemas"), stackName, "Dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &syncBuffer{}
+	prov := &local.Provisioner{Out: out, ReadyTimeout: time.Minute}
+	dir := filepath.Join(root, "program")
+	req := registry.ProvisionRequest{Environment: env, Dir: dir, OutputRoot: outputRoot, Backend: local.StateBackend(stateDir)}
+	t.Cleanup(func() {
+		_ = prov.Destroy(context.Background(), req)
+		if t.Failed() || testing.Verbose() {
+			t.Logf("provisioner output:\n%s", out)
+		}
+	})
+	if err := prov.Render(env, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range env.DeployOrder {
+		if err := prov.Apply(context.Background(), req, *step); err != nil {
+			t.Fatalf("Apply: %v\n%s", err, out)
+		}
+	}
+
+	// Verify the provider's node_modules link points to the workspace's installed copy.
+	serverRuntime, err := filepath.EvalSymlinks(filepath.Join(serverDir, "node_modules", "@superschematic", "http-runtime"))
+	if err != nil {
+		t.Fatalf("EvalSymlinks server runtime: %v", err)
+	}
+	providerRuntime, err := filepath.EvalSymlinks(staleLink)
+	if err != nil {
+		t.Fatalf("EvalSymlinks provider runtime: %v", err)
+	}
+	if providerRuntime != serverRuntime {
+		t.Errorf("provider runtime resolved to %s, want workspace copy %s", providerRuntime, serverRuntime)
+	}
+
+	resp, err := http.Get(local.ServerURL(port) + "/provider")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Name        string `json:"name"`
+		SameRuntime bool   `json:"sameRuntime"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&got)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "text-preview" || !got.SameRuntime {
+		t.Errorf("server answered %+v, want {Name:text-preview SameRuntime:true}", got)
 	}
 }

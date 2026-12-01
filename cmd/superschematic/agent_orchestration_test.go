@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
@@ -181,18 +182,7 @@ func TestAgentOrchestrationExampleUsesTheGeneratedWiring(t *testing.T) {
 	if output, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
 	}
-	// The provider packages import the runtime as an installed package, as
-	// scripts/link.sh puts it beside them: the copy the workspace installed
-	// for the implementation, so both read one runtime.
-	runtime, err := filepath.EvalSymlinks(filepath.Join(project, "typescript", "work-api", "node_modules", "@superschematic", "http-runtime"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := filepath.Join(filepath.Dir(project), "runtime-providers", "node_modules", "@superschematic")
-	if err := os.MkdirAll(modules, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(runtime, filepath.Join(modules, "http-runtime")); err != nil {
+	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
 		t.Fatal(err)
 	}
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
@@ -272,7 +262,7 @@ func TestAgentOrchestrationExampleOnCloudflare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, out, err := buildAgentOrchestration(t, nil, func(schema string) string {
+	_, out, err := buildAgentOrchestration(t, nil, func(schema string) string {
 		schema = strings.Replace(schema, `import { WorkApi } from "@schemas/work-api";`, `import { WorkApi } from "@schemas/work-api";`+"\n"+`import { WorkDb } from "@schemas/work-db";`, 1)
 		return schema + edgeEnvironment + strings.Replace(string(target), "export {};", "", 1)
 	})
@@ -355,15 +345,7 @@ func TestAgentOrchestrationExampleOnCloudflare(t *testing.T) {
 	if output, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
 	}
-	runtime, err := filepath.EvalSymlinks(filepath.Join(project, "typescript", "work-api", "node_modules", "@superschematic", "http-runtime"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := filepath.Join(filepath.Dir(project), "runtime-providers", "node_modules", "@superschematic")
-	if err := os.MkdirAll(modules, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(runtime, filepath.Join(modules, "http-runtime")); err != nil {
+	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
 		t.Fatal(err)
 	}
 	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
@@ -522,15 +504,7 @@ export default defineProvider({
 	if output, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
 	}
-	runtime, err := filepath.EvalSymlinks(filepath.Join(project, "typescript", "work-api", "node_modules", "@superschematic", "http-runtime"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	modules := filepath.Join(filepath.Dir(project), "runtime-providers", "node_modules", "@superschematic")
-	if err := os.MkdirAll(modules, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(runtime, filepath.Join(modules, "http-runtime")); err != nil {
+	if err := tsgen.LinkWorkspaceProviderRuntime(out); err != nil {
 		t.Fatal(err)
 	}
 
