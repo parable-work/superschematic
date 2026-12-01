@@ -315,8 +315,8 @@ type QueryModel struct {
 
 	// ViewNotNull are the columns of the projections' views the SQL names
 	// that are never null, as view.column: each a required field of its
-	// projection that reads a column, which verification holds the
-	// projection to (D95). Postgres describes no view column as NOT NULL.
+	// projection, whether it reads a source column or a projection
+	// function (D95, #672). Postgres describes no view column as NOT NULL.
 	ViewNotNull map[string]bool
 
 	// Returns is what a call answers: ir.QueryReturnsMany, ir.QueryReturnsOne
@@ -450,7 +450,7 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 		}
 		shapes[def.Name] = ViewShape(schema, td, sqlTypes)
 		for _, f := range td.Fields {
-			if f != nil && f.Required && f.ProjectedFunction == nil {
+			if f != nil && f.Required {
 				notNull[def.Name] = append(notNull[def.Name], def.Name+"."+ColumnNameOf(f.Name))
 			}
 		}

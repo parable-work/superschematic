@@ -2,6 +2,7 @@ package tsreader
 
 import (
 	"encoding/json"
+	"math"
 	"path"
 	"reflect"
 	"strconv"
@@ -39,12 +40,12 @@ const maxEvalDepth = 16
 
 // evaluateExpression statically evaluates a decorator or config argument.
 // Only literals are supported: strings (a template literal too, as
-// @rawSql's multi-line SQL, whose substitutions are string constants, as a
-// @query's shared SQL is (D95)), numbers, booleans, null, arrays, object
-// literals, enum member references, constants (a const's initializer, a
-// service sentinel's service({...}) call among them) and, in a decorator
-// argument, classes named as values. Anything computed is rejected -- the
-// execution path is the backstop for runtime values.
+// @rawSql's multi-line SQL, whose substitutions are string or number
+// constants, as a @query's shared SQL is (D95)), numbers, booleans, null,
+// arrays, object literals, enum member references, constants (a const's
+// initializer, a service sentinel's service({...}) call among them) and,
+// in a decorator argument, classes named as values. Anything computed is
+// rejected -- the execution path is the backstop for runtime values.
 //
 // Results are Go values: string, float64, bool, nil, []any, map[string]any,
 // and serviceHandle. Only the null literal evaluates to nil: [] and {}
@@ -157,23 +158,36 @@ func (w *walker) evaluateExpressionDepth(node *astNode, depth int) (any, *Schema
 		return w.evaluateTemplate(node, depth)
 
 	case kindBinaryExpression:
-		return nil, errorAtNode(node, "argument must be a literal; join strings with a template literal whose ${...} are string constants, as `${FILTER} AND x`, not with an operator; computed values are read by the execution path, not the static walk")
+		return nil, errorAtNode(node, "argument must be a literal; join strings with a template literal whose ${...} are string or number constants, as `${FILTER} AND x`, not with an operator; computed values are read by the execution path, not the static walk")
 	}
 
-	return nil, errorAtNode(node, "argument must be a literal: a string, a number, a boolean, null, an array or object of them, an enum member, a class, a const whose initializer is one, or a template literal whose ${...} are string constants; computed values are read by the execution path, not the static walk")
+	return nil, errorAtNode(node, "argument must be a literal: a string, a number, a boolean, null, an array or object of them, an enum member, a class, a const whose initializer is one, or a template literal whose ${...} are string or number constants; computed values are read by the execution path, not the static walk")
 }
 
 // templateSubstitutions says what a template literal's ${...} may be, for
 // its errors (D95).
-const templateSubstitutions = "a template literal's ${...} names a string constant: a const declared with a string, or with a template literal of such constants, in this file or one it imports"
+const templateSubstitutions = "a template literal's ${...} names a string or number constant: a const declared with a string, a finite number, or a template literal of such constants, in this file or one it imports"
+
+// formatTemplateNumber formats a finite float64 for template literal
+// interpolation, normalizing -0 to "0" and refusing NaN and Infinity.
+func formatTemplateNumber(n float64) (string, bool) {
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return "", false
+	}
+	if n == 0 {
+		n = 0
+	}
+	return strconv.FormatFloat(n, 'f', -1, 64), true
+}
 
 // evaluateTemplate evaluates a template literal with substitutions, the
 // way a @query's SQL shares a fragment with other queries (D95): each
-// ${...} is a string constant, which evaluates through its const's
-// initializer to a string, a template literal of constants itself among
-// them, and the text is the template's with each in place. A substitution
-// that does not evaluate statically, or evaluates to anything but a
-// string, is refused, saying what one may be.
+// ${...} is a string or finite number constant, which evaluates through
+// its const's initializer to a string, a finite number, or a template
+// literal of such constants, and the text is the template's with each in
+// place. A substitution that does not evaluate statically, or evaluates
+// to anything else (including NaN or Infinity), is refused, saying what
+// one may be.
 func (w *walker) evaluateTemplate(node *astNode, depth int) (any, *SchemaError) {
 	template := node.AsTemplateExpression()
 	var b strings.Builder
@@ -191,11 +205,18 @@ func (w *walker) evaluateTemplate(node *astNode, depth int) (any, *SchemaError) 
 				}
 				return nil, errorAtNode(sub.Expression, "${%s} does not evaluate statically (%s); %s", w.nodeText(sub.Expression), reason, templateSubstitutions)
 			}
-			text, ok := v.(string)
-			if !ok {
-				return nil, errorAtNode(sub.Expression, "${%s} is %s, not a string; %s", w.nodeText(sub.Expression), describeValue(v), templateSubstitutions)
+			switch val := v.(type) {
+			case string:
+				b.WriteString(val)
+			case float64:
+				text, ok := formatTemplateNumber(val)
+				if !ok {
+					return nil, errorAtNode(sub.Expression, "${%s} is not a finite number; %s", w.nodeText(sub.Expression), templateSubstitutions)
+				}
+				b.WriteString(text)
+			default:
+				return nil, errorAtNode(sub.Expression, "${%s} is %s, not a string or number; %s", w.nodeText(sub.Expression), describeValue(v), templateSubstitutions)
 			}
-			b.WriteString(text)
 			b.WriteString(sub.Literal.Text())
 		}
 	}
@@ -207,6 +228,8 @@ func describeValue(v any) string {
 	switch v := v.(type) {
 	case nil:
 		return "null"
+	case string:
+		return "a string"
 	case float64:
 		return "a number"
 	case bool:
@@ -221,7 +244,7 @@ func describeValue(v any) string {
 		}
 		return "an object"
 	}
-	return "not a string"
+	return "an unsupported value"
 }
 
 // evaluatePropertyName evaluates an object literal key: identifiers, string

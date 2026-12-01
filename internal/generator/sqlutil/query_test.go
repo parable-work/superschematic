@@ -222,6 +222,46 @@ func TestQueriesOverAProjection(t *testing.T) {
 	if after := ViewShape(schema, projection, ScalarSQLTypes(schema)); after == before {
 		t.Error("a column dropped leaves the view's shape")
 	}
+
+	// Required computed (ProjectedFunction) columns join ViewNotNull; optional
+	// computed columns stay out of ViewNotNull, and changing Required changes
+	// ViewShape so queries.lock invalidates automatically (#672).
+	requiredComputed := &ir.FieldDef{
+		Name:              "displayLabel",
+		TypeRef:           ir.TypeRef{Name: "string"},
+		Required:          true,
+		ProjectedFunction: &ir.ProjectionFunctionCall{Function: "app.line_label", Args: []string{"base.id"}},
+	}
+	optionalComputed := &ir.FieldDef{
+		Name:              "optionalNote",
+		TypeRef:           ir.TypeRef{Name: "string"},
+		Required:          false,
+		ProjectedFunction: &ir.ProjectionFunctionCall{Function: "app.line_note", Args: []string{"base.id"}},
+	}
+	projection.Fields = append(projection.Fields, requiredComputed, optionalComputed)
+	withComputed, err := QueriesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var computedLines QueryModel
+	for _, q := range withComputed {
+		if q.Name == "dashboardLines" {
+			computedLines = q
+			break
+		}
+	}
+	if !computedLines.ViewNotNull["line_list.display_label"] {
+		t.Errorf("required computed projection column missing from ViewNotNull: %v", computedLines.ViewNotNull)
+	}
+	if computedLines.ViewNotNull["line_list.optional_note"] {
+		t.Errorf("optional computed projection column unexpectedly in ViewNotNull: %v", computedLines.ViewNotNull)
+	}
+	shapeRequired := ViewShape(schema, projection, ScalarSQLTypes(schema))
+	requiredComputed.Required = false
+	shapeOptional := ViewShape(schema, projection, ScalarSQLTypes(schema))
+	if shapeRequired == shapeOptional {
+		t.Error("changing a computed projection column from required to optional leaves ViewShape unchanged")
+	}
 }
 
 // TestQueryManyRows: what a statement's text shows of the rows it may

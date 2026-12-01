@@ -66,7 +66,7 @@ type LockedColumn struct {
 // each table of the schema its SQL names, the model of each projection's
 // view it names and the tables that view reads, and whether it returns one
 // row or one or none. Any change to one of them, such as a renamed column
-// of a table it reads, a string constant its SQL interpolates or a
+// of a table it reads, a constant its SQL interpolates or a
 // projection's join, is a query the lock has not verified (D95). What a
 // query of the many rows it returns by default hashes as before D95, so a
 // lock written before it holds.

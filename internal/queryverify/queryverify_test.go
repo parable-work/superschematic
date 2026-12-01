@@ -241,11 +241,13 @@ func TestHashCoversWhatAQueryReturnsAndTheProjectionsItReads(t *testing.T) {
 	}
 }
 
-// TestJudgeAViewsColumns: a required field of a projection holds a column of
-// its view that Postgres describes as no NOT NULL column, as every view's
-// is; without the projection's word for it, the column may be null (D95).
+// TestJudgeAViewsColumns: a required field of a projection (whether a source
+// column or a computed ProjectedFunction column, #672) holds a column of its
+// view that Postgres describes as no NOT NULL column, as every view's is;
+// optional projection columns stay nullable, and without the projection's word
+// for it, the column may be null (D95).
 func TestJudgeAViewsColumns(t *testing.T) {
-	_, queries := fixture(t)
+	schema, queries := fixture(t)
 	lines := queries["dashboardLines"]
 	view := func(name, typ, typeName string) Column {
 		return Column{Name: name, Type: Type{Type: typ, Name: typeName}, Table: "line_list", Column: name}
@@ -268,6 +270,83 @@ func TestJudgeAViewsColumns(t *testing.T) {
 	_, problems = Judge([]sqlutil.QueryModel{lines}, &Result{Version: DescribeVersion, Statements: []Description{described}})
 	if len(problems) != 4 || !strings.Contains(problems[0], "column id reads line_list.id, which may be null, and DashboardLinesRow.id is not Nullable") {
 		t.Fatalf("a view's columns with no projection's word: %v", problems)
+	}
+
+	// Required vs optional ProjectedFunction columns on a projection view (#672).
+	projRequired := &ir.FieldDef{
+		Name:              "displayLabel",
+		TypeRef:           ir.TypeRef{Name: "string"},
+		Required:          true,
+		ProjectedFunction: &ir.ProjectionFunctionCall{Function: "app.line_label", Args: []string{"base.id"}},
+	}
+	projOptional := &ir.FieldDef{
+		Name:              "optionalNote",
+		TypeRef:           ir.TypeRef{Name: "string"},
+		Required:          false,
+		ProjectedFunction: &ir.ProjectionFunctionCall{Function: "app.line_note", Args: []string{"base.id"}},
+	}
+	schema.Types["LineListEntry"].Fields = append(schema.Types["LineListEntry"].Fields, projRequired, projOptional)
+	rowRequired := &ir.FieldDef{Name: "displayLabel", TypeRef: ir.TypeRef{Name: "string"}, Required: true}
+	rowOptional := &ir.FieldDef{Name: "optionalNote", TypeRef: ir.TypeRef{Name: "string"}, Required: false}
+	schema.Types["DashboardLinesRow"].Fields = append(schema.Types["DashboardLinesRow"].Fields, rowRequired, rowOptional)
+
+	modelOf := func() sqlutil.QueryModel {
+		qs, err := sqlutil.QueriesOf(schema, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.Name == "dashboardLines" {
+				return q
+			}
+		}
+		t.Fatal("dashboardLines not found")
+		return sqlutil.QueryModel{}
+	}
+
+	computedDesc := described
+	computedDesc.Columns = append(append([]Column(nil), described.Columns...),
+		view("display_label", "text", "text"),
+		view("optional_note", "text", "text"),
+	)
+
+	computedLines := modelOf()
+	lock, problems = Judge([]sqlutil.QueryModel{computedLines}, &Result{Version: DescribeVersion, Statements: []Description{computedDesc}})
+	if len(problems) > 0 {
+		t.Fatalf("required and optional computed projection columns should verify cleanly: %v", problems)
+	}
+	if cols := lock.Queries[0].Columns; len(cols) != 7 || !cols[5].NotNull || cols[6].NotNull {
+		t.Fatalf("computed locked columns: display_label NotNull=%v, optional_note NotNull=%v (want true, false)", cols[5].NotNull, cols[6].NotNull)
+	}
+
+	// An outer-joined view still makes even a required computed column nullable.
+	outerLines := computedLines
+	outerLines.OuterTables = []string{"line_list"}
+	_, problems = Judge([]sqlutil.QueryModel{outerLines}, &Result{Version: DescribeVersion, Statements: []Description{computedDesc}})
+	if !strings.Contains(strings.Join(problems, "\n"), "column display_label reads line_list.display_label of a table an outer join may leave out, and DashboardLinesRow.displayLabel is not Nullable") {
+		t.Fatalf("expected outer-join nullability error for required computed column, got: %v", problems)
+	}
+
+	// Reading an optional computed projection column into a non-nullable row
+	// field must be refused.
+	rowOptional.Required = true
+	_, problems = Judge([]sqlutil.QueryModel{modelOf()}, &Result{Version: DescribeVersion, Statements: []Description{computedDesc}})
+	if len(problems) != 1 || !strings.Contains(problems[0], "column optional_note reads line_list.optional_note, which may be null, and DashboardLinesRow.optionalNote is not Nullable") {
+		t.Fatalf("optional computed column under non-nullable row field: %v", problems)
+	}
+	rowOptional.Required = false
+
+	// Flipping the required computed projection column to optional changes the
+	// lock hash and causes Judge to refuse a non-nullable row field reading it.
+	hashBefore := Hash(computedLines)
+	projRequired.Required = false
+	flipped := modelOf()
+	if Hash(flipped) == hashBefore {
+		t.Fatal("flipping computed projection column nullability did not change query hash")
+	}
+	_, problems = Judge([]sqlutil.QueryModel{flipped}, &Result{Version: DescribeVersion, Statements: []Description{computedDesc}})
+	if len(problems) != 1 || !strings.Contains(problems[0], "column display_label reads line_list.display_label, which may be null, and DashboardLinesRow.displayLabel is not Nullable") {
+		t.Fatalf("flipped computed column under non-nullable row field: %v", problems)
 	}
 }
 
