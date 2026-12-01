@@ -537,6 +537,15 @@ A method of an `@idempotent` operation sends an `Idempotency-Key`, the one
 fresh UUID
 ([An idempotency key](/superschematic/guides/client-sdks/#an-idempotency-key)).
 
+The clients of an SDK package share one transport, `SharedTransport()`,
+which keeps an idle connection for 30 seconds (`DefaultIdleConnTimeout`),
+and for half of the time a server states in the `Keep-Alive: timeout=N`
+header of an HTTP/1 response once that is less, so a client writes no
+request to a connection the server is closing. `SDKConfig.Transport` is a
+transport of your own, which the SDK never changes; one that wraps a
+transport wraps `SharedTransport()` to keep the rule
+([Idle connections](/superschematic/guides/client-sdks/#idle-connections)).
+
 The client has one field per namespace. Operation sets that share a
 namespace share a field: `ProductQueries` and `ProductMutations` are both
 the `product` namespace, so their methods are on `ProductNamespace`

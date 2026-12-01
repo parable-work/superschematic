@@ -526,7 +526,10 @@ SDKs of the APIs called, a `main.ts` that builds each implementation from
 its `Deps` with `create(deps)` and `authenticate(deps)`, and the handlers
 of its manual routes with `createManualRoutes(deps)`, which it hands the
 router as `manualRoutes`, mounts each router on one Hono app and serves
-it with `Bun.serve` beside `/healthz` and `/readyz`, and a Dockerfile. A
+it with `Bun.serve` beside `/healthz` and `/readyz`, and a Dockerfile. The
+server closes a connection that was idle for 10 seconds, as Bun does by
+default, and states that time in the `Keep-Alive` header of each response
+([Idle connections](/superschematic/guides/client-sdks/#idle-connections)). A
 server that serves an API with `@requireService` or `@allowService` and
 calls it from another API it serves awaits `loopbackServiceAuth(...)` at
 start, a key only its process holds: its client of that API sends the

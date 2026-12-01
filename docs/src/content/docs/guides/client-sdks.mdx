@@ -476,10 +476,56 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 | Client name and version | `Client` | `client` | `client` | `client` |
 | Forward the end user | `AuthConfig.GetToken`, from the call's context | `{ forward: ctx }`, a method's last argument | no | `RequestOptions::forward` |
 | Retries a 429 | up to 3 times, after `Retry-After` (`MaxRateLimitRetries`) | no | up to 3 times, after `Retry-After` (`max_rate_limit_retries`) | no |
+| Keeps an idle connection | half of the server's `Keep-Alive` timeout, 30 s at most | as the runtime's `fetch` does | never: a connection per request | half of the server's `Keep-Alive` timeout, 30 s at most |
 | Edit each request | `RequestInterceptor`, `Transport` | `requestInterceptor`, `fetch` | `request_interceptor`, `default_headers` | `request_interceptor` |
 
 The Python SDK also retries a `GET`, `HEAD` or `OPTIONS` that failed on the
 network, and logs each failed request through its logger.
+
+### Idle connections
+
+A server closes a connection that was idle for its idle timeout. A client
+that keeps the connection longer can write a request to it at the moment
+the server closes it, and the request fails: in Rust with reqwest's "error
+sending request". reqwest and Go's `net/http` keep an idle connection for
+90 seconds by default, longer than many servers do.
+
+So a server states its idle timeout and the SDK follows it:
+
+- A generated Go server closes a connection that was idle for 620 seconds,
+  and a generated TypeScript server one that was idle for 10 seconds, as
+  Bun does by default. Each states its time in the `Keep-Alive: timeout=N`
+  header of every HTTP/1 response. In Go the header is the HTTP runtime's
+  `middleware.KeepAliveHint`, which `RegisterRoutes` adds to the router: N
+  is the `IdleTimeout` of the `http.Server` that serves the request, or its
+  `ReadTimeout` when that is zero, so a `main` of your own states the value
+  it set, and states nothing when it set neither. A generated Rust server
+  keeps an idle connection open and states nothing.
+- The Go and Rust SDKs keep an idle connection for 30 seconds
+  (`DefaultIdleConnTimeout`, `client::POOL_IDLE_TIMEOUT`), and for half of N
+  once a server states less than 60. The time only goes down: two servers
+  behind one name can state different times while a release rolls out, and
+  the shorter one is safe for both. HTTP/2 has no such header.
+
+In Go the clients of one SDK package share one transport,
+`SharedTransport()`, which is where the time lives. A `Transport` in
+`SDKConfig` is your own: the SDK sends through it and never changes its idle
+timeout, so set an `IdleConnTimeout` below your server's there, or wrap
+`SharedTransport()` to keep the rule. A process that replaced
+`http.DefaultTransport` with a type of its own, as a test's stub does, still
+sends through it. In Rust the time belongs to an SDK and every SDK made from
+it with a `with_` method, `sdk.client().pool_idle_timeout()` reads it, and a
+`transport` is handed the reqwest client that keeps it.
+
+A load balancer between the two removes the header or ignores it, and keeps
+an idle connection to the server for a time of its own. The server's idle
+timeout must be the longer one, which is why a generated Go server's is 620
+seconds: a Google Cloud Application Load Balancer keeps one for 600.
+
+The TypeScript SDK calls `fetch`, whose connections the runtime owns. Node's
+`fetch` follows the header itself. Bun's keeps an idle connection whatever
+the server states, and sends a `GET` again when the server closed it, not a
+`POST`. The Python SDK opens a connection for each request.
 
 ## Service credentials
 

@@ -1830,7 +1830,18 @@ only what the last build wrote.
   every database answers a ping and the server is not shutting down;
 - listens on `$PORT`, 8080 when unset, logs JSON through zap, and on
   SIGTERM or SIGINT stops taking requests and gives those in flight 10
-  seconds to finish.
+  seconds to finish;
+- closes a connection that was idle for 620 seconds, its `http.Server`'s
+  `IdleTimeout`, and states that time in the `Keep-Alive: timeout=620`
+  header of each HTTP/1 response, through the HTTP runtime's
+  `middleware.KeepAliveHint` around the handler. A generated SDK keeps its
+  idle connection for less, so it writes no request to a connection the
+  server is closing. A load balancer does not read the header, and 620
+  seconds is longer than the 600 a Google Cloud load balancer keeps an idle
+  connection to the server. `RegisterRoutes` adds the same middleware to
+  each API's router, which reads the idle timeout from the server that
+  serves the request, so a `main` of the engineer's own states the value
+  it set.
 
 An API whose operations have a service clause also takes a service
 authenticator, a `serviceauth.Verifier` over the API's callers field
@@ -1859,7 +1870,8 @@ when the environment names an OTLP endpoint (section 8.11, D67): then the
 handler is wrapped in `telemetry.Handler`, a server span per request but
 the probes, and each client's `Transport` is `telemetry.Transport`, a
 client span per call that carries the trace context. Off, both are what
-they wrap.
+they wrap. What the client's wraps is its SDK's `SharedTransport()`, which
+keeps an idle connection for less than the idle timeout the callee states.
 
 A generated server opens no engine (D103's step 7). A DB service has no
 engine types: a table's behaviors run through its repositories, in the
@@ -2607,6 +2619,9 @@ as they are, with no build step (D51). The pieces mirror Go's:
     shutdown and 503 `unavailable` with each database whose ping fails
     within two seconds, through `Bun.serve`, which it hands Hono as the
     routes' bindings, so the runtime reads the peer's address from it;
+  - closes a connection that was idle for 10 seconds, Bun's default, which
+    it sets as `Bun.serve`'s `idleTimeout`, and states the same constant in
+    the `Keep-Alive: timeout=10` header of each response;
   - on SIGTERM or SIGINT stops taking requests, gives those in flight ten
     seconds, ends the pools and exits; a second signal exits at once.
 

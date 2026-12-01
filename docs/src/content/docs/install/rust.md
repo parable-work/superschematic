@@ -249,6 +249,15 @@ count, `sdk.with_max_rate_limit_retries(n)` gives an SDK with another
 one, and 0 returns the first 429. These sends count apart from the one
 end-user refresh and the one fresh service credential of a call.
 
+The SDK keeps an idle connection for 30 seconds
+(`client::POOL_IDLE_TIMEOUT`), where reqwest keeps one for 90, and for
+half of the time a server states in the `Keep-Alive: timeout=N` header of
+an HTTP/1 response once that is less. So it writes no request to a
+connection the server is closing, which fails with "error sending
+request". The time only goes down, every SDK made from one with a `with_`
+method shares it, and `sdk.client().pool_idle_timeout()` reads it
+([Idle connections](/superschematic/guides/client-sdks/#idle-connections)).
+
 `<Name>Sdk::new_without_redirects(config)` builds an SDK that follows no
 redirect, so a 3xx is the call's error, and
 `sdk.with_json_response_observer(observer)` gives an SDK whose observer
