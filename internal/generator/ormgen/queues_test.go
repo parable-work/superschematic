@@ -1,6 +1,7 @@
 package ormgen
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,11 +13,13 @@ import (
 )
 
 // TestQueuesHoldALocationAndADuration: DeliveryPlanned of
-// fixture-queue-geo-db holds a location, a POINT column, and a duration, an
-// INTERVAL one, each required and optional. The ORM converts a location
-// through pgtype.Point and a duration through time.Duration, which pgx
-// writes as its microseconds, and refuses a list of either, which no queue
-// client holds yet (D53, amended).
+// fixture-queue-geo-db holds locations, durations, and lists of each
+// (POINT, INTERVAL, POINT[], INTERVAL[]), each required and optional, while
+// IntervalsPlanned holds only duration lists (INTERVAL[]) so it also runs on
+// SQLite. The ORM converts locations through pgtype.Point / []pgtype.Point
+// and durations through time.Duration / []*time.Duration, refuses POINT and
+// POINT[] on SQLite, and still refuses Generic.JSON[] and unions (D53,
+// amended).
 func TestQueuesHoldALocationAndADuration(t *testing.T) {
 	load := func() *ir.Schema {
 		schema, err := loader.LoadService(filepath.Join(fixturesDir, queueGeoFixture))
@@ -25,51 +28,173 @@ func TestQueuesHoldALocationAndADuration(t *testing.T) {
 		}
 		return schema
 	}
-	generate := func(schema *ir.Schema) (*ORMOutput, error) {
+	generate := func(schema *ir.Schema, sqlite bool) (*ORMOutput, error) {
 		return Generate(schema, Options{
 			SchemaName:  queueGeoFixture,
 			ModulePath:  "example.com/schemas/orm/" + queueGeoFixture,
 			TypesModule: "example.com/schemas/types/go/" + queueGeoFixture,
+			SQLite:      sqlite,
 			Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 		})
 	}
-	output, err := generate(load())
+	output, err := generate(load(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Queues) != 1 {
+	byName := make(map[string]Queue, len(output.Queues))
+	for _, q := range output.Queues {
+		byName[q.Name] = q
+	}
+	delivery, ok := byName["DeliveryPlanned"]
+	if !ok {
 		t.Fatalf("queues = %+v, want DeliveryPlanned", output.Queues)
 	}
-	want := map[string]string{
-		"dropAt": "pgtype.Point",
-		"wait":   "time.Duration",
-		"meetAt": "pgtype.Point",
-		"grace":  "*time.Duration",
+	intervals, ok := byName["IntervalsPlanned"]
+	if !ok {
+		t.Fatalf("queues = %+v, want IntervalsPlanned", output.Queues)
 	}
-	for _, f := range output.Queues[0].Fields {
+
+	type wantField struct {
+		point, pointList, interval, intervalList bool
+		scanTemp                                 string
+	}
+	want := map[string]wantField{
+		"dropAt":  {point: true, scanTemp: "pgtype.Point"},
+		"wait":    {interval: true, scanTemp: "time.Duration"},
+		"meetAt":  {point: true, scanTemp: "pgtype.Point"},
+		"grace":   {interval: true, scanTemp: "*time.Duration"},
+		"stops":   {pointList: true, scanTemp: "[]pgtype.Point"},
+		"splits":  {intervalList: true, scanTemp: "[]*time.Duration"},
+		"detours": {pointList: true, scanTemp: "[]pgtype.Point"},
+		"pauses":  {intervalList: true, scanTemp: "[]*time.Duration"},
+	}
+	for _, f := range delivery.Fields {
 		if f.Name == "orderId" {
 			continue
 		}
-		point := f.Name == "dropAt" || f.Name == "meetAt"
-		if f.IsGeoPoint != point || f.IsInterval == point || f.QueueScanTemp() != want[f.Name] {
-			t.Errorf("field %s: IsGeoPoint %t, IsInterval %t, scanned into %q; want %t, %t, %q", f.Name, f.IsGeoPoint, f.IsInterval, f.QueueScanTemp(), point, !point, want[f.Name])
+		w, ok := want[f.Name]
+		if !ok {
+			t.Errorf("unexpected field %s on DeliveryPlanned", f.Name)
+			continue
+		}
+		if f.IsGeoPoint != w.point || f.IsGeoPointList != w.pointList || f.IsInterval != w.interval || f.IsIntervalList != w.intervalList || f.QueueScanTemp() != w.scanTemp {
+			t.Errorf("field %s: point=%t pointList=%t interval=%t intervalList=%t scanTemp=%q; want %+v",
+				f.Name, f.IsGeoPoint, f.IsGeoPointList, f.IsInterval, f.IsIntervalList, f.QueueScanTemp(), w)
 		}
 	}
 	if !output.QueuesImportPgtype() {
-		t.Error("queues.go converts a location through pgtype, which it does not import")
+		t.Error("queues.go converts locations through pgtype, which it does not import")
+	}
+	if !delivery.HasInterval() || !intervals.HasInterval() {
+		t.Errorf("HasInterval: DeliveryPlanned=%t, IntervalsPlanned=%t; want both true", delivery.HasInterval(), intervals.HasInterval())
+	}
+	if delivery.SQLiteStatements != nil || !strings.Contains(delivery.SQLiteUnsupported, "POINT") {
+		t.Errorf("DeliveryPlanned on SQLite: statements=%v unsupported=%q; want nil and POINT refusal", delivery.SQLiteStatements, delivery.SQLiteUnsupported)
+	}
+	if intervals.SQLiteStatements == nil || intervals.SQLiteUnsupported != "" {
+		t.Fatalf("IntervalsPlanned on SQLite: statements=%v unsupported=%q; want statements", intervals.SQLiteStatements, intervals.SQLiteUnsupported)
+	}
+	for _, sf := range intervals.SQLiteFields {
+		if sf.Name == "orderId" {
+			continue
+		}
+		if !sf.List || !sf.Interval {
+			t.Errorf("IntervalsPlanned SQLite field %s = %+v; want List=true, Interval=true", sf.Name, sf)
+		}
 	}
 
-	for _, tc := range []struct{ scalar, column string }{
-		{"Geo.Location", "a POINT[] column"},
-		{"Temporal.Duration", "an INTERVAL[] column"},
+	// Verify generated Go queue and helper code emits list conversions and scans.
+	dir := t.TempDir()
+	gen := codegen.NewFileGenerator(templatesFS, templateFuncs())
+	for tmpl, file := range map[string]string{
+		"queues.tmpl":        "queues.go",
+		"queues_sqlite.tmpl": "queues_sqlite.go",
+		"utils.tmpl":         "utils.go",
 	} {
-		schema := load()
-		td := schema.Types["DeliveryPlanned"]
-		td.Fields = append(td.Fields, &ir.FieldDef{Name: "stops", TypeRef: ir.TypeRef{Name: tc.scalar, IsArray: true}, Required: true})
-		_, err := generate(schema)
-		wantErr := "queue DeliveryPlanned: field stops is a list of " + tc.scalar + " values, " + tc.column + ", which a queue's message does not hold yet; hold it in a @jsonField type"
-		if err == nil || !strings.Contains(err.Error(), wantErr) {
-			t.Errorf("Generate with a list of %s = %v, want %q", tc.scalar, err, wantErr)
+		if err := generateFile(gen, tmpl, filepath.Join(dir, file), output); err != nil {
+			t.Fatalf("render %s: %v", file, err)
 		}
+	}
+	queuesGo, err := os.ReadFile(filepath.Join(dir, "queues.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snippet := range []string{
+		"values = append(values, geoLocationPoints(msg.Stops))",
+		"values = append(values, intervalList(msg.Splits))",
+		"values = append(values, geoLocationPoints(msg.Detours))",
+		"values = append(values, intervalList(msg.Pauses))",
+		`copyGeoLocationPoints("stops", tempStops, &msg.Stops)`,
+		`copyIntervalElements("splits", tempSplits, &msg.Splits)`,
+		`copyGeoLocationPoints("detours", tempDetours, &msg.Detours)`,
+		`copyIntervalElements("pauses", tempPauses, &msg.Pauses)`,
+	} {
+		if !strings.Contains(string(queuesGo), snippet) {
+			t.Errorf("queues.go lacks %q", snippet)
+		}
+	}
+	utilsGo, err := os.ReadFile(filepath.Join(dir, "utils.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snippet := range []string{
+		"func geoLocationPoints(",
+		"func copyGeoLocationPoints(",
+		"func intervalList[",
+		"func copyIntervalElements[",
+	} {
+		if !strings.Contains(string(utilsGo), snippet) {
+			t.Errorf("utils.go lacks %q", snippet)
+		}
+	}
+	sqliteGo, err := os.ReadFile(filepath.Join(dir, "queues_sqlite.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snippet := range []string{
+		`{name: "splits", column: ` + "`splits`" + `, list: true, interval: true}`,
+		`{name: "pauses", column: ` + "`pauses`" + `, list: true, interval: true}`,
+	} {
+		if !strings.Contains(string(sqliteGo), snippet) {
+			t.Errorf("queues_sqlite.go lacks %q", snippet)
+		}
+	}
+
+	// A queue with only a POINT[] list (no scalar POINT) still imports pgtype
+	// and is still refused on SQLite.
+	pointListOnly := load()
+	delete(pointListOnly.Types, "DeliveryPlanned")
+	delete(pointListOnly.Types, "IntervalsPlanned")
+	pointListOnly.Types["RoutePlanned"] = &ir.TypeDef{
+		Name:  "RoutePlanned",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "stops", TypeRef: ir.TypeRef{Name: "Geo.Location", IsArray: true}, Required: true},
+		},
+	}
+	pointListOut, err := generate(pointListOnly, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pointListOut.QueuesImportPgtype() {
+		t.Error("queue with only POINT[] must import pgtype")
+	}
+	if len(pointListOut.Queues) != 1 || pointListOut.Queues[0].SQLiteStatements != nil || !strings.Contains(pointListOut.Queues[0].SQLiteUnsupported, "POINT") {
+		t.Errorf("POINT[]-only queue on SQLite = %+v; want POINT refusal", pointListOut.Queues)
+	}
+
+	// Unsupported field kinds (Generic.JSON[] and unions) are still refused.
+	schemaJSONList := load()
+	schemaJSONList.Scalars["Generic.JSON"] = &ir.ScalarDef{
+		Name:              "Generic.JSON",
+		LanguagePrimitive: ir.LanguageString,
+		TypeMappings:      map[string]string{"sql": "JSONB", "json_schema": ir.JSONSchemaAnyType},
+	}
+	schemaJSONList.Types["DeliveryPlanned"].Fields = append(schemaJSONList.Types["DeliveryPlanned"].Fields, &ir.FieldDef{
+		Name: "items", TypeRef: ir.TypeRef{Name: "Generic.JSON", IsArray: true}, Required: true,
+	})
+	if _, err := generate(schemaJSONList, false); err == nil || !strings.Contains(err.Error(), "queue DeliveryPlanned: field items is a list of Generic.JSON values") {
+		t.Errorf("Generate with Generic.JSON[] = %v, want refusal", err)
 	}
 }

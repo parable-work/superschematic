@@ -67,9 +67,8 @@ type sqliteQueueField struct {
 	// def is the schema's default of an enum, which an unset member
 	// writes.
 	def string
-	// uuid, timestamp and boolean mark a column, or each element of a
-	// list, that holds a UUID, a timestamp or a boolean; interval a
-	// duration.
+	// uuid, timestamp, boolean and interval mark a column, or each element
+	// of a list, that holds a UUID, a timestamp, a boolean or a duration.
 	uuid, timestamp, boolean, interval bool
 }
 

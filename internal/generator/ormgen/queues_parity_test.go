@@ -34,6 +34,7 @@ var queueParitySubtests = []string{
 	"UnreadableRowFailsAlone",
 	"Base62UUIDsGoHyphenated",
 	"LocationsAndDurationsAgree",
+	"IntervalListsAgree",
 	"DelayedMessagesWait",
 }
 
@@ -220,12 +221,21 @@ func runQueueParity(t *testing.T, dialect string) {
 	if err := sqlgen.WriteDDL(ddl, ddlDir); err != nil {
 		t.Fatal(err)
 	}
-	// The SQLite model's DDL of fixture-queue-db alone: SQLite has no
-	// storage for fixture-queue-geo-db's locations.
+	// The SQLite model's DDL of fixture-queue-db plus IntervalsPlanned of
+	// fixture-queue-geo-db: SQLite has no storage for DeliveryPlanned's
+	// locations, while IntervalsPlanned holds only duration lists.
 	sqliteSchema, err := loader.LoadService(filepath.Join(fixturesDir, queueFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
+	geoSchema, err := loader.LoadService(filepath.Join(fixturesDir, queueGeoFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dur, ok := geoSchema.Scalars["Temporal.Duration"]; ok {
+		sqliteSchema.Scalars["Temporal.Duration"] = dur
+	}
+	sqliteSchema.Types["IntervalsPlanned"] = geoSchema.Types["IntervalsPlanned"]
 	model, err := sqlmigrate.BuildModel(sqliteSchema, sqlgen.Options{SchemaName: queueFixture}, sqlmigrate.SQLite)
 	if err != nil {
 		t.Fatalf("the SQLite model: %v", err)
@@ -394,9 +404,9 @@ use superschematic_http_runtime::queue::{
 };
 use superschematic_http_runtime::stackconfig::Database;
 use types::{
-    DeliveryPlanned, OrderChanged, OrderPlaced, StockChecked, StockMoved, SyncRequested,
-    DELIVERY_PLANNED_QUEUE, ORDER_CHANGED_QUEUE, ORDER_PLACED_QUEUE, STOCK_CHECKED_QUEUE,
-    STOCK_MOVED_QUEUE, SYNC_REQUESTED_QUEUE,
+    DeliveryPlanned, IntervalsPlanned, OrderChanged, OrderPlaced, StockChecked, StockMoved,
+    SyncRequested, DELIVERY_PLANNED_QUEUE, INTERVALS_PLANNED_QUEUE, ORDER_CHANGED_QUEUE,
+    ORDER_PLACED_QUEUE, STOCK_CHECKED_QUEUE, STOCK_MOVED_QUEUE, SYNC_REQUESTED_QUEUE,
 };
 
 /// The lease of a claim, the TypeScript script's.
@@ -448,6 +458,7 @@ fn arg(args: &[String], i: usize) -> Result<&str, String> {
 async fn run(args: &[String]) -> Result<Value, String> {
     match std::env::var("QUEUE_PARITY_QUEUE").as_deref() {
         Ok("DeliveryPlanned") => run_on::<DeliveryPlanned>(DELIVERY_PLANNED_QUEUE, args).await,
+        Ok("IntervalsPlanned") => run_on::<IntervalsPlanned>(INTERVALS_PLANNED_QUEUE, args).await,
         Ok("OrderChanged") => run_on::<OrderChanged>(ORDER_CHANGED_QUEUE, args).await,
         Ok("StockChecked") => run_on::<StockChecked>(STOCK_CHECKED_QUEUE, args).await,
         Ok("StockMoved") => run_on::<StockMoved>(STOCK_MOVED_QUEUE, args).await,
@@ -603,12 +614,13 @@ async fn run_on_sqlite<M: Serialize + DeserializeOwned + Send + 'static>(
 const queueParityScript = `import pg from 'pg';
 import { enqueue, postgresQueue } from '@superschematic/http-runtime/postgres';
 import { enqueueStatement, openSqlite, sqliteFile, sqliteQueue } from '@superschematic/http-runtime/sqlite';
-import { deliveryPlannedQueue, orderChangedQueue, orderPlacedQueue, stockCheckedQueue, stockMovedQueue, syncRequestedQueue } from '@TYPES@/queues';
+import { deliveryPlannedQueue, intervalsPlannedQueue, orderChangedQueue, orderPlacedQueue, stockCheckedQueue, stockMovedQueue, syncRequestedQueue } from '@TYPES@/queues';
 
 const [step, url, ...args] = process.argv.slice(2);
 // The queue QUEUE_PARITY_QUEUE names, OrderPlaced when unset.
 const definitions: Record<string, unknown> = {
   DeliveryPlanned: deliveryPlannedQueue,
+  IntervalsPlanned: intervalsPlannedQueue,
   OrderChanged: orderChangedQueue,
   StockChecked: stockCheckedQueue,
   SyncRequested: syncRequestedQueue,
@@ -1252,6 +1264,7 @@ func TestQueueParity(t *testing.T) {
 	t.Run("UnreadableRowFailsAlone", testUnreadableRowFailsAlone)
 	t.Run("Base62UUIDsGoHyphenated", testBase62UUIDsGoHyphenated)
 	t.Run("LocationsAndDurationsAgree", testLocationsAndDurationsAgree)
+	t.Run("IntervalListsAgree", testIntervalListsAgree)
 	t.Run("DelayedMessagesWait", testDelayedMessagesWait)
 	t.Run("DrainSlotsAndTheWakeHook", testDrainSlotsAndTheWakeHook)
 }
@@ -1320,7 +1333,7 @@ func testDrainSlotsAndTheWakeHook(t *testing.T) {
 	}
 	// A delayed enqueue past the 5m wake horizon does not wake immediately (D145, #596).
 	far := order("e0000000-0000-4000-8000-000000000009")
-	if err := EnqueueOrderPlacedIn(p.ctx, p.db.pool, &far, 6*time.Minute); err != nil {
+	if err := p.enqueueIn(&far, 6*time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if len(woken) != 1 {
@@ -2123,6 +2136,15 @@ func testLocationsAndDurationsAgree(t *testing.T) {
 		"wait":    "26h0m0.0000015s",
 		"meetAt":  map[string]any{"lat": -33.8688, "lon": 151.2093},
 		"grace":   "-1m30.25s",
+		"stops": []map[string]any{
+			{"lat": 37.7749, "lon": -122.4194},
+			{"lat": -33.8688, "lon": 151.2093},
+		},
+		"splits": []string{"26h0m0.0000015s", "-1m30.25s"},
+		"detours": []map[string]any{
+			{"lat": 51.5074, "lon": -0.1278},
+		},
+		"pauses": []string{"250us"},
 	})), &goMessage); err != nil {
 		t.Fatal(err)
 	}
@@ -2133,6 +2155,8 @@ func testLocationsAndDurationsAgree(t *testing.T) {
 		"orderId": fromTS,
 		"dropAt":  map[string]any{"lat": -90, "lon": 180},
 		"wait":    "-1500ns",
+		"stops":   []map[string]any{},
+		"splits":  []string{},
 	}))
 	p.must("Rust", "enqueue", deliveryJSON(map[string]any{
 		"orderId": fromRust,
@@ -2140,6 +2164,15 @@ func testLocationsAndDurationsAgree(t *testing.T) {
 		"wait":    "90m",
 		"meetAt":  map[string]any{"lat": 51.5074, "lon": -0.1278},
 		"grace":   "250us",
+		"stops": []map[string]any{
+			{"lat": 0, "lon": 0},
+			{"lat": 51.5074, "lon": -0.1278},
+		},
+		"splits": []string{"90m", "250us"},
+		"detours": []map[string]any{
+			{"lat": -90, "lon": 180},
+		},
+		"pauses": []string{"1500ms", "-1500ns"},
 	}))
 
 	// Each message as TypeScript's and Rust's types hold it, by its ID,
@@ -2150,22 +2183,61 @@ func testLocationsAndDurationsAgree(t *testing.T) {
 			"wait":   "26h0m0.000001s",
 			"meetAt": map[string]any{"lat": -33.8688, "lon": 151.2093},
 			"grace":  "-1m30.25s",
+			"stops": []any{
+				map[string]any{"lat": 37.7749, "lon": -122.4194},
+				map[string]any{"lat": -33.8688, "lon": 151.2093},
+			},
+			"splits":  []any{"26h0m0.000001s", "-1m30.25s"},
+			"detours": []any{map[string]any{"lat": 51.5074, "lon": -0.1278}},
+			"pauses":  []any{"250us"},
 		},
 		fromTS: {
 			"dropAt": map[string]any{"lat": float64(-90), "lon": float64(180)},
 			"wait":   "-1us",
+			"stops":  []any{},
+			"splits": []any{},
 		},
 		fromRust: {
 			"dropAt": map[string]any{"lat": float64(0), "lon": float64(0)},
 			"wait":   "1h30m0s",
 			"meetAt": map[string]any{"lat": 51.5074, "lon": -0.1278},
 			"grace":  "250us",
+			"stops": []any{
+				map[string]any{"lat": float64(0), "lon": float64(0)},
+				map[string]any{"lat": 51.5074, "lon": -0.1278},
+			},
+			"splits":  []any{"1h30m0s", "250us"},
+			"detours": []any{map[string]any{"lat": float64(-90), "lon": float64(180)}},
+			"pauses":  []any{"1.5s", "-1us"},
 		},
 	}
 	wantGo := map[string]types.DeliveryPlanned{
-		fromGo:   {DropAt: *location(37.7749, -122.4194), Wait: types.TemporalDuration(26*time.Hour + time.Microsecond), MeetAt: location(-33.8688, 151.2093), Grace: duration(-(time.Minute + 30*time.Second + 250*time.Millisecond))},
-		fromTS:   {DropAt: *location(-90, 180), Wait: types.TemporalDuration(-time.Microsecond)},
-		fromRust: {DropAt: *location(0, 0), Wait: types.TemporalDuration(90 * time.Minute), MeetAt: location(51.5074, -0.1278), Grace: duration(250 * time.Microsecond)},
+		fromGo: {
+			DropAt:  *location(37.7749, -122.4194),
+			Wait:    types.TemporalDuration(26*time.Hour + time.Microsecond),
+			MeetAt:  location(-33.8688, 151.2093),
+			Grace:   duration(-(time.Minute + 30*time.Second + 250*time.Millisecond)),
+			Stops:   []types.GeoLocation{*location(37.7749, -122.4194), *location(-33.8688, 151.2093)},
+			Splits:  []types.TemporalDuration{types.TemporalDuration(26*time.Hour + time.Microsecond), types.TemporalDuration(-(time.Minute + 30*time.Second + 250*time.Millisecond))},
+			Detours: []types.GeoLocation{*location(51.5074, -0.1278)},
+			Pauses:  []types.TemporalDuration{types.TemporalDuration(250 * time.Microsecond)},
+		},
+		fromTS: {
+			DropAt: *location(-90, 180),
+			Wait:   types.TemporalDuration(-time.Microsecond),
+			Stops:  []types.GeoLocation{},
+			Splits: []types.TemporalDuration{},
+		},
+		fromRust: {
+			DropAt:  *location(0, 0),
+			Wait:    types.TemporalDuration(90 * time.Minute),
+			MeetAt:  location(51.5074, -0.1278),
+			Grace:   duration(250 * time.Microsecond),
+			Stops:   []types.GeoLocation{*location(0, 0), *location(51.5074, -0.1278)},
+			Splits:  []types.TemporalDuration{types.TemporalDuration(90 * time.Minute), types.TemporalDuration(250 * time.Microsecond)},
+			Detours: []types.GeoLocation{*location(-90, 180)},
+			Pauses:  []types.TemporalDuration{types.TemporalDuration(1500 * time.Millisecond), types.TemporalDuration(-time.Microsecond)},
+		},
 	}
 	check := func(round string, want func(id string) (map[string]any, types.DeliveryPlanned)) {
 		t.Helper()
@@ -2208,20 +2280,175 @@ func testLocationsAndDurationsAgree(t *testing.T) {
 	check("as written", func(id string) (map[string]any, types.DeliveryPlanned) { return wantPrinted[id], wantGo[id] })
 
 	// An interval written with days and months reads as their hours.
-	if _, err := p.pool.Exec(p.ctx, "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days'"); err != nil {
+	if _, err := p.pool.Exec(p.ctx, "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days', splits = ARRAY['1 mon 1 day -01:00:00'::interval, '-2 days'::interval], pauses = ARRAY['-2 days'::interval]"); err != nil {
 		t.Fatal(err)
 	}
 	check("with days and months", func(id string) (map[string]any, types.DeliveryPlanned) {
-		printed := map[string]any{"wait": "743h0m0s", "grace": "-48h0m0s"}
+		printed := map[string]any{
+			"wait":   "743h0m0s",
+			"grace":  "-48h0m0s",
+			"splits": []any{"743h0m0s", "-48h0m0s"},
+			"pauses": []any{"-48h0m0s"},
+		}
 		for k, v := range wantPrinted[id] {
-			if k != "wait" && k != "grace" {
+			if k != "wait" && k != "grace" && k != "splits" && k != "pauses" {
 				printed[k] = v
 			}
 		}
 		g := wantGo[id]
 		g.Wait, g.Grace = types.TemporalDuration(743*time.Hour), duration(-48*time.Hour)
+		g.Splits = []types.TemporalDuration{types.TemporalDuration(743 * time.Hour), types.TemporalDuration(-48 * time.Hour)}
+		g.Pauses = []types.TemporalDuration{types.TemporalDuration(-48 * time.Hour)}
 		return printed, g
 	})
+}
+
+// testIntervalListsAgree: on IntervalsPlanned, whose duration lists run on
+// both Postgres (INTERVAL[]) and SQLite (JSON arrays of canonical durations),
+// Go, TypeScript, and Rust each enqueue a message and all three claim and
+// read all three messages identically.
+func testIntervalListsAgree(t *testing.T) {
+	p := newParity(t)
+	p.on = "IntervalsPlanned"
+	const fromGo, fromTS, fromRust = "6f1c2f2e-7d1a-4b4a-9d43-3c7a1b2c3d4e", "0c7a0e14-6a43-4f0e-8f1b-5d6c7e8f9a0b", "3d2b1a0c-9e8f-4a7b-8c6d-5e4f3a2b1c0d"
+
+	var goMessage types.IntervalsPlanned
+	if err := json.Unmarshal([]byte(deliveryJSON(map[string]any{
+		"orderId": fromGo,
+		"splits":  []string{"26h0m0.000001s", "-1m30.25s", "250us"},
+		"pauses":  []string{"90m", "1500ms"},
+	})), &goMessage); err != nil {
+		t.Fatal(err)
+	}
+	if onSQLite() {
+		if err := EnqueueIntervalsPlannedSQLite(p.ctx, p.file, &goMessage); err != nil {
+			t.Fatalf("Go's SQLite enqueue: %v", err)
+		}
+	} else {
+		if err := p.db.Transaction(p.ctx, func(tx TxInterface) error { return EnqueueIntervalsPlanned(p.ctx, tx, &goMessage) }); err != nil {
+			t.Fatalf("Go's Postgres enqueue: %v", err)
+		}
+	}
+	p.must("TypeScript", "enqueue", deliveryJSON(map[string]any{
+		"orderId": fromTS,
+		"splits":  []string{"90m", "-1m30.25s"},
+	}))
+	p.must("Rust", "enqueue", deliveryJSON(map[string]any{
+		"orderId": fromRust,
+		"splits":  []string{},
+		"pauses":  []string{"250\u00b5s", "1500ms"},
+	}))
+
+	wantPrinted := map[string]map[string]any{
+		fromGo: {
+			"splits": []any{"26h0m0.000001s", "-1m30.25s", "250us"},
+			"pauses": []any{"1h30m0s", "1.5s"},
+		},
+		fromTS: {
+			"splits": []any{"1h30m0s", "-1m30.25s"},
+		},
+		fromRust: {
+			"splits": []any{},
+			"pauses": []any{"250us", "1.5s"},
+		},
+	}
+	wantGo := map[string]types.IntervalsPlanned{
+		fromGo: {
+			Splits: []types.TemporalDuration{
+				types.TemporalDuration(26*time.Hour + time.Microsecond),
+				types.TemporalDuration(-(time.Minute + 30*time.Second + 250*time.Millisecond)),
+				types.TemporalDuration(250 * time.Microsecond),
+			},
+			Pauses: []types.TemporalDuration{
+				types.TemporalDuration(90 * time.Minute),
+				types.TemporalDuration(1500 * time.Millisecond),
+			},
+		},
+		fromTS: {
+			Splits: []types.TemporalDuration{
+				types.TemporalDuration(90 * time.Minute),
+				types.TemporalDuration(-(time.Minute + 30*time.Second + 250*time.Millisecond)),
+			},
+		},
+		fromRust: {
+			Splits: []types.TemporalDuration{},
+			Pauses: []types.TemporalDuration{
+				types.TemporalDuration(250 * time.Microsecond),
+				types.TemporalDuration(1500 * time.Millisecond),
+			},
+		},
+	}
+
+	var got []IntervalsPlannedClaim
+	var err error
+	if onSQLite() {
+		q := NewIntervalsPlannedSQLiteQueue(p.file)
+		got, err = q.Claim(p.ctx, 5, time.Minute)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("Go's SQLite Claim = %+v, %v, want 3", got, err)
+		}
+		for _, c := range got {
+			id := c.Message.OrderId.ToUUID().String()
+			w := wantGo[id]
+			if !reflect.DeepEqual(c.Message.Splits, w.Splits) || !reflect.DeepEqual(c.Message.Pauses, w.Pauses) {
+				t.Errorf("Go SQLite read %s as splits=%v pauses=%v, want splits=%v pauses=%v", id, c.Message.Splits, c.Message.Pauses, w.Splits, w.Pauses)
+			}
+			if err := q.Release(p.ctx, c.ID, c.Token); err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else {
+		q := p.db.IntervalsPlannedQueue()
+		got, err = q.Claim(p.ctx, 5, time.Minute)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("Go's Postgres Claim = %+v, %v, want 3", got, err)
+		}
+		for _, c := range got {
+			id := c.Message.OrderId.ToUUID().String()
+			w := wantGo[id]
+			if !reflect.DeepEqual(c.Message.Splits, w.Splits) || !reflect.DeepEqual(c.Message.Pauses, w.Pauses) {
+				t.Errorf("Go Postgres read %s as splits=%v pauses=%v, want splits=%v pauses=%v", id, c.Message.Splits, c.Message.Pauses, w.Splits, w.Pauses)
+			}
+			if err := q.Release(p.ctx, c.ID, c.Token); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	for _, side := range []string{"TypeScript", "Rust"} {
+		claims := p.printed(side, 5)
+		if len(claims) != 3 {
+			t.Fatalf("the %s claim = %+v, want 3", side, claims)
+		}
+		for _, c := range claims {
+			id := p.typedIntervals(side, c.Message).OrderId.ToUUID().String()
+			message := map[string]any{}
+			for k, v := range c.Message {
+				if k != "orderId" {
+					message[k] = v
+				}
+			}
+			if !reflect.DeepEqual(message, wantPrinted[id]) {
+				t.Errorf("the %s client read %s as %v, want %v", side, id, message, wantPrinted[id])
+			}
+			p.must(side, "release", c.ID, c.Token)
+		}
+	}
+}
+
+// typedIntervals reads an IntervalsPlanned message a side printed as Go's
+// types read it.
+func (p *parity) typedIntervals(side string, message map[string]any) types.IntervalsPlanned {
+	p.t.Helper()
+	data, err := json.Marshal(message)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	var m types.IntervalsPlanned
+	if err := json.Unmarshal(data, &m); err != nil {
+		p.t.Fatalf("Go's types read the %s message %s: %v", side, data, err)
+	}
+	return m
 }
 
 // typedDelivery reads a DeliveryPlanned message a side printed as Go's

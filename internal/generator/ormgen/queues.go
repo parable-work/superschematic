@@ -63,7 +63,8 @@ type Queue struct {
 // the TypeScript and Rust clients mark it: a JSON value as its text, a
 // list as a JSON array, an enum's Default for an unset member, a UUID as
 // its lowercase hyphenated text, a timestamp in RFC 3339 in UTC, a boolean
-// as 1 or 0, and a duration as its canonical text.
+// as 1 or 0, and a duration, or each element of a list of them, as its
+// canonical text.
 type SQLiteQueueField struct {
 	Name      string
 	Column    string
@@ -77,10 +78,9 @@ type SQLiteQueueField struct {
 }
 
 // queuesOf reads the schema's queues, sorted by name. It refuses a field
-// the queues do not hold yet: a union, a list of Generic.JSON values in a
-// native array, and a list of locations or durations, a POINT[] or an
-// INTERVAL[] column, which the TypeScript and Rust clients leave out too. A
-// single location or duration it holds (D53, amended).
+// the queues do not hold yet: a union and a list of Generic.JSON values in
+// a native array, which the TypeScript and Rust clients leave out too.
+// Locations and durations, single or in a list, it holds (D53, amended).
 func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, enumNames map[string]bool, sqlite bool, shapes codegen.GoOptionalShapes) ([]Queue, error) {
 	sqlTypes := sqlutil.ScalarSQLTypes(schema)
 	var queues []Queue
@@ -114,10 +114,6 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				return nil, fmt.Errorf("queue %s: field %s is a union, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name)
 			case field.NativeGenericJSONList():
 				return nil, fmt.Errorf("queue %s: field %s is a list of Generic.JSON values, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name)
-			case field.IsGeoPointList:
-				return nil, fmt.Errorf("queue %s: field %s is a list of %s values, a POINT[] column, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name, field.IRType)
-			case field.IsIntervalList:
-				return nil, fmt.Errorf("queue %s: field %s is a list of %s values, an INTERVAL[] column, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name, field.IRType)
 			}
 			q.Fields = append(q.Fields, field)
 			sqlType := sqlTypes[f.TypeRef.Name]
@@ -137,7 +133,7 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				UUID:      kind == sqlutil.QueueKindUUID,
 				Timestamp: kind == sqlutil.QueueKindTimestamp,
 				Boolean:   kind == sqlutil.QueueKindBoolean,
-				Interval:  field.IsInterval,
+				Interval:  field.IsInterval || field.IsIntervalList,
 			})
 		}
 		columns := make([]string, len(q.Fields))
@@ -206,7 +202,9 @@ func (f Field) QueueScanTemp() string {
 	case f.IsJSONField:
 		return "[]byte"
 	case f.ScansElementPointers():
-		return "[]*" + f.GoType
+		return "[]*" + f.ListElementScanType()
+	case f.IsGeoPointList:
+		return "[]pgtype.Point"
 	case f.IsGeoPoint:
 		return "pgtype.Point"
 	case f.IsInterval && f.IsNullableScalar:
@@ -226,7 +224,7 @@ func (f Field) QueueScanTemp() string {
 // QueuesImportSQL, QueuesImportReflect and QueuesImportPgtype report
 // whether queues.go uses database/sql (an optional string field), reflect
 // (an optional field whose zero value is no nil) and pgtype (a date field,
-// or a location, which crosses as a POINT).
+// or a location or list of locations, which crosses as a POINT or POINT[]).
 func (o *ORMOutput) QueuesImportSQL() bool {
 	return queuesNeed(o.Queues, func(f Field) bool { return f.QueueScanTemp() == "sql.NullString" })
 }
@@ -237,14 +235,15 @@ func (o *ORMOutput) QueuesImportReflect() bool {
 
 func (o *ORMOutput) QueuesImportPgtype() bool {
 	return queuesNeed(o.Queues, func(f Field) bool {
-		return (!f.IsArray && f.IsDateLike && f.QueueScanTemp() == f.CalendarScanType()) || f.IsGeoPoint
+		return (!f.IsArray && f.IsDateLike && f.QueueScanTemp() == f.CalendarScanType()) || f.IsGeoPoint || f.IsGeoPointList
 	})
 }
 
-// HasInterval reports whether a field of the queue is a duration, which
-// crosses as its microseconds rather than as a table's field does.
+// HasInterval reports whether a field of the queue is a duration or a list
+// of durations, which crosses as its microseconds rather than as a table's
+// field does.
 func (q Queue) HasInterval() bool {
-	return q.needs(func(f Field) bool { return f.IsInterval })
+	return q.needs(func(f Field) bool { return f.IsInterval || f.IsIntervalList })
 }
 
 // needs reports whether a field of the queue matches.

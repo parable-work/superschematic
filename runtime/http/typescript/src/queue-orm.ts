@@ -148,14 +148,26 @@ function postgresEnqueueOf<M>(queue: QueueDefinition<M>, message: M, options?: E
   return { text, values, delay };
 }
 
-/** What a member a message sets writes to its column on Postgres: its JSON text, a location's point, a duration's interval, or itself. */
+/** What a member a message sets writes to its column on Postgres: its JSON text, a location's point or list of points, a duration's interval or list of intervals, or itself. */
 function columnValue(value: unknown, field: QueueField): unknown {
   if (field.json) return JSON.stringify(value);
-  if (field.point) return pointText(value);
-  if (field.interval) return intervalText(value);
+  if (field.point) return field.list ? mapList(value, pointText) : pointText(value);
+  if (field.interval) return field.list ? mapList(value, intervalText) : intervalText(value);
   // A UUID, hyphenated or base62, goes hyphenated, as Go and Rust send it.
   if (field.uuid) return field.list && Array.isArray(value) ? value.map(canonicalUUID) : canonicalUUID(value);
   return value;
+}
+
+/** Converts each element of a list value through convert, naming the index on failure. */
+function mapList(value: unknown, convert: (element: unknown) => string): string[] {
+  if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no list`);
+  return value.map((element, i) => {
+    try {
+      return convert(element);
+    } catch (error) {
+      throw new Error(`element ${i}: ${errorMessage(error)}`, { cause: error });
+    }
+  });
 }
 
 /** The claims of a queue over a pg pool, which ./postgres's queue client serves. */

@@ -1,2 +1,2 @@
-export { DeliveryPlanned } from "./deliveries.schema";
+export { DeliveryPlanned, IntervalsPlanned } from "./deliveries.schema";
 export * from "./service.generated";

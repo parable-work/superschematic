@@ -677,6 +677,9 @@ pub(crate) fn column_value(value: &Value, field: &QueueField) -> Result<SqlValue
     if field.json {
         return Ok(SqlValue::Text(value.to_string()));
     }
+    if field.point {
+        return Err("SQLite has no storage for a location".to_string());
+    }
     if field.list {
         let Value::Array(elements) = value else {
             return Err(format!("{value} is no list"));
@@ -686,9 +689,6 @@ pub(crate) fn column_value(value: &Value, field: &QueueField) -> Result<SqlValue
             out.push(element_value(element, field).map_err(|err| format!("element {i}: {err}"))?);
         }
         return Ok(SqlValue::Text(Value::Array(out).to_string()));
-    }
-    if field.point {
-        return Err("SQLite has no storage for a location".to_string());
     }
     Ok(match element_value(value, field)? {
         Value::Null => SqlValue::Null,
@@ -731,8 +731,29 @@ pub(crate) fn member_value(
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|err| err.to_string());
     Ok(Some(match column {
         ValueRef::Null => return Ok(None),
-        ValueRef::Text(bytes) if field.json || field.list => serde_json::from_slice(bytes)
-            .map_err(|err| format!("the column holds no JSON: {err}"))?,
+        ValueRef::Text(bytes) if field.json || field.list => {
+            let value: Value = serde_json::from_slice(bytes)
+                .map_err(|err| format!("the column holds no JSON: {err}"))?;
+            if !field.json && field.list && field.interval {
+                if let Value::Array(elements) = value {
+                    let mut out = Vec::with_capacity(elements.len());
+                    for (i, element) in elements.into_iter().enumerate() {
+                        out.push(match element {
+                            Value::String(text) => Value::String(format_duration(
+                                parse_duration(&text)
+                                    .map_err(|err| format!("element {i}: {err}"))?,
+                            )),
+                            other => other,
+                        });
+                    }
+                    Value::Array(out)
+                } else {
+                    value
+                }
+            } else {
+                value
+            }
+        }
         _ if field.json || field.list => return Err("the column holds no JSON text".to_string()),
         ValueRef::Integer(i) if field.boolean => Value::Bool(i != 0),
         _ if field.boolean => return Err("the column holds no boolean".to_string()),
@@ -920,5 +941,41 @@ mod tests {
         );
         assert_eq!(member_value(ValueRef::Null, &field("")).unwrap(), None);
         assert!(column_value(&serde_json::json!({"lat": 1, "lon": 2}), &field("point")).is_err());
+        assert!(column_value(
+            &serde_json::json!([{"lat": 1, "lon": 2}]),
+            &field("list point")
+        )
+        .is_err());
+        assert_eq!(
+            column_value(
+                &serde_json::json!(["1500ms", "90m", "250\u{00b5}s"]),
+                &field("list interval")
+            )
+            .unwrap(),
+            SqlValue::Text(r#"["1.5s","1h30m0s","250us"]"#.into())
+        );
+        assert_eq!(
+            column_value(&serde_json::json!([]), &field("list interval")).unwrap(),
+            SqlValue::Text("[]".into())
+        );
+        assert!(column_value(&serde_json::json!(["1 day"]), &field("list interval")).is_err());
+        let micro_list = "[\"250\u{00b5}s\",\"1500ms\"]";
+        assert_eq!(
+            member_value(
+                ValueRef::Text(micro_list.as_bytes()),
+                &field("list interval")
+            )
+            .unwrap(),
+            Some(serde_json::json!(["250us", "1.5s"]))
+        );
+        assert_eq!(
+            member_value(ValueRef::Text(b"[]"), &field("list interval")).unwrap(),
+            Some(serde_json::json!([]))
+        );
+        assert!(member_value(
+            ValueRef::Text(br#"["not a duration"]"#),
+            &field("list interval")
+        )
+        .is_err());
     }
 }

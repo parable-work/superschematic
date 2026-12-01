@@ -494,9 +494,59 @@ describe('a field on SQLite', () => {
     expect(sqliteColumnValue(['A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D'], { name: 'u', column: 'u', list: true, uuid: true })).toBe('["a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"]');
     expect(sqliteColumnValue('1500ms', { name: 'd', column: 'd', interval: true })).toBe('1.5s');
     expect(sqliteMemberValue('250µs', { name: 'd', column: 'd', interval: true })).toBe('250us');
+    expect(sqliteColumnValue(['1500ms', '90m', '250\u00b5s'], { name: 'ds', column: 'ds', list: true, interval: true })).toBe('["1.5s","1h30m0s","250us"]');
+    expect(sqliteColumnValue([], { name: 'ds', column: 'ds', list: true, interval: true })).toBe('[]');
+    expect(() => sqliteColumnValue(['1 day'], { name: 'ds', column: 'ds', list: true, interval: true })).toThrow(/element 0: .*no duration/);
+    expect(sqliteMemberValue('["250\u00b5s","1500ms"]', { name: 'ds', column: 'ds', list: true, interval: true })).toEqual(['250us', '1.5s']);
+    expect(sqliteMemberValue('[]', { name: 'ds', column: 'ds', list: true, interval: true })).toEqual([]);
+    expect(() => sqliteMemberValue('["not a duration"]', { name: 'ds', column: 'ds', list: true, interval: true })).toThrow(/element 0: .*no duration/);
     expect(() => sqliteColumnValue({ lat: 1, lon: 2 }, { name: 'p', column: 'p', point: true })).toThrow(/no storage for a location/);
+    expect(() => sqliteColumnValue([{ lat: 1, lon: 2 }], { name: 'ps', column: 'ps', list: true, point: true })).toThrow(/no storage for a location/);
     expect(sqliteColumnValue(9007199254740991n, { name: 'n', column: 'n' })).toBe(9007199254740991);
     expect(() => sqliteColumnValue(9007199254740992n, { name: 'n', column: 'n' })).toThrow(/out of the range/);
+  });
+
+  test('duration lists round-trip through SQLite in canonical text and fail invalid rows alone', async () => {
+    const [db] = database();
+    await db
+      .prepare(createTable('intervals_planned_queue', "seq INTEGER NOT NULL,\n  splits TEXT DEFAULT '[]' NOT NULL,\n  pauses TEXT,"))
+      .run();
+    const def: QueueDefinition<{ seq: number; splits: string[]; pauses?: string[] }> = {
+      ...ping,
+      name: 'IntervalsPlanned',
+      table: 'intervals_planned_queue',
+      retainSeconds: 3600,
+      fields: [
+        { name: 'seq', column: 'seq' },
+        { name: 'splits', column: 'splits', list: true, interval: true },
+        { name: 'pauses', column: 'pauses', list: true, interval: true },
+      ],
+      statements: statements('intervals_planned_queue', ['seq', 'splits', 'pauses'], true),
+      sqliteStatements: statements('intervals_planned_queue', ['seq', 'splits', 'pauses'], true),
+    };
+    await enqueueSqlite(db, def, { seq: 1, splits: ['90m', '-1m30.25s', '250\u00b5s'], pauses: ['1500ms'] });
+    await enqueueSqlite(db, def, { seq: 2, splits: [] });
+    await db.prepare(`INSERT INTO intervals_planned_queue (seq, splits) VALUES (3, '["1500ms","250\u00b5s"]')`).run();
+    await db.prepare(`INSERT INTO intervals_planned_queue (seq, splits) VALUES (4, '["not a duration"]')`).run();
+
+    const stored = await db.prepare('SELECT seq, splits, pauses FROM intervals_planned_queue WHERE seq <= 2 ORDER BY seq').raw();
+    expect(stored).toEqual([
+      [1, '["1h30m0s","-1m30.25s","250us"]', '["1.5s"]'],
+      [2, '[]', null],
+    ]);
+
+    const claims = await sqliteQueue(db, def).claim(10);
+    expect(claims.map(c => c.message).sort((a, b) => a.seq - b.seq)).toEqual([
+      { seq: 1, splits: ['1h30m0s', '-1m30.25s', '250us'], pauses: ['1.5s'] },
+      { seq: 2, splits: [] },
+      { seq: 3, splits: ['1.5s', '250us'] },
+    ]);
+    const bad = await db
+      .prepare('SELECT state, attempts, last_error FROM intervals_planned_queue WHERE seq = 4')
+      .first<{ state: string; attempts: number; last_error: string }>();
+    expect(bad?.state).toBe('ready');
+    expect(bad?.attempts).toBe(1);
+    expect(bad?.last_error.startsWith(`${UNREADABLE}: `)).toBe(true);
   });
 });
 

@@ -458,10 +458,11 @@ func TestQueueBackoffGrowsAndPruneRemovesDoneMessages(t *testing.T) {
 // TestLocationsAndDurationsOnPostgres: a location is a POINT whose x is the
 // longitude and y the latitude, and a duration an INTERVAL of its
 // microseconds, the sign of the whole duration kept and a nanosecond
-// remainder truncated toward zero. Each reads back as it was written, an
-// unset optional one as NULL and back as nil, and an interval written by
-// hand with days and months reads as their hours, a day 24 and a month
-// 30 days.
+// remainder truncated toward zero, both alone and in POINT[] / INTERVAL[]
+// lists. Each reads back as it was written, an unset optional one as NULL
+// and back as nil, an empty list as empty, an interval written by hand with
+// days and months reads as their hours (a day 24 and a month 30 days), and
+// a NULL list element fails the row alone as Unreadable.
 func TestLocationsAndDurationsOnPostgres(t *testing.T) {
 	db, pool, _ := openQueueDatabase(t)
 	ctx := context.Background()
@@ -469,27 +470,54 @@ func TestLocationsAndDurationsOnPostgres(t *testing.T) {
 	id, _ := scalars.ParseUUID("6f1c2f2e-7d1a-4b4a-9d43-3c7a1b2c3d4e")
 	meet := types.GeoLocation{Lat: -33.8688, Lon: 151.2093}
 	grace := types.TemporalDuration(-(time.Minute + 30*time.Second + 250*time.Millisecond))
+	stops := []types.GeoLocation{
+		{Lat: 37.7749, Lon: -122.4194},
+		{Lat: -33.8688, Lon: 151.2093},
+	}
+	splits := []types.TemporalDuration{
+		types.TemporalDuration(26*time.Hour + 1500),
+		grace,
+	}
+	detours := []types.GeoLocation{{Lat: 51.5074, Lon: -0.1278}}
+	pauses := []types.TemporalDuration{types.TemporalDuration(250 * time.Microsecond)}
 	for _, msg := range []*types.DeliveryPlanned{
-		{OrderId: id, DropAt: types.GeoLocation{Lat: 37.7749, Lon: -122.4194}, Wait: types.TemporalDuration(26*time.Hour + 1500), MeetAt: &meet, Grace: &grace},
-		{OrderId: id, Wait: types.TemporalDuration(-1500)},
+		{
+			OrderId: id,
+			DropAt:  types.GeoLocation{Lat: 37.7749, Lon: -122.4194},
+			Wait:    types.TemporalDuration(26*time.Hour + 1500),
+			MeetAt:  &meet,
+			Grace:   &grace,
+			Stops:   stops,
+			Splits:  splits,
+			Detours: detours,
+			Pauses:  pauses,
+		},
+		{
+			OrderId: id,
+			Wait:    types.TemporalDuration(-1500),
+			Stops:   []types.GeoLocation{},
+			Splits:  []types.TemporalDuration{},
+		},
 	} {
 		if err := db.Transaction(ctx, func(tx TxInterface) error { return EnqueueDeliveryPlanned(ctx, tx, msg) }); err != nil {
 			t.Fatalf("enqueue: %v", err)
 		}
 	}
 	type row struct {
-		x, y        float64
-		wait        string
-		meet, grace *string
+		x, y            float64
+		wait            string
+		meet, grace     *string
+		stops, splits   string
+		detours, pauses *string
 	}
 	var rows []row
-	read, err := pool.Query(ctx, "SELECT (drop_at)[0], (drop_at)[1], wait::text, meet_at::text, grace::text FROM delivery_planned_queue ORDER BY wait DESC")
+	read, err := pool.Query(ctx, "SELECT (drop_at)[0], (drop_at)[1], wait::text, meet_at::text, grace::text, stops::text, splits::text, detours::text, pauses::text FROM delivery_planned_queue ORDER BY wait DESC")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for read.Next() {
 		var r row
-		if err := read.Scan(&r.x, &r.y, &r.wait, &r.meet, &r.grace); err != nil {
+		if err := read.Scan(&r.x, &r.y, &r.wait, &r.meet, &r.grace, &r.stops, &r.splits, &r.detours, &r.pauses); err != nil {
 			t.Fatal(err)
 		}
 		rows = append(rows, r)
@@ -503,8 +531,17 @@ func TestLocationsAndDurationsOnPostgres(t *testing.T) {
 		}
 		return *s
 	}
-	if len(rows) != 2 || rows[0].x != -122.4194 || rows[0].y != 37.7749 || rows[0].wait != "26:00:00.000001" || text(rows[0].meet) != "(151.2093,-33.8688)" || text(rows[0].grace) != "-00:01:30.25" ||
-		rows[1].x != 0 || rows[1].y != 0 || rows[1].wait != "-00:00:00.000001" || rows[1].meet != nil || rows[1].grace != nil {
+	if len(rows) != 2 ||
+		rows[0].x != -122.4194 || rows[0].y != 37.7749 || rows[0].wait != "26:00:00.000001" ||
+		text(rows[0].meet) != "(151.2093,-33.8688)" || text(rows[0].grace) != "-00:01:30.25" ||
+		rows[0].stops != "{\"(-122.4194,37.7749)\",\"(151.2093,-33.8688)\"}" ||
+		rows[0].splits != "{26:00:00.000001,-00:01:30.25}" ||
+		text(rows[0].detours) != "{\"(-0.1278,51.5074)\"}" ||
+		text(rows[0].pauses) != "{00:00:00.00025}" ||
+		rows[1].x != 0 || rows[1].y != 0 || rows[1].wait != "-00:00:00.000001" ||
+		rows[1].meet != nil || rows[1].grace != nil ||
+		rows[1].stops != "{}" || rows[1].splits != "{}" ||
+		rows[1].detours != nil || rows[1].pauses != nil {
 		t.Fatalf("the columns hold %+v", rows)
 	}
 
@@ -516,11 +553,18 @@ func TestLocationsAndDurationsOnPostgres(t *testing.T) {
 		m := c.Message
 		switch {
 		case m.MeetAt != nil:
-			if m.DropAt != (types.GeoLocation{Lat: 37.7749, Lon: -122.4194}) || m.Wait != types.TemporalDuration(26*time.Hour+time.Microsecond) || *m.MeetAt != meet || m.Grace == nil || *m.Grace != grace {
+			wantSplits := []types.TemporalDuration{types.TemporalDuration(26*time.Hour + time.Microsecond), grace}
+			if m.DropAt != (types.GeoLocation{Lat: 37.7749, Lon: -122.4194}) ||
+				m.Wait != types.TemporalDuration(26*time.Hour+time.Microsecond) ||
+				*m.MeetAt != meet || m.Grace == nil || *m.Grace != grace ||
+				!reflect.DeepEqual(m.Stops, stops) || !reflect.DeepEqual(m.Splits, wantSplits) ||
+				!reflect.DeepEqual(m.Detours, detours) || !reflect.DeepEqual(m.Pauses, pauses) {
 				t.Errorf("the full message reads as %+v", m)
 			}
 		default:
-			if m.DropAt != (types.GeoLocation{}) || m.Wait != types.TemporalDuration(-time.Microsecond) || m.Grace != nil {
+			if m.DropAt != (types.GeoLocation{}) || m.Wait != types.TemporalDuration(-time.Microsecond) || m.Grace != nil ||
+				len(m.Stops) != 0 || m.Stops == nil || len(m.Splits) != 0 || m.Splits == nil ||
+				m.Detours != nil || m.Pauses != nil {
 				t.Errorf("the message that leaves its options unset reads as %+v", m)
 			}
 		}
@@ -529,17 +573,39 @@ func TestLocationsAndDurationsOnPostgres(t *testing.T) {
 		}
 	}
 
-	if _, err := pool.Exec(ctx, "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days'"); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days', splits = ARRAY['1 mon 1 day -01:00:00'::interval, '-2 days'::interval], pauses = ARRAY['-2 days'::interval]"); err != nil {
 		t.Fatal(err)
 	}
 	claims, err = queue.Claim(ctx, 10, time.Minute)
 	if err != nil || len(claims) != 2 {
 		t.Fatalf("Claim = %+v, %v, want both", claims, err)
 	}
+	wantSplits := []types.TemporalDuration{types.TemporalDuration(743 * time.Hour), types.TemporalDuration(-48 * time.Hour)}
+	wantPauses := []types.TemporalDuration{types.TemporalDuration(-48 * time.Hour)}
 	for _, c := range claims {
-		if c.Message.Wait != types.TemporalDuration(743*time.Hour) || c.Message.Grace == nil || *c.Message.Grace != types.TemporalDuration(-48*time.Hour) {
+		if c.Message.Wait != types.TemporalDuration(743*time.Hour) || c.Message.Grace == nil || *c.Message.Grace != types.TemporalDuration(-48*time.Hour) ||
+			!reflect.DeepEqual(c.Message.Splits, wantSplits) || !reflect.DeepEqual(c.Message.Pauses, wantPauses) {
 			t.Errorf("a message with days and months reads as %+v", c.Message)
 		}
+		if err := queue.Complete(ctx, c.ID, c.Token); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A NULL element inside POINT[] or INTERVAL[] fails that row alone as Unreadable.
+	if _, err := pool.Exec(ctx, "INSERT INTO delivery_planned_queue (order_id, drop_at, wait, stops, splits) VALUES ($1, '(0,0)', '1s', ARRAY[point(1,2), NULL], ARRAY['1s'::interval])", id.ToUUID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO delivery_planned_queue (order_id, drop_at, wait, stops, splits) VALUES ($1, '(0,0)', '1s', ARRAY[point(1,2)], ARRAY['1s'::interval, NULL])", id.ToUUID()); err != nil {
+		t.Fatal(err)
+	}
+	claims, err = queue.Claim(ctx, 10, time.Minute)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("Claim of rows with null list elements = %+v, %v; want none", claims, err)
+	}
+	var badCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM delivery_planned_queue WHERE state = 'ready' AND attempts = 1 AND last_error LIKE $1", Unreadable+":%").Scan(&badCount); err != nil || badCount != 2 {
+		t.Fatalf("unreadable rows = %d, %v; want 2", badCount, err)
 	}
 }
 `

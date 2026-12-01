@@ -66,17 +66,16 @@ func testQueuesDescribeWhatTypeScriptWrites(t *testing.T, fixture string) {
 
 // TestQueuesLeaveOutWhatTheClientCannotHold: a queue whose message holds a
 // value the Rust queue client cannot write and read back yet, a list of
-// Temporal.Duration values, which Postgres holds as an INTERVAL[], is left
-// out of queues.rs with why, as queues.ts leaves it out, and the other
-// queues are written.
+// Generic.JSON values, is left out of queues.rs with why, as queues.ts
+// leaves it out, and the other queues are written.
 func TestQueuesLeaveOutWhatTheClientCannotHold(t *testing.T) {
 	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-queue-db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema.Scalars["Temporal.Duration"] = &ir.ScalarDef{Name: "Temporal.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL"}}
+	schema.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageObject, TypeMappings: map[string]string{"sql": "JSONB"}}
 	ping := schema.Types["Ping"]
-	ping.Fields = append(ping.Fields, &ir.FieldDef{Name: "every", TypeRef: ir.TypeRef{Name: "Temporal.Duration", IsArray: true}})
+	ping.Fields = append(ping.Fields, &ir.FieldDef{Name: "items", TypeRef: ir.TypeRef{Name: "Generic.JSON", IsArray: true}})
 
 	tsQueues, err := tsgen.TypeScriptQueues(schema, true)
 	if err != nil {
@@ -105,7 +104,7 @@ func TestQueuesLeaveOutWhatTheClientCannotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"//! Queue Ping is left out: field every is a list of Temporal.Duration values, an INTERVAL[] column, which the Rust queue client does not read yet.",
+		"//! Queue Ping is left out: field items is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type.",
 		"pub const ORDER_PLACED_QUEUE: &str = r#\"{",
 	} {
 		if !strings.Contains(string(text), want) {
@@ -125,9 +124,9 @@ func TestQueuesOfOnlyLeftOutQueues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema.Scalars["Geo.Point"] = &ir.ScalarDef{Name: "Geo.Point", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "POINT"}}
+	schema.Unions["Choice"] = &ir.UnionDef{Name: "Choice"}
 	for _, td := range schema.Queues() {
-		td.Fields = append(td.Fields, &ir.FieldDef{Name: "at", TypeRef: ir.TypeRef{Name: "Geo.Point", IsArray: true}})
+		td.Fields = append(td.Fields, &ir.FieldDef{Name: "choice", TypeRef: ir.TypeRef{Name: "Choice"}})
 	}
 	output, err := Generate(schema, Options{SchemaName: "fixture-queue-db", Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
 	if err != nil {
@@ -148,7 +147,7 @@ func TestQueuesOfOnlyLeftOutQueues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "//! Queue OrderPlaced is left out: field at is a list of Geo.Point values, a POINT[] column, which the Rust queue client does not read yet."; !strings.Contains(string(text), want) {
+	if want := "//! Queue OrderPlaced is left out: field choice is a union, which a queue's message does not hold yet."; !strings.Contains(string(text), want) {
 		t.Errorf("queues.rs lacks %q:\n%s", want, text)
 	}
 	if strings.Contains(string(text), "pub const") {

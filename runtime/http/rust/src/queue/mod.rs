@@ -147,13 +147,15 @@ pub struct QueueField {
     /// member unset writes.
     #[serde(default)]
     pub default: Option<String>,
-    /// The column is a `POINT`, which a location, `{lat, lon}`, writes.
-    /// The client writes and reads it by the column's type, so this only
-    /// says what the descriptor says.
+    /// The column, or each element of its list, is a `POINT`, which a
+    /// location, `{lat, lon}`, writes. The client writes and reads it by
+    /// the column's type, so this only says what the descriptor says.
     #[serde(default)]
     pub point: bool,
-    /// The column is an `INTERVAL`, which a duration's text writes. The
-    /// client writes and reads it by the column's type.
+    /// The column, or each element of its list, is an `INTERVAL`, which a
+    /// duration's text writes. On SQLite, each value is held in canonical
+    /// duration text; on Postgres, the client writes and reads it by the
+    /// column's type.
     #[serde(default)]
     pub interval: bool,
     /// The column, or each element of its list, holds a UUID: on SQLite

@@ -121,9 +121,10 @@ type QueueField struct {
 	// that leaves the field unset writes, as the Go ORM writes it.
 	Default string `json:"default,omitempty"`
 
-	// Point is a location the column holds as a POINT, and Interval a
-	// duration it holds as an INTERVAL, as queues.ts marks them. The Rust
-	// client writes and reads each by the column's type.
+	// Point is a location, or each element of a list, the column holds as a
+	// POINT or POINT[], and Interval a duration, or each element of a list,
+	// it holds as an INTERVAL or INTERVAL[], as queues.ts marks them. The
+	// Rust client writes and reads each by the column's type.
 	Point    bool `json:"point,omitempty"`
 	Interval bool `json:"interval,omitempty"`
 
@@ -290,16 +291,11 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if field.JSON {
 		field.Shape = sqlutil.QueueJSONShape(ref, target != nil)
 	}
-	switch {
-	case field.List && anyJSON:
+	if field.List && anyJSON {
 		return field, "is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type"
-	case field.List && sqlType == "POINT":
-		return field, fmt.Sprintf("is a list of %s values, a POINT[] column, which the Rust queue client does not read yet", ref.Name)
-	case field.List && sqlType == "INTERVAL":
-		return field, fmt.Sprintf("is a list of %s values, an INTERVAL[] column, which the Rust queue client does not read yet", ref.Name)
 	}
-	field.Point = !field.JSON && !field.List && sqlType == "POINT"
-	field.Interval = !field.JSON && !field.List && sqlType == "INTERVAL"
+	field.Point = !field.JSON && sqlType == "POINT"
+	field.Interval = !field.JSON && sqlType == "INTERVAL"
 	if !field.JSON {
 		kind := sqlutil.QueueKindOf(sqlType)
 		field.UUID = kind == sqlutil.QueueKindUUID

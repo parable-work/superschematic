@@ -97,13 +97,14 @@ type QueueFieldInfo struct {
 	// that leaves the field unset writes, as the Go ORM writes it.
 	Default string
 
-	// Point is a location, {lat, lon}, the column holds as a POINT, which
-	// the client writes as (lon,lat), as the Go ORM writes a pgtype.Point.
+	// Point is a location, {lat, lon}, or each element of a list, the
+	// column holds as a POINT or POINT[], which the client writes as
+	// (lon,lat), as the Go ORM writes a pgtype.Point.
 	Point bool
 
-	// Interval is a duration the column holds as an INTERVAL, which the
-	// client writes as its whole microseconds, as the Go ORM writes a
-	// time.Duration through pgx.
+	// Interval is a duration, or each element of a list, the column holds
+	// as an INTERVAL or INTERVAL[], which the client writes as its whole
+	// microseconds, as the Go ORM writes a time.Duration through pgx.
 	Interval bool
 
 	// UUID, Timestamp and Boolean mark a column, or each element of a
@@ -197,16 +198,11 @@ func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (
 	if field.JSON {
 		field.Shape = sqlutil.QueueJSONShape(ref, target != nil)
 	}
-	switch {
-	case field.List && anyJSON:
+	if field.List && anyJSON {
 		return field, "is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type"
-	case field.List && sqlType == "POINT":
-		return field, fmt.Sprintf("is a list of %s values, a POINT[] column, which the TypeScript queue client does not read yet", ref.Name)
-	case field.List && sqlType == "INTERVAL":
-		return field, fmt.Sprintf("is a list of %s values, an INTERVAL[] column, which the TypeScript queue client does not read yet", ref.Name)
 	}
-	field.Point = !field.JSON && !field.List && sqlType == "POINT"
-	field.Interval = !field.JSON && !field.List && sqlType == "INTERVAL"
+	field.Point = !field.JSON && sqlType == "POINT"
+	field.Interval = !field.JSON && sqlType == "INTERVAL"
 	if !field.JSON {
 		kind := sqlutil.QueueKindOf(sqlType)
 		field.UUID = kind == sqlutil.QueueKindUUID

@@ -829,6 +829,12 @@ struct DeliveryPlanned {
     meet_at: Option<Location>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grace: Option<String>,
+    stops: Vec<Location>,
+    splits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detours: Option<Vec<Location>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pauses: Option<Vec<String>>,
 }
 
 #[tokio::test]
@@ -853,6 +859,22 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
             lon: 151.2093,
         }),
         grace: Some("-1m30.25s".into()),
+        stops: vec![
+            Location {
+                lat: 37.7749,
+                lon: -122.4194,
+            },
+            Location {
+                lat: -33.8688,
+                lon: 151.2093,
+            },
+        ],
+        splits: vec!["26h0m0.0000015s".into(), "-1m30.25s".into()],
+        detours: Some(vec![Location {
+            lat: 51.5074,
+            lon: -0.1278,
+        }]),
+        pauses: Some(vec!["250us".into()]),
     };
     let unset = DeliveryPlanned {
         order_id: Base62(uuid::Uuid::new_v4()),
@@ -860,6 +882,10 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
         wait: "-1500ns".into(),
         meet_at: None,
         grace: None,
+        stops: vec![],
+        splits: vec![],
+        detours: None,
+        pauses: None,
     };
     db.enqueue(&def, &full).await;
     db.enqueue(&def, &unset).await;
@@ -872,7 +898,7 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
         .await
         .unwrap()
         .query(
-            "SELECT concat_ws(' ', (drop_at)[0], (drop_at)[1], wait, coalesce(meet_at::text, 'NULL'), coalesce(grace::text, 'NULL'))
+            "SELECT concat_ws(' ', (drop_at)[0], (drop_at)[1], wait, coalesce(meet_at::text, 'NULL'), coalesce(grace::text, 'NULL'), stops::text, splits::text, coalesce(detours::text, 'NULL'), coalesce(pauses::text, 'NULL'))
             FROM delivery_planned_queue ORDER BY wait DESC",
             &[],
         )
@@ -882,8 +908,8 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
     assert_eq!(
         columns,
         [
-            "-122.4194 37.7749 26:00:00.000001 (151.2093,-33.8688) -00:01:30.25",
-            "0 0 -00:00:00.000001 NULL NULL",
+            r#"-122.4194 37.7749 26:00:00.000001 (151.2093,-33.8688) -00:01:30.25 {"(-122.4194,37.7749)","(151.2093,-33.8688)"} {26:00:00.000001,-00:01:30.25} {"(-0.1278,51.5074)"} {00:00:00.00025}"#,
+            "0 0 -00:00:00.000001 NULL NULL {} {} NULL NULL",
         ]
     );
 
@@ -902,6 +928,7 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
         read(full.order_id),
         DeliveryPlanned {
             wait: "26h0m0.000001s".into(),
+            splits: vec!["26h0m0.000001s".into(), "-1m30.25s".into()],
             ..full.clone()
         }
     );
@@ -919,13 +946,23 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
     // An interval written with days and months reads as their hours, a
     // day 24 and a month 30 days.
     db.execute(
-        "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days'",
+        "UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days', splits = ARRAY['1 mon 1 day -01:00:00'::interval, '-2 days'::interval], pauses = ARRAY['-2 days'::interval]",
     )
     .await;
     for claim in deliveries.claim(5, LEASE).await.unwrap() {
         assert_eq!(
-            (claim.message.wait.as_str(), claim.message.grace.as_deref()),
-            ("743h0m0s", Some("-48h0m0s"))
+            (
+                claim.message.wait.as_str(),
+                claim.message.grace.as_deref(),
+                claim.message.splits.as_slice(),
+                claim.message.pauses.as_deref(),
+            ),
+            (
+                "743h0m0s",
+                Some("-48h0m0s"),
+                &["743h0m0s".to_string(), "-48h0m0s".to_string()][..],
+                Some(&["-48h0m0s".to_string()][..]),
+            )
         );
     }
 
@@ -934,12 +971,20 @@ async fn a_location_and_a_duration_cross_as_the_go_orm_writes_them() {
     let client = db.pool.get().await.unwrap();
     for (message, want) in [
         (
-            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1 }, "wait": "1s" }),
+            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1 }, "wait": "1s", "stops": [], "splits": [] }),
             r#"field dropAt: {"lat":1} is no location, {lat, lon}"#,
         ),
         (
-            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1, "lon": 2 }, "wait": "1 day" }),
+            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1, "lon": 2 }, "wait": "1 day", "stops": [], "splits": [] }),
             r#"field wait: "1 day" is no duration"#,
+        ),
+        (
+            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1, "lon": 2 }, "wait": "1s", "stops": [{"lat": 1}], "splits": [] }),
+            r#"field stops: {"lat":1} is no location, {lat, lon}"#,
+        ),
+        (
+            json!({ "orderId": Base62(uuid::Uuid::new_v4()), "dropAt": { "lat": 1, "lon": 2 }, "wait": "1s", "stops": [], "splits": ["1 day"] }),
+            r#"field splits: "1 day" is no duration"#,
         ),
     ] {
         let err = enqueue(&client, &def, &message).await.unwrap_err();

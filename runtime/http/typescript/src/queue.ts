@@ -245,11 +245,13 @@ const overrides: Readonly<Record<number, (value: string) => unknown>> = {
   3802: value => value,
   600: value => parsePoint(value),
   1016: value => parseArray(value).map(element => (element === null ? null : Number(element))),
+  1017: value => parseArray(value).map(element => (element === null ? null : parsePoint(element))),
   1082: value => value,
   1182: value => parseArray(value),
   1114: localDateTimeText,
   1115: value => parseArray(value).map(element => (element === null ? null : localDateTimeText(element))),
   1186: value => formatDuration(parseInterval(value)),
+  1187: value => parseArray(value).map(element => (element === null ? null : formatDuration(parseInterval(element)))),
 };
 
 const queueTypes = {

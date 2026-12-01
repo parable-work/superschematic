@@ -710,4 +710,156 @@ mod tests {
         assert!(decode(&Type::INTERVAL, &[0; 12]).is_err());
         assert_eq!(format_duration(1_500), "1500ns");
     }
+
+    fn array_bytes(element_ty: &Type, elements: &[Option<Vec<u8>>]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        if elements.is_empty() {
+            raw.extend_from_slice(&0_i32.to_be_bytes());
+            raw.extend_from_slice(&0_i32.to_be_bytes());
+            raw.extend_from_slice(&element_ty.oid().to_be_bytes());
+            return raw;
+        }
+        let has_null = i32::from(elements.iter().any(Option::is_none));
+        raw.extend_from_slice(&1_i32.to_be_bytes());
+        raw.extend_from_slice(&has_null.to_be_bytes());
+        raw.extend_from_slice(&element_ty.oid().to_be_bytes());
+        raw.extend_from_slice(&i32::try_from(elements.len()).unwrap().to_be_bytes());
+        raw.extend_from_slice(&1_i32.to_be_bytes());
+        for element in elements {
+            match element {
+                None => raw.extend_from_slice(&(-1_i32).to_be_bytes()),
+                Some(bytes) => {
+                    raw.extend_from_slice(&i32::try_from(bytes.len()).unwrap().to_be_bytes());
+                    raw.extend_from_slice(bytes);
+                }
+            }
+        }
+        raw
+    }
+
+    fn point_bytes(lat: f64, lon: f64) -> Vec<u8> {
+        let mut raw = lon.to_be_bytes().to_vec();
+        raw.extend_from_slice(&lat.to_be_bytes());
+        raw
+    }
+
+    fn interval_bytes(micros: i64, days: i32, months: i32) -> Vec<u8> {
+        let mut raw = micros.to_be_bytes().to_vec();
+        raw.extend_from_slice(&days.to_be_bytes());
+        raw.extend_from_slice(&months.to_be_bytes());
+        raw
+    }
+
+    #[test]
+    fn a_point_array_encodes_and_decodes_each_location() {
+        assert_eq!(
+            param_text(
+                &json!([
+                    {"lat": 37.7749, "lon": -122.4194},
+                    {"lat": -33.8688, "lon": 151.2093},
+                ]),
+                &Type::POINT_ARRAY,
+                false,
+            )
+            .unwrap()
+            .as_deref(),
+            Some(r#"{"(-122.4194,37.7749)","(151.2093,-33.8688)"}"#)
+        );
+        assert_eq!(
+            param_text(
+                &json!([{"lat": 0.0, "lon": 0.0}, null]),
+                &Type::POINT_ARRAY,
+                false,
+            )
+            .unwrap()
+            .as_deref(),
+            Some(r#"{"(0,0)",NULL}"#)
+        );
+        assert_eq!(
+            param_text(&json!([]), &Type::POINT_ARRAY, false)
+                .unwrap()
+                .as_deref(),
+            Some("{}")
+        );
+        assert!(param_text(&json!([{"lat": 1}]), &Type::POINT_ARRAY, false).is_err());
+        assert!(param_text(&json!({"lat": 1, "lon": 2}), &Type::POINT_ARRAY, false).is_err());
+
+        let raw = array_bytes(
+            &Type::POINT,
+            &[
+                Some(point_bytes(37.7749, -122.4194)),
+                None,
+                Some(point_bytes(-33.8688, 151.2093)),
+            ],
+        );
+        assert_eq!(
+            decode(&Type::POINT_ARRAY, &raw).unwrap(),
+            json!([
+                {"lat": 37.7749, "lon": -122.4194},
+                null,
+                {"lat": -33.8688, "lon": 151.2093},
+            ])
+        );
+        assert_eq!(
+            decode(&Type::POINT_ARRAY, &array_bytes(&Type::POINT, &[])).unwrap(),
+            json!([])
+        );
+        assert!(decode(
+            &Type::POINT_ARRAY,
+            &array_bytes(&Type::POINT, &[Some(vec![0; 8])])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_interval_array_encodes_and_decodes_each_duration() {
+        assert_eq!(
+            param_text(
+                &json!(["26h0m0.0000015s", "-1m30.25s", "90m", "-1500ns"]),
+                &Type::INTERVAL_ARRAY,
+                false,
+            )
+            .unwrap()
+            .as_deref(),
+            Some(r#"{"26:00:00.000001","-0:01:30.250000","1:30:00","-0:00:00.000001"}"#)
+        );
+        assert_eq!(
+            param_text(&json!(["250us", null]), &Type::INTERVAL_ARRAY, false)
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"0:00:00.000250",NULL}"#)
+        );
+        assert_eq!(
+            param_text(&json!([]), &Type::INTERVAL_ARRAY, false)
+                .unwrap()
+                .as_deref(),
+            Some("{}")
+        );
+        assert!(param_text(&json!(["1 day"]), &Type::INTERVAL_ARRAY, false).is_err());
+        assert!(param_text(&json!("1s"), &Type::INTERVAL_ARRAY, false).is_err());
+
+        let hour = 3_600_000_000;
+        let raw = array_bytes(
+            &Type::INTERVAL,
+            &[
+                Some(interval_bytes(26 * hour + 1, 0, 0)),
+                None,
+                Some(interval_bytes(-hour, 1, 1)),
+                Some(interval_bytes(250, 0, 0)),
+            ],
+        );
+        assert_eq!(
+            decode(&Type::INTERVAL_ARRAY, &raw).unwrap(),
+            json!(["26h0m0.000001s", null, "743h0m0s", "250us"])
+        );
+        assert_eq!(
+            decode(&Type::INTERVAL_ARRAY, &array_bytes(&Type::INTERVAL, &[])).unwrap(),
+            json!([])
+        );
+        assert!(decode(
+            &Type::INTERVAL_ARRAY,
+            &array_bytes(&Type::INTERVAL, &[Some(vec![0; 12])])
+        )
+        .is_err());
+    }
 }

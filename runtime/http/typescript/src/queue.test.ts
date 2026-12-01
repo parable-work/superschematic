@@ -334,6 +334,67 @@ describe('locations and durations', () => {
     await expect(enqueue(client, delivery, { dropAt: { lat: 1 }, wait: '1s' })).rejects.toThrow('enqueue on delivery_planned_queue: field dropAt: {"lat":1} is no location');
     await expect(enqueue(client, delivery, { dropAt: { lat: 1, lon: 2 }, wait: '1 day' })).rejects.toThrow('enqueue on delivery_planned_queue: field wait: "1 day" is no duration');
   });
+
+  test('lists of locations and durations write their array columns, parse Postgres array OIDs 1017 and 1187, and refuse malformed lists or elements', async () => {
+    const route: QueueDefinition<{ stops: unknown; splits: unknown; detours?: unknown; pauses?: unknown }> = {
+      ...definition(),
+      table: 'delivery_planned_queue',
+      fields: [
+        { name: 'stops', column: 'stops', list: true, point: true },
+        { name: 'splits', column: 'splits', list: true, interval: true },
+        { name: 'detours', column: 'detours', list: true, point: true },
+        { name: 'pauses', column: 'pauses', list: true, interval: true },
+      ],
+    };
+    const client = recorder();
+    await enqueue(client, route, {
+      stops: [
+        { lat: 37.7749, lon: -122.4194 },
+        { lat: -33.8688, lon: 151.2093 },
+      ],
+      splits: ['26h0m0.0000015s', '-1m30.25s', '90m'],
+      detours: [],
+      pauses: ['250us'],
+    });
+    expect(client.queries[0]?.values).toEqual([
+      ['(-122.4194,37.7749)', '(151.2093,-33.8688)'],
+      ['26:00:00.000001', '-0:01:30.250000', '1:30:00'],
+      [],
+      ['0:00:00.000250'],
+    ]);
+    await expect(enqueue(client, route, { stops: { lat: 1, lon: 2 }, splits: [] })).rejects.toThrow(
+      'enqueue on delivery_planned_queue: field stops: {"lat":1,"lon":2} is no list'
+    );
+    await expect(enqueue(client, route, { stops: [{ lat: 1, lon: 2 }, { lat: 3 }], splits: [] })).rejects.toThrow(
+      'enqueue on delivery_planned_queue: field stops: element 1: {"lat":3} is no location'
+    );
+    await expect(enqueue(client, route, { stops: [], splits: '1s' })).rejects.toThrow(
+      'enqueue on delivery_planned_queue: field splits: "1s" is no list'
+    );
+    await expect(enqueue(client, route, { stops: [], splits: ['1s', '1 day'] })).rejects.toThrow(
+      'enqueue on delivery_planned_queue: field splits: element 1: "1 day" is no duration'
+    );
+
+    const claimClient = recorder({ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 });
+    await postgresQueue(claimClient, route).claim(1);
+    const types = claimClient.queries[1]?.types;
+    const parsePointArray = types?.getTypeParser(1017, 'text') as (text: string) => unknown;
+    const parseIntervalArray = types?.getTypeParser(1187, 'text') as (text: string) => unknown;
+    expect(parsePointArray('{}')).toEqual([]);
+    expect(parsePointArray('{"(-122.4194,37.7749)",NULL,"(151.2093,-33.8688)"}')).toEqual([
+      { lat: 37.7749, lon: -122.4194 },
+      null,
+      { lat: -33.8688, lon: 151.2093 },
+    ]);
+    expect(parseIntervalArray('{}')).toEqual([]);
+    expect(parseIntervalArray('{"26:00:00.000001",NULL,"1 mon 1 day -01:00:00","-2 days","00:00:00.00025"}')).toEqual([
+      '26h0m0.000001s',
+      null,
+      '743h0m0s',
+      '-48h0m0s',
+      '250us',
+    ]);
+  });
 });
 
 describe('enqueue', () => {
@@ -530,13 +591,17 @@ function createTable(table: string): string {
 )`;
 }
 
-/** A queue's table whose message holds a location, a POINT, and a duration, an INTERVAL, each required and optional, as sqlgen writes it. */
+/** A queue's table whose message holds locations, durations, and lists of each, each required and optional, as sqlgen writes it. */
 const deliveryTable = `CREATE TABLE delivery_planned_queue (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   drop_at POINT NOT NULL,
   wait INTERVAL NOT NULL,
   meet_at POINT,
   grace INTERVAL,
+  stops POINT[] DEFAULT '{}' NOT NULL,
+  splits INTERVAL[] DEFAULT '{}' NOT NULL,
+  detours POINT[],
+  pauses INTERVAL[],
   state TEXT DEFAULT 'ready' NOT NULL,
   attempts INTEGER DEFAULT 0 NOT NULL,
   due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
@@ -552,6 +617,10 @@ interface DeliveryPlanned {
   wait: string;
   meetAt?: { lat: number; lon: number };
   grace?: string;
+  stops: { lat: number; lon: number }[];
+  splits: string[];
+  detours?: { lat: number; lon: number }[];
+  pauses?: string[];
 }
 
 describe.skipIf(dsn === '')('on Postgres', () => {
@@ -621,6 +690,10 @@ describe.skipIf(dsn === '')('on Postgres', () => {
         { name: 'wait', column: 'wait', interval: true },
         { name: 'meetAt', column: 'meet_at', point: true },
         { name: 'grace', column: 'grace', interval: true },
+        { name: 'stops', column: 'stops', list: true, point: true },
+        { name: 'splits', column: 'splits', list: true, interval: true },
+        { name: 'detours', column: 'detours', list: true, point: true },
+        { name: 'pauses', column: 'pauses', list: true, interval: true },
       ];
       const def: QueueDefinition<DeliveryPlanned> = {
         ...definition('delivery_planned_queue'),
@@ -628,31 +701,75 @@ describe.skipIf(dsn === '')('on Postgres', () => {
         fields: deliveryFields,
         statements: statements('delivery_planned_queue', deliveryFields.map(f => f.column)),
       };
-      const full: DeliveryPlanned = { dropAt: { lat: 37.7749, lon: -122.4194 }, wait: '26h0m0.0000015s', meetAt: { lat: -33.8688, lon: 151.2093 }, grace: '-1m30.25s' };
+      const full: DeliveryPlanned = {
+        dropAt: { lat: 37.7749, lon: -122.4194 },
+        wait: '26h0m0.0000015s',
+        meetAt: { lat: -33.8688, lon: 151.2093 },
+        grace: '-1m30.25s',
+        stops: [
+          { lat: 37.7749, lon: -122.4194 },
+          { lat: -33.8688, lon: 151.2093 },
+        ],
+        splits: ['26h0m0.0000015s', '-1m30.25s'],
+        detours: [{ lat: 51.5074, lon: -0.1278 }],
+        pauses: ['250us'],
+      };
       await enqueue(pool, def, full);
-      await enqueue(pool, def, { dropAt: { lat: 0, lon: 0 }, wait: '-1500ns' });
-      const { rows } = await pool.query<{ x: number; y: number; wait: string; meet: string | null; grace: string | null }>(
-        'SELECT (drop_at)[0] AS x, (drop_at)[1] AS y, wait::text AS wait, meet_at::text AS meet, grace::text AS grace FROM delivery_planned_queue ORDER BY wait DESC'
+      await enqueue(pool, def, { dropAt: { lat: 0, lon: 0 }, wait: '-1500ns', stops: [], splits: [] });
+      const { rows } = await pool.query<{
+        x: number;
+        y: number;
+        wait: string;
+        meet: string | null;
+        grace: string | null;
+        stops: string;
+        splits: string;
+        detours: string | null;
+        pauses: string | null;
+      }>(
+        'SELECT (drop_at)[0] AS x, (drop_at)[1] AS y, wait::text AS wait, meet_at::text AS meet, grace::text AS grace, stops::text AS stops, splits::text AS splits, detours::text AS detours, pauses::text AS pauses FROM delivery_planned_queue ORDER BY wait DESC'
       );
       expect(rows).toEqual([
-        { x: -122.4194, y: 37.7749, wait: '26:00:00.000001', meet: '(151.2093,-33.8688)', grace: '-00:01:30.25' },
-        { x: 0, y: 0, wait: '-00:00:00.000001', meet: null, grace: null },
+        {
+          x: -122.4194,
+          y: 37.7749,
+          wait: '26:00:00.000001',
+          meet: '(151.2093,-33.8688)',
+          grace: '-00:01:30.25',
+          stops: '{"(-122.4194,37.7749)","(151.2093,-33.8688)"}',
+          splits: '{26:00:00.000001,-00:01:30.25}',
+          detours: '{"(-0.1278,51.5074)"}',
+          pauses: '{00:00:00.00025}',
+        },
+        {
+          x: 0,
+          y: 0,
+          wait: '-00:00:00.000001',
+          meet: null,
+          grace: null,
+          stops: '{}',
+          splits: '{}',
+          detours: null,
+          pauses: null,
+        },
       ]);
 
       const queue = postgresQueue(pool, def);
       const claims = await queue.claim(5);
       expect(claims.map(c => c.message).sort((a, b) => a.wait.localeCompare(b.wait))).toEqual([
-        { dropAt: { lat: 0, lon: 0 }, wait: '-1us' },
-        { ...full, wait: '26h0m0.000001s' },
+        { dropAt: { lat: 0, lon: 0 }, wait: '-1us', stops: [], splits: [] },
+        { ...full, wait: '26h0m0.000001s', splits: ['26h0m0.000001s', '-1m30.25s'] },
       ]);
       for (const claim of claims) await queue.release(claim.id, claim.token);
 
       // An interval with days and months reads as their hours.
-      await pool.query(`UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days'`);
+      await pool.query(
+        `UPDATE delivery_planned_queue SET wait = '1 mon 1 day -01:00:00', grace = '-2 days', splits = ARRAY['1 mon 1 day -01:00:00'::interval, '-2 days'::interval], pauses = ARRAY['-2 days'::interval]`
+      );
       const again = await queue.claim(5);
-      expect(again.map(c => [c.message.wait, c.message.grace])).toEqual([
-        ['743h0m0s', '-48h0m0s'],
-        ['743h0m0s', '-48h0m0s'],
+      expect(again.map(c => [c.message.wait, c.message.grace, c.message.splits, c.message.pauses])).toEqual([
+        ['743h0m0s', '-48h0m0s', ['743h0m0s', '-48h0m0s'], ['-48h0m0s']],
+        ['743h0m0s', '-48h0m0s', ['743h0m0s', '-48h0m0s'], ['-48h0m0s']],
       ]);
     } finally {
       await pool.end();

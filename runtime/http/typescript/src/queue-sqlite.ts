@@ -215,11 +215,11 @@ export function sqliteQueue<M>(db: SqlDatabase, queue: QueueDefinition<M>): Queu
 /** What a member a message sets writes to its column on SQLite. */
 export function sqliteColumnValue(value: unknown, field: QueueField): SqlValue {
   if (field.json) return JSON.stringify(value);
+  if (field.point) throw new Error('SQLite has no storage for a location');
   if (field.list) {
     if (!Array.isArray(value)) throw new Error(`${JSON.stringify(value)} is no list`);
     return JSON.stringify(value.map((element, i) => sqliteElement(element, field, `element ${i}: `)));
   }
-  if (field.point) throw new Error('SQLite has no storage for a location');
   const element = sqliteElement(value, field, '');
   if (typeof element === 'boolean') return element ? 1 : 0;
   if (typeof element === 'bigint') {
@@ -296,6 +296,16 @@ export function sqliteMemberValue(column: unknown, field: QueueField): unknown {
     if (field.uuid) return messageUUID(value, true);
     if (field.timestamp && Array.isArray(value)) {
       return value.map(element => (typeof element === 'string' ? new Date(element) : element));
+    }
+    if (field.interval && Array.isArray(value)) {
+      return value.map((element, i) => {
+        if (typeof element !== 'string') return element;
+        try {
+          return formatDuration(parseDuration(element));
+        } catch (error) {
+          throw new Error(`element ${i}: ${errorMessage(error)}`, { cause: error });
+        }
+      });
     }
     return value;
   }

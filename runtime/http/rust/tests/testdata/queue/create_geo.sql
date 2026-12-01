@@ -16,6 +16,10 @@ CREATE TABLE delivery_planned_queue (
   wait INTERVAL NOT NULL,
   meet_at POINT,
   grace INTERVAL,
+  stops POINT[] DEFAULT '{}' NOT NULL,
+  splits INTERVAL[] DEFAULT '{}' NOT NULL,
+  detours POINT[],
+  pauses INTERVAL[],
   state TEXT DEFAULT 'ready' NOT NULL,
   attempts INTEGER DEFAULT 0 NOT NULL,
   due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
@@ -26,9 +30,10 @@ CREATE TABLE delivery_planned_queue (
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
 
-COMMENT ON TABLE delivery_planned_queue IS 'Planned when a courier takes an order: where to leave it, and how long
-the courier waits there. Postgres holds a location as a POINT and a
-duration as an INTERVAL.';
+COMMENT ON TABLE delivery_planned_queue IS 'Planned when a courier takes an order: where to leave it, how long the
+courier waits there, and the stops and splits along the route. Postgres
+holds a location as a POINT (or POINT[]) and a duration as an INTERVAL
+(or INTERVAL[]).';
 
 -- Add foreign key constraints
 

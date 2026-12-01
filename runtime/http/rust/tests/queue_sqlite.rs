@@ -587,3 +587,108 @@ async fn a_worker_handles_every_message_on_sqlite() {
         1
     );
 }
+
+#[tokio::test]
+async fn duration_lists_round_trip_on_sqlite_and_fail_invalid_rows_alone() {
+    let db = Db::open("intervals");
+    db.exec(
+        r"CREATE TABLE intervals_planned_queue (
+            id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            splits TEXT DEFAULT '[]' NOT NULL,
+            pauses TEXT,
+            state TEXT DEFAULT 'ready' NOT NULL,
+            attempts INTEGER DEFAULT 0 NOT NULL,
+            due_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+            claim_expires_at TEXT,
+            claim_token TEXT,
+            last_error TEXT,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL
+        );",
+    );
+    let mut def = ping();
+    def.name = "IntervalsPlanned".into();
+    def.table = "intervals_planned_queue".into();
+    def.retain_seconds = 3600;
+    let rewrite = |sql: &str| {
+        sql.replace("ping_queue", "intervals_planned_queue")
+            .replace(
+                "RETURNING id, claim_token, attempts, sent_at",
+                "RETURNING id, claim_token, attempts, seq, splits, pauses",
+            )
+    };
+    let s = def.sqlite_statements.as_mut().unwrap();
+    s.insert = rewrite(&s.insert);
+    s.expire = rewrite(&s.expire);
+    s.claim = rewrite(&s.claim);
+    s.complete = rewrite(&s.complete);
+    s.fail = rewrite(&s.fail);
+    s.extend = rewrite(&s.extend);
+    s.release = rewrite(&s.release);
+    s.prune = rewrite(&s.prune);
+    s.due = rewrite(&s.due);
+    def.fields = vec![
+        serde_json::from_value(json!({"name": "seq", "column": "seq"})).unwrap(),
+        serde_json::from_value(
+            json!({"name": "splits", "column": "splits", "list": true, "interval": true}),
+        )
+        .unwrap(),
+        serde_json::from_value(
+            json!({"name": "pauses", "column": "pauses", "list": true, "interval": true}),
+        )
+        .unwrap(),
+    ];
+
+    db.enqueue(
+        &def,
+        &json!({"seq": 1, "splits": ["90m", "-1m30.25s", "250\u{00b5}s"], "pauses": ["1500ms"]}),
+    );
+    db.enqueue(&def, &json!({"seq": 2, "splits": []}));
+    let micro_insert =
+        "INSERT INTO intervals_planned_queue (seq, splits) VALUES (3, '[\"1500ms\",\"250\u{00b5}s\"]')";
+    db.exec(micro_insert);
+    db.exec(
+        r#"INSERT INTO intervals_planned_queue (seq, splits) VALUES (4, '["not a duration"]')"#,
+    );
+
+    let stored: (String, Option<String>) = db
+        .connection()
+        .query_row(
+            "SELECT splits, pauses FROM intervals_planned_queue WHERE seq = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored,
+        (
+            r#"["1h30m0s","-1m30.25s","250us"]"#.to_string(),
+            Some(r#"["1.5s"]"#.to_string())
+        )
+    );
+
+    let queue = db.queue(def);
+    let mut claims = queue.claim(10, Duration::from_secs(60)).await.unwrap();
+    claims.sort_by_key(|c| c.message["seq"].as_i64().unwrap());
+    let messages: Vec<Value> = claims.into_iter().map(|c| c.message).collect();
+    assert_eq!(
+        messages,
+        vec![
+            json!({"seq": 1, "splits": ["1h30m0s", "-1m30.25s", "250us"], "pauses": ["1.5s"]}),
+            json!({"seq": 2, "splits": []}),
+            json!({"seq": 3, "splits": ["1.5s", "250us"]}),
+        ]
+    );
+
+    let (state, attempts, error): (String, i64, String) = db
+        .connection()
+        .query_row(
+            "SELECT state, attempts, last_error FROM intervals_planned_queue WHERE seq = 4",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((state.as_str(), attempts), ("ready", 1));
+    assert!(error.starts_with(&format!("{UNREADABLE}: ")), "{error}");
+}

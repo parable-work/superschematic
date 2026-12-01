@@ -71,10 +71,12 @@ func testQueuesWriteWhatTheGoORMWrites(t *testing.T, fixture string) {
 		}
 		for j, f := range q.Fields {
 			gf := g.Fields[j]
+			wantPoint := gf.IsGeoPoint || gf.IsGeoPointList
+			wantInterval := gf.IsInterval || gf.IsIntervalList
 			if f.Name != gf.Name || f.Column != gf.QuotedDBName || f.JSON != gf.IsJSONField || f.List != gf.NativeList() || f.Default != gf.EnumDefault ||
-				f.Point != gf.IsGeoPoint || f.Interval != gf.IsInterval {
+				f.Point != wantPoint || f.Interval != wantInterval {
 				t.Errorf("queue %s field %s: queues.ts writes %+v, the Go ORM column %s, JSON %v, list %v, default %q, point %v, interval %v",
-					q.Name, f.Name, f, gf.QuotedDBName, gf.IsJSONField, gf.NativeList(), gf.EnumDefault, gf.IsGeoPoint, gf.IsInterval)
+					q.Name, f.Name, f, gf.QuotedDBName, gf.IsJSONField, gf.NativeList(), gf.EnumDefault, wantPoint, wantInterval)
 			}
 		}
 		// On SQLite (D53, amended): the same statements, or none for the
@@ -96,16 +98,16 @@ func testQueuesWriteWhatTheGoORMWrites(t *testing.T, fixture string) {
 
 // TestQueuesLeaveOutWhatTheClientCannotHold: a queue whose message holds a
 // value the TypeScript queue client cannot write and read back yet, a list
-// of Temporal.Duration values, which Postgres holds as an INTERVAL[], is
-// left out of queues.ts with why, and the other queues are written.
+// of Generic.JSON values, is left out of queues.ts with why, and the other
+// queues are written.
 func TestQueuesLeaveOutWhatTheClientCannotHold(t *testing.T) {
 	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-queue-db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema.Scalars["Temporal.Duration"] = &ir.ScalarDef{Name: "Temporal.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL"}}
+	schema.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageObject, TypeMappings: map[string]string{"sql": "JSONB"}}
 	ping := schema.Types["Ping"]
-	ping.Fields = append(ping.Fields, &ir.FieldDef{Name: "every", TypeRef: ir.TypeRef{Name: "Temporal.Duration", IsArray: true}})
+	ping.Fields = append(ping.Fields, &ir.FieldDef{Name: "items", TypeRef: ir.TypeRef{Name: "Generic.JSON", IsArray: true}})
 	output, err := Generate(schema, Options{SchemaName: "fixture-queue-db", Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +121,7 @@ func TestQueuesLeaveOutWhatTheClientCannotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Queue Ping is left out: field every is a list of Temporal.Duration values, an INTERVAL[] column, which the TypeScript queue client does not read yet.",
+		"Queue Ping is left out: field items is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type.",
 		"import type { OrderChanged, OrderPlaced, StockChecked, StockMoved, SyncRequested } from './types';",
 		"export const orderPlacedQueue: QueueDefinition<OrderPlaced> = {",
 	} {
