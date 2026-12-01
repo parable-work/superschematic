@@ -712,4 +712,76 @@ describe('an error of the transaction', () => {
     const { orm } = fake('team', teamColumns);
     await expect(tableRead(orm, read, ctx, request({ id: 'i1' }))).rejects.toThrow('the repositories hold no issue, the repository of Issue');
   });
+
+  test('SQLite constraint errors map to the same 400, 404 and 409 problems as Postgres (#809)', async () => {
+    const memberCols = [
+      { name: 'id', column: 'id', key: true, required: true, uuid: true, filter: ['eq'] },
+      { name: 'teamId', column: 'team', required: true, relation: 'Team', uuid: true, filter: ['eq'] },
+      { name: 'member', column: 'member', required: true, uuid: true, filter: ['eq'] },
+    ];
+    const nestedCreate: TableOperation = {
+      kind: 'create',
+      type: 'TeamMember',
+      repository: 'teamMember',
+      parents: ['teamId'],
+      view: ['id', 'teamId', 'member'],
+      body: ['member'],
+    };
+    const flatCreate: TableOperation = {
+      kind: 'create',
+      type: 'TeamMember',
+      repository: 'teamMember',
+      view: ['id', 'teamId', 'member'],
+      body: ['teamId', 'member'],
+    };
+    const ormFor = (createErr: Error, teamFound: unknown) => {
+      const teamMemberRepo = {
+        def: { name: 'TeamMember', key: 'id', columns: memberCols },
+        createOne: () => Promise.reject(createErr),
+      };
+      const teamRepo = {
+        def: { name: 'Team', key: 'id', columns: [{ name: 'id', column: 'id', key: true, required: true }] },
+        findOne: () => Promise.resolve(teamFound),
+      };
+      const tx = {
+        teamMember: teamMemberRepo,
+        team: teamRepo,
+        asSystem: () => ({ teamMember: teamMemberRepo, team: teamRepo }),
+      };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+
+    // Trigger RAISE(ABORT) naming team_member.member maps to 400 at member.
+    for (const msg of [
+      'FOREIGN KEY constraint failed: team_member.member (names no user or team)',
+      'FOREIGN KEY constraint failed: team_member.member (team cannot be a member of itself)',
+      'D1_ERROR: FOREIGN KEY constraint failed: team_member.member (names no user or team): SQLITE_CONSTRAINT',
+    ]) {
+      const p = await problemOf(tableCreate(ormFor(new Error(msg), { id: 't1' }), nestedCreate, ctx, request({ teamId: 't1' }, { member: 'u9' })));
+      expect(p).toMatchObject({ status: 400, code: 'bad_request' });
+      expect((p.errors as Record<string, unknown>)?.member).toEqual([{ validator: 'reference', message: 'names no row' }]);
+    }
+
+    // Bare SQLite FK error probes the target table: 404 when parent, 400 at teamId when body.
+    const nestedMissing = await problemOf(tableCreate(ormFor(new Error('FOREIGN KEY constraint failed'), null), nestedCreate, ctx, request({ teamId: 't9' }, { member: 'u1' })));
+    expect(nestedMissing).toMatchObject({ status: 404, code: 'not_found', detail: 'Team not found' });
+
+    const flatMissing = await problemOf(tableCreate(ormFor(new Error('FOREIGN KEY constraint failed'), null), flatCreate, ctx, request({}, { teamId: 't9', member: 'u1' })));
+    expect(flatMissing).toMatchObject({ status: 400, code: 'bad_request' });
+    expect((flatMissing.errors as Record<string, unknown>)?.teamId).toEqual([{ validator: 'reference', message: 'names no Team' }]);
+
+    // SQLite UNIQUE error maps to 409 naming the columns' members.
+    const dup = await problemOf(tableCreate(ormFor(new Error('UNIQUE constraint failed: team_member.team, team_member.member'), { id: 't1' }), nestedCreate, ctx, request({ teamId: 't1' }, { member: 'u1' })));
+    expect(dup).toMatchObject({ status: 409, code: 'conflict', detail: 'TeamMember with that teamId and member already exists' });
+  });
 });

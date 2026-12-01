@@ -1474,6 +1474,7 @@ var externalFieldDecorators = map[string]bool{
 	"audience":          true,
 	"accessGrants":      true,
 	"accessLog":         true,
+	"team":              true,
 	"teamMembers":       true,
 	"notifier":          true,
 	"channelIdentities": true,
@@ -1547,6 +1548,9 @@ func (w *walker) applySource(td *ir.TypeDef, src *decoratorRef) {
 		w.suppressRecording, w.foreignClass = prevSuppress, prevForeign
 		w.externalTypes[target] = ext
 		w.flattenRelatedTypes(targetService, sourceFields)
+		if ext.TeamMembers != nil {
+			w.flattenExternalTeamType(targetService, id.pkg, declFile)
+		}
 	}
 
 	sourceByName := make(map[string]*ir.FieldDef, len(sourceFields))
@@ -1591,6 +1595,62 @@ func (w *walker) flattenRelatedTypes(service string, sourceFields []*ir.FieldDef
 			continue
 		}
 		w.externalTypes[related] = &ir.TypeDef{Name: name, Fields: w.resolveDetached(decl)}
+	}
+}
+
+// flattenExternalTeamType records the @team table of a cross-service
+// @teamMembers target's package in externalTypes so access.ExpandExternal can
+// wire TeamMember.team as a relation even when the API has no loaded database
+// dependency (e.g. a hand-written route with @source(TeamMember), #809).
+func (w *walker) flattenExternalTeamType(service, pkg string, declFile *astSourceFile) {
+	scan := func(file *astSourceFile) bool {
+		if file == nil {
+			return false
+		}
+		for _, stmt := range file.Statements.Nodes {
+			if stmt.Kind != kindClassDeclaration || !isExported(stmt) || stmt.Name() == nil {
+				continue
+			}
+			isTeam := false
+			for _, d := range w.decoratorsOf(stmt) {
+				if d.id.name == "team" {
+					isTeam = true
+					break
+				}
+			}
+			if !isTeam {
+				continue
+			}
+			name := stmt.Name().Text()
+			key := service + "." + name
+			if existing, ok := w.externalTypes[key]; ok {
+				if existing.Team == nil {
+					existing.Team = &ir.TeamDef{}
+				}
+				return true
+			}
+			w.externalTypes[key] = &ir.TypeDef{
+				Name:   name,
+				Team:   &ir.TeamDef{},
+				Fields: w.resolveDetached(stmt),
+			}
+			return true
+		}
+		return false
+	}
+	if scan(declFile) || w.sp == nil || w.sp.corsa == nil {
+		return
+	}
+	for _, file := range w.sp.corsa.sourceFiles() {
+		if file == declFile {
+			continue
+		}
+		if pkg != "" && w.packages.nameForFile(file.FileName()) != pkg {
+			continue
+		}
+		if scan(file) {
+			return
+		}
 	}
 }
 

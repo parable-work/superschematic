@@ -180,6 +180,17 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		}
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
 	}
+	// Team membership triggers (#809): insert/update member validation
+	// (Refuses: true) on @teamMembers, and delete cleanup on User and @team.
+	for _, c := range out.TeamMemberChecks {
+		for _, t := range c.SQLiteTriggers(qs) {
+			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin, Refuses: t.Refuses})
+		}
+	}
+	for _, c := range out.TeamMemberClears {
+		t := c.SQLiteTrigger(qs)
+		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
+	}
 	// Search's row triggers (D155, D186): each @searchable table's after
 	// each write, which delete its index row with it, copy its audience and
 	// enqueue it, and its sub-tables', which enqueue the row they belong to.

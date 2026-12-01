@@ -25,6 +25,7 @@ var goAccessCases = []string{
 	"the reads, counts and writes of the repositories keep to the caller",
 	"a named row is visible to its owner and to the principals it names",
 	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
+	"team memberships validate team and member and clean up on user or team delete",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a row rule follows a path through the table's relations",
@@ -398,8 +399,22 @@ func TestAccess(t *testing.T) {
 	t.Cleanup(server.Close)
 	as := func(token string) client { return client{t: t, base: server.URL, token: token} }
 
-	// The contracts, written by the system: contract A lists the party.
+	// The users and contracts, written by the system: accounts exist for the
+	// users who join teams (#809), and contract A lists the party.
 	system := orm.AsSystem(ctx)
+	for _, u := range []struct {
+		id    string
+		email string
+	}{
+		{ownerID, "owner@example.com"},
+		{otherID, "other@example.com"},
+		{namedID, "named@example.com"},
+	} {
+		uid := id(t, u.id)
+		if _, err := db.GetAccountRepository().CreateOne(system, &dbtypes.Account{Id: &uid, Email: dbtypes.ContactEmail(u.email)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	contractA, err := db.GetContractRepository().CreateOne(system, &dbtypes.Contract{Name: "A", Status: "open", Terms: "Pay on the first"})
 	if err != nil {
 		t.Fatal(err)
@@ -567,15 +582,17 @@ func TestAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		membership, err := db.GetTeamMemberRepository().CreateOne(system, &dbtypes.TeamMember{Team: *inner.Id, Member: id(t, namedID)})
-		if err != nil {
-			t.Fatal(err)
+		namedWire := id(t, namedID).String()
+		membership := as(owner).ok(http.MethodPost, "/teams/"+inner.Id.String()+"/members", map[string]any{"member": namedWire})
+		if membership["teamId"] != inner.Id.String() || membership["member"] != namedWire {
+			t.Fatalf("created membership = %+v", membership)
 		}
-		for _, m := range []dbtypes.TeamMember{{Team: *outer.Id, Member: *inner.Id}, {Team: *inner.Id, Member: *outer.Id}} {
-			if _, err := db.GetTeamMemberRepository().CreateOne(system, &m); err != nil {
-				t.Fatal(err)
-			}
-		}
+		as(owner).ok(http.MethodPost, "/teams/"+outer.Id.String()+"/members", map[string]any{"member": inner.Id.String()})
+		as(owner).ok(http.MethodPost, "/teams/"+inner.Id.String()+"/members", map[string]any{"member": outer.Id.String()})
+		gotMembers := texts(as(owner).items("/teams/"+inner.Id.String()+"/members"), "member")
+		wantMembers := []string{namedWire, outer.Id.String()}
+		sort.Strings(wantMembers)
+		equal(t, "inner team members", gotMembers, wantMembers)
 		doc, err := db.GetDocumentRepository().CreateOne(asOwner, &dbtypes.Document{Title: "For the outer team", Audience: "named", AudienceNamed: []dbtypes.IdentityUUID{*outer.Id}, AgentAccess: "readOnly"})
 		if err != nil {
 			t.Fatal(err)
@@ -597,13 +614,66 @@ func TestAccess(t *testing.T) {
 		if len(teams) != 2 {
 			t.Errorf("the member's teams are %v, want the inner and the outer once each", teams)
 		}
-		if err := db.GetTeamMemberRepository().DeleteOne(system, *membership.Id); err != nil {
-			t.Fatal(err)
-		}
+		as(owner).ok(http.MethodDelete, "/teams/"+inner.Id.String()+"/members/"+membership["id"].(string), nil)
 		is(t, "the read once removed", as(named).status(http.MethodGet, path, nil), http.StatusNotFound)
 		if slices.Contains(texts(as(named).items("/documents"), "title"), "For the outer team") {
 			t.Error("the member removed still lists it")
 		}
+	})
+
+	t.Run("team memberships validate team and member and clean up on user or team delete", func(t *testing.T) {
+		alpha, err := db.GetTeamRepository().CreateOne(system, &dbtypes.Team{Name: "Alpha"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		beta, err := db.GetTeamRepository().CreateOne(system, &dbtypes.Team{Name: "Beta"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tempUser, err := db.GetAccountRepository().CreateOne(system, &dbtypes.Account{Email: dbtypes.ContactEmail("temp@example.com")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		unknownID := id(t, "00000000-0000-4000-8000-0000000000f9").String()
+
+		expectBadField := func(name, path string, body map[string]any, field string) {
+			t.Helper()
+			r := as(owner).do(http.MethodPost, path, body)
+			is(t, name+" status", r.status, http.StatusBadRequest)
+			errs, _ := r.body["errors"].(map[string]any)
+			if errs == nil || errs[field] == nil {
+				t.Errorf("%s: expected 400 naming %s, got %s", name, field, r.raw)
+			}
+		}
+
+		// Invalid team: 400 at teamId on flat route, 404 on nested route.
+		expectBadField("invalid team in body", "/team-members", map[string]any{"teamId": unknownID, "member": tempUser.Id.String()}, "teamId")
+		is(t, "invalid team in path", as(owner).status(http.MethodPost, "/teams/"+unknownID+"/members", map[string]any{"member": tempUser.Id.String()}), http.StatusNotFound)
+
+		// Nonexistent member, party id, and self-membership: 400 naming member.
+		expectBadField("nonexistent member nested", "/teams/"+alpha.Id.String()+"/members", map[string]any{"member": unknownID}, "member")
+		expectBadField("nonexistent member flat", "/team-members", map[string]any{"teamId": alpha.Id.String(), "member": unknownID}, "member")
+		expectBadField("party as member", "/teams/"+alpha.Id.String()+"/members", map[string]any{"member": partyID}, "member")
+		expectBadField("self-membership nested", "/teams/"+alpha.Id.String()+"/members", map[string]any{"member": alpha.Id.String()}, "member")
+		expectBadField("self-membership flat", "/team-members", map[string]any{"teamId": alpha.Id.String(), "member": alpha.Id.String()}, "member")
+
+		// Valid memberships: user in alpha, and cycle alpha <-> beta.
+		as(owner).ok(http.MethodPost, "/teams/"+alpha.Id.String()+"/members", map[string]any{"member": tempUser.Id.String()})
+		as(owner).ok(http.MethodPost, "/teams/"+alpha.Id.String()+"/members", map[string]any{"member": beta.Id.String()})
+		as(owner).ok(http.MethodPost, "/teams/"+beta.Id.String()+"/members", map[string]any{"member": alpha.Id.String()})
+
+		// Deleting the user removes its memberships via the delete trigger.
+		if err := db.GetAccountRepository().DeleteOne(system, *tempUser.Id); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "alpha members after user delete", texts(as(owner).items("/teams/"+alpha.Id.String()+"/members"), "member"), []string{beta.Id.String()})
+
+		// Deleting beta cascades rows where team=beta and clears rows where member=beta.
+		if err := db.GetTeamRepository().DeleteOne(system, *beta.Id); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "alpha members after beta delete", texts(as(owner).items("/teams/"+alpha.Id.String()+"/members"), "member"), []string{})
+		equal(t, "beta members after beta delete", texts(as(owner).items("/teams/"+beta.Id.String()+"/members"), "member"), []string{})
 	})
 
 	t.Run("a document inherits its folder's audience, and follows it when the folder's changes", func(t *testing.T) {

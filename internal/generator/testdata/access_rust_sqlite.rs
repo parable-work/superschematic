@@ -177,7 +177,15 @@ fn per_record_access_on_sqlite() {
     let (owner, other, named) = (user(&owner_id), user(&other_id), user(&named_id));
     let system = Who::System;
 
-    // The contracts, written by the system: contract A lists the party.
+    // The users and contracts, written by the system: accounts exist for the
+    // users who join teams (#809), and contract A lists the party.
+    for (uid, email) in [
+        (&owner_id, "owner@example.com"),
+        (&other_id, "other@example.com"),
+        (&named_id, "named@example.com"),
+    ] {
+        file.create(&system, "Account", json!({"id": uid, "email": email})).unwrap();
+    }
     let a = file.create(&system, "Contract", json!({"name": "A", "terms": "Pay on the first"})).unwrap();
     let b = file.create(&system, "Contract", json!({"name": "B", "terms": "Pay on the last"})).unwrap();
     let (contract_a, contract_b) = (id(&a), id(&b));
@@ -229,14 +237,14 @@ fn per_record_access_on_sqlite() {
     case("a named row is visible to its owner and to the principals it names");
 
     // A member of a nested team sees a row named for the outer team, and
-    // stops seeing it once removed (#735): the named one is in the inner
+    // stops seeing it once removed (#735, #809): the named one is in the inner
     // team, which is in the outer team, and the outer team is in the inner
     // one too, a cycle the read of a caller's teams ends.
     let outer = id(&file.create(&system, "Team", json!({"name": "Outer"})).unwrap());
     let inner = id(&file.create(&system, "Team", json!({"name": "Inner"})).unwrap());
-    let membership = id(&file.create(&system, "TeamMember", json!({"team": inner, "member": named_id})).unwrap());
-    file.create(&system, "TeamMember", json!({"team": outer, "member": inner})).unwrap();
-    file.create(&system, "TeamMember", json!({"team": inner, "member": outer})).unwrap();
+    let membership = id(&file.create(&system, "TeamMember", json!({"teamId": inner, "member": named_id})).unwrap());
+    file.create(&system, "TeamMember", json!({"teamId": outer, "member": inner})).unwrap();
+    file.create(&system, "TeamMember", json!({"teamId": inner, "member": outer})).unwrap();
     let for_team = id(&file
         .create(&owner, "Document", json!({"title": "For the outer team", "audience": "named", "audienceNamed": [outer]}))
         .unwrap());
@@ -260,6 +268,86 @@ fn per_record_access_on_sqlite() {
     assert!(!file.sees(&with_teams(&named_id), "Document", &for_team));
     assert!(!file.titles(&with_teams(&named_id), "Document").contains(&"For the outer team".to_owned()));
     case("a member of a nested team sees a row named for the outer team, and stops seeing it once removed");
+
+    // Team memberships validate team and member and clean up on user or team
+    // delete on SQLite (#809), through table operations matching the router.
+    let member_tables = types::orm::sqlite::tables(Arc::clone(&file.database)).with_keys(file.keys.clone());
+    let nested_create: &'static TableOperation = Box::leak(Box::new(
+        TableOperation::parse(
+            r#"{"kind": "create", "type": "TeamMember", "name": "addTeamMember", "parents": ["teamId"], "view": ["id", "teamId", "member"], "body": ["member"]}"#,
+        )
+        .unwrap(),
+    ));
+    let flat_create: &'static TableOperation = Box::leak(Box::new(
+        TableOperation::parse(
+            r#"{"kind": "create", "type": "TeamMember", "name": "createTeamMember", "view": ["id", "teamId", "member"], "body": ["teamId", "member"]}"#,
+        )
+        .unwrap(),
+    ));
+    let alpha = id(&file.create(&system, "Team", json!({"name": "Alpha"})).unwrap());
+    let beta = id(&file.create(&system, "Team", json!({"name": "Beta"})).unwrap());
+    let temp_user = id(&file.create(&system, "Account", json!({"email": "temp@example.com"})).unwrap());
+    let unknown_id = uuid(0xf9);
+    let caller = || Principal::new(owner_id.clone(), Vec::<String>::new());
+
+    // Invalid teamId: 400 naming teamId on flat create, 404 on nested create.
+    let flat_bad_team = TableRequest {
+        input: Some(json!({"teamId": unknown_id, "member": temp_user})),
+        ..TableRequest::default()
+    };
+    let err = ready(member_tables.serve(flat_create, Some(caller()), flat_bad_team)).unwrap_err();
+    assert_eq!(err.status.as_u16(), 400, "{err:?}");
+    assert!(err.errors.as_ref().and_then(|e| e.get("teamId")).is_some(), "{err:?}");
+
+    let mut nested_bad_team = TableRequest {
+        input: Some(json!({"member": temp_user})),
+        ..TableRequest::default()
+    };
+    nested_bad_team.path_arg("teamId", &unknown_id).unwrap();
+    let err = ready(member_tables.serve(nested_create, Some(caller()), nested_bad_team)).unwrap_err();
+    assert_eq!(err.status.as_u16(), 404, "{err:?}");
+
+    // Nonexistent member, party id, and self-membership: 400 naming member.
+    for (op, team_path, body) in [
+        (nested_create, Some(alpha.as_str()), json!({"member": unknown_id})),
+        (flat_create, None, json!({"teamId": alpha, "member": unknown_id})),
+        (nested_create, Some(alpha.as_str()), json!({"member": party_id})),
+        (nested_create, Some(alpha.as_str()), json!({"member": alpha})),
+        (flat_create, None, json!({"teamId": alpha, "member": alpha})),
+    ] {
+        let mut req = TableRequest {
+            input: Some(body),
+            ..TableRequest::default()
+        };
+        if let Some(tid) = team_path {
+            req.path_arg("teamId", tid).unwrap();
+        }
+        let err = ready(member_tables.serve(op, Some(caller()), req)).unwrap_err();
+        assert_eq!(err.status.as_u16(), 400, "{err:?}");
+        assert!(err.errors.as_ref().and_then(|e| e.get("member")).is_some(), "{err:?}");
+    }
+
+    // Valid memberships: user in alpha, plus cycle alpha <-> beta.
+    file.create(&system, "TeamMember", json!({"teamId": alpha, "member": temp_user})).unwrap();
+    file.create(&system, "TeamMember", json!({"teamId": alpha, "member": beta})).unwrap();
+    file.create(&system, "TeamMember", json!({"teamId": beta, "member": alpha})).unwrap();
+    let members_of = |tid: &str| -> Vec<String> {
+        let filter = values(json!({"teamId": {"eq": tid}}));
+        file.tx(&system, |r| r.table("TeamMember")?.find_many(Some(&filter), &FindOptions::default()))
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row["member"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Deleting the user removes its membership via trg_account_team_members_clear.
+    file.tx(&system, |r| r.table("Account")?.delete_one(&Value::from(temp_user.as_str()), &Default::default())).unwrap();
+    assert_eq!(members_of(&alpha), vec![beta.clone()]);
+    // Deleting beta cascades rows where team=beta and clears rows where member=beta.
+    file.tx(&system, |r| r.table("Team")?.delete_one(&Value::from(beta.as_str()), &Default::default())).unwrap();
+    assert!(members_of(&alpha).is_empty());
+    assert!(members_of(&beta).is_empty());
+    case("team memberships validate team and member and clean up on user or team delete");
 
     // A document inherits its folder's audience, and follows it when the
     // folder's changes: the file's trigger cascades it.

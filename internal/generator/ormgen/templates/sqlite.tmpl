@@ -1727,6 +1727,7 @@ var sqliteConstraints = []struct{ words, code string }{
 	{"UNIQUE constraint failed: ", "23505"},
 	{"NOT NULL constraint failed: ", "23502"},
 	{"CHECK constraint failed: ", "23514"},
+	{"FOREIGN KEY constraint failed: ", "23503"},
 	{"FOREIGN KEY constraint failed", "23503"},
 }
 
@@ -1749,7 +1750,7 @@ func sqliteConstraint(err error) *pgconn.PgError {
 		}
 		refused := &pgconn.PgError{Severity: "ERROR", Code: c.code, Message: text}
 		var columns []string
-		if c.code == "23505" || c.code == "23502" {
+		if c.code == "23505" || c.code == "23502" || (c.code == "23503" && strings.HasSuffix(c.words, ": ")) {
 			// table.column, table.column; an index over an expression is
 			// "index 'name'", which names no column.
 			if !strings.HasPrefix(named, "index ") {
@@ -1772,6 +1773,11 @@ func sqliteConstraint(err error) *pgconn.PgError {
 		case "23502":
 			if len(columns) == 1 {
 				refused.ColumnName = columns[0]
+			}
+		case "23503":
+			if len(columns) == 1 {
+				refused.ColumnName = columns[0]
+				refused.Detail = "Key (" + columns[0] + ")=(...) is not present."
 			}
 		case "23514":
 			refused.ConstraintName = named

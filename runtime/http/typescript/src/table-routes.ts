@@ -217,16 +217,63 @@ const NOT_NULL_VIOLATION = '23502';
 
 const SQLSTATE = /^[0-9A-Z]{5}$/u;
 
-/** The Postgres error an error is, or is caused by; undefined for any other. */
+/** The SQLite constraint messages mapped onto Postgres's SQLSTATEs so table routes handle both dialects alike. */
+const SQLITE_CONSTRAINTS: readonly { readonly words: string; readonly code: string }[] = [
+  { words: 'UNIQUE constraint failed: ', code: UNIQUE_VIOLATION },
+  { words: 'NOT NULL constraint failed: ', code: NOT_NULL_VIOLATION },
+  { words: 'FOREIGN KEY constraint failed: ', code: FOREIGN_KEY_VIOLATION },
+  { words: 'FOREIGN KEY constraint failed', code: FOREIGN_KEY_VIOLATION },
+];
+
+/** Parses a SQLite or D1 constraint message into a Postgres-shaped DatabaseError, or undefined for any other message. */
+function sqliteDatabaseError(message: string): DatabaseError | undefined {
+  for (const { words, code } of SQLITE_CONSTRAINTS) {
+    const at = message.indexOf(words);
+    if (at < 0) continue;
+    if (!words.endsWith(': ')) return { code };
+    let named = message.slice(at + words.length);
+    const d1 = named.indexOf(': SQLITE_CONSTRAINT');
+    if (d1 >= 0) named = named.slice(0, d1);
+    const paren = named.indexOf(' (');
+    if (paren >= 0) named = named.slice(0, paren);
+    if (named.startsWith('index ')) return { code };
+    const columns: string[] = [];
+    for (const part of named.split(', ')) {
+      const dot = part.lastIndexOf('.');
+      if (dot < 0) {
+        columns.length = 0;
+        break;
+      }
+      columns.push(part.slice(dot + 1).trim());
+    }
+    if (code === UNIQUE_VIOLATION) {
+      return columns.length > 0 ? { code, detail: `Key (${columns.join(', ')})=(...) already exists.` } : { code };
+    }
+    if (code === NOT_NULL_VIOLATION) {
+      return columns.length === 1 ? { code, column: columns[0] } : { code };
+    }
+    if (code === FOREIGN_KEY_VIOLATION) {
+      return columns.length === 1 ? { code, detail: `Key (${columns[0]})=(...) is not present.`, column: columns[0] } : { code };
+    }
+    return { code };
+  }
+  return undefined;
+}
+
+/** The Postgres or SQLite constraint error an error is, or is caused by; undefined for any other. */
 function databaseError(error: unknown): DatabaseError | undefined {
   for (let candidate = error, depth = 0; candidate !== null && typeof candidate === 'object' && depth < 4; depth++) {
-    const { code, detail, column } = candidate as { code?: unknown; detail?: unknown; column?: unknown };
+    const { code, detail, column, message } = candidate as { code?: unknown; detail?: unknown; column?: unknown; message?: unknown };
     if (typeof code === 'string' && SQLSTATE.test(code)) {
       return {
         code,
         ...(typeof detail === 'string' ? { detail } : {}),
         ...(typeof column === 'string' ? { column } : {}),
       };
+    }
+    if (typeof message === 'string') {
+      const sqlite = sqliteDatabaseError(message);
+      if (sqlite !== undefined) return sqlite;
     }
     candidate = (candidate as { cause?: unknown }).cause;
   }
@@ -609,6 +656,36 @@ function stripNullBehaviorMembers(value: unknown): unknown {
 }
 
 /**
+ * When SQLite refuses a foreign key without naming the column, probes each
+ * relation column written by a create or update against the target table (as
+ * system, including soft-deleted rows) so a missing parent answers 404 and a
+ * missing body reference answers 400 at that member, matching Postgres and the
+ * Rust runtime.
+ */
+async function probeForeignKeys(operation: TableOperation, columns: readonly ColumnShape[], tx: TxShape, written: Values, error: unknown): Promise<never> {
+  const failed = databaseError(error);
+  if (failed?.code === FOREIGN_KEY_VIOLATION && failed.detail === undefined) {
+    const system = tx.asSystem?.() ?? tx;
+    const body = operation.body ?? [];
+    for (const member of [...(operation.parents ?? []), ...body]) {
+      const value = written[member];
+      if (value === undefined || value === null) continue;
+      const column = columns.find(candidate => candidate.name === member);
+      if (!column?.relation) continue;
+      const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === column.relation) as RepositoryShape | undefined;
+      const targetKey = target?.def?.columns?.find(candidate => candidate.key)?.name;
+      if (!target || !targetKey) continue;
+      const found = await target.findOne({ [targetKey]: { eq: value } }, { includeDeleted: true });
+      if (found === null) {
+        if (operation.parents?.includes(member)) throw notFound(`${column.relation} not found`, { cause: error });
+        if (body.includes(member)) throw memberRefusal(member, 'reference', `names no ${column.relation}`, error);
+      }
+    }
+  }
+  throw error;
+}
+
+/**
  * A create (D106): a row of the body's members, one that is absent or
  * null left unset, so its column takes its default, and of each parent the
  * path names; the view of the row as the write left it.
@@ -652,7 +729,13 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
         if (Object.keys(entries).length > 0) behaviors = entries;
       }
     }
-    const created = behaviors ? await repository.createOne(input, { behaviors }) : await repository.createOne(input);
+    let created: Row;
+    try {
+      created = behaviors ? await repository.createOne(input, { behaviors }) : await repository.createOne(input);
+    } catch (error) {
+      await probeForeignKeys(operation, columns, tx, input, error);
+      throw error;
+    }
     // The state the body names for the row to start in (D109): the row is
     // created in its Workflow's initial state, and moved by the Workflow's
     // own transition, in this transaction and as the route's caller, so
@@ -700,7 +783,14 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
       update[member] = body[member];
     }
     if (Object.keys(update).length === 0) return (await viewsOf(operation, [row], ctx, tx))[0];
-    return (await viewsOf(operation, [await repository.updateOne(row[operation.key!], update)], ctx, tx))[0];
+    let updated: Row;
+    try {
+      updated = await repository.updateOne(row[operation.key!], update);
+    } catch (error) {
+      await probeForeignKeys(operation, columns, tx, update, error);
+      throw error;
+    }
+    return (await viewsOf(operation, [updated], ctx, tx))[0];
   });
 }
 

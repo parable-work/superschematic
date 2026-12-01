@@ -13,6 +13,7 @@ package access
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
@@ -50,7 +51,7 @@ func Expand(schema *ir.Schema) []string {
 		used = true
 	}
 	if td := schema.TeamMembersTable(); td != nil && len(td.Fields) == 0 {
-		fillTeamMembers(td)
+		fillTeamMembers(td, schema.TeamTable())
 		used = true
 	}
 	if !used {
@@ -236,15 +237,29 @@ func fillLog(td *ir.TypeDef) {
 	)
 }
 
-// fillTeamMembers fills a @teamMembers class's fields (#735): one row per
-// member of a team, a user or another team. A team holds a member once,
+// fillTeamMembers fills a @teamMembers class's fields (#735, #809): one row
+// per member of a team, a user or another team. team is a required to-one
+// relation to the @team table with ON DELETE CASCADE whose SQL column stays
+// "team", so views name it teamId, nested routes sit under teams/{teamId}/members,
+// and deleting a team cascades its memberships. A team holds a member once,
 // and the authenticator's read of a caller's teams, which starts from the
 // caller's own id and steps from each team to the teams it is a member
 // of, reads the member index.
-func fillTeamMembers(td *ir.TypeDef) {
+func fillTeamMembers(td, team *ir.TypeDef) {
+	teamField := fielddef.Required(ir.TeamMemberTeamField, uuidScalar, "The team, a row of the @team table, by its key.")
+	if team != nil {
+		teamField = &ir.FieldDef{
+			Name:     ir.TeamMemberTeamField,
+			SQLName:  ir.TeamMemberTeamField,
+			Comment:  "The team, a row of the @team table.",
+			TypeRef:  ir.TypeRef{Name: team.Name},
+			Required: true,
+			Relation: &ir.RelationDef{Type: team.Name, OnDelete: "CASCADE"},
+		}
+	}
 	td.Fields = []*ir.FieldDef{
 		fielddef.Key(),
-		fielddef.Required(ir.TeamMemberTeamField, uuidScalar, "The team, a row of the @team table, by its key."),
+		teamField,
 		fielddef.Required(ir.TeamMemberMemberField, uuidScalar, "The member: a user's id, or another team's, which nests that team in this one."),
 		fielddef.Required(ir.TeamMemberCreatedAtField, dateTimeScalar, "When the member joined."),
 	}
@@ -268,12 +283,23 @@ func hasField(td *ir.TypeDef, name string) bool {
 
 // ExpandExternal adds the audience columns to each @audience table of
 // another service the schema reads (a DB dependency's, which a @source
-// view names), and the fields of its @accessGrants and @accessLog
-// classes, as the dependency's own load adds them, so a view may hold
-// them: an API's list of the grants or of the access log is a
-// @tableOperation over such a view.
-func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, td := range types {
+// view names), and the fields of its @accessGrants, @accessLog and
+// @teamMembers classes, as the dependency's own load adds them, so a view
+// may hold them: an API's list of the grants or of the access log is a
+// @tableOperation over such a view. databases, when supplied, are the
+// loaded dependency DB schemas used to resolve a @teamMembers class's
+// @team relation target when the @team class itself was not flattened into
+// types.
+func ExpandExternal(types map[string]*ir.TypeDef, databases ...*ir.Schema) {
+	// Collect keys first so adding a missing @team entry to types never
+	// mutates the map during iteration.
+	keys := make([]string, 0, len(types))
+	for key := range types {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		td := types[key]
 		if td == nil {
 			continue
 		}
@@ -287,7 +313,53 @@ func ExpandExternal(types map[string]*ir.TypeDef) {
 			fillLog(td)
 		}
 		if td.TeamMembers != nil && len(td.Fields) == 0 {
-			fillTeamMembers(td)
+			team := externalTeamTable(key, types, databases)
+			fillTeamMembers(td, team)
 		}
 	}
+}
+
+// externalTeamTable finds the @team table of the service that owns the
+// external @teamMembers entry at key ("service.Type"), checking loaded
+// dependency databases first (and recording the @team type in types so
+// @source relation-key checks can read its key type), then types itself.
+func externalTeamTable(key string, types map[string]*ir.TypeDef, databases []*ir.Schema) *ir.TypeDef {
+	service := ""
+	if dot := strings.LastIndex(key, "."); dot >= 0 {
+		service = key[:dot]
+	}
+	for _, db := range databases {
+		if db == nil {
+			continue
+		}
+		if service != "" && db.Name != service {
+			continue
+		}
+		if team := db.TeamTable(); team != nil {
+			targetKey := team.Name
+			if service != "" {
+				targetKey = service + "." + team.Name
+			}
+			if types[targetKey] == nil {
+				types[targetKey] = team
+			}
+			return team
+		}
+	}
+	prefix := ""
+	if service != "" {
+		prefix = service + "."
+	}
+	for otherKey, other := range types {
+		if other == nil || other.Team == nil {
+			continue
+		}
+		if prefix == "" && !strings.Contains(otherKey, ".") {
+			return other
+		}
+		if prefix != "" && strings.HasPrefix(otherKey, prefix) {
+			return other
+		}
+	}
+	return nil
 }

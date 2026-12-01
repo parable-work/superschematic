@@ -34,6 +34,7 @@ var accessRustSQLiteCases = []string{
 	"a private row never appears to another user in a list, a read or a count",
 	"a named row is visible to its owner and to the principals it names",
 	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
+	"team memberships validate team and member and clean up on user or team delete",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a party with a grant reaches only the rows its role's paths allow",

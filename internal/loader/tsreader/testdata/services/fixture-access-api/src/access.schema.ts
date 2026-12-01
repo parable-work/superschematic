@@ -12,7 +12,7 @@ import {
   source,
   tableOperation
 } from "@superschematic/api";
-import { AccessEntry, Contract, Document, Folder, Grant, Request, Unit } from "@schemas/fixture-access-db";
+import { AccessEntry, Contract, Document, Folder, Grant, Request, TeamMember, Unit } from "@schemas/fixture-access-db";
 
 // A folder, with who may see it.
 @source(Folder)
@@ -129,6 +129,27 @@ export abstract class AccessEntryView {
   targetType: Nullable<string>;
   targetId: Nullable<string>;
   field: Nullable<string>;
+}
+
+// A member of a team (#809): team is a relation, so a view reads teamId.
+@source(TeamMember)
+export abstract class TeamMemberView {
+  id: Identity.UUID;
+  teamId: Identity.UUID;
+  member: Identity.UUID;
+}
+
+// What a caller sets to add a member to the team the path names.
+@source(TeamMember)
+export abstract class AddTeamMemberInput {
+  member: Identity.UUID;
+}
+
+// What a caller sets to add a member with the team named in the body.
+@source(TeamMember)
+export abstract class CreateTeamMemberInput {
+  teamId: Identity.UUID;
+  member: Identity.UUID;
 }
 
 export class Folders extends Authenticated {
@@ -258,6 +279,37 @@ export class Access extends Authenticated {
   @paginated()
   @tableOperation()
   listAccessLog(): AccessEntryView[] {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Teams extends Authenticated {
+  // The members of the team the path names.
+  @rest(HttpMethod.GET, "teams/{teamId}/members")
+  @paginated()
+  @tableOperation()
+  listTeamMembers(teamId: Identity.UUID): TeamMemberView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // Adds a member, a user or another team, to the team the path names.
+  @rest(HttpMethod.POST, "teams/{teamId}/members")
+  @tableOperation()
+  addTeamMember(teamId: Identity.UUID, input: AddTeamMemberInput): TeamMemberView {
+    throw new Error("schema declaration only");
+  }
+
+  // Removes a member from the team the path names.
+  @rest(HttpMethod.DELETE, "teams/{teamId}/members/{id}")
+  @tableOperation()
+  removeTeamMember(teamId: Identity.UUID, id: Identity.UUID): TeamMemberView {
+    throw new Error("schema declaration only");
+  }
+
+  // Adds a member with the team named in the body.
+  @rest(HttpMethod.POST, "team-members")
+  @tableOperation()
+  createTeamMember(input: CreateTeamMemberInput): TeamMemberView {
     throw new Error("schema declaration only");
   }
 }

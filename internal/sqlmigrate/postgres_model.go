@@ -193,6 +193,25 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		m.Triggers = append(m.Triggers, trigger)
 	}
 
+	// Team membership triggers (#809): member validation (Refuses: true) on
+	// the @teamMembers table, and delete cleanup on the User and @team tables.
+	for _, c := range out.TeamMemberChecks {
+		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
+		trigger, err := modelTrigger(c.Trigger(), c.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
+	for _, c := range out.TeamMemberClears {
+		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
+		trigger, err := modelTrigger(c.Trigger(), c.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
+
 	// References' and attachments' triggers (D154): a target's clear and a
 	// file's release, each function and the statement trigger that runs it.
 	for _, c := range out.ReferencesClears {

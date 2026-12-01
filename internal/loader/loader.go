@@ -691,8 +691,9 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// behaviors own as the table's own (D103).
 	behaviorfields.ExpandExternal(vin.ExternalTypes, reg)
 	// A @source view of another service's @audience table reads its
-	// audience columns as the table's own (D156).
-	access.ExpandExternal(vin.ExternalTypes)
+	// audience columns as the table's own (D156), and a @source view of a
+	// @teamMembers class reads its team relation (#809).
+	access.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	notifications.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns

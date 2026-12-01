@@ -96,6 +96,18 @@ DROP TRIGGER IF EXISTS {{ quote $audience.TriggerName }} ON {{ $audience.QuotedT
 DROP FUNCTION IF EXISTS {{ quote $audience.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if or .TeamMemberChecks .TeamMemberClears }}
+
+-- Drop the triggers and functions of @teamMembers
+{{- range $clear := .TeamMemberClears }}
+DROP TRIGGER IF EXISTS {{ quote $clear.TriggerName }} ON {{ $clear.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $clear.FunctionName }}();
+{{- end }}
+{{- range $check := .TeamMemberChecks }}
+DROP TRIGGER IF EXISTS {{ quote $check.TriggerName }} ON {{ $check.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $check.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if .Fences }}
 
 -- Drop the triggers and functions that hold a @fenced counter

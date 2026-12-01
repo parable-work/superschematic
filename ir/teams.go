@@ -26,7 +26,8 @@ type TeamMembersDef struct{}
 
 // The fields of a @teamMembers table, which the loader adds.
 const (
-	// TeamMemberTeamField is the team, a row of the @team table, by its key.
+	// TeamMemberTeamField is the team, a required to-one relation to the @team
+	// table with ON DELETE CASCADE whose SQL column stays "team" (#809).
 	TeamMemberTeamField = "team"
 	// TeamMemberMemberField is the member: a user's id, or another team's,
 	// which nests that team in this one.

@@ -27,6 +27,7 @@ import (
 
 	types "example.com/schemas/types/go/fixture-access-db"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	_ "modernc.org/sqlite"
@@ -39,6 +40,7 @@ type accessCall struct {
 
 // accessAnswer is what a call answered: its value, or its refusal by kind.
 func accessAnswer(value any, err error) any {
+	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return value
@@ -48,6 +50,16 @@ func accessAnswer(value any, err error) any {
 		return "access refused"
 	case errors.Is(err, access.ErrGrantRefused):
 		return "grant refused"
+	case errors.As(err, &pgErr) && pgErr.Code == "23503":
+		col := pgErr.ColumnName
+		if col == "" {
+			if rest, ok := strings.CutPrefix(pgErr.Detail, "Key ("); ok {
+				if c, _, ok := strings.Cut(rest, ")="); ok {
+					col = c
+				}
+			}
+		}
+		return "fk violation: " + col
 	}
 	return "error: " + err.Error()
 }
@@ -189,10 +201,13 @@ func accessScript(t *testing.T, f accessFixture) []accessCall {
 	_, err = db.GetDocumentRepository().UpdateOne(agent, inPrivate, &DocumentUpdate{Title: &title})
 	record("an agent run rewrites a readOnly document", nil, err)
 
-	// Teams (#735): carol is in the inner team, which is in the outer team,
-	// and the outer team is in the inner one, a cycle the read of her teams
-	// ends. A folder named for the outer team is hers to see while she is a
-	// member, and bob's never.
+	// Teams (#735, #809): carol is in the inner team, which is in the outer
+	// team, and the outer team is in the inner one, a cycle the read of her
+	// teams ends. A folder named for the outer team is hers to see while she
+	// is a member, and bob's never.
+	if _, err := db.GetAccountRepository().CreateOne(ctx, &types.Account{Id: ptrOf(accessID(t, carol)), Email: types.ContactEmail("carol@example.com")}); err != nil {
+		t.Fatalf("create carol account: %v", err)
+	}
 	team := func(name string) types.IdentityUUID {
 		t.Helper()
 		created, err := db.GetTeamRepository().CreateOne(ctx, &types.Team{Name: name})
@@ -202,11 +217,11 @@ func accessScript(t *testing.T, f accessFixture) []accessCall {
 		return *created.Id
 	}
 	outer, inner := team("outer"), team("inner")
-	membership, err := db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: inner, Member: accessID(t, carol)})
+	membership, err := db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: types.Team{Id: &inner}, Member: accessID(t, carol)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []types.TeamMember{{Team: outer, Member: inner}, {Team: inner, Member: outer}} {
+	for _, m := range []types.TeamMember{{Team: types.Team{Id: &outer}, Member: inner}, {Team: types.Team{Id: &inner}, Member: outer}} {
 		if _, err := db.GetTeamMemberRepository().CreateOne(ctx, &m); err != nil {
 			t.Fatal(err)
 		}
@@ -241,6 +256,43 @@ func accessScript(t *testing.T, f accessFixture) []accessCall {
 	if err := db.GetFolderRepository().DeleteOne(ctx, *forTheTeam.Id); err != nil {
 		t.Fatal(err)
 	}
+
+	// Team membership constraints and cleanup triggers (#809).
+	alpha, beta := team("alpha"), team("beta")
+	tempUser, err := db.GetAccountRepository().CreateOne(ctx, &types.Account{Email: types.ContactEmail("temp@example.com")})
+	if err != nil {
+		t.Fatalf("create temp account: %v", err)
+	}
+	unknownMember := accessID(t, uuid.MustParse("00000000-0000-4000-8000-0000000000f9"))
+	_, err = db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: types.Team{Id: &unknownMember}, Member: *tempUser.Id})
+	record("membership for missing team", nil, err)
+	_, err = db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: types.Team{Id: &alpha}, Member: unknownMember})
+	record("membership for missing member", nil, err)
+	_, err = db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: types.Team{Id: &alpha}, Member: accessID(t, party)})
+	record("membership for party", nil, err)
+	_, err = db.GetTeamMemberRepository().CreateOne(ctx, &types.TeamMember{Team: types.Team{Id: &alpha}, Member: alpha})
+	record("self-membership", nil, err)
+	for _, m := range []types.TeamMember{
+		{Team: types.Team{Id: &alpha}, Member: *tempUser.Id},
+		{Team: types.Team{Id: &alpha}, Member: beta},
+		{Team: types.Team{Id: &beta}, Member: alpha},
+	} {
+		if _, err := db.GetTeamMemberRepository().CreateOne(ctx, &m); err != nil {
+			t.Fatalf("create valid team membership: %v", err)
+		}
+	}
+	if err := db.GetAccountRepository().DeleteOne(ctx, *tempUser.Id); err != nil {
+		t.Fatalf("delete temp account: %v", err)
+	}
+	alphaRows, _, err := db.GetTeamMemberRepository().FindMany(ctx, &TeamMemberFilter{TeamID: &UUIDFilter{Eq: &alpha}}, &TeamMemberFindOptions{Fields: TeamMemberFields{}.All()})
+	record("alpha members after user delete", len(alphaRows), err)
+	if err := db.GetTeamRepository().DeleteOne(ctx, beta); err != nil {
+		t.Fatalf("delete beta team: %v", err)
+	}
+	alphaRows, _, err = db.GetTeamMemberRepository().FindMany(ctx, &TeamMemberFilter{TeamID: &UUIDFilter{Eq: &alpha}}, &TeamMemberFindOptions{Fields: TeamMemberFields{}.All()})
+	record("alpha members after beta delete", len(alphaRows), err)
+	betaRows, _, err := db.GetTeamMemberRepository().FindMany(ctx, &TeamMemberFilter{TeamID: &UUIDFilter{Eq: &beta}}, &TeamMemberFindOptions{Fields: TeamMemberFields{}.All()})
+	record("beta members after beta delete", len(betaRows), err)
 
 	// A folder opened to everyone opens the documents that inherit from it.
 	everyone := "everyone"
@@ -424,7 +476,14 @@ func TestAccessOnSQLiteAndPostgres(t *testing.T) {
 		"carol gets the folder named for her outer team":                   "for the team",
 		"bob, in no team, gets the folder named for the team":              "not found",
 		"carol gets the folder once out of the inner team":                 "not found",
-		"the access log": []string{"agentRead listDocuments <nil> <nil>", "reveal getContract Contract terms"},
+		"membership for missing team":                                      "fk violation: team",
+		"membership for missing member":                                    "fk violation: member",
+		"membership for party":                                             "fk violation: member",
+		"self-membership":                                                  "fk violation: member",
+		"alpha members after user delete":                                  1,
+		"alpha members after beta delete":                                  0,
+		"beta members after beta delete":                                   0,
+		"the access log":                                                   []string{"agentRead listDocuments <nil> <nil>", "reveal getContract Contract terms"},
 	}
 	for _, call := range onSQLite {
 		if w, ok := want[call.name]; ok && !reflect.DeepEqual(call.answer, w) {

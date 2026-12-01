@@ -288,6 +288,11 @@ type DDLOutput struct {
 	// changes, by table (audience.go, D156).
 	AudienceTriggers []AudienceTrigger
 	AudienceCascades []AudienceCascade
+	// TeamMemberChecks refuse self-membership and members that name no user
+	// or team, and TeamMemberClears remove memberships of deleted users and
+	// teams (team_members.go, #809).
+	TeamMemberChecks []TeamMemberCheck
+	TeamMemberClears []TeamMemberClear
 	// ReferencesClears clear the references to a deleted row, by target
 	// table, and AttachmentsReleases enqueue the release of a deleted
 	// file's object, by attachments table (rowrefs.go, D154).
@@ -599,6 +604,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	teamMemberChecks, teamMemberClears, err := buildTeamMembers(schema, tableTypes, tables)
+	if err != nil {
+		return nil, err
+	}
 	referencesClears, attachmentsReleases, err := buildRowFeatures(schema, tableTypes, tables)
 	if err != nil {
 		return nil, err
@@ -679,6 +688,8 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		Fences:               fences,
 		AudienceTriggers:     audienceTriggers,
 		AudienceCascades:     audienceCascades,
+		TeamMemberChecks:     teamMemberChecks,
+		TeamMemberClears:     teamMemberClears,
 
 		ReferencesClears:    referencesClears,
 		AttachmentsReleases: attachmentsReleases,

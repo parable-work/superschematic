@@ -227,3 +227,49 @@ func TestAudienceQueueExpansion(t *testing.T) {
 		t.Errorf("Document has no index over its folder and its key: %+v", schema.Types["Document"].Indexes)
 	}
 }
+
+// TestTeamMembersRelationExpansion: fillTeamMembers makes team a required
+// to-one relation to the @team table with ON DELETE CASCADE and SQL column
+// "team", and ExpandExternal wires the same relation so @source(TeamMember)
+// views accept teamId (#809).
+func TestTeamMembersRelationExpansion(t *testing.T) {
+	schema, in := accessSchema()
+	schema.Types["Team"] = &ir.TypeDef{
+		Name: "Team",
+		Role: ir.RoleDBTable,
+		Team: &ir.TeamDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	schema.Types["TeamMember"] = &ir.TypeDef{
+		Name:        "TeamMember",
+		Role:        ir.RoleDBTable,
+		TeamMembers: &ir.TeamMembersDef{},
+	}
+	if got := checked(schema, in); len(got) != 0 {
+		t.Fatalf("a sound @team/@teamMembers schema has findings: %v", got)
+	}
+	teamField := fieldNamed(schema.Types["TeamMember"], ir.TeamMemberTeamField)
+	if teamField == nil || teamField.Relation == nil {
+		t.Fatalf("TeamMember.team is not a relation: %+v", teamField)
+	}
+	if teamField.TypeRef.Name != "Team" || teamField.Relation.Type != "Team" || teamField.Relation.OnDelete != "CASCADE" || teamField.SQLName != "team" || !teamField.Required {
+		t.Errorf("TeamMember.team = %+v, want required CASCADE relation to Team with SQLName=team", teamField)
+	}
+
+	// ExpandExternal with the loaded DB wires TeamMember.team as a relation and
+	// lets @source(TeamMember) views expose teamId.
+	externals := map[string]*ir.TypeDef{
+		"docs-db.TeamMember": {Name: "TeamMember", TeamMembers: &ir.TeamMembersDef{}},
+	}
+	access.ExpandExternal(externals, schema)
+	extTeam := fieldNamed(externals["docs-db.TeamMember"], ir.TeamMemberTeamField)
+	if extTeam == nil || extTeam.Relation == nil || extTeam.Relation.Type != "Team" || extTeam.SQLName != "team" {
+		t.Fatalf("external TeamMember.team = %+v, want relation to Team", extTeam)
+	}
+	if _, ok := ir.RelationKey(externals["docs-db.TeamMember"], &ir.FieldDef{Name: "teamId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}}); !ok {
+		t.Errorf("ir.RelationKey did not recognize teamId on expanded external TeamMember")
+	}
+}

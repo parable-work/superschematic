@@ -166,8 +166,12 @@ beforeAll(async () => {
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 
-  // The contracts, written by the system: contract A lists the party.
+  // The users: create Account rows so @teamMembers validation accepts them (#809).
   const system = orm.asSystem();
+  await system.account.createOne({ id: OWNER_ID, email: 'owner@example.com' } as never);
+  await system.account.createOne({ id: OTHER_ID, email: 'other@example.com' } as never);
+  await system.account.createOne({ id: NAMED_ID, email: 'named@example.com' } as never);
+  // The contracts, written by the system: contract A lists the party.
   contractA = await system.contract.createOne({ name: 'A', terms: 'Pay on the first' } as never);
   contractB = await system.contract.createOne({ name: 'B', terms: 'Pay on the last' } as never);
   await system.contractParty.createOne({ contractId: contractA.id, party: PARTY_ID } as never);
@@ -231,9 +235,13 @@ describe('the access of fixture-access-api', () => {
     const system = orm.asSystem();
     const outer = await system.team.createOne({ name: 'Outer' } as never);
     const inner = await system.team.createOne({ name: 'Inner' } as never);
-    const membership = await system.teamMember.createOne({ team: inner.id, member: NAMED_ID } as never);
-    await system.teamMember.createOne({ team: outer.id, member: inner.id } as never);
-    await system.teamMember.createOne({ team: inner.id, member: outer.id } as never);
+    const membership = await ok('POST', `/api/teams/${inner.id}/members`, OWNER, { member: NAMED_ID });
+    expect(membership.teamId).toBe(inner.id);
+    expect(membership.member).toBe(NAMED_ID);
+    await ok('POST', `/api/teams/${outer.id}/members`, OWNER, { member: inner.id });
+    await ok('POST', `/api/teams/${inner.id}/members`, OWNER, { member: outer.id });
+    const listed = await items(`/api/teams/${inner.id}/members`, OWNER);
+    expect(listed.map(row => row.member).sort()).toEqual([NAMED_ID, outer.id].sort());
     const doc = await ok('POST', '/api/documents', OWNER, { title: 'For the outer team', audience: 'named', audienceNamed: [outer.id] });
     expect(await status('GET', `/api/documents/${doc.id}`, NAMED)).toBe(200);
     expect(titles(await items('/api/documents', NAMED))).toContain('For the outer team');
@@ -242,10 +250,53 @@ describe('the access of fixture-access-api', () => {
     // A user in no team never sees it.
     expect(await status('GET', `/api/documents/${doc.id}`, OTHER)).toBe(404);
     expect(titles(await items('/api/documents', OTHER))).not.toContain('For the outer team');
-    // Removed from the inner team, the member is refused at the next call.
-    await system.teamMember.deleteOne(membership.id);
+    // Removed from the inner team through the nested route, the member is refused at the next call.
+    await ok('DELETE', `/api/teams/${inner.id}/members/${membership.id}`, OWNER);
     expect(await status('GET', `/api/documents/${doc.id}`, NAMED)).toBe(404);
     expect(titles(await items('/api/documents', NAMED))).not.toContain('For the outer team');
+  });
+
+  test('team memberships validate team and member and clean up on user or team delete', async () => {
+    const system = orm.asSystem();
+    const alpha = await system.team.createOne({ name: 'Alpha' } as never);
+    const beta = await system.team.createOne({ name: 'Beta' } as never);
+    const tempUser = await system.account.createOne({ email: 'temp@example.com' } as never);
+    const unknownId = uuid(0xf9);
+
+    // Invalid team on the flat route fails with 400 naming teamId.
+    const badTeamBody = await call('POST', '/api/team-members', OWNER, { teamId: unknownId, member: tempUser.id });
+    expect(badTeamBody.status).toBe(400);
+    expect(badTeamBody.body.errors?.teamId).toBeDefined();
+    // Invalid team on the nested route fails with 404.
+    expect(await status('POST', `/api/teams/${unknownId}/members`, OWNER, { member: tempUser.id })).toBe(404);
+
+    // Nonexistent member, party id, and self-membership all fail with 400 naming member.
+    for (const [path, body] of [
+      [`/api/teams/${alpha.id}/members`, { member: unknownId }],
+      ['/api/team-members', { teamId: alpha.id, member: unknownId }],
+      [`/api/teams/${alpha.id}/members`, { member: PARTY_ID }],
+      [`/api/teams/${alpha.id}/members`, { member: alpha.id }],
+      ['/api/team-members', { teamId: alpha.id, member: alpha.id }],
+    ] as const) {
+      const refused = await call('POST', path, OWNER, body);
+      expect(refused.status).toBe(400);
+      expect(refused.body.errors?.member).toBeDefined();
+    }
+
+    // Valid memberships: user in alpha, plus cycle alpha <-> beta.
+    await ok('POST', `/api/teams/${alpha.id}/members`, OWNER, { member: tempUser.id });
+    await ok('POST', `/api/teams/${alpha.id}/members`, OWNER, { member: beta.id });
+    await ok('POST', `/api/teams/${beta.id}/members`, OWNER, { member: alpha.id });
+
+    // Deleting the user removes its membership via the delete trigger.
+    await system.account.deleteOne(tempUser.id);
+    expect((await items(`/api/teams/${alpha.id}/members`, OWNER)).map(row => row.member)).toEqual([beta.id]);
+
+    // Deleting beta cascades rows where team=beta (ON DELETE CASCADE) and removes
+    // rows where member=beta via the delete trigger.
+    await system.team.deleteOne(beta.id);
+    expect(await items(`/api/teams/${alpha.id}/members`, OWNER)).toEqual([]);
+    expect(await items(`/api/teams/${beta.id}/members`, OWNER)).toEqual([]);
   });
 
   test("a document inherits its folder's audience, and follows it when the folder's changes", async () => {

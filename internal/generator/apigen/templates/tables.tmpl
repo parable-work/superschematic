@@ -212,13 +212,18 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 		}
 		return ConflictError(message, err).WithCode("conflict")
 	case "23503":
-		// foreign_key_violation: the detail names the column, and the
-		// constraint ends with it.
+		// foreign_key_violation: the detail names the column, the column
+		// field may name it directly, or the constraint ends with it. A
+		// trigger-checked reference such as @teamMembers's member is in
+		// rows.Members without a single target in rows.Related (#809).
 		column := ""
 		if columns := tableKeyColumns(refused.Detail); len(columns) == 1 {
 			column = columns[0]
 		}
-		if _, known := rows.Related[column]; !known {
+		if _, known := rows.Members[column]; !known && refused.ColumnName != "" {
+			column = refused.ColumnName
+		}
+		if _, known := rows.Members[column]; !known {
 			column = ""
 			for candidate := range rows.Related {
 				if strings.HasSuffix(refused.ConstraintName, "_"+candidate) && len(candidate) > len(column) {
@@ -226,16 +231,20 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 				}
 			}
 		}
-		related, known := rows.Related[column]
+		member, known := rows.Members[column]
 		if !known {
 			return err
+		}
+		related := rows.Related[column]
+		if related == "" {
+			related = "row"
 		}
 		for _, parent := range parents {
 			if parent == column {
 				return NotFoundError(related, err).WithCode("not_found")
 			}
 		}
-		return refuseTableMember(rows.Members[column], "reference", "names no "+related)
+		return refuseTableMember(member, "reference", "names no "+related)
 	case "23502":
 		// not_null_violation: the error names the column.
 		if member, known := rows.Members[refused.ColumnName]; known {

@@ -1133,6 +1133,19 @@
           "type": "TEXT"
         }
       ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "team"
+          ],
+          "name": "fk_team_member_team",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "team"
+        }
+      ],
       "indexes": [
         {
           "columns": [
@@ -1448,6 +1461,12 @@
   ],
   "triggers": [
     {
+      "definition": "CREATE TRIGGER \"trg_account_team_members_clear\" AFTER DELETE ON \"account\" FOR EACH ROW\nBEGIN\n  -- The team memberships of the row of Account deleted (#809).\n  DELETE FROM \"team_member\" WHERE \"member\" = OLD.\"id\";\nEND",
+      "name": "trg_account_team_members_clear",
+      "origin": "Account",
+      "table": "account"
+    },
+    {
       "definition": "CREATE TRIGGER \"trg_document_audience_insert\" AFTER INSERT ON \"document\" FOR EACH ROW\nBEGIN\n  -- The @audience of Document (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'document.audience is none of everyone, private, named, inherit') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit');\n  SELECT RAISE(ABORT, 'document.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"document\" SET \"effective_audience\" = CASE \"document\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"document\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"document\".\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"document\".\"created_by\" AS value WHERE \"document\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"document\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"document\".\"folder_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"folder\" AS audience_parent WHERE audience_parent.\"id\" = \"document\".\"folder_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"folder\" AS audience_parent WHERE audience_parent.\"id\" = \"document\".\"folder_id\") ELSE CASE WHEN \"document\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"document\".\"created_by\") END END END,\n    \"effective_agents\" = CASE WHEN \"document\".\"audience\" = 'inherit' AND \"document\".\"folder_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"folder\" AS audience_parent WHERE audience_parent.\"id\" = \"document\".\"folder_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"folder\" AS audience_parent WHERE audience_parent.\"id\" = \"document\".\"folder_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"document\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"folder\" AS audience_parent WHERE audience_parent.\"id\" = \"document\".\"folder_id\") ELSE \"document\".\"agent_access\" END\n    WHERE \"document\".\"id\" = NEW.\"id\";\nEND",
       "name": "trg_document_audience_insert",
       "origin": "Document",
@@ -1484,6 +1503,26 @@
       "origin": "Folder",
       "refuses": true,
       "table": "folder"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_team_member_member_check_insert\" BEFORE INSERT ON \"team_member\" FOR EACH ROW\nBEGIN\n  -- The member of TeamMember (#809): a team cannot be a member of itself,\n  -- and every member names a row of Account or of Team.\n  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: team_member.member (team cannot be a member of itself)')\n    WHERE NEW.\"member\" = NEW.\"team\";\n  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: team_member.member (names no user or team)')\n    WHERE NOT EXISTS (SELECT 1 FROM \"account\" WHERE \"id\" = NEW.\"member\")\n      AND NOT EXISTS (SELECT 1 FROM \"team\" WHERE \"id\" = NEW.\"member\");\nEND",
+      "name": "trg_team_member_member_check_insert",
+      "origin": "TeamMember",
+      "refuses": true,
+      "table": "team_member"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_team_member_member_check_update\" BEFORE UPDATE ON \"team_member\" FOR EACH ROW\nBEGIN\n  -- The member of TeamMember (#809): a team cannot be a member of itself,\n  -- and every member names a row of Account or of Team.\n  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: team_member.member (team cannot be a member of itself)')\n    WHERE NEW.\"member\" = NEW.\"team\";\n  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: team_member.member (names no user or team)')\n    WHERE NOT EXISTS (SELECT 1 FROM \"account\" WHERE \"id\" = NEW.\"member\")\n      AND NOT EXISTS (SELECT 1 FROM \"team\" WHERE \"id\" = NEW.\"member\");\nEND",
+      "name": "trg_team_member_member_check_update",
+      "origin": "TeamMember",
+      "refuses": true,
+      "table": "team_member"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_team_team_members_clear\" AFTER DELETE ON \"team\" FOR EACH ROW\nBEGIN\n  -- The team memberships of the row of Team deleted (#809).\n  DELETE FROM \"team_member\" WHERE \"member\" = OLD.\"id\";\nEND",
+      "name": "trg_team_team_members_clear",
+      "origin": "Team",
+      "table": "team"
     }
   ],
   "version": 1

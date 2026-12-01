@@ -247,6 +247,23 @@ CREATE INDEX {{ quote (searchIndexName $table.Name) }} ON {{ $table.QuotedName }
 {{ $cascade.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if or .TeamMemberChecks .TeamMemberClears }}
+
+-- Create the functions and triggers of @teamMembers: refuse self-membership
+-- and unknown members, and clear memberships when a user or team is deleted
+{{- range $check := .TeamMemberChecks }}
+
+{{ $check.FunctionSQL }};
+
+{{ $check.Trigger.SQL }};
+{{- end }}
+{{- range $clear := .TeamMemberClears }}
+
+{{ $clear.FunctionSQL }};
+
+{{ $clear.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if or .ReferencesClears .AttachmentsReleases }}
 
 -- Create the functions and triggers of references and attachments: a

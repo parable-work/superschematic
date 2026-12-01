@@ -289,10 +289,18 @@ async fn per_record_access() {
     };
     let people = People::new();
 
-    // The contracts, written by the system: contract A lists the party.
+    // The users and contracts, written by the system: accounts exist for the
+    // users who join teams (#809), and contract A lists the party.
     let (contract_a, contract_b, unit_a, unit_b, request_a, request_b) = app
         .system(async |db| {
             let create = async |table: &str, row: Value| db.table(table).unwrap().create_one(&values(row)).await.unwrap();
+            for (uid, email) in [
+                (&people.owner_id, "owner@example.com"),
+                (&people.other_id, "other@example.com"),
+                (&people.named_id, "named@example.com"),
+            ] {
+                create("Account", json!({"id": uid, "email": email})).await;
+            }
             let a = create("Contract", json!({"name": "A", "terms": "Pay on the first"})).await;
             let b = create("Contract", json!({"name": "B", "terms": "Pay on the last"})).await;
             create("ContractParty", json!({"contractId": a["id"], "party": people.party_id})).await;
@@ -396,26 +404,60 @@ async fn per_record_access() {
     case("a named row is visible to its owner and to the principals it names");
 
     // A member of a nested team sees a row named for the outer team, and
-    // stops seeing it once removed (#735): the named one is in the inner
+    // stops seeing it once removed (#735, #809): the named one is in the inner
     // team, which is in the outer team, and the outer team is in the inner
     // one too, a cycle the read of a caller's teams ends.
-    let (outer, membership) = app
+    let (outer_id, inner_id) = app
         .system(async |db| {
             let create = async |table: &str, row: Value| db.table(table).unwrap().create_one(&values(row)).await.unwrap();
             let outer = create("Team", json!({"name": "Outer"})).await;
             let inner = create("Team", json!({"name": "Inner"})).await;
-            let membership = create("TeamMember", json!({"team": inner["id"], "member": people.named_id})).await;
-            create("TeamMember", json!({"team": outer["id"], "member": inner["id"]})).await;
-            create("TeamMember", json!({"team": inner["id"], "member": outer["id"]})).await;
-            (outer, membership)
+            (
+                outer["id"].as_str().unwrap().to_owned(),
+                inner["id"].as_str().unwrap().to_owned(),
+            )
         })
         .await;
+    let membership = app
+        .ok(
+            Method::POST,
+            &format!("/api/teams/{inner_id}/members"),
+            &people.owner(),
+            Some(json!({"member": people.named_id})),
+        )
+        .await;
+    assert_eq!(membership["teamId"], Value::from(inner_id.clone()));
+    assert_eq!(membership["member"], Value::from(people.named_id.clone()));
+    app.ok(
+        Method::POST,
+        &format!("/api/teams/{outer_id}/members"),
+        &people.owner(),
+        Some(json!({"member": inner_id})),
+    )
+    .await;
+    app.ok(
+        Method::POST,
+        &format!("/api/teams/{inner_id}/members"),
+        &people.owner(),
+        Some(json!({"member": outer_id})),
+    )
+    .await;
+    let mut inner_members: Vec<String> = app
+        .items(&format!("/api/teams/{inner_id}/members"), &people.owner())
+        .await
+        .iter()
+        .map(|row| row["member"].as_str().unwrap().to_owned())
+        .collect();
+    inner_members.sort();
+    let mut want_members = vec![people.named_id.clone(), outer_id.clone()];
+    want_members.sort();
+    assert_eq!(inner_members, want_members);
     let for_team = app
         .ok(
             Method::POST,
             "/api/documents",
             &people.owner(),
-            Some(json!({"title": "For the outer team", "audience": "named", "audienceNamed": [outer["id"]]})),
+            Some(json!({"title": "For the outer team", "audience": "named", "audienceNamed": [outer_id]})),
         )
         .await;
     let team_doc = format!("/api/documents/{}", for_team["id"].as_str().unwrap());
@@ -424,11 +466,88 @@ async fn per_record_access() {
     assert_eq!(app.status(Method::GET, &team_doc, &people.agent_for(&people.named_id), None).await, 200);
     assert_eq!(app.status(Method::GET, &team_doc, &people.other(), None).await, 404);
     assert!(!app.titles("/api/documents", &people.other()).await.contains(&"For the outer team".to_owned()));
-    app.system(async |db| db.table("TeamMember").unwrap().delete_one(&membership["id"], &Default::default()).await.unwrap())
-        .await;
+    app.ok(
+        Method::DELETE,
+        &format!("/api/teams/{inner_id}/members/{}", membership["id"].as_str().unwrap()),
+        &people.owner(),
+        None,
+    )
+    .await;
     assert_eq!(app.status(Method::GET, &team_doc, &people.named(), None).await, 404);
     assert!(!app.titles("/api/documents", &people.named()).await.contains(&"For the outer team".to_owned()));
     case("a member of a nested team sees a row named for the outer team, and stops seeing it once removed");
+
+    // Team memberships validate team and member and clean up on user or team
+    // delete (#809).
+    let (alpha_id, beta_id, temp_user_id) = app
+        .system(async |db| {
+            let create = async |table: &str, row: Value| db.table(table).unwrap().create_one(&values(row)).await.unwrap();
+            let alpha = create("Team", json!({"name": "Alpha"})).await;
+            let beta = create("Team", json!({"name": "Beta"})).await;
+            let temp_user = create("Account", json!({"email": "temp@example.com"})).await;
+            (
+                alpha["id"].as_str().unwrap().to_owned(),
+                beta["id"].as_str().unwrap().to_owned(),
+                temp_user["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .await;
+    let unknown_id = uuid(0xf9);
+    // Invalid team on the flat route fails with 400 naming teamId.
+    let bad_team = app
+        .call(
+            Method::POST,
+            "/api/team-members",
+            Some(&people.owner()),
+            Some(json!({"teamId": unknown_id, "member": temp_user_id})),
+        )
+        .await;
+    assert_eq!(bad_team.status, 400, "{}", bad_team.body);
+    assert!(bad_team.body["errors"].get("teamId").is_some(), "{}", bad_team.body);
+    // Invalid team on the nested route fails with 404.
+    assert_eq!(
+        app.status(
+            Method::POST,
+            &format!("/api/teams/{unknown_id}/members"),
+            &people.owner(),
+            Some(json!({"member": temp_user_id})),
+        )
+        .await,
+        404
+    );
+    // Nonexistent member, party id, and self-membership all fail with 400 naming member.
+    for (path, body) in [
+        (format!("/api/teams/{alpha_id}/members"), json!({"member": unknown_id})),
+        ("/api/team-members".to_owned(), json!({"teamId": alpha_id, "member": unknown_id})),
+        (format!("/api/teams/{alpha_id}/members"), json!({"member": people.party_id})),
+        (format!("/api/teams/{alpha_id}/members"), json!({"member": alpha_id})),
+        ("/api/team-members".to_owned(), json!({"teamId": alpha_id, "member": alpha_id})),
+    ] {
+        let refused = app.call(Method::POST, &path, Some(&people.owner()), Some(body)).await;
+        assert_eq!(refused.status, 400, "{path}: {}", refused.body);
+        assert!(refused.body["errors"].get("member").is_some(), "{path}: {}", refused.body);
+    }
+    // Valid memberships: user in alpha, plus cycle alpha <-> beta.
+    app.ok(Method::POST, &format!("/api/teams/{alpha_id}/members"), &people.owner(), Some(json!({"member": temp_user_id}))).await;
+    app.ok(Method::POST, &format!("/api/teams/{alpha_id}/members"), &people.owner(), Some(json!({"member": beta_id}))).await;
+    app.ok(Method::POST, &format!("/api/teams/{beta_id}/members"), &people.owner(), Some(json!({"member": alpha_id}))).await;
+    // Deleting the user removes its membership via the delete trigger.
+    app.system(async |db| db.table("Account").unwrap().delete_one(&Value::from(temp_user_id.clone()), &Default::default()).await.unwrap())
+        .await;
+    let remaining: Vec<String> = app
+        .items(&format!("/api/teams/{alpha_id}/members"), &people.owner())
+        .await
+        .iter()
+        .map(|row| row["member"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(remaining, vec![beta_id.clone()]);
+    // Deleting beta cascades rows where team=beta (ON DELETE CASCADE) and removes
+    // rows where member=beta via the delete trigger.
+    app.system(async |db| db.table("Team").unwrap().delete_one(&Value::from(beta_id.clone()), &Default::default()).await.unwrap())
+        .await;
+    assert!(app.items(&format!("/api/teams/{alpha_id}/members"), &people.owner()).await.is_empty());
+    assert!(app.items(&format!("/api/teams/{beta_id}/members"), &people.owner()).await.is_empty());
+    case("team memberships validate team and member and clean up on user or team delete");
 
     // A document inherits its folder's audience, and follows it when the
     // folder's changes.

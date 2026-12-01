@@ -1223,6 +1223,11 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                     | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => Some(ConstraintKind::Unique),
                     rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY => Some(ConstraintKind::ForeignKey),
+                    rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+                        if message.starts_with("FOREIGN KEY constraint failed") =>
+                    {
+                        Some(ConstraintKind::ForeignKey)
+                    }
                     rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL => Some(ConstraintKind::NotNull),
                     rusqlite::ffi::SQLITE_CONSTRAINT_CHECK => Some(ConstraintKind::Check),
                     _ => None,
@@ -1248,9 +1253,13 @@ fn constraint_columns(message: &str) -> Vec<String> {
     let Some((head, list)) = message.split_once(": ") else {
         return Vec::new();
     };
-    if !head.starts_with("UNIQUE") && !head.starts_with("NOT NULL") {
+    if !head.starts_with("UNIQUE")
+        && !head.starts_with("NOT NULL")
+        && !head.starts_with("FOREIGN KEY")
+    {
         return Vec::new();
     }
+    let list = list.split(" (").next().unwrap_or(list);
     list.split(", ")
         .map(|name| name.rsplit('.').next().unwrap_or(name).to_owned())
         .collect()
@@ -1481,6 +1490,34 @@ mod tests {
             vec!["memo"]
         );
         assert!(constraint_columns("FOREIGN KEY constraint failed").is_empty());
+        assert_eq!(
+            constraint_columns(
+                "FOREIGN KEY constraint failed: team_member.member (names no user or team)"
+            ),
+            vec!["member"]
+        );
+        assert_eq!(
+            constraint_columns(
+                "FOREIGN KEY constraint failed: team_member.member (team cannot be a member of itself)"
+            ),
+            vec!["member"]
+        );
+        let trigger_err = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: ErrorCode::ConstraintViolation,
+                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
+            },
+            Some(
+                "FOREIGN KEY constraint failed: team_member.member (names no user or team)".into(),
+            ),
+        );
+        match failure("insert", &trigger_err) {
+            Error::Constraint(constraint) => {
+                assert_eq!(constraint.kind, ConstraintKind::ForeignKey);
+                assert_eq!(constraint.columns, vec!["member"]);
+            }
+            other => panic!("expected foreign key constraint, got {other:?}"),
+        }
     }
 
     #[test]
