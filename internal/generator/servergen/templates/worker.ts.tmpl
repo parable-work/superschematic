@@ -84,6 +84,14 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // health on its schedule, and the deliveries past their retention.
   const upkeep = {{ $api.Module }}.notifierUpkeepOf({{ $api.Deps }});
 {{- end }}
+{{- if .Worker.EnvironmentCopy }}
+  // Environment-wide search indexing (#740): copy indexed rows into the
+  // stack's search database.
+  const {{ .Worker.EnvironmentCopy.Var }} = {
+    database: {{ tsQuote .Worker.EnvironmentCopy.Database }},
+    index: { orm: {{ .Worker.EnvironmentCopy.Index.ORM }}({{ .Worker.EnvironmentCopy.Index.Var }}), definition: {{ .Worker.EnvironmentCopy.Index.EnvironmentSearch }} },
+  };
+{{- end }}
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queue: queue.name, concurrency });
   await runWorker(
     {
@@ -94,7 +102,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
           id: claim.id,
           token: claim.token,
           attempt: claim.attempt,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
+          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
         })),
       extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
       complete: (id, token) => queue.complete(id, token),

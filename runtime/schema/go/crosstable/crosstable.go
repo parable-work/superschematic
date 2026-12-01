@@ -230,11 +230,52 @@ type Searchable struct {
 	Config string `json:"config,omitempty"`
 }
 
+// EnvironmentSearch is the environment's search index a search database
+// holds (#740): the index table, quoted, the expression of an index row's
+// weighed words over it as si, and the text search configuration its words
+// are in, simple when empty (search_unaccent folds diacritics).
+type EnvironmentSearch struct {
+	Index    string `json:"index"`
+	Document string `json:"document"`
+	Config   string `json:"config,omitempty"`
+}
+
+// CopiedGrant is a grant of a source database whose reach an environment
+// index copy holds (#740): its id, its target, and its role's reaches by
+// table type.
+type CopiedGrant struct {
+	ID         string
+	TargetType string
+	TargetID   string
+	Reaches    map[string][]string
+}
+
+// EnvironmentSource is an optional interface a Host of a source database
+// with outputs.sql.search.environment implements (#740): it exposes the
+// database's @accessGrants table and its relation reach predicates so
+// IndexEnvironmentSearch and ReindexEnvironmentSearch can compute and copy
+// each row's reach into the environment's index.
+type EnvironmentSource interface {
+	// ReachCondition is the SQL condition over table that keeps rows reached
+	// from targetType/targetID along path, appending bound values to args
+	// and numbering placeholders after offset.
+	ReachCondition(table, path, targetType, targetID string, args *[]any, offset int) (string, bool)
+	// GrantsTable is the type name of the database's @accessGrants table, or
+	// "" when the database has none.
+	GrantsTable() string
+	// CopiedGrants reads the non-revoked, non-ended, non-user,
+	// non-CalendarFeed grants and their roles' reaches as the system: every
+	// such grant when id is "", or only the grant whose key is id.
+	CopiedGrants(ctx context.Context, id string) ([]CopiedGrant, error)
+}
+
 // Definitions are what the generated ORM is generated with: its tables'
-// calendar sources and its @searchable tables, each by type.
+// calendar sources, its @searchable tables, and its environment search
+// index when it is a search database (#740).
 type Definitions struct {
-	Calendar   map[string]CalendarTable
-	Searchable map[string]Searchable
+	Calendar    map[string]CalendarTable
+	Searchable  map[string]Searchable
+	Environment *EnvironmentSearch
 }
 
 // MustParse reads the definitions the generated ORM holds as JSON, each
@@ -252,6 +293,21 @@ func MustParse(calendar, searchable string) *Definitions {
 		}
 	}
 	return out
+}
+
+// WithEnvironment reads the environment search index definition the
+// generated ORM holds as JSON, "" for none, into d and returns d; it panics
+// on JSON no generator wrote.
+func (d *Definitions) WithEnvironment(environment string) *Definitions {
+	if environment == "" {
+		return d
+	}
+	var env EnvironmentSearch
+	if err := json.Unmarshal([]byte(environment), &env); err != nil {
+		panic(fmt.Sprintf("crosstable: the environment search definition: %v", err))
+	}
+	d.Environment = &env
+	return d
 }
 
 // ---- row values ----

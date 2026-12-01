@@ -143,7 +143,12 @@ async fn run() -> Result<(), Failure> {
     // when it is first used, so the server starts while its database is
     // not up yet and /readyz reports it.
 {{- range .Databases }}
+{{- if .LoadFromEnv }}
+{{ rustLetCall (printf "%s_config" .Var) "configure" "?" (rustString .Service) (printf "stackconfig::load_database(%s)" (rustString .Field)) }}
+{{ rustLetCall .Var "connect" "?" (rustString .Service) (rustString .Field) (printf "&%s_config" .Var) }}
+{{- else }}
 {{ rustLetCall .Var "connect" "?" (rustString .Service) (rustString .Field) (printf "&%s" .From) }}
+{{- end }}
 {{- end }}
 {{- range .Databases }}
 {{- if .Store }}

@@ -46,6 +46,12 @@ func ORMTypeName(service string) string {
 	return codegen.ToPascalCase(service)
 }
 
+// ORMConst is the OrmDefinition constant orm.ts exports for service:
+// shopDbOrm for shop-db.
+func ORMConst(service string) string {
+	return lowerFirst(ORMTypeName(service)) + "Orm"
+}
+
 // ORMInfo is what orm.ts writes.
 type ORMInfo struct {
 	// Name is ORMTypeName of the service, Const the name of the ORM's

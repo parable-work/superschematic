@@ -210,12 +210,12 @@ func SearchWords(q string) []string {
 	return out
 }
 
-func whole(value, fallback, lo, hi int, set bool, what string) (int, error) {
+func whole(caller string, value, fallback, lo, hi int, set bool, what string) (int, error) {
 	if !set {
 		return fallback, nil
 	}
 	if value < lo || value > hi {
-		return 0, invalid("searchTables: %s is a whole number from %d to %d, not %d", what, lo, hi, value)
+		return 0, invalid("%s: %s is a whole number from %d to %d, not %d", caller, what, lo, hi, value)
 	}
 	return value, nil
 }
@@ -272,15 +272,12 @@ func snippetParts(text string) []SnippetPart {
 }
 
 // audienceConditions are the conditions of an index row caller may see on
-// its copied audience columns (D156), as the generated ORM's audience
+// its copied audience columns (D156, #735), as the generated ORM's audience
 // condition reads a row's: its effective audience is everyone or holds
-// the caller's id, or for an agent run its own or whom it acts for, and
-// for an agent run its agent access is not none.
+// the caller's id, or for an agent run its own or whom it acts for, or its
+// teams, and for an agent run its agent access is not none.
 func audienceConditions(effective, agents string, caller access.Principal, args *[]any) []string {
-	subjects := []string{caller.Subject}
-	if caller.Kind == access.KindAgent && caller.ActingFor != nil {
-		subjects = append(subjects, caller.ActingFor.Subject)
-	}
+	subjects := access.AudienceSubjects(caller)
 	var placeholders []string
 	for _, subject := range subjects {
 		id := rowrefs.UUIDToDB(subject)
@@ -301,6 +298,184 @@ func audienceConditions(effective, agents string, caller access.Principal, args 
 	return []string{strings.Join(parts, " AND ")}
 }
 
+// scopeForms are the scope values a search keeps to, each as text and, for a
+// UUID, in its database form too.
+func scopeForms(scope []string) []string {
+	var forms []string
+	for _, value := range scope {
+		if !slices.Contains(forms, value) {
+			forms = append(forms, value)
+		}
+		if db := rowrefs.UUIDToDB(value); db != "" && !slices.Contains(forms, db) {
+			forms = append(forms, db)
+		}
+	}
+	return forms
+}
+
+// rankedIndex names the Postgres search index table and expression rankIndex
+// reads, with databases true for the environment's index (#740).
+type rankedIndex struct {
+	index     string
+	document  string
+	regconfig string
+	databases bool
+}
+
+// rankInput holds the conditions, query, vector and page bounds rankIndex
+// ranks over.
+type rankInput struct {
+	conditions []string
+	args       []any
+	query      string
+	byVector   bool
+	q          string
+	vector     []float64
+	embeddings *Embeddings
+	limit      int
+	offset     int
+}
+
+// rankedRow is one row rankIndex read from a Postgres search index.
+type rankedRow struct {
+	database string
+	table    string
+	key      string
+	title    string
+	matched  string
+	snippet  []SnippetPart
+	place    int
+}
+
+// rankOutput is one page of rankedRow values with the exact total.
+type rankOutput struct {
+	rows     []rankedRow
+	total    int
+	reranked bool
+}
+
+// rankIndex ranks an index's rows on Postgres (D155, #740): the shared query
+// SearchTables and SearchEnvironment run, so both rank identically.
+func rankIndex(ctx context.Context, h Host, at rankedIndex, input rankInput, what string) (rankOutput, error) {
+	if input.byVector {
+		return rankByVector(ctx, h, at, input, what)
+	}
+	args := append([]any(nil), input.args...)
+	param := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	// The query's embedding, when embeddings are on or the request brings
+	// one.
+	var vector []float64
+	model := ""
+	if input.vector != nil {
+		if input.embeddings == nil {
+			return rankOutput{}, invalid("%s: a vector needs embeddings, which say its model", what)
+		}
+		var err error
+		if vector, err = unit(input.vector); err != nil {
+			return rankOutput{}, err
+		}
+		model = input.embeddings.Model
+	} else if e := input.embeddings; e != nil && e.Embedder != nil {
+		// A model that fails leaves the text ranking as it is.
+		if embedded, err := e.Embedder.Embed(ctx, []string{input.q}); err == nil && len(embedded) > 0 && len(embedded[0]) > 0 {
+			if v, err := unit(embedded[0]); err == nil {
+				vector, model = v, e.Model
+			}
+		}
+	}
+
+	names, ties, picked, lateralPrefix := "si.source_table, si.source_key", "h.source_table, h.source_key", "p.source_table, p.source_key", ""
+	if at.databases {
+		names = "si.database, " + names
+		ties = "h.database, " + ties
+		picked = "p.database, " + picked
+		lateralPrefix = "r.database, "
+	}
+	ranked := `ranked AS (
+      SELECT h.*, row_number() OVER (ORDER BY h.rank DESC, ` + ties + `) AS text_place
+      FROM hits AS h
+    )`
+	order := "r.text_place"
+	fused := ""
+	from := "ranked"
+	if vector != nil {
+		v := param(vector)
+		m := param(model)
+		fused = fmt.Sprintf(`,
+    scored AS (
+      SELECT r.*, CASE WHEN r.text_place <= %[3]d AND r.embedding IS NOT NULL AND r.embedding_model = %[2]s::text
+        AND cardinality(r.embedding) = cardinality(%[1]s::float8[])
+        THEN (SELECT sum(a * b) FROM unnest(r.embedding, %[1]s::float8[]) AS t(a, b)) END AS similarity
+      FROM ranked AS r
+    ),
+    placed AS (
+      SELECT s.*, CASE WHEN s.similarity IS NOT NULL
+        THEN row_number() OVER (PARTITION BY s.similarity IS NOT NULL ORDER BY s.similarity DESC, s.text_place) END AS vector_place
+      FROM scored AS s
+    )`, v, m, RRFWindow)
+		order = fmt.Sprintf("(r.text_place > %[1]d), CASE WHEN r.text_place <= %[1]d THEN 1.0 / (%[2]d + r.text_place) + COALESCE(1.0 / (%[2]d + r.vector_place), 0) END DESC, r.text_place", RRFWindow, RRFK)
+		from = "placed"
+	}
+	headline := "'StartSel=" + openMark + ", StopSel=" + closeMark + ", MaxWords=24, MinWords=12, ShortWord=0, HighlightAll=false, MaxFragments=0'"
+	matches := func(column string) string {
+		return "to_tsvector(" + at.regconfig + ", COALESCE(p." + column + ", '')) @@ q.q"
+	}
+	sql := `WITH q AS (SELECT ` + input.query + ` AS q),
+    hits AS (
+      SELECT ` + names + `, si.title, si.body, si.comments, si.files, si.embedding, si.embedding_model,
+        ts_rank_cd(` + weights + `, ` + at.document + `, q.q) AS rank
+      FROM ` + at.index + ` AS si CROSS JOIN q
+      WHERE ` + strings.Join(input.conditions, " AND ") + `
+    ),
+    ` + ranked + fused + `
+    SELECT c.total, ` + picked + `, p.title, p.matched,
+      ts_headline(` + at.regconfig + `, p.shown, q.q, ` + headline + `) AS snippet
+    FROM (SELECT count(*) AS total FROM hits) AS c
+    CROSS JOIN q
+    LEFT JOIN LATERAL (
+      SELECT ` + lateralPrefix + `r.source_table, r.source_key, r.title, r.ord,
+        CASE WHEN ` + matches("title") + ` THEN 'title' WHEN ` + matches("body") + ` THEN 'body' WHEN ` + matches("comments") + ` THEN 'comments' WHEN ` + matches("files") + ` THEN 'files' ELSE 'title' END AS matched,
+        CASE WHEN ` + matches("title") + ` THEN p.title WHEN ` + matches("body") + ` THEN p.body WHEN ` + matches("comments") + ` THEN p.comments WHEN ` + matches("files") + ` THEN p.files ELSE p.title END AS shown
+      FROM (
+        SELECT r.*, row_number() OVER (ORDER BY ` + order + `) AS ord
+        FROM ` + from + ` AS r
+        ORDER BY ` + order + `
+        LIMIT ` + fmt.Sprint(input.limit) + ` OFFSET ` + fmt.Sprint(input.offset) + `
+      ) AS r
+      CROSS JOIN LATERAL (SELECT r.title, r.body, r.comments, r.files) AS p
+    ) AS p ON TRUE
+    ORDER BY p.ord`
+	rows, err := h.Query(h.System(ctx), sql, args...)
+	if err != nil {
+		return rankOutput{}, err
+	}
+	out := rankOutput{reranked: vector != nil}
+	if len(rows) > 0 {
+		out.total = int(integer(rows[0], "total"))
+	}
+	for _, row := range rows {
+		if row["source_table"] == nil {
+			continue
+		}
+		item := rankedRow{
+			table:   text(row, "source_table"),
+			key:     text(row, "source_key"),
+			title:   text(row, "title"),
+			matched: text(row, "matched"),
+			snippet: snippetParts(text(row, "snippet")),
+			place:   input.offset + len(out.rows) + 1,
+		}
+		if at.databases {
+			item.database = text(row, "database")
+		}
+		out.rows = append(out.rows, item)
+	}
+	return out, nil
+}
+
 // SearchTables searches every @searchable table as caller (D155): the
 // rows that hold every word of request.Q, of those caller may read, best
 // first, one page of them, and how many there are. A table caller lacks
@@ -309,11 +484,11 @@ func audienceConditions(effective, agents string, caller access.Principal, args 
 // Invalid.
 func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequest, options SearchOptions) (SearchResult, error) {
 	empty := SearchResult{Items: []SearchHit{}}
-	limit, err := whole(request.Limit, 20, 1, maxLimit, request.Limit != 0, "limit")
+	limit, err := whole("searchTables", request.Limit, 20, 1, maxLimit, request.Limit != 0, "limit")
 	if err != nil {
 		return empty, err
 	}
-	offset, err := whole(request.Offset, 0, 0, maxOffset, request.Offset != 0, "offset")
+	offset, err := whole("searchTables", request.Offset, 0, 0, maxOffset, request.Offset != 0, "offset")
 	if err != nil {
 		return empty, err
 	}
@@ -398,123 +573,35 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 	// The caller's audience, on the index row's copy of each row's.
 	conditions = append(conditions, audienceConditions("si.audience", "si.agents", caller.Principal, &args)...)
 	if request.Scope != nil {
-		var forms []string
-		for _, value := range request.Scope {
-			if !slices.Contains(forms, value) {
-				forms = append(forms, value)
-			}
-			if db := rowrefs.UUIDToDB(value); db != "" && !slices.Contains(forms, db) {
-				forms = append(forms, db)
-			}
-		}
-		conditions = append(conditions, "si.scope = ANY("+param(forms)+"::text[])")
+		conditions = append(conditions, "si.scope = ANY("+param(scopeForms(request.Scope))+"::text[])")
 	}
-	if byVector {
-		if options.Embeddings == nil {
-			return empty, invalid("searchTables: a vector needs embeddings, which say its model")
-		}
-		vector, err := unit(request.Vector)
-		if err != nil {
-			return empty, err
-		}
-		return searchByVector(ctx, h, all, first.Index, conditions, args, vector, options.Embeddings.Model, limit, offset)
-	}
-
-	// The query's embedding, when embeddings are on or the request brings
-	// one.
-	var vector []float64
-	model := ""
-	if request.Vector != nil {
-		if options.Embeddings == nil {
-			return empty, invalid("searchTables: a vector needs embeddings, which say its model")
-		}
-		if vector, err = unit(request.Vector); err != nil {
-			return empty, err
-		}
-		model = options.Embeddings.Model
-	} else if e := options.Embeddings; e != nil && e.Embedder != nil {
-		// A model that fails leaves the text ranking as it is.
-		if embedded, err := e.Embedder.Embed(ctx, []string{request.Q}); err == nil && len(embedded) > 0 && len(embedded[0]) > 0 {
-			if v, err := unit(embedded[0]); err == nil {
-				vector, model = v, e.Model
-			}
-		}
-	}
-
-	ranked := `ranked AS (
-      SELECT h.*, row_number() OVER (ORDER BY h.rank DESC, h.source_table, h.source_key) AS text_place
-      FROM hits AS h
-    )`
-	order := "r.text_place"
-	fused := ""
-	from := "ranked"
-	if vector != nil {
-		v := param(vector)
-		m := param(model)
-		fused = fmt.Sprintf(`,
-    scored AS (
-      SELECT r.*, CASE WHEN r.text_place <= %[3]d AND r.embedding IS NOT NULL AND r.embedding_model = %[2]s::text
-        AND cardinality(r.embedding) = cardinality(%[1]s::float8[])
-        THEN (SELECT sum(a * b) FROM unnest(r.embedding, %[1]s::float8[]) AS t(a, b)) END AS similarity
-      FROM ranked AS r
-    ),
-    placed AS (
-      SELECT s.*, CASE WHEN s.similarity IS NOT NULL
-        THEN row_number() OVER (PARTITION BY s.similarity IS NOT NULL ORDER BY s.similarity DESC, s.text_place) END AS vector_place
-      FROM scored AS s
-    )`, v, m, RRFWindow)
-		order = fmt.Sprintf("(r.text_place > %[1]d), CASE WHEN r.text_place <= %[1]d THEN 1.0 / (%[2]d + r.text_place) + COALESCE(1.0 / (%[2]d + r.vector_place), 0) END DESC, r.text_place", RRFWindow, RRFK)
-		from = "placed"
-	}
-	headline := "'StartSel=" + openMark + ", StopSel=" + closeMark + ", MaxWords=24, MinWords=12, ShortWord=0, HighlightAll=false, MaxFragments=0'"
-	matches := func(column string) string {
-		return "to_tsvector(" + regconfig + ", COALESCE(p." + column + ", '')) @@ q.q"
-	}
-	sql := `WITH q AS (SELECT ` + query + ` AS q),
-    hits AS (
-      SELECT si.source_table, si.source_key, si.title, si.body, si.comments, si.files, si.embedding, si.embedding_model,
-        ts_rank_cd(` + weights + `, ` + first.Document + `, q.q) AS rank
-      FROM ` + first.Index + ` AS si CROSS JOIN q
-      WHERE ` + strings.Join(conditions, " AND ") + `
-    ),
-    ` + ranked + fused + `
-    SELECT c.total, p.source_table, p.source_key, p.title, p.matched,
-      ts_headline(` + regconfig + `, p.shown, q.q, ` + headline + `) AS snippet
-    FROM (SELECT count(*) AS total FROM hits) AS c
-    CROSS JOIN q
-    LEFT JOIN LATERAL (
-      SELECT r.source_table, r.source_key, r.title, r.ord,
-        CASE WHEN ` + matches("title") + ` THEN 'title' WHEN ` + matches("body") + ` THEN 'body' WHEN ` + matches("comments") + ` THEN 'comments' WHEN ` + matches("files") + ` THEN 'files' ELSE 'title' END AS matched,
-        CASE WHEN ` + matches("title") + ` THEN p.title WHEN ` + matches("body") + ` THEN p.body WHEN ` + matches("comments") + ` THEN p.comments WHEN ` + matches("files") + ` THEN p.files ELSE p.title END AS shown
-      FROM (
-        SELECT r.*, row_number() OVER (ORDER BY ` + order + `) AS ord
-        FROM ` + from + ` AS r
-        ORDER BY ` + order + `
-        LIMIT ` + fmt.Sprint(limit) + ` OFFSET ` + fmt.Sprint(offset) + `
-      ) AS r
-      CROSS JOIN LATERAL (SELECT r.title, r.body, r.comments, r.files) AS p
-    ) AS p ON TRUE
-    ORDER BY p.ord`
-	rows, err := h.Query(h.System(ctx), sql, args...)
+	ranked, err := rankIndex(ctx, h, rankedIndex{
+		index:     first.Index,
+		document:  first.Document,
+		regconfig: regconfig,
+	}, rankInput{
+		conditions: conditions,
+		args:       args,
+		query:      query,
+		byVector:   byVector,
+		q:          request.Q,
+		vector:     request.Vector,
+		embeddings: options.Embeddings,
+		limit:      limit,
+		offset:     offset,
+	}, "searchTables")
 	if err != nil {
 		return empty, err
 	}
-	result := SearchResult{Items: []SearchHit{}, Reranked: vector != nil}
-	if len(rows) > 0 {
-		result.Total = int(integer(rows[0], "total"))
-	}
-	for _, row := range rows {
-		if row["source_table"] == nil {
-			continue
-		}
-		table := text(row, "source_table")
+	result := SearchResult{Items: make([]SearchHit, 0, len(ranked.rows)), Total: ranked.total, Reranked: ranked.reranked}
+	for _, row := range ranked.rows {
 		result.Items = append(result.Items, SearchHit{
-			Table:   table,
-			Key:     wireKey(all[table].UUID, text(row, "source_key")),
-			Title:   text(row, "title"),
-			Matched: text(row, "matched"),
-			Snippet: snippetParts(text(row, "snippet")),
-			Place:   offset + len(result.Items) + 1,
+			Table:   row.table,
+			Key:     wireKey(all[row.table].UUID, row.key),
+			Title:   row.title,
+			Matched: row.matched,
+			Snippet: row.snippet,
+			Place:   row.place,
 		})
 	}
 	result.More = offset+len(result.Items) < result.Total

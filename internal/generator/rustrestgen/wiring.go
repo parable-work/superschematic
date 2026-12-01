@@ -77,6 +77,11 @@ type DepsWiring struct {
 	// sorted (D155), each a SearchQueue.
 	Search []SearchQueue
 
+	// SearchEnvironment is whether a Postgres @searchable database sets
+	// outputs.sql.search.environment (#740): Wired accepts stack-level
+	// environment search wiring pointing at the stack's search database.
+	SearchEnvironment bool
+
 	// Audience are the queues of the database's @audience declarations
 	// (D156, #734), sorted, whose worker resolves a changed parent's
 	// children again a batch at a time (orm::resolve_audience).
@@ -134,6 +139,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	slices.SortFunc(w.Search, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
+	w.SearchEnvironment = len(w.Search) > 0 && !sqlite && db.SearchesEnvironment()
 	for _, td := range db.AudienceTables() {
 		if q := td.Audience.Queue; q != "" && !slices.ContainsFunc(w.Audience, func(a SearchQueue) bool { return a.Queue == q }) {
 			w.Audience = append(w.Audience, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})

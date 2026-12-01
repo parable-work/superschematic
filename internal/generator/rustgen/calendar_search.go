@@ -294,3 +294,39 @@ func searchConfigOf(schema *ir.Schema) string {
 	}
 	return ""
 }
+
+// rustEnvironmentSearch is orm::search_tables::EnvironmentSearchDefinition
+// (#740): the environment's search index a search database holds, on Postgres
+// alone.
+type rustEnvironmentSearch struct {
+	Index    string `json:"index"`
+	Document string `json:"document"`
+	Config   string `json:"config,omitempty"`
+}
+
+// environmentSearchOf is the schema's environment search index definition, or
+// nil for a database that holds no environment index.
+func environmentSearchOf(schema *ir.Schema, tables []sqlutil.TableModel) (*rustEnvironmentSearch, error) {
+	td := schema.EnvironmentSearchIndex()
+	if td == nil {
+		return nil, nil
+	}
+	var index *sqlutil.TableModel
+	for i := range tables {
+		if tables[i].Type == td.Name {
+			index = &tables[i]
+		}
+	}
+	if index == nil {
+		return nil, fmt.Errorf("rustgen: the environment's search index %s has no table", td.Name)
+	}
+	config := ir.SearchTextConfig
+	if td.SearchFolds {
+		config = ir.SearchFoldedConfig
+	}
+	out := &rustEnvironmentSearch{Index: index.Quoted, Document: ir.SearchDocumentIn(config, searchIndexAlias)}
+	if config != ir.SearchTextConfig {
+		out.Config = config
+	}
+	return out, nil
+}

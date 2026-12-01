@@ -100,6 +100,7 @@ func (r run) generateServers() error {
 		return err
 	}
 	cloudSQL := facts.cloudSQL
+	envSearch := stackEnvironmentSearch(st, services, facts.environments)
 	// The APIs a site of the stack calls, whose servers answer CORS for
 	// the sites' origins (D55).
 	cors := map[string]bool{}
@@ -127,7 +128,7 @@ func (r run) generateServers() error {
 	for _, s := range servers {
 		switch s.Language {
 		case APILanguageGo:
-			server, scaffolds, err := r.planEntrypoint(st.Name, s, cloudSQL[s.Name], cors)
+			server, scaffolds, err := r.planEntrypoint(st.Name, s, cloudSQL[s.Name], cors, envSearch)
 			if err != nil {
 				return err
 			}
@@ -136,7 +137,7 @@ func (r run) generateServers() error {
 				scaffolding[sc.output.SchemaName] = true
 			}
 		case APILanguageTypeScript:
-			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name], facts.bundleProviders[s.Name])
+			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name], facts.bundleProviders[s.Name], envSearch)
 			if err != nil {
 				return err
 			}
@@ -147,7 +148,7 @@ func (r run) generateServers() error {
 				tsScaffolding[sc.SchemaName] = true
 			}
 		case APILanguageRust:
-			server, scaffolds, err := r.planRustServer(st.Name, s, cors)
+			server, scaffolds, err := r.planRustServer(st.Name, s, cors, envSearch)
 			if err != nil {
 				return err
 			}
@@ -173,21 +174,21 @@ func (r run) generateServers() error {
 	for _, j := range jobs {
 		switch j.Language {
 		case APILanguageGo:
-			job, _, err := r.planEntrypoint(st.Name, j, cloudSQL[j.Name], nil)
+			job, _, err := r.planEntrypoint(st.Name, j, cloudSQL[j.Name], nil, nil)
 			if err != nil {
 				return err
 			}
 			plans = append(plans, planned{server: job})
 		case APILanguageTypeScript:
 			withJobRun(j, services)
-			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name], facts.bundleProviders[j.Name])
+			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name], facts.bundleProviders[j.Name], nil)
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, job)
 			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
-			job, _, err := r.planRustServer(st.Name, j, nil)
+			job, _, err := r.planRustServer(st.Name, j, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -210,7 +211,7 @@ func (r run) generateServers() error {
 			if err := r.checkGoQueue(st.Name, w, services); err != nil {
 				return err
 			}
-			worker, _, err := r.planEntrypoint(st.Name, w, cloudSQL[w.Name], nil)
+			worker, _, err := r.planEntrypoint(st.Name, w, cloudSQL[w.Name], nil, envSearch)
 			if err != nil {
 				return err
 			}
@@ -219,14 +220,14 @@ func (r run) generateServers() error {
 			if err := r.checkTypeScriptQueue(st.Name, w, services); err != nil {
 				return err
 			}
-			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name], facts.bundleProviders[w.Name])
+			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name], facts.bundleProviders[w.Name], envSearch)
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, worker)
 			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
-			worker, _, err := r.planRustServer(st.Name, w, nil)
+			worker, _, err := r.planRustServer(st.Name, w, nil, envSearch)
 			if err != nil {
 				return err
 			}
@@ -248,20 +249,20 @@ func (r run) generateServers() error {
 		switch d.Language {
 		case APILanguageGo:
 			// A Go API's deriver fills tables (D146).
-			deriver, _, err := r.planEntrypoint(st.Name, d, cloudSQL[d.Name], nil)
+			deriver, _, err := r.planEntrypoint(st.Name, d, cloudSQL[d.Name], nil, nil)
 			if err != nil {
 				return err
 			}
 			plans = append(plans, planned{server: deriver})
 		case APILanguageTypeScript:
-			deriver, _, providers, err := r.planTypeScriptServer(st.Name, d, cloudSQL[d.Name], nil, facts.bundles[d.Name], facts.bundleProviders[d.Name])
+			deriver, _, providers, err := r.planTypeScriptServer(st.Name, d, cloudSQL[d.Name], nil, facts.bundles[d.Name], facts.bundleProviders[d.Name], nil)
 			if err != nil {
 				return err
 			}
 			tsPlans = append(tsPlans, deriver)
 			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
 		case APILanguageRust:
-			deriver, _, err := r.planRustServer(st.Name, d, nil)
+			deriver, _, err := r.planRustServer(st.Name, d, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -1213,23 +1214,47 @@ func (sc scaffold) write(r run) error {
 	return nil
 }
 
+// stackEnvironmentSearch reads the stack's environment-wide search database
+// and source databases from @stack({ search }) and the resolved environments
+// (#740). Nil when the stack names no search database.
+func stackEnvironmentSearch(st *ir.Stack, services []stack.Service, envs []*ir.ResolvedEnvironment) *servergen.EnvironmentSearchInput {
+	if st == nil || st.Search == nil || st.Search.Name == "" {
+		return nil
+	}
+	if len(envs) > 0 && !slices.ContainsFunc(envs, func(e *ir.ResolvedEnvironment) bool { return e != nil && e.Search != "" }) {
+		return nil
+	}
+	var sources []string
+	for _, svc := range services {
+		if svc.Kind == ir.SchemaKindDB && svc.SearchEnvironment {
+			sources = append(sources, svc.Name)
+		}
+	}
+	slices.Sort(sources)
+	return &servergen.EnvironmentSearchInput{
+		Database: st.Search.Name,
+		Sources:  sources,
+	}
+}
+
 // planEntrypoint plans the entrypoint of deployable s of the stack, a
 // server or a job: the Go server output of each API it serves, or of its
 // job's API, read as that API's own build reads it, where each
 // implementation lives, and every module the build needs. cloudSQL are the
 // DB services some environment connects it to on Cloud SQL. It returns the
 // implementations that are missing, which the caller scaffolds.
-func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool) (*servergen.Server, []scaffold, error) {
+func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, error) {
 	in := servergen.Input{
-		Stack:          stackName,
-		Server:         s.Name,
-		Dir:            servergen.ServerDir(r.Options.OutputRoot, stackName, s.Name),
-		Naming:         r.Options.Naming,
-		RepositoryRoot: r.Options.Naming.BuildContext(r.Options.RepositoryRoot),
-		ScalarGo:       r.Options.Paths.ScalarGo,
-		Release:        r.Options.ReleaseInfo(),
-		CloudSQL:       cloudSQL,
-		Image:          r.imageInput(s),
+		Stack:             stackName,
+		Server:            s.Name,
+		Dir:               servergen.ServerDir(r.Options.OutputRoot, stackName, s.Name),
+		Naming:            r.Options.Naming,
+		RepositoryRoot:    r.Options.Naming.BuildContext(r.Options.RepositoryRoot),
+		ScalarGo:          r.Options.Paths.ScalarGo,
+		Release:           r.Options.ReleaseInfo(),
+		CloudSQL:          cloudSQL,
+		Image:             r.imageInput(s),
+		EnvironmentSearch: envSearch,
 	}
 	if s.Job != nil {
 		in.Job = &servergen.JobInput{Name: s.Job.Name}
@@ -1290,6 +1315,21 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		modules = append(modules, apiModules...)
 		modules = append(modules, servergen.Module{Path: impl.Module, Dir: impl.ModuleDir, Direct: true})
 	}
+	if envSearch != nil && goUsesEnvironmentSearch(s, in.APIs) {
+		n, out := r.Options.Naming, r.Options.OutputRoot
+		modules = append(modules,
+			servergen.Module{Path: n.GoORMModule(envSearch.Database), Dir: ORMDir(out, envSearch.Database), Direct: true},
+			servergen.Module{Path: n.GoTypesModule(envSearch.Database), Dir: TypesDir(out, LangGo, envSearch.Database)},
+		)
+		if s.Kind == ir.DeployableServer {
+			for _, src := range envSearch.Sources {
+				modules = append(modules,
+					servergen.Module{Path: n.GoORMModule(src), Dir: ORMDir(out, src), Direct: true},
+					servergen.Module{Path: n.GoTypesModule(src), Dir: TypesDir(out, LangGo, src)},
+				)
+			}
+		}
+	}
 	in.Modules = modules
 	if versionGraph {
 		in.VersionGraphGo = r.Options.Paths.VersionGraphGo
@@ -1316,7 +1356,7 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 // environments (#608, #702). It returns the APIs whose implementation is
 // missing, which the caller scaffolds, and any workspace: npm provider
 // directories to include in the output Bun workspace.
-func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, []string, error) {
+func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, []string, error) {
 	out := r.Options.OutputRoot
 	in := servergen.TypeScriptInput{
 		Stack:              stackName,
@@ -1333,6 +1373,7 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 		Image:              r.imageInput(s),
 		Workers:            bundle,
 		BoundProviders:     boundProviders,
+		EnvironmentSearch:  envSearch,
 	}
 	if s.Job != nil {
 		// A job's timeout and retries are its @job's in every environment;
@@ -1446,6 +1487,15 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			in.PackageDirs[output.Deps.DatabaseTypesPackage] = TypesDir(out, LangTypeScript, output.Deps.Database)
 		}
 	}
+	if envSearch != nil && tsUsesEnvironmentSearch(s, in.APIs) {
+		n := r.Options.Naming
+		in.PackageDirs[n.NpmTypesPackage(envSearch.Database)] = TypesDir(out, LangTypeScript, envSearch.Database)
+		if s.Kind == ir.DeployableServer {
+			for _, src := range envSearch.Sources {
+				in.PackageDirs[n.NpmTypesPackage(src)] = TypesDir(out, LangTypeScript, src)
+			}
+		}
+	}
 	server, err := servergen.PlanTypeScript(in)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1460,15 +1510,15 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 // [implementation_paths] rust template, by the names its Cargo.toml gives
 // it. It returns the APIs whose implementation is missing, which the
 // caller scaffolds.
-func (r run) planRustServer(stackName string, s *ir.ResolvedDeployable, cors map[string]bool) (*servergen.RustServer, []*rustrestgen.APIOutput, error) {
-	server, scaffolds, _, err := r.planRust(stackName, s, cors, nil)
+func (r run) planRustServer(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, envSearch *servergen.EnvironmentSearchInput) (*servergen.RustServer, []*rustrestgen.APIOutput, error) {
+	server, scaffolds, _, err := r.planRust(stackName, s, cors, nil, envSearch)
 	return server, scaffolds, err
 }
 
 // planRust plans a Rust server's, job's, worker's, deriver's or, with app,
 // app's entrypoint (planRustServer), returning beside it the scaffolds of
 // the implementations it reads and the crate of the first API it serves.
-func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, app *servergen.AppInput) (*servergen.RustServer, []*rustrestgen.APIOutput, *rustrestgen.APIOutput, error) {
+func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, app *servergen.AppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.RustServer, []*rustrestgen.APIOutput, *rustrestgen.APIOutput, error) {
 	out := r.Options.OutputRoot
 	in := servergen.RustInput{
 		Stack:              stackName,
@@ -1479,6 +1529,8 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 		RepositoryRoot:     r.Options.Naming.BuildContext(r.Options.RepositoryRoot),
 		ImplementationRoot: r.Options.RepositoryRoot,
 		SDKDirs:            map[string]string{},
+		DatabaseTypesDirs:  map[string]string{},
+		EnvironmentSearch:  envSearch,
 		Paths:              r.Options.Paths,
 		Image:              r.imageInput(s),
 	}
@@ -1562,11 +1614,70 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 			in.SDKDirs[call.Service] = SDKDir(out, LangRust, call.Service)
 		}
 	}
+	if envSearch != nil && rustUsesEnvironmentSearch(s, in.APIs) {
+		in.DatabaseTypesDirs[envSearch.Database] = TypesDir(out, LangRust, envSearch.Database)
+		if s.Kind == ir.DeployableServer {
+			for _, src := range envSearch.Sources {
+				in.DatabaseTypesDirs[src] = TypesDir(out, LangRust, src)
+			}
+		}
+	}
 	server, err := servergen.PlanRust(in)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return server, scaffolds, first, nil
+}
+
+func goUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.APIInput) bool {
+	if s.Kind == ir.DeployableWorker {
+		if len(apis) != 1 || apis[0].Output.Deps.Wiring == nil || !apis[0].Output.Deps.Wiring.SearchEnvironment {
+			return false
+		}
+		for _, w := range apis[0].Output.Workers {
+			if w.Name == s.Worker.Name && w.Runtime == apigen.RuntimeSearch {
+				return true
+			}
+		}
+		return false
+	}
+	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.APIInput) bool {
+		return a.Output.Deps.Wiring != nil && a.Output.Deps.Wiring.SearchEnvironment
+	})
+}
+
+func tsUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.TypeScriptAPIInput) bool {
+	if s.Kind == ir.DeployableWorker {
+		if len(apis) != 1 || !apis[0].Output.HasSearchEnvironment() {
+			return false
+		}
+		for _, w := range apis[0].Output.Workers {
+			if w.Name == s.Worker.Name && w.Runtime == tsrestgen.WorkerSearch {
+				return true
+			}
+		}
+		return false
+	}
+	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.TypeScriptAPIInput) bool {
+		return a.Output.HasSearchEnvironment()
+	})
+}
+
+func rustUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.RustAPIInput) bool {
+	if s.Kind == ir.DeployableWorker {
+		if len(apis) != 1 || apis[0].Output.Wiring() == nil || !apis[0].Output.Wiring().SearchEnvironment {
+			return false
+		}
+		for _, w := range apis[0].Output.RuntimeWorkers {
+			if w.Name == s.Worker.Name && w.Runtime == rustrestgen.RuntimeSearch {
+				return true
+			}
+		}
+		return false
+	}
+	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.RustAPIInput) bool {
+		return a.Output.Wiring() != nil && a.Output.Wiring().SearchEnvironment
+	})
 }
 
 // checkIdentityDescriptor refuses a TypeScript server of an API over the

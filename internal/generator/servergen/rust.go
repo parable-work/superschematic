@@ -168,6 +168,15 @@ type RustInput struct {
 	// APIs call, by service.
 	SDKDirs map[string]string
 
+	// DatabaseTypesDirs maps each database service name needed for
+	// environment-wide search (#740) to its generated Rust types crate
+	// directory.
+	DatabaseTypesDirs map[string]string
+
+	// EnvironmentSearch, when set, names the stack's search database and
+	// source databases for environment-wide search (@stack({ search }), #740).
+	EnvironmentSearch *EnvironmentSearchInput
+
 	// Paths are the naming file's [paths]: the crate depends on the HTTP
 	// runtime's checkout by path, and the image builds the checkouts every
 	// generated crate depends on.
@@ -268,6 +277,10 @@ type RustServer struct {
 	// NoDocker says why.
 	Docker   *RustDocker
 	NoDocker string
+
+	// EnvironmentSearch holds the stack-level environment search wiring when
+	// the entrypoint serves or indexes environment-wide search (#740).
+	EnvironmentSearch *RustEnvironmentSearch
 }
 
 // CargoDependency is a Cargo.toml dependency line: the crate's name and
@@ -726,8 +739,12 @@ type RustDatabase struct {
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
-	Field string
-	From  string
+	// LoadFromEnv is true when the entrypoint reads Field directly via
+	// stackconfig::load_database(Field) rather than from an API's EnvConfig
+	// (#740).
+	Field       string
+	From        string
+	LoadFromEnv bool
 
 	// SQLite is a database on a SQLite file (D116), which the entrypoint
 	// opens in a pool's place.
@@ -1255,6 +1272,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		}
 		s.Deriver.Database = s.APIs[0].Database
 	}
+	if err := s.planRustEnvironmentSearch(in, databases, taken); err != nil {
+		return nil, err
+	}
 	s.planLoopback(taken)
 	for _, a := range in.APIs {
 		if a.Implementation.Dir == "" {
@@ -1478,6 +1498,17 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		}
 		if local[c.Crate], err = pathDep(sdk); err != nil {
 			return err
+		}
+	}
+	if s.EnvironmentSearch != nil {
+		for _, c := range s.EnvironmentSearch.Crates {
+			dir, ok := in.DatabaseTypesDirs[c.Service]
+			if !ok {
+				return fmt.Errorf("stack %s: %s %s: no directory for the Rust types crate of %s", in.Stack, s.Kind, in.Server, c.Service)
+			}
+			if local[c.Crate], err = pathDep(dir); err != nil {
+				return err
+			}
 		}
 	}
 	s.Dependencies = registry
@@ -2002,7 +2033,8 @@ func (s *RustServer) memoryStoreUses(runtime string) []string {
 // bucket's connection, Service for a client, and Database for a pool.
 func (s *RustServer) stackconfigUses() []string {
 	var items []string
-	if len(s.Clients) > 0 || len(s.Buckets) > 0 {
+	loadsDB := slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.LoadFromEnv })
+	if len(s.Clients) > 0 || len(s.Buckets) > 0 || loadsDB {
 		items = append(items, "self")
 	}
 	if len(s.Clients) > 0 {
@@ -2028,6 +2060,11 @@ func (s *RustServer) CrateUses() []string {
 	}
 	for _, c := range s.Clients {
 		uses = append(uses, "use "+crateIdent(c.Crate)+" as "+c.Alias+";")
+	}
+	if s.EnvironmentSearch != nil {
+		for _, c := range s.EnvironmentSearch.Crates {
+			uses = append(uses, "use "+crateIdent(c.Crate)+" as "+c.Alias+";")
+		}
 	}
 	if s.App != nil {
 		uses = append(uses, "use "+s.App.Lib+" as "+s.App.Alias+";")

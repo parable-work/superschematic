@@ -157,6 +157,10 @@ pub struct Definition {
     /// none for a database with none.
     #[serde(default)]
     pub attachments: Option<rowfeatures::AttachmentsDefinition>,
+    /// The environment's search index a search database holds (#740), on
+    /// Postgres alone; none for any other database.
+    #[serde(default)]
+    pub environment_search: Option<search_tables::EnvironmentSearchDefinition>,
 }
 
 /// A database's system actor (D87): a user's id and the name an app shows

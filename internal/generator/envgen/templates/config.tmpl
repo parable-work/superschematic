@@ -520,8 +520,13 @@ type {{ envConfigType }} struct {
 {{- if $i }}
 {{ end }}
 {{- if eq .Kind "sql" }}
+{{- if eq .From "search" }}
+	// {{ .GoName }} is the connection to {{ .Service }}, the stack's search database (#740).
+	// It is read from {{ .Key }}_*.
+{{- else }}
 	// {{ .GoName }} is the connection to {{ .Service }}, the API's database:
 	// its {{ if eq .From "authDb" }}authDb{{ else }}one DB-kind dependency{{ end }}. It is read from {{ .Key }}_*.
+{{- end }}
 {{- else if eq .Kind "bucket" }}
 	// {{ .GoName }} is how the server reaches {{ .Service }}, a bucket the API
 	// lists. It is read from {{ .Key }}_*.

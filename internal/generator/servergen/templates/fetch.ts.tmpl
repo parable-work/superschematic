@@ -178,7 +178,7 @@ async function build(): Promise<Handle> {
   // hyperdrive binding its connection names (D92): it connects within a
   // request alone, and the request's end ends its connections.
 {{- range .PostgresDatabases }}
-  const {{ .Var }} = hyperdriveDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = hyperdriveDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }}, values)){{ else }}{{ .From }}{{ end }});
 {{- end }}
 {{- range .PostgresDatabases }}
 {{- if .Store }}
@@ -277,7 +277,7 @@ async function build(): Promise<Handle> {
 {{- template "ts-runtime-routes" . }}
 {{- if .Router }}
   const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .WorkersRouterOptions }}, { {{ join .WorkersRouterOptions ", " }} }{{ end }});
-  {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}) }{{ end }}));
+  {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}{{ if .EnvironmentSearch }}, {{ .EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
   app.route('/', {{ .Router }});
 {{- else }}
   app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .WorkersRouterOptions }}, { {{ join .WorkersRouterOptions ", " }} }{{ end }}));

@@ -50,7 +50,7 @@ func (r run) planRustApp(stackName string, a *ir.ResolvedDeployable, dir string)
 			return nil, nil, err
 		}
 	}
-	server, _, output, err := r.planRust(stackName, a, nil, &servergen.AppInput{Name: a.App.Name, Implementation: impl})
+	server, _, output, err := r.planRust(stackName, a, nil, &servergen.AppInput{Name: a.App.Name, Implementation: impl}, nil)
 	if err != nil {
 		return nil, nil, err
 	}

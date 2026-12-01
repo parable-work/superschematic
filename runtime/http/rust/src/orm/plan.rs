@@ -484,7 +484,7 @@ impl<'a> Plan<'a> {
     /// each step a to-one or a one-to-many relation of the table it is on.
     /// None for a path that names no relation, or that ends at another
     /// table than the target's: it reaches no row.
-    fn reach_filter(
+    pub(crate) fn reach_filter(
         &self,
         table: &Table,
         path: &str,

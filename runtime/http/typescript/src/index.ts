@@ -342,6 +342,24 @@ export type {
   SignedUrlOptions,
 } from './bucket.js';
 export { MAX_SEARCH_TERMS, foldText, likePattern, searchMatches, searchTerms } from './search.js';
+export {
+  ENVIRONMENT_OBJECT_ROW,
+  SEARCH_ENVIRONMENT_SEQUENCE,
+  callEnvironmentSearchTool,
+  environmentSearchMcpTool,
+  environmentSearchRoutes,
+  indexEnvironmentSearch,
+  reindexEnvironmentSearch,
+  searchEnvironment,
+  type EnvironmentCopy,
+  type EnvironmentIndex,
+  type EnvironmentSearchDefinition,
+  type EnvironmentSearchHit,
+  type EnvironmentSearchOptions,
+  type EnvironmentSearchRequest,
+  type EnvironmentSearchResult,
+  type EnvironmentSearchRoutesOptions,
+} from './search-environment.js';
 export { LOG_LEVELS, createLogger } from './logger.js';
 export { SECRET_MASK, SecretValue, revealed } from './secret.js';
 export type { Revealable } from './secret.js';

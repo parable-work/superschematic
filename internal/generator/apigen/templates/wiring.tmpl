@@ -133,6 +133,19 @@ type Wiring struct {
 	// Indexing are the options a @searchable declaration's queue indexes
 	// a row with: its embeddings.
 	Indexing crosstable.SearchOptions
+{{- if $w.SearchEnvironment }}
+
+	// EnvironmentSearch configures environment-wide search (#740) when the
+	// stack names a search database (@stack({ search })). When Index is
+	// set, Routes mounts crosstable.EnvironmentSearchRoutes and MCPTools
+	// serves crosstable.EnvironmentSearchMCPTool.
+	EnvironmentSearch crosstable.EnvironmentSearchRoutesOptions
+
+	// EnvironmentCopy configures a @searchable worker to copy indexed rows
+	// into the stack's search database (#740). When Index is set, the
+	// search queue worker calls crosstable.IndexEnvironmentSearch.
+	EnvironmentCopy crosstable.EnvironmentCopy
+{{- end }}
 {{- end }}
 {{- if $w.Files }}
 
@@ -500,7 +513,33 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 	// holder of the token its URL holds.
 	r.Method(http.MethodGet, calendarPath+"/feed/{token}", calendarRoutes)
 {{- end }}
-{{- if $w.Search }}
+{{- if $w.SearchEnvironment }}
+	if wiring.EnvironmentSearch.Index.Host != nil {
+		envSearch := wiring.EnvironmentSearch
+		if envSearch.Authenticate == nil {
+			envSearch.Authenticate = callerOf
+		}
+		if envSearch.Embeddings == nil {
+			envSearch.Embeddings = wiring.Search.Embeddings
+		}
+		if envSearch.Base == "" {
+			envSearch.Base = wiring.Search.Base
+		}
+		if envSearch.Permissions == nil && len(wiring.Search.Permissions) > 0 {
+			envSearch.Permissions = map[string]map[string]string{ {{- printf "%q" .Deps.Database }}: wiring.Search.Permissions}
+		}
+		r.With(auth).Method(http.MethodGet, pathOr(envSearch.Base, "/api/search"), crosstable.EnvironmentSearchRoutes(envSearch))
+	} else {
+		search := wiring.Search
+		if search.Host == nil {
+			search.Host = db.CrossTables()
+		}
+		if search.Authenticate == nil {
+			search.Authenticate = callerOf
+		}
+		r.With(auth).Method(http.MethodGet, pathOr(search.Base, "/api/search"), crosstable.SearchRoutes(search))
+	}
+{{- else if $w.Search }}
 	search := wiring.Search
 	if search.Host == nil {
 		search.Host = db.CrossTables()
@@ -547,7 +586,13 @@ func CORSRoutes(deps Deps, wiring Wiring) func(method, path string) bool {
 	r.Method(http.MethodPost, calendarPath+"/feeds/{id}/rotate", noop)
 	r.Method(http.MethodDelete, calendarPath+"/feeds/{id}", noop)
 {{- end }}
-{{- if $w.Search }}
+{{- if $w.SearchEnvironment }}
+	searchBase := wiring.Search.Base
+	if wiring.EnvironmentSearch.Index.Host != nil && wiring.EnvironmentSearch.Base != "" {
+		searchBase = wiring.EnvironmentSearch.Base
+	}
+	r.Method(http.MethodGet, pathOr(searchBase, "/api/search"), noop)
+{{- else if $w.Search }}
 	r.Method(http.MethodGet, pathOr(wiring.Search.Base, "/api/search"), noop)
 {{- end }}
 	return func(method, path string) bool {
@@ -718,6 +763,12 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 					Token:   claim.Token,
 					Attempt: claim.Attempt,
 					Handle: func(ctx context.Context) error {
+{{- if $w.SearchEnvironment }}
+						if wiring.EnvironmentCopy.Index.Host != nil {
+							_, err := crosstable.IndexEnvironmentSearch(ctx, host, wiring.EnvironmentCopy, message, wiring.Indexing)
+							return err
+						}
+{{- end }}
 						_, err := crosstable.IndexSearch(ctx, host, message, wiring.Indexing)
 						return err
 					},

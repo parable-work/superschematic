@@ -241,6 +241,10 @@ type TypeScriptInput struct {
 	// Deriver, when set, plans the entrypoint of a deriver of the one API
 	// in APIs (D146): Server is then the deriver's deployable.
 	Deriver *DeriverInput
+
+	// EnvironmentSearch, when set, names the stack's search database and
+	// source databases for environment-wide search (@stack({ search }), #740).
+	EnvironmentSearch *EnvironmentSearchInput
 }
 
 // TypeScriptServer is a planned TypeScript entrypoint, what the templates
@@ -345,6 +349,10 @@ type TypeScriptServer struct {
 	// stubs out their imports from providers.ts so Node-only provider
 	// dependencies are never bundled into Workers.
 	UnboundProviders []UnboundProvider
+
+	// EnvironmentSearch holds the stack-level environment search wiring when
+	// the entrypoint serves or indexes environment-wide search (#740).
+	EnvironmentSearch *TypeScriptEnvironmentSearch
 }
 
 // UnboundProvider is a runtime provider package listed in a served API's
@@ -409,6 +417,11 @@ type TypeScriptWorker struct {
 	HandlerOptions bool
 	Transcripts    bool
 	Upkeep         bool
+
+	// EnvironmentCopy is set for a @searchable worker in a stack with
+	// @stack({ search }) (#740): worker.ts / drain.ts pass it to
+	// indexSearchMessage so rows copy into the stack's search database.
+	EnvironmentCopy *TypeScriptEnvironmentCopy
 }
 
 // Messages names what a behavior worker's messages carry, for its main's
@@ -566,9 +579,12 @@ type TypeScriptAPI struct {
 	RuntimeOptions string
 	RuntimeRoutes  string
 	RuntimeMCP     bool
-	Providers      bool
-	Grants         bool
-	AccessLog      bool
+	// EnvironmentSearch holds the stack-level environment search wiring for
+	// this API's search routes and MCP search tool (#740).
+	EnvironmentSearch *TypeScriptEnvironmentSearch
+	Providers         bool
+	Grants            bool
+	AccessLog         bool
 	// Teams wraps the router's authenticator in teamAuthenticator, which
 	// puts a caller's teams on its principal (#735).
 	Teams bool
@@ -723,8 +739,11 @@ type TypeScriptDatabase struct {
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
-	Field string
-	From  string
+	// LoadFromEnv is true when the entrypoint reads Field directly via
+	// loadDatabase(Field) rather than from an API's EnvConfig (#740).
+	Field       string
+	From        string
+	LoadFromEnv bool
 
 	// Store is the variable of the identity store over the pool when an
 	// API on the database authenticates with the identity runtime (D50),
@@ -745,6 +764,10 @@ type TypeScriptDatabase struct {
 	ORM        string
 	ORMModule  string
 	ORMPackage string
+
+	// EnvironmentSearch is the identifier main.ts/worker.ts imports the
+	// search database's exported environmentSearch definition as (#740).
+	EnvironmentSearch string
 
 	// Graphs are the facades of the database's version graphs the
 	// entrypoint imports (D138), from the ./versiongraph entry of its
@@ -1308,6 +1331,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		s.APIs = append(s.APIs, api)
 	}
+	s.planTypeScriptEnvironmentSearch(in, databases, taken)
 	slices.Sort(s.CloudSQL)
 	s.planLoopback(taken)
 	s.planPackage()
@@ -1611,7 +1635,17 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.WrapAuthenticate != "" }) {
 		out = append(out, "type Authenticator")
 	}
+	if s.LoadsDatabaseFromEnv() {
+		out = append(out, "loadDatabase")
+	}
 	return out
+}
+
+// LoadsDatabaseFromEnv reports whether any database connection is read
+// directly from the environment via loadDatabase (the stack's search database,
+// #740).
+func (s *TypeScriptServer) LoadsDatabaseFromEnv() bool {
+	return slices.ContainsFunc(s.Databases, func(d *TypeScriptDatabase) bool { return d.LoadFromEnv })
 }
 
 // RoutesIdentity reports whether an API's runtime routes authenticate
@@ -1712,7 +1746,7 @@ func (s *TypeScriptServer) APIsWithConfig() bool {
 // secret bindings when it builds the server: for an API's config, the
 // origins its CORS field lists, or its identity config (D92).
 func (s *TypeScriptServer) ReadsBindings() bool {
-	return s.APIsWithConfig() || s.AnyCORS() || s.Identity()
+	return s.APIsWithConfig() || s.AnyCORS() || s.Identity() || s.LoadsDatabaseFromEnv()
 }
 
 // OptionalSecretBindings are the optional Secret<T> fields of every API's
@@ -1846,6 +1880,11 @@ func (s *TypeScriptServer) planPackage() {
 		if d.ORM != "" {
 			// The entrypoint opens the database's repositories (D79).
 			deps[d.ORMPackage] = "workspace:*"
+		}
+	}
+	if s.EnvironmentSearch != nil {
+		for _, src := range s.EnvironmentSearch.Sources {
+			deps[src.Package] = "workspace:*"
 		}
 	}
 	if s.Rules {

@@ -27,11 +27,16 @@ import (
 // whose DB service lists the sqlite dialect (D186, #615): Postgres's, its
 // words the FTS5 table beside the index in place of the weighed document,
 // its key's type SQLite's and its index's audience compared through
-// json_each, as tsgen's sqliteSearchable writes it.
+// json_each, as tsgen's sqliteSearchable writes it. EnvironmentSearch is
+// the environment's search index definition a search database holds (#740),
+// and SearchesEnvironment reports a source database whose worker copies its
+// index rows into the environment's index.
 type CrossTablesModel struct {
-	Calendar         string
-	Searchable       string
-	SQLiteSearchable string
+	Calendar            string
+	Searchable          string
+	SQLiteSearchable    string
+	EnvironmentSearch   string
+	SearchesEnvironment bool
 }
 
 // crossTablesOf is the cross-table model of schema's tables, nil for a
@@ -132,9 +137,15 @@ func crossTablesOf(schema *ir.Schema, tables []sqlutil.TableModel, sqlite bool) 
 			searchable[name] = def
 		}
 	}
-	if len(calendar) == 0 && len(searchable) == 0 {
+	envSearch, err := environmentSearchOf(schema, byType)
+	if err != nil {
+		return nil, err
+	}
+	if len(calendar) == 0 && len(searchable) == 0 && envSearch == "" {
 		return nil, nil
 	}
+	model.EnvironmentSearch = envSearch
+	model.SearchesEnvironment = schema.SearchesEnvironment()
 	if len(calendar) > 0 {
 		data, err := json.Marshal(calendar)
 		if err != nil {
@@ -397,4 +408,38 @@ func searchConfigOf(schema *ir.Schema) string {
 		return config
 	}
 	return ""
+}
+
+// environmentSearchDef is crosstable.EnvironmentSearch (#740): the
+// environment's search index a search database holds.
+type environmentSearchDef struct {
+	Index    string `json:"index"`
+	Document string `json:"document"`
+	Config   string `json:"config,omitempty"`
+}
+
+// environmentSearchOf is the schema's EnvironmentSearch JSON, or "" for a
+// database that holds no environment search index.
+func environmentSearchOf(schema *ir.Schema, byType map[string]*sqlutil.TableModel) (string, error) {
+	td := schema.EnvironmentSearchIndex()
+	if td == nil {
+		return "", nil
+	}
+	index := byType[td.Name]
+	if index == nil {
+		return "", fmt.Errorf("ormgen: the environment's search index %s has no table", td.Name)
+	}
+	config := ir.SearchTextConfig
+	if td.SearchFolds {
+		config = ir.SearchFoldedConfig
+	}
+	out := environmentSearchDef{Index: index.Quoted, Document: ir.SearchDocumentIn(config, "si")}
+	if config != ir.SearchTextConfig {
+		out.Config = config
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }

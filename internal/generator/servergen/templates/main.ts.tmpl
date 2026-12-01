@@ -149,7 +149,7 @@ async function main(): Promise<void> {
 {{- if .SQLite }}
   const {{ .Var }} = openDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
 {{- else }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
 {{- end }}
 {{- end }}
   const dependencies: readonly Dependency[] = [
@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   // it is first used, so the server starts while its database is not up yet
   // and /readyz reports it.
 {{- range .Databases }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
 {{- end }}
   const pools: readonly Pool[] = [{{ range $i, $d := .Databases }}{{ if $i }}, {{ end }}{{ $d.Var }}{{ end }}];
 {{- range .Databases }}
@@ -295,7 +295,7 @@ async function main(): Promise<void> {
 {{- template "ts-runtime-routes" . }}
 {{- if .Router }}
   const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }});
-  {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}) }{{ end }}));
+  {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}{{ if .EnvironmentSearch }}, {{ .EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
   app.route('/', {{ .Router }});
 {{- else }}
   app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }}));

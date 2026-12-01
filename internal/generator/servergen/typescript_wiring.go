@@ -162,6 +162,9 @@ func (a *TypeScriptAPI) runtimeRouterOptions() []string {
 // their tools, served beside the routes' (D152, D155).
 func (a *TypeScriptAPI) runtimeMCPOptions() []string {
 	if a.RuntimeMCP {
+		if a.EnvironmentSearch != nil {
+			return []string{"tools: " + a.Module + ".runtimeMcpTools(" + a.Deps + ", " + a.RuntimeOptions + ", " + a.EnvironmentSearch.Var + ")"}
+		}
 		return []string{"tools: " + a.Module + ".runtimeMcpTools(" + a.Deps + ", " + a.RuntimeOptions + ")"}
 	}
 	return nil

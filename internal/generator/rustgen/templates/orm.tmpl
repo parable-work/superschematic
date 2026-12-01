@@ -65,7 +65,9 @@
 
 #![allow(clippy::doc_markdown, clippy::option_option)]
 
+{{if or .ORM.Tables .ORM.OperationStructs .ORM.OperationEnums -}}
 use serde::{Deserialize, Serialize};
+{{end -}}
 use {{.HTTPRuntimeIdent}}::orm;
 
 // What a repository's caller names beside the table's own types: its
@@ -396,6 +398,9 @@ pub mod postgres {
 {{- if .ORM.Searchable}}
     // Search across the database's @searchable tables, its indexing and
     // its route (D155, D188).
+    pub use orm::search_tables;
+{{- else if .ORM.EnvironmentSearch}}
+    // Search across the environment's index (#740).
     pub use orm::search_tables;
 {{- end}}
 {{- if .ORM.Notifications}}

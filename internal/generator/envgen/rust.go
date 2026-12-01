@@ -311,6 +311,11 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 	for _, field := range output.Derived {
 		switch field.Kind {
 		case ir.EdgeSQL:
+			if field.From == "search" {
+				stack(field.Key, "load_database", "Database",
+					fmt.Sprintf("The connection to %s, the stack's search database (#740). It is read from %s_*.", field.Service, field.Key))
+				break
+			}
 			from := "its one DB-kind dependency"
 			if field.From == "authDb" {
 				from = "its authDb"
