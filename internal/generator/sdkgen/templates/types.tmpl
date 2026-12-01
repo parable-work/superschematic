@@ -299,6 +299,20 @@ export interface RequestOptions {
 export interface EncryptedRequestOptions extends RequestOptions {
   publicEncryptionKey?: PayloadEncryptionKey;
 }
+{{- if .HasSubscribableEndpoints}}
+
+/**
+ * Options for a @subscribable SSE async iterator (#696).
+ */
+export interface SubscribeOptions extends RequestOptions {
+  /** Initial Last-Event-ID header sent on the first connection to skip unchanged state. */
+  lastEventId?: string;
+  /** Initial reconnect backoff delay in milliseconds after a transient drop (default: 250). */
+  retryDelayMs?: number;
+  /** Maximum reconnect backoff delay in milliseconds (default: 10000). */
+  maxRetryDelayMs?: number;
+}
+{{- end}}
 
 /**
  * API Response wrapper

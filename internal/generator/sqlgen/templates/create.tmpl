@@ -170,6 +170,17 @@ CREATE INDEX {{ quote (searchIndexName $table.Name) }} ON {{ $table.QuotedName }
 {{ $enqueue.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .SubscriptionTriggers }}
+
+-- Create the functions and triggers that emit pg_notify change notices for
+-- @notifyChanges tables (#696)
+{{- range $sub := .SubscriptionTriggers }}
+
+{{ $sub.FunctionSQL }};
+
+{{ $sub.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if .ChangeTriggers }}
 
 -- Create the functions and triggers that write a table's change queue: a

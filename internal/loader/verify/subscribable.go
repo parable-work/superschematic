@@ -1,0 +1,367 @@
+package verify
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+// checkNotifyChanges validates @notifyChanges on DB tables (#696):
+//   - only DB table types may carry @notifyChanges;
+//   - the table must have a primary key column;
+//   - every `by` member must resolve to a non-secret, non-encrypted, scalar
+//     column or to-one relation key on the table, with no duplicates.
+func checkNotifyChanges(schema *ir.Schema, r *Result) {
+	var tables map[string]*sqlutil.TableModel
+	for _, name := range sortedTypeNames(schema.Types) {
+		td := schema.Types[name]
+		if td == nil || td.NotifyChanges == nil {
+			continue
+		}
+		if schema.Kind != ir.SchemaKindDB || td.Role != ir.RoleDBTable {
+			r.errorf(td.Owner, "@notifyChanges on %s: only DB table types may declare @notifyChanges", td.Name)
+			continue
+		}
+		if tables == nil {
+			models, err := sqlutil.TablesOf(schema, nil)
+			if err != nil {
+				r.errorf(td.Owner, "@notifyChanges on %s: reading tables of %s: %v", td.Name, schema.Name, err)
+				return
+			}
+			tables = make(map[string]*sqlutil.TableModel, len(models))
+			for i := range models {
+				tables[models[i].Type] = &models[i]
+			}
+		}
+		model := tables[td.Name]
+		if model == nil || model.Key == "" {
+			r.errorf(td.Owner, "@notifyChanges on %s: table must declare a @key primary key column", td.Name)
+			continue
+		}
+		seen := make(map[string]bool, len(td.NotifyChanges.By))
+		seenCols := make(map[string]bool, len(td.NotifyChanges.By))
+		for _, member := range td.NotifyChanges.By {
+			if member == "" {
+				r.errorf(td.Owner, "@notifyChanges on %s: by cannot contain an empty field name", td.Name)
+				continue
+			}
+			if seen[member] {
+				r.errorf(td.Owner, "@notifyChanges on %s: by names %s twice", td.Name, member)
+				continue
+			}
+			seen[member] = true
+			col := resolveNotifyByColumn(model, member)
+			if col == nil {
+				r.errorf(td.Owner, "@notifyChanges on %s: by names %q, which is not a column or to-one relation key of %s", td.Name, member, td.Name)
+				continue
+			}
+			if col.Secret {
+				r.errorf(td.Owner, "@notifyChanges on %s: by cannot include secret column %q (pg_notify payloads never carry secrets)", td.Name, member)
+				continue
+			}
+			if col.Encrypted {
+				r.errorf(td.Owner, "@notifyChanges on %s: by cannot include encrypted column %q (pg_notify payloads never carry encrypted fields)", td.Name, member)
+				continue
+			}
+			if col.Class.JSON || col.Class.List || col.IsIDList() {
+				r.errorf(td.Owner, "@notifyChanges on %s: by column %q must be a scalar or to-one relation key, not a JSON or array column", td.Name, member)
+				continue
+			}
+			if seenCols[col.Name] {
+				r.errorf(td.Owner, "@notifyChanges on %s: by names column %q (%s) more than once", td.Name, col.Name, member)
+				continue
+			}
+			seenCols[col.Name] = true
+		}
+	}
+}
+
+// resolveNotifyByColumn finds the SQL column of model named by a @notifyChanges
+// `by` entry: either an own field name, a to-one relation's key (`<rel>Id`),
+// or a to-one relation's field name (`<rel>`).
+func resolveNotifyByColumn(model *sqlutil.TableModel, name string) *sqlutil.ColumnModel {
+	if model == nil {
+		return nil
+	}
+	for i := range model.Columns {
+		c := &model.Columns[i]
+		if c.Relation == "" && c.Field == name {
+			return c
+		}
+		if c.Relation != "" && (c.Field+"Id" == name || c.Field == name) {
+			return c
+		}
+	}
+	return nil
+}
+
+// notifyByColumnSet returns the set of SQL column names emitted in pg_notify's
+// `by` JSON object for td.
+func notifyByColumnSet(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
+	if td == nil || td.NotifyChanges == nil || model == nil {
+		return nil
+	}
+	out := make(map[string]bool, len(td.NotifyChanges.By))
+	for _, member := range td.NotifyChanges.By {
+		if c := resolveNotifyByColumn(model, member); c != nil {
+			out[c.Name] = true
+		}
+	}
+	return out
+}
+
+// checkSubscribable validates @subscribable on API operations (#696) and fills
+// SubscribableConfig.ResolvedWatches from @tableOperation, the result view's
+// @source, or explicit `watches: [Table]` against the API's database.
+// Must run after checkTableOperations so op.TableOperation is populated.
+func checkSubscribable(schema *ir.Schema, in Input, r *Result) {
+	type marked struct {
+		set *ir.OperationSet
+		op  *ir.FieldDef
+	}
+	var ops []marked
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, op := range set.Operations {
+			if op != nil && op.Subscribable != nil {
+				ops = append(ops, marked{set, op})
+			}
+		}
+	}
+	if len(ops) == 0 {
+		return
+	}
+
+	first := ops[0].set.Name + "." + ops[0].op.Name
+	if schema.Kind != ir.SchemaKindAPI {
+		r.errorf("", "%s: @subscribable is only allowed on API operations, and %s is a %s schema", first, schema.Name, schema.Kind)
+		return
+	}
+
+	dbName, _, hasDB := schema.Database()
+	var dbTables map[string]*sqlutil.TableModel
+	if hasDB && in.Database != nil {
+		models, err := sqlutil.TablesOf(in.Database, nil)
+		if err != nil {
+			r.errorf("", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
+			return
+		}
+		dbTables = make(map[string]*sqlutil.TableModel, len(models))
+		for i := range models {
+			dbTables[models[i].Type] = &models[i]
+		}
+	}
+
+	for _, m := range ops {
+		checkOneSubscribable(schema, in, dbName, hasDB, dbTables, m.set, m.op, r)
+	}
+}
+
+// CheckSubscribable runs only the @subscribable verification pass (for targeted
+// tests).
+func CheckSubscribable(schema *ir.Schema, in Input) *Result {
+	r := &Result{}
+	checkSubscribable(schema, in, r)
+	return r
+}
+
+func checkOneSubscribable(schema *ir.Schema, in Input, dbName string, hasDB bool, dbTables map[string]*sqlutil.TableModel, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
+	owner := set.Name + "." + op.Name
+	cfg := op.Subscribable
+
+	if strings.ToUpper(op.HTTPMethod) != "GET" {
+		method := op.HTTPMethod
+		if method == "" {
+			method = "non-GET"
+		}
+		r.errorf("", "%s: @subscribable is only allowed on GET read operations, not %s", owner, method)
+	}
+	if op.Webhook {
+		r.errorf("", "%s: @subscribable cannot be combined with @webhook", owner)
+	}
+	if op.ManualRouteRegistration {
+		r.errorf("", "%s: @subscribable cannot be combined with @manualRouteRegistration", owner)
+	}
+	if op.FileDownload != nil {
+		r.errorf("", "%s: @subscribable cannot be used on a FileDownload operation", owner)
+	}
+	if op.HTTPBinaryStream != nil {
+		r.errorf("", "%s: @subscribable cannot be combined with @httpBinaryStream", owner)
+	}
+	if set.Encrypted || op.Encrypted {
+		r.errorf("", "%s: @subscribable cannot be used on an encrypted operation", owner)
+	}
+	for _, err := range ir.ValidateSubscribableConfig(owner, cfg) {
+		r.errorf("", "%v", err)
+	}
+
+	if !hasDB {
+		r.errorf("", "%s: @subscribable watches tables of the API's database, and %s connects to no database: set its authDb or declare one DB dependency", owner, schema.Name)
+		return
+	}
+	if in.Database == nil {
+		r.errorf("", "%s: @subscribable watches tables of %s, the API's database, which the loader could not read", owner, dbName)
+		return
+	}
+
+	watches, ok := resolveSubscribableWatches(schema, in.Database, dbName, dbTables, owner, op, r)
+	if !ok {
+		return
+	}
+	cfg.ResolvedWatches = watches
+}
+
+func resolveSubscribableWatches(schema, db *ir.Schema, dbName string, dbTables map[string]*sqlutil.TableModel, owner string, op *ir.FieldDef, r *Result) ([]ir.SubscriptionWatch, bool) {
+	cfg := op.Subscribable
+	var tableNames []string
+	var primaryTableOp *ir.TableOperation
+
+	switch {
+	case len(cfg.Watches) > 0:
+		tableNames = append(tableNames, cfg.Watches...)
+		if op.TableOperation != nil && !op.TableOperation.Projection {
+			primaryTableOp = op.TableOperation
+		}
+	case op.TableOperation != nil && op.TableOperation.Type != "":
+		if op.TableOperation.Projection {
+			tableNames = projectionTables(db, op.TableOperation.Type)
+		} else {
+			tableNames = []string{op.TableOperation.Type}
+			primaryTableOp = op.TableOperation
+		}
+	default:
+		if td := schema.Types[op.TypeRef.Name]; td != nil && td.Source != nil {
+			svc, target := splitTarget(td.Source.Target)
+			if svc == dbName {
+				if src := db.Types[target]; src != nil {
+					if src.Projection != nil {
+						tableNames = projectionTables(db, target)
+					} else if src.Role == ir.RoleDBTable {
+						tableNames = []string{target}
+					}
+				}
+			}
+		}
+	}
+
+	if len(tableNames) == 0 {
+		r.errorf("", "%s: @subscribable could not derive any watched tables; declare @tableOperation(), return a @source view of a %s table, or pass @subscribable({ watches: [Table] })", owner, dbName)
+		return nil, false
+	}
+
+	var watches []ir.SubscriptionWatch
+	allValid := true
+	seen := make(map[string]bool, len(tableNames))
+	for _, tableName := range tableNames {
+		if seen[tableName] {
+			continue
+		}
+		seen[tableName] = true
+		td := db.Types[tableName]
+		if td == nil || td.Role != ir.RoleDBTable {
+			r.errorf("", "%s: @subscribable watches %q, which is not a table of database %s", owner, tableName, dbName)
+			allValid = false
+			continue
+		}
+		model := dbTables[tableName]
+		if model == nil || model.Key == "" {
+			r.errorf("", "%s: @subscribable watches %s, which has no primary key table model in %s", owner, tableName, dbName)
+			allValid = false
+			continue
+		}
+		if td.NotifyChanges == nil {
+			r.errorf("", "%s: @subscribable watches table %s of %s, which does not declare @notifyChanges(); add @notifyChanges() to %s in %s", owner, tableName, dbName, tableName, dbName)
+			allValid = false
+			continue
+		}
+		watch := ir.SubscriptionWatch{
+			Table:    tableName,
+			SQLTable: model.Name,
+		}
+		if primaryTableOp != nil && primaryTableOp.Type == tableName {
+			narrowTableOpWatch(&watch, primaryTableOp, td, model)
+		}
+		watches = append(watches, watch)
+	}
+	if !allValid || len(watches) == 0 {
+		return nil, false
+	}
+	return watches, true
+}
+
+// narrowTableOpWatch narrows a @tableOperation watch using the operation's key,
+// parent relation path params (ANDed), and caller row-rule `by` members (ORed
+// when every row-rule member is present in the table's @notifyChanges `by`
+// payload). Omitting a filter is always conservative (the handler still runs
+// with full row rules); narrowing never produces false negatives.
+func narrowTableOpWatch(watch *ir.SubscriptionWatch, top *ir.TableOperation, td *ir.TypeDef, model *sqlutil.TableModel) {
+	if top.Kind == ir.TableOperationRead && top.Key != "" {
+		watch.Key = top.Key
+	}
+	notifiedBy := notifyByColumnSet(td, model)
+	if len(notifiedBy) == 0 {
+		return
+	}
+	// Parent path parameters are ANDed: each parent column carried in the
+	// notice's `by` object can safely narrow notices independently.
+	for _, parent := range top.Parents {
+		col := resolveNotifyByColumn(model, parent.Relation)
+		if col == nil {
+			col = resolveNotifyByColumn(model, parent.Param)
+		}
+		if col != nil && notifiedBy[col.Name] {
+			watch.By = append(watch.By, ir.SubscriptionWatchFilter{
+				Column: col.Name,
+				Param:  parent.Param,
+			})
+		}
+	}
+	// Caller row-rule members are ORed: only narrow by caller when every `by`
+	// member is a direct column present in the notice's `by` object.
+	if len(top.By) > 0 {
+		var callerFilters []ir.SubscriptionWatchFilter
+		allCovered := true
+		for _, member := range top.By {
+			if strings.Contains(member, ".") {
+				allCovered = false
+				break
+			}
+			col := resolveNotifyByColumn(model, member)
+			if col == nil || !notifiedBy[col.Name] {
+				allCovered = false
+				break
+			}
+			callerFilters = append(callerFilters, ir.SubscriptionWatchFilter{Column: col.Name})
+		}
+		if allCovered && len(callerFilters) > 0 {
+			watch.By = append(watch.By, callerFilters...)
+			watch.OverridePermission = top.OverridePermission
+		}
+	}
+}
+
+// projectionTables returns the deduplicated list of DB table names underlying
+// a projection (its source table and joined tables) in declaration order.
+func projectionTables(db *ir.Schema, projName string) []string {
+	td := db.Types[projName]
+	if td == nil || td.Projection == nil {
+		return nil
+	}
+	var out []string
+	add := func(name string) {
+		if name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	add(td.Projection.Source)
+	for _, join := range td.Projection.Joins {
+		if join != nil {
+			add(join.Type)
+		}
+	}
+	return out
+}

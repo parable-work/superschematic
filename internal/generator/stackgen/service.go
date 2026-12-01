@@ -71,6 +71,10 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		}
 		svc.Providers = schema.Providers
 		svc.Operations = stack.OperationsOf(schema)
+		if schema.HasSubscribableOperations() {
+			svc.Subscribable = true
+			svc.MaxSubscriptionLifetimeSeconds = schema.MaxSubscribableLifetimeSeconds()
+		}
 		for _, job := range schema.Jobs {
 			if job != nil {
 				fact := *job

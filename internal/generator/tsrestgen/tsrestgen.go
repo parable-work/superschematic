@@ -168,6 +168,9 @@ type EndpointInfo struct {
 	// other: the operation table carries it, and the router keeps a
 	// request's key in RouterOptions.idempotencyStore.
 	Idempotent *ir.IdempotentConfig
+	// Subscribable is the operation's @subscribable config (#696), nil for
+	// non-subscribable operations.
+	Subscribable *ir.SubscribableConfig
 	// RateLimitPrincipal marks a RateLimitPerMinute that counts per
 	// principal, the core's @rateLimit key 'principal' (D131): the spec
 	// says rateLimitKey 'principal', and the runtime counts each caller
@@ -1852,6 +1855,7 @@ func (b *builder) identityEndpoint(ep apigen.EndpointInfo) EndpointInfo {
 		endpoint.RateLimitPrincipal = ep.PrincipalRateLimited()
 	}
 	endpoint.Idempotent = ep.Idempotent
+	endpoint.Subscribable = ep.Subscribable
 	if ep.Timeout != nil {
 		timeout := *ep.Timeout
 		endpoint.TimeoutSeconds = &timeout
@@ -1906,6 +1910,7 @@ func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		endpoint.RateLimitPrincipal = ep.PrincipalRateLimited()
 	}
 	endpoint.Idempotent = ep.Idempotent
+	endpoint.Subscribable = ep.Subscribable
 	if ep.Timeout != nil {
 		timeout := *ep.Timeout
 		endpoint.TimeoutSeconds = &timeout
@@ -2637,4 +2642,63 @@ func (o *APIOutput) IdempotencyTableLiteral() string {
 	return fmt.Sprintf("{ table: %s, columns: { lookup: %s, operation: %s, principal: %s, key: %s, requestHash: %s, state: %s, status: %s, body: %s, startedAt: %s, expiresAt: %s } }",
 		tsString(t.Table), tsString(t.Lookup), tsString(t.Operation), tsString(t.Principal), tsString(t.Key), tsString(t.RequestHash),
 		tsString(t.State), tsString(t.Status), tsString(t.Body), tsString(t.StartedAt), tsString(t.ExpiresAt))
+}
+
+// HasSubscribable reports whether any endpoint of the API is @subscribable (#696).
+func (o *APIOutput) HasSubscribable() bool {
+	if o == nil {
+		return false
+	}
+	for _, ep := range o.Endpoints {
+		if ep.Subscribable != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// SubscribableLiteral renders OperationSubscribable for operationSpecs (#696).
+func (e EndpointInfo) SubscribableLiteral() string {
+	cfg := e.Subscribable
+	watches := cfg.ResolvedWatches
+	if len(watches) == 0 && len(cfg.Watches) > 0 {
+		watches = make([]ir.SubscriptionWatch, len(cfg.Watches))
+		for i, name := range cfg.Watches {
+			watches[i] = ir.SubscriptionWatch{
+				Table:    name,
+				SQLTable: strings.ToLower(name),
+			}
+		}
+	}
+	watchLiterals := make([]string, len(watches))
+	for i, w := range watches {
+		parts := []string{
+			"table: " + tsString(w.Table),
+			"sqlTable: " + tsString(w.SQLTable),
+		}
+		if w.Key != "" {
+			parts = append(parts, "key: "+tsString(w.Key))
+		}
+		if len(w.By) > 0 {
+			byParts := make([]string, len(w.By))
+			for j, f := range w.By {
+				if f.Param != "" {
+					byParts[j] = fmt.Sprintf("{ column: %s, param: %s }", tsString(f.Column), tsString(f.Param))
+				} else {
+					byParts[j] = fmt.Sprintf("{ column: %s }", tsString(f.Column))
+				}
+			}
+			parts = append(parts, "by: ["+strings.Join(byParts, ", ")+"]")
+		}
+		if w.OverridePermission != "" {
+			parts = append(parts, "overridePermission: "+tsString(w.OverridePermission))
+		}
+		watchLiterals[i] = "{ " + strings.Join(parts, ", ") + " }"
+	}
+	return fmt.Sprintf("{ watches: [%s], maxStreamsPerCaller: %d, minIntervalMs: %d, maxLifetimeSeconds: %d }",
+		strings.Join(watchLiterals, ", "),
+		cfg.EffectiveMaxStreamsPerCaller(),
+		cfg.EffectiveMinIntervalMs(),
+		cfg.EffectiveMaxLifetimeSeconds(),
+	)
 }

@@ -402,3 +402,29 @@ export { LOG_LEVELS, createLogger } from './logger.js';
 export { SECRET_MASK, SecretValue, revealed } from './secret.js';
 export type { Revealable } from './secret.js';
 export type { LogFields, LogLevel, Logger, LoggerOptions } from './logger.js';
+export {
+  DEFAULT_MAX_LIFETIME_SECONDS,
+  DEFAULT_MAX_STREAMS_PER_CALLER,
+  DEFAULT_MIN_INTERVAL_MS,
+  SUBSCRIPTION_NOTIFY_CHANNEL,
+  acceptsEventStream,
+  canonicalJson,
+  createSubscriptionHub,
+  formatSseEvent,
+  hashResult,
+  matchesWatch,
+  parseLastEventIdHash,
+  parseLastEventIdSeq,
+  parseSubscriptionNotice,
+  serveSubscription,
+} from './subscribe.js';
+export type {
+  OperationSubscribable,
+  ServeSubscriptionParams,
+  SubscriptionErrorEvent,
+  SubscriptionHub,
+  SubscriptionNotice,
+  SubscriptionNoticeListener,
+  SubscriptionWatchFilter,
+  SubscriptionWatchSpec,
+} from './subscribe.js';

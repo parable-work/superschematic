@@ -172,6 +172,16 @@ func lowerRunService(ctx registry.PlatformContext, probes func(container map[str
 	}
 	if n, ok := d.Settings["concurrency"]; ok {
 		template["maxInstanceRequestConcurrency"] = n
+	} else if d.Subscribable {
+		// SSE subscription streams stay open for minutes; raise default
+		// concurrency so active streams do not exhaust instance slots (#696).
+		template["maxInstanceRequestConcurrency"] = 250
+	}
+	if d.Subscribable {
+		// Long-lived SSE subscription streams need a request timeout longer
+		// than Cloud Run's default 300s (#696).
+		timeoutSec := max(3600, d.MaxSubscriptionLifetimeSeconds+60)
+		template["timeout"] = fmt.Sprintf("%ds", timeoutSec)
 	}
 	template["containers"] = w.containers()
 

@@ -2,6 +2,7 @@ import type { Principal } from './auth.js';
 import type { ParamSpec } from './params.js';
 import type { ServiceCaller } from './serviceauth.js';
 import type { OperationIdempotency } from './idempotency.js';
+import type { OperationSubscribable } from './subscribe.js';
 
 /*
 The operation table the generated router carries. One OperationSpec per @rest
@@ -541,6 +542,8 @@ export interface OperationSpec {
   readonly webhookProvider?: string;
   /** @manualRouteRegistration: the service supplies the handler through the router options. */
   readonly manual: boolean;
+  /** @subscribable (#696): SSE subscription metadata for live read streams. */
+  readonly subscribable?: OperationSubscribable;
 }
 
 /** What an implementation learns about the request beside its decoded arguments. */

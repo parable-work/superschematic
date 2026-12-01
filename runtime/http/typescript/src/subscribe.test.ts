@@ -1,0 +1,611 @@
+import { describe, expect, test } from 'bun:test';
+import { Hono } from 'hono';
+import type { Principal } from './auth.js';
+import { currentCaller } from './caller.js';
+import { mountOperation, type RouterRuntimeOptions } from './hono.js';
+import type { OperationSpec } from './operation.js';
+import { createPostgresSubscriptionListener, type PostgresListenClient } from './postgres.js';
+import {
+  SUBSCRIPTION_NOTIFY_CHANNEL,
+  acceptsEventStream,
+  canonicalJson,
+  createSubscriptionHub,
+  hashResult,
+  matchesWatch,
+  parseSubscriptionNotice,
+  type OperationSubscribable,
+} from './subscribe.js';
+
+interface ParsedSseEvent {
+  readonly id?: string;
+  readonly event: string;
+  readonly data: string;
+}
+
+class SseReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #decoder = new TextDecoder();
+  #buffer = '';
+  readonly #queue: ParsedSseEvent[] = [];
+  #done = false;
+  #pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+
+  constructor(response: Response) {
+    if (!response.body) throw new Error('Response has no body');
+    this.#reader = response.body.getReader();
+  }
+
+  #readOnce(): Promise<ReadableStreamReadResult<Uint8Array>> {
+    if (!this.#pendingRead) {
+      this.#pendingRead = this.#reader.read().finally(() => {
+        this.#pendingRead = undefined;
+      });
+    }
+    return this.#pendingRead;
+  }
+
+  #drainFrames(): void {
+    while (true) {
+      const idx = this.#buffer.indexOf('\n\n');
+      if (idx === -1) return;
+      const raw = this.#buffer.slice(0, idx);
+      this.#buffer = this.#buffer.slice(idx + 2);
+      let id: string | undefined;
+      let event = 'message';
+      const dataLines: string[] = [];
+      for (const line of raw.split('\n')) {
+        if (line.startsWith('id:')) id = line.slice(3).trim();
+        else if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+      }
+      if (dataLines.length > 0 || id !== undefined || event !== 'message') {
+        this.#queue.push({ ...(id !== undefined ? { id } : {}), event, data: dataLines.join('\n') });
+      }
+    }
+  }
+
+  async next(timeoutMs = 2000): Promise<ParsedSseEvent | null> {
+    this.#drainFrames();
+    if (this.#queue.length > 0) return this.#queue.shift()!;
+    if (this.#done) return null;
+
+    const deadline = Date.now() + timeoutMs;
+    while (this.#queue.length === 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Timed out waiting for SSE event');
+      const result = await Promise.race([
+        this.#readOnce(),
+        new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), remaining)),
+      ]);
+      if (result === 'timeout') throw new Error('Timed out waiting for SSE event');
+      if (result.done) {
+        this.#done = true;
+        this.#drainFrames();
+        return this.#queue.shift() ?? null;
+      }
+      this.#buffer += this.#decoder.decode(result.value, { stream: true });
+      this.#drainFrames();
+    }
+    return this.#queue.shift()!;
+  }
+
+  async expectNoEvent(waitMs = 80): Promise<void> {
+    this.#drainFrames();
+    if (this.#queue.length > 0) {
+      throw new Error(`Expected no SSE event, got ${JSON.stringify(this.#queue[0])}`);
+    }
+    if (this.#done) return;
+    const result = await Promise.race([
+      this.#readOnce(),
+      new Promise<'quiet'>(resolve => setTimeout(() => resolve('quiet'), waitMs)),
+    ]);
+    if (result === 'quiet') return;
+    if (result.done) {
+      this.#done = true;
+      return;
+    }
+    this.#buffer += this.#decoder.decode(result.value, { stream: true });
+    this.#drainFrames();
+    if (this.#queue.length > 0) {
+      throw new Error(`Expected no SSE event, got ${JSON.stringify(this.#queue[0])}`);
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.#reader.cancel();
+  }
+}
+
+function makeSpec(subscribable: OperationSubscribable, overrides: Partial<OperationSpec> = {}): OperationSpec {
+  return {
+    name: 'getOrder',
+    namespace: 'orders',
+    method: 'GET',
+    path: '/api/teams/{teamId}/orders/{id}',
+    pathParams: [
+      { name: 'teamId', kind: 'string', required: true },
+      { name: 'id', kind: 'string', required: true },
+    ],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: ['orders.read'] },
+    manual: false,
+    subscribable,
+    ...overrides,
+  };
+}
+
+describe('subscribe helpers', () => {
+  test('acceptsEventStream negotiates Accept header', () => {
+    expect(acceptsEventStream(new Headers({ accept: 'text/event-stream' }))).toBe(true);
+    expect(acceptsEventStream(new Headers({ accept: 'application/json, text/event-stream;q=0.8' }))).toBe(true);
+    expect(acceptsEventStream(new Headers({ accept: 'text/event-stream;q=0' }))).toBe(false);
+    expect(acceptsEventStream(new Headers({ accept: 'application/json' }))).toBe(false);
+    expect(acceptsEventStream(new Headers())).toBe(false);
+  });
+
+  test('parseSubscriptionNotice parses valid notices and rejects malformed ones', () => {
+    expect(parseSubscriptionNotice('{"table":"order","key":"o-1","by":{"customer_id":"u-1","team_id":null}}')).toEqual({
+      table: 'order',
+      key: 'o-1',
+      by: { customer_id: 'u-1', team_id: null },
+    });
+    expect(parseSubscriptionNotice('not-json')).toBeUndefined();
+    expect(parseSubscriptionNotice('{"table":""}')).toBeUndefined();
+    expect(parseSubscriptionNotice('{"table":"order","key":123}')).toBeUndefined();
+  });
+
+  test('matchesWatch enforces table, key, ANDed param filters, ORed caller filters, and overridePermission', () => {
+    const watch = {
+      table: 'Order',
+      sqlTable: 'order',
+      key: 'id',
+      by: [
+        { column: 'team_id', param: 'teamId' },
+        { column: 'customer_id' },
+        { column: 'assignee_id' },
+      ],
+      overridePermission: 'orders.admin',
+    };
+    const pathParams = { teamId: 't-1', id: 'o-1' };
+    const user: Principal = { subject: 'u-1', permissions: ['orders.read'] };
+    const admin: Principal = { subject: 'admin-1', permissions: ['orders.read', 'orders.admin'] };
+
+    // Exact match on customer_id.
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-1', customer_id: 'u-1', assignee_id: 'u-2' } }, watch, pathParams, user)).toBe(true);
+    // Exact match on assignee_id (OR across caller filters).
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-1', customer_id: 'u-2', assignee_id: 'u-1' } }, watch, pathParams, user)).toBe(true);
+    // Wrong key.
+    expect(matchesWatch({ table: 'order', key: 'o-2', by: { team_id: 't-1', customer_id: 'u-1', assignee_id: 'u-2' } }, watch, pathParams, user)).toBe(false);
+    // Wrong parent param (AND).
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-2', customer_id: 'u-1', assignee_id: 'u-2' } }, watch, pathParams, user)).toBe(false);
+    // Caller matches neither customer_id nor assignee_id.
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-1', customer_id: 'u-2', assignee_id: 'u-3' } }, watch, pathParams, user)).toBe(false);
+    // Admin with overridePermission bypasses caller filters (but still respects team_id & key).
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-1', customer_id: 'u-2', assignee_id: 'u-3' } }, watch, pathParams, admin)).toBe(true);
+    expect(matchesWatch({ table: 'order', key: 'o-1', by: { team_id: 't-2', customer_id: 'u-2', assignee_id: 'u-3' } }, watch, pathParams, admin)).toBe(false);
+  });
+});
+
+describe('Hono @subscribable SSE routes', () => {
+  test('serves JSON for non-SSE callers and SSE with dedup, watch filtering, and caller context', async () => {
+    const hub = createSubscriptionHub();
+    let orderState = { id: 'o-1', status: 'draft', total: 100 };
+    let runs = 0;
+    let seenCaller: string | undefined;
+
+    const app = new Hono();
+    const spec = makeSpec({
+      watches: [{ table: 'Order', sqlTable: 'order', key: 'id', by: [{ column: 'team_id', param: 'teamId' }] }],
+      maxStreamsPerCaller: 4,
+      minIntervalMs: 0,
+      maxLifetimeSeconds: 60,
+    });
+    const options: RouterRuntimeOptions = {
+      subscriptions: hub,
+      authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+    };
+
+    mountOperation(
+      app,
+      spec,
+      async () => {
+        runs += 1;
+        seenCaller = currentCaller();
+        // Return keys in varying order to prove canonical JSON dedup works.
+        return runs % 2 === 0 ? { total: orderState.total, status: orderState.status, id: orderState.id } : { ...orderState };
+      },
+      options
+    );
+
+    // Non-SSE request returns normal JSON envelope.
+    const jsonRes = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'application/json' } }));
+    expect(jsonRes.status).toBe(200);
+    expect(jsonRes.headers.get('content-type')).toContain('application/json');
+    const jsonBody = (await jsonRes.json()) as { data: typeof orderState };
+    expect(jsonBody.data).toEqual(orderState);
+    expect(seenCaller).toBe('user-1');
+
+    // SSE request opens stream and emits initial data event.
+    runs = 0;
+    const ac = new AbortController();
+    const sseRes = await app.fetch(
+      new Request('http://localhost/api/teams/t-1/orders/o-1', {
+        headers: { accept: 'text/event-stream' },
+        signal: ac.signal,
+      })
+    );
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+    expect(hub.openStreamCount('user-1')).toBe(1);
+
+    const sse = new SseReader(sseRes);
+    const first = await sse.next();
+    expect(first?.event).toBe('data');
+    expect(JSON.parse(first!.data)).toEqual(orderState);
+    expect(first?.id).toBe(`1:${hashResult(canonicalJson(orderState))}`);
+    expect(runs).toBe(1);
+
+    // Unrelated table / key / teamId notices are ignored without running the handler.
+    hub.notify({ table: 'other', key: 'o-1' });
+    hub.notify({ table: 'order', key: 'o-2', by: { team_id: 't-1' } });
+    hub.notify({ table: 'order', key: 'o-1', by: { team_id: 't-2' } });
+    await sse.expectNoEvent(60);
+    expect(runs).toBe(1);
+
+    // Matching notice with unchanged result re-runs handler, emits nothing!
+    hub.notify({ table: 'order', key: 'o-1', by: { team_id: 't-1' } });
+    await sse.expectNoEvent(60);
+    expect(runs).toBe(2);
+
+    // Matching notice with changed result pushes new data event!
+    orderState = { id: 'o-1', status: 'paid', total: 100 };
+    hub.notify({ table: 'order', key: 'o-1', by: { team_id: 't-1' } });
+    const second = await sse.next();
+    expect(second?.event).toBe('data');
+    expect(JSON.parse(second!.data)).toEqual(orderState);
+    expect(second?.id).toBe(`2:${hashResult(canonicalJson(orderState))}`);
+
+    ac.abort();
+    await sse.close();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('honors Last-Event-ID on reconnect (skips unchanged, emits changed immediately)', async () => {
+    const hub = createSubscriptionHub();
+    let value = { id: 'o-1', status: 'draft' };
+
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      }),
+      async () => ({ ...value }),
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      }
+    );
+
+    const hash1 = hashResult(canonicalJson(value));
+    const ac1 = new AbortController();
+    const res1 = await app.fetch(
+      new Request('http://localhost/api/teams/t-1/orders/o-1', {
+        headers: { accept: 'text/event-stream', 'last-event-id': `5:${hash1}` },
+        signal: ac1.signal,
+      })
+    );
+    const sse1 = new SseReader(res1);
+    // Unchanged -> skipped on reconnect.
+    await sse1.expectNoEvent(60);
+
+    // Update occurs -> sequence increments from 5 to 6.
+    value = { id: 'o-1', status: 'shipped' };
+    hub.notify({ table: 'order', key: 'o-1' });
+    const ev = await sse1.next();
+    expect(ev?.id).toBe(`6:${hashResult(canonicalJson(value))}`);
+    expect(JSON.parse(ev!.data)).toEqual(value);
+    ac1.abort();
+    await sse1.close();
+
+    // Reconnect with stale Last-Event-ID -> emits immediately!
+    const ac2 = new AbortController();
+    const res2 = await app.fetch(
+      new Request('http://localhost/api/teams/t-1/orders/o-1', {
+        headers: { accept: 'text/event-stream', 'last-event-id': `5:${hash1}` },
+        signal: ac2.signal,
+      })
+    );
+    const sse2 = new SseReader(res2);
+    const immediate = await sse2.next();
+    expect(immediate?.event).toBe('data');
+    expect(immediate?.id).toBe(`6:${hashResult(canonicalJson(value))}`);
+    ac2.abort();
+    await sse2.close();
+  });
+
+  test('coalesces bursts under minIntervalMs', async () => {
+    const hub = createSubscriptionHub();
+    let count = 0;
+    let runs = 0;
+
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 80,
+        maxLifetimeSeconds: 60,
+      }),
+      async () => {
+        runs += 1;
+        return { count };
+      },
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      }
+    );
+
+    const ac = new AbortController();
+    const res = await app.fetch(
+      new Request('http://localhost/api/teams/t-1/orders/o-1', {
+        headers: { accept: 'text/event-stream' },
+        signal: ac.signal,
+      })
+    );
+    const sse = new SseReader(res);
+    expect(JSON.parse((await sse.next())!.data)).toEqual({ count: 0 });
+
+    // Burst 5 rapid updates within minIntervalMs.
+    for (let i = 1; i <= 5; i++) {
+      count = i;
+      hub.notify({ table: 'order', key: 'o-1' });
+    }
+    const coalesced = await sse.next();
+    expect(JSON.parse(coalesced!.data)).toEqual({ count: 5 });
+    expect(runs).toBe(2);
+
+    ac.abort();
+    await sse.close();
+  });
+
+  test('enforces maxStreamsPerCaller with 429 and releases slot on abort', async () => {
+    const hub = createSubscriptionHub();
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 2,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      }),
+      async () => ({ ok: true }),
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      }
+    );
+
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const r1 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' }, signal: ac1.signal }));
+    const r2 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' }, signal: ac2.signal }));
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(hub.openStreamCount('user-1')).toBe(2);
+
+    // 3rd concurrent stream is refused with 429.
+    const r3 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+    expect(r3.status).toBe(429);
+    expect(r3.headers.get('content-type')).toContain('application/problem+json');
+
+    // Closing one frees the slot immediately.
+    ac1.abort();
+    await r1.body?.cancel();
+    expect(hub.openStreamCount('user-1')).toBe(1);
+
+    const ac4 = new AbortController();
+    const r4 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' }, signal: ac4.signal }));
+    expect(r4.status).toBe(200);
+
+    ac2.abort();
+    ac4.abort();
+    await r2.body?.cancel();
+    await r4.body?.cancel();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('re-checks auth and permissions on every re-run and terminates with event: error on revocation', async () => {
+    const hub = createSubscriptionHub();
+    let currentPrincipal: Principal | null = { subject: 'user-1', permissions: ['orders.read'] };
+    let status = 'open';
+
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 60,
+      }),
+      async () => ({ status }),
+      {
+        subscriptions: hub,
+        authenticate: async () => currentPrincipal,
+      }
+    );
+
+    // 1. Permission revoked -> terminal 403 error event.
+    const r1 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+    const sse1 = new SseReader(r1);
+    expect(JSON.parse((await sse1.next())!.data)).toEqual({ status: 'open' });
+
+    currentPrincipal = { subject: 'user-1', permissions: [] };
+    status = 'secret';
+    hub.notify({ table: 'order', key: 'o-1' });
+    const errEv1 = await sse1.next();
+    expect(errEv1?.event).toBe('error');
+    expect(JSON.parse(errEv1!.data)).toMatchObject({ status: 403 });
+    expect(await sse1.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+
+    // 2. Session/grant expired -> terminal 401 error event.
+    currentPrincipal = { subject: 'user-1', permissions: ['orders.read'] };
+    const r2 = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+    const sse2 = new SseReader(r2);
+    expect(await sse2.next()).not.toBeNull();
+
+    currentPrincipal = null;
+    hub.notify({ table: 'order', key: 'o-1' });
+    const errEv2 = await sse2.next();
+    expect(errEv2?.event).toBe('error');
+    expect(JSON.parse(errEv2!.data)).toMatchObject({ status: 401 });
+    expect(await sse2.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('emits event: reconnect and closes cleanly when maxLifetimeSeconds elapses', async () => {
+    const hub = createSubscriptionHub();
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec({
+        watches: [{ table: 'Order', sqlTable: 'order' }],
+        maxStreamsPerCaller: 4,
+        minIntervalMs: 0,
+        maxLifetimeSeconds: 1,
+      }),
+      async () => ({ alive: true }),
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      }
+    );
+
+    const res = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+    const sse = new SseReader(res);
+    const dataEv = await sse.next();
+    expect(dataEv?.event).toBe('data');
+    const reconnectEv = await sse.next(2500);
+    expect(reconnectEv?.event).toBe('reconnect');
+    expect(await sse.next()).toBeNull();
+    expect(hub.openStreamCount('user-1')).toBe(0);
+  });
+
+  test('opening an SSE stream counts against @rateLimit', async () => {
+    const hub = createSubscriptionHub();
+    const app = new Hono();
+    mountOperation(
+      app,
+      makeSpec(
+        {
+          watches: [{ table: 'Order', sqlTable: 'order' }],
+          maxStreamsPerCaller: 4,
+          minIntervalMs: 0,
+          maxLifetimeSeconds: 60,
+        },
+        { rateLimitPerMinute: 1 }
+      ),
+      async () => ({ ok: true }),
+      {
+        subscriptions: hub,
+        authenticate: async () => ({ subject: 'user-1', permissions: ['orders.read'] }),
+      }
+    );
+
+    const ac = new AbortController();
+    const first = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' }, signal: ac.signal }));
+    expect(first.status).toBe(200);
+    ac.abort();
+    await first.body?.cancel();
+
+    const second = await app.fetch(new Request('http://localhost/api/teams/t-1/orders/o-1', { headers: { accept: 'text/event-stream' } }));
+    expect(second.status).toBe(429);
+  });
+});
+
+describe('createPostgresSubscriptionListener', () => {
+  test('listens on superschematic_changes, delivers notices, reconnects on drop, and wakes streams', async () => {
+    const hub = createSubscriptionHub();
+    const received: Array<{ table: string; key: string } | 'all'> = [];
+    hub.subscribe(notice => {
+      received.push(notice ? { table: notice.table, key: notice.key } : 'all');
+    });
+
+    interface FakeClient extends PostgresListenClient {
+      emitNotification(channel: string, payload: string): void;
+      emitError(err: Error): void;
+      queries: string[];
+      ended: boolean;
+    }
+
+    const clients: FakeClient[] = [];
+    const listener = createPostgresSubscriptionListener(
+      { url: 'postgres://unused' },
+      hub,
+      {
+        initialBackoffMs: 20,
+        maxBackoffMs: 50,
+        onError: () => undefined,
+        createClient: async () => {
+          const handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+          const fake: FakeClient = {
+            queries: [],
+            ended: false,
+            async connect() {},
+            async query(sql: string) {
+              this.queries.push(sql);
+            },
+            async end() {
+              this.ended = true;
+            },
+            on(event: string, fn: (...args: unknown[]) => void) {
+              (handlers[event] ??= []).push(fn);
+              return this;
+            },
+            removeAllListeners() {
+              for (const k of Object.keys(handlers)) delete handlers[k];
+              return this;
+            },
+            emitNotification(channel: string, payload: string) {
+              for (const fn of handlers.notification ?? []) fn({ channel, payload });
+            },
+            emitError(err: Error) {
+              for (const fn of handlers.error ?? []) fn(err);
+            },
+          };
+          clients.push(fake);
+          return fake;
+        },
+      }
+    );
+
+    await listener.start();
+    expect(clients.length).toBe(1);
+    expect(clients[0]!.queries).toEqual([`LISTEN "${SUBSCRIPTION_NOTIFY_CHANNEL}"`]);
+
+    clients[0]!.emitNotification(SUBSCRIPTION_NOTIFY_CHANNEL, JSON.stringify({ table: 'order', key: 'o-1' }));
+    expect(received).toEqual([{ table: 'order', key: 'o-1' }]);
+
+    // Simulate connection drop -> automatic reconnect + notifyAll wakeup.
+    clients[0]!.emitError(new Error('connection reset'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(clients.length).toBeGreaterThanOrEqual(2);
+    expect(clients[0]!.ended).toBe(true);
+    expect(received).toContain('all');
+
+    clients[1]!.emitNotification(SUBSCRIPTION_NOTIFY_CHANNEL, JSON.stringify({ table: 'order', key: 'o-2' }));
+    expect(received).toContainEqual({ table: 'order', key: 'o-2' });
+
+    await listener.close();
+    expect(clients[1]!.ended).toBe(true);
+  });
+});

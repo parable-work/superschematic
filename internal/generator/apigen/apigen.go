@@ -300,6 +300,10 @@ type EndpointInfo struct {
 	// what the first request was.
 	Idempotent *ir.IdempotentConfig
 
+	// Subscribable is the operation's @subscribable config (#696), nil for
+	// non-subscribable operations.
+	Subscribable *ir.SubscribableConfig
+
 	Encrypted bool
 
 	// Filter is the operation's FilterBy (D106), nil for every other
@@ -1519,6 +1523,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		BodyLimit:                    bodyLimit,
 		Timeout:                      timeout,
 		Idempotent:                   op.Idempotent,
+		Subscribable:                 op.Subscribable,
 		Encrypted:                    operationEncrypted(set, op),
 		Filter:                       filter,
 		Page:                         pageInfo(set, op),

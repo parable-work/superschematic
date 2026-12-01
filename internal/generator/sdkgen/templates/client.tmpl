@@ -29,6 +29,9 @@ import type {
 {{- if .HasPagedEndpoints}}
   Page,
 {{- end}}
+{{- if .HasSubscribableEndpoints}}
+  SubscribeOptions,
+{{- end}}
 } from './types';
 
 export interface EncryptedPayloadEnvelope {
@@ -60,6 +63,29 @@ export function toRequestOptions(
   }
   return { signal: value.signal, forward: value.forward, ...key };
 }
+{{- if .HasSubscribableEndpoints}}
+
+/**
+ * Reads a subscribe method's trailing argument: an AbortSignal or SubscribeOptions (#696).
+ */
+export function toSubscribeOptions(
+  value: AbortSignal | SubscribeOptions | null | undefined
+): SubscribeOptions {
+  if (value === undefined || value === null) {
+    return {};
+  }
+  if (isAbortSignal(value)) {
+    return { signal: value };
+  }
+  return {
+    signal: value.signal,
+    forward: value.forward,
+    lastEventId: value.lastEventId,
+    retryDelayMs: value.retryDelayMs,
+    maxRetryDelayMs: value.maxRetryDelayMs,
+  };
+}
+{{- end}}
 
 /** A key for one call to an @idempotent operation (D140): a UUID v4. */
 export function newIdempotencyKey(): string {
@@ -991,6 +1017,319 @@ export class HttpClient {
   public async delete<T>(url: string, config?: HttpRequestOptions): Promise<T> {
     return this.request<T>('DELETE', url, config);
   }
+{{- if .HasSubscribableEndpoints}}
+
+  /**
+   * Opens a Server-Sent Events stream for a @subscribable GET operation (#696),
+   * yielding decoded typed updates, automatically reconnecting with Last-Event-ID
+   * on server reconnect events or transient disconnects, and stopping cleanly on
+   * AbortSignal abort or terminal 4xx errors.
+   */
+  public async *subscribe<T>(
+    path: string,
+    options: SubscribeOptions & { params?: Record<string, any>; headers?: Record<string, string> },
+    decode: (raw: any) => T
+  ): AsyncGenerator<T, void, undefined> {
+    const signal = options.signal;
+    const baseRetryMs = Math.max(10, options.retryDelayMs ?? 250);
+    const maxRetryMs = Math.max(baseRetryMs, options.maxRetryDelayMs ?? 10000);
+    let backoffMs = baseRetryMs;
+    let lastEventId = options.lastEventId;
+    let overrideToken: string | undefined;
+    let userRefreshed = false;
+    let serviceRetried = false;
+    let freshServiceToken = false;
+
+    const sleepAbortable = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = (): void => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+
+    while (!signal?.aborted) {
+      let requestConfig: RequestConfig = {
+        url: path,
+        method: 'GET',
+        headers: {
+          Accept: 'text/event-stream, application/problem+json',
+          'Cache-Control': 'no-cache',
+          ...(options.headers || {}),
+          ...(lastEventId !== undefined ? { 'Last-Event-ID': lastEventId } : {}),
+          ...(this.clientVersion !== undefined ? { 'X-Client-Version': this.clientVersion } : {}),
+        },
+        params: options.params as Record<string, any> | undefined,
+        signal,
+      };
+
+      if (options.forward) {
+        this.applyForwardedUser(requestConfig.headers, options.forward);
+      }
+      {{- if .HasAuth}} else if (overrideToken !== undefined) {
+        requestConfig.headers['Authorization'] = `Bearer ${overrideToken}`;
+      } else if (!this.hasHeaderIgnoreCase(requestConfig.headers, 'Authorization')) {
+        const token = await this.getToken();
+        if (token) {
+          requestConfig.headers['Authorization'] = `Bearer ${token}`;
+        }
+      }
+      {{- end}}
+
+      await this.applyServiceCredential(requestConfig.headers, freshServiceToken);
+      freshServiceToken = false;
+
+      if (this.config.requestInterceptor) {
+        requestConfig = await this.config.requestInterceptor(requestConfig);
+      }
+
+      if (signal?.aborted) {
+        return;
+      }
+
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.buildUrl(requestConfig.url, requestConfig.params), {
+          method: 'GET',
+          headers: requestConfig.headers,
+          signal,
+          {{- if .CookieSessions}}
+          ...(this.config.credentials !== undefined ? { credentials: this.config.credentials } : {}),
+          {{- end}}
+        });
+      } catch (error) {
+        if (signal?.aborted) {
+          return;
+        }
+        this.logger.warn('Subscription connect failed; reconnecting:', error);
+        await sleepAbortable(backoffMs);
+        backoffMs = Math.min(maxRetryMs, backoffMs * 2);
+        continue;
+      }
+
+      if (!response.ok) {
+        const responseHeaders = this.headersToRecord(response.headers);
+        const requestId = this.extractRequestId(responseHeaders);
+        const rawText = await response.text().catch(() => '');
+        let rawBody: any;
+        if (rawText) {
+          try {
+            rawBody = JSON.parse(rawText);
+          } catch {
+            rawBody = rawText;
+          }
+        }
+
+        if (response.status === 401 && this.problemCode(rawBody) === 'service_unauthorized') {
+          if (this.config.serviceCredential && !serviceRetried) {
+            serviceRetried = true;
+            freshServiceToken = true;
+            continue;
+          }
+        }
+        {{- if .HasAuth}} else if (
+          response.status === 401 &&
+          !userRefreshed &&
+          !options.forward &&
+          this.config.auth?.refreshToken
+        ) {
+          try {
+            overrideToken = await this.refreshToken();
+            userRefreshed = true;
+            continue;
+          } catch {
+            this.tokenStorage.removeToken();
+            throw new AuthenticationError('Authentication failed', rawBody, requestId);
+          }
+        }
+        {{- end}}
+
+        if (response.status === 401) {
+          throw new AuthenticationError(rawBody?.detail || rawBody?.error || 'Authentication required', rawBody, requestId);
+        }
+        if (response.status === 403) {
+          throw new AuthorizationError(rawBody?.detail || rawBody?.error || 'Access forbidden', rawBody, requestId);
+        }
+        if (response.status === 429) {
+          const retryAfterHeader = this.getHeaderIgnoreCase(responseHeaders, 'retry-after');
+          const retryAfter = retryAfterHeader ? parseInt(retryAfterHeader, 10) : null;
+          throw new RateLimitError(
+            rawBody?.detail || rawBody?.error || 'Rate limit exceeded',
+            Number.isNaN(retryAfter as number) ? null : retryAfter,
+            rawBody,
+            requestId
+          );
+        }
+        if (response.status === 426 && this.problemCode(rawBody) === 'client_too_old') {
+          throw new ClientTooOldError(rawBody?.detail || 'This client is too old for the API', rawBody?.details, rawBody, requestId);
+        }
+        if (response.status >= 400 && response.status < 500) {
+          const validationErrors = response.status === 400 ? this.extractValidationErrors(rawBody) : undefined;
+          throw new ApiError(
+            rawBody?.detail || rawBody?.error || response.statusText || 'API request failed',
+            response.status,
+            rawBody,
+            validationErrors,
+            requestId
+          );
+        }
+
+        // 5xx: transient server failure -> reconnect with backoff.
+        await sleepAbortable(backoffMs);
+        backoffMs = Math.min(maxRetryMs, backoffMs * 2);
+        continue;
+      }
+
+      if (!response.body) {
+        await sleepAbortable(backoffMs);
+        backoffMs = Math.min(maxRetryMs, backoffMs * 2);
+        continue;
+      }
+
+      // Connected cleanly: reset retry state.
+      backoffMs = baseRetryMs;
+      userRefreshed = false;
+      serviceRetried = false;
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let immediateReconnect = false;
+
+      try {
+        while (!signal?.aborted) {
+          let chunk: ReadableStreamReadResult<Uint8Array>;
+          try {
+            chunk = await reader.read();
+          } catch {
+            if (signal?.aborted) {
+              return;
+            }
+            break;
+          }
+          if (chunk.done) {
+            buffer += decoder.decode();
+          } else {
+            buffer += decoder.decode(chunk.value, { stream: true });
+          }
+          buffer = buffer.replace(/\r\n/g, '\n');
+
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary !== -1) {
+            const rawFrame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf('\n\n');
+
+            let eventType = 'message';
+            let frameId: string | undefined;
+            const dataLines: string[] = [];
+            for (const line of rawFrame.split('\n')) {
+              if (!line || line.startsWith(':')) {
+                continue;
+              }
+              const colon = line.indexOf(':');
+              const field = colon === -1 ? line : line.slice(0, colon);
+              let value = colon === -1 ? '' : line.slice(colon + 1);
+              if (value.startsWith(' ')) {
+                value = value.slice(1);
+              }
+              if (field === 'event') {
+                eventType = value;
+              } else if (field === 'id') {
+                frameId = value;
+              } else if (field === 'data') {
+                dataLines.push(value);
+              }
+            }
+
+            if (frameId !== undefined && frameId !== '') {
+              lastEventId = frameId;
+            }
+            const payloadText = dataLines.join('\n');
+
+            if (eventType === 'reconnect') {
+              immediateReconnect = true;
+              break;
+            }
+
+            if (eventType === 'error') {
+              let errObj: { status?: number; code?: string; message?: string } = {};
+              if (payloadText) {
+                try {
+                  errObj = JSON.parse(payloadText);
+                } catch {
+                  errObj = { message: payloadText };
+                }
+              }
+              const status = typeof errObj.status === 'number' ? errObj.status : 500;
+              const message = errObj.message || 'Subscription terminated';
+              {{- if .HasAuth}}
+              if (status === 401 && !userRefreshed && !options.forward && this.config.auth?.refreshToken) {
+                try {
+                  overrideToken = await this.refreshToken();
+                  userRefreshed = true;
+                  immediateReconnect = true;
+                  break;
+                } catch {
+                  this.tokenStorage.removeToken();
+                  throw new AuthenticationError(message, errObj);
+                }
+              }
+              {{- end}}
+              if (status === 401) {
+                throw new AuthenticationError(message, errObj);
+              }
+              if (status === 403) {
+                throw new AuthorizationError(message, errObj);
+              }
+              if (status === 429) {
+                throw new RateLimitError(message, null, errObj);
+              }
+              throw new ApiError(message, status, errObj);
+            }
+
+            if ((eventType === 'data' || eventType === 'message') && dataLines.length > 0) {
+              const parsed = JSON.parse(payloadText);
+              yield decode(parsed);
+            }
+          }
+
+          if (immediateReconnect || chunk.done) {
+            break;
+          }
+        }
+      } finally {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel errors on already-closed streams.
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore release errors.
+        }
+      }
+
+      if (signal?.aborted) {
+        return;
+      }
+      if (!immediateReconnect) {
+        await sleepAbortable(backoffMs);
+        backoffMs = Math.min(maxRetryMs, backoffMs * 2);
+      }
+    }
+  }
+{{- end}}
 
   /**
    * Make a POST request with multipart/form-data

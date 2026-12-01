@@ -143,6 +143,7 @@ func (e *emitter) emitTypeAlias(def *ir.TypeDef) {
 		def.User != nil || def.UserRole != nil || def.IdempotencyKeys != nil || def.Mergeable ||
 		def.IsTrait || def.TraitConfig != nil || def.Source != nil ||
 		len(def.Indexes) > 0 || len(def.RawSQL) > 0 || def.JsonField || def.EnvVars || def.SQLName != "" ||
+		def.NotifyChanges != nil ||
 		def.DenyUnknownFields || def.StrictJSON || def.AllowUnknownFields || len(def.Behaviors) > 0 || def.Display != nil ||
 		len(def.Extensions) > 0 {
 		e.failf("%s: embedded structs in a DB schema render as type aliases and cannot carry heritage or decorators", owner)
@@ -274,6 +275,17 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		// The queue may be declared in another file of the schema.
 		e.recordHeritageImports(change.Queue)
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("enqueueOnChange"), enqueueOnChangeArgs(change))
+	}
+	if def.NotifyChanges != nil {
+		if len(def.NotifyChanges.By) > 0 {
+			by := make([]string, len(def.NotifyChanges.By))
+			for i, col := range def.NotifyChanges.By {
+				by[i] = quote(col)
+			}
+			fmt.Fprintf(&e.body, "@%s<%s>({ by: [%s] })\n", e.use("notifyChanges"), def.Name, strings.Join(by, ", "))
+		} else {
+			fmt.Fprintf(&e.body, "@%s()\n", e.use("notifyChanges"))
+		}
 	}
 	for _, machine := range def.StateMachines {
 		fmt.Fprintf(&e.body, "@%s<%s>(%s)\n", e.use("stateMachine"), def.Name, e.stateMachineArgs(def, machine))

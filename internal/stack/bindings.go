@@ -82,6 +82,14 @@ func (r *resolver) deriveEdges() {
 			continue
 		}
 		for _, served := range d.res.Services {
+			if d.res.Kind == ir.DeployableServer {
+				if apiSvc := r.services[served.Name]; apiSvc != nil && apiSvc.Subscribable {
+					d.res.Subscribable = true
+					if apiSvc.MaxSubscriptionLifetimeSeconds > d.res.MaxSubscriptionLifetimeSeconds {
+						d.res.MaxSubscriptionLifetimeSeconds = apiSvc.MaxSubscriptionLifetimeSeconds
+					}
+				}
+			}
 			if db, ok := r.databaseOf(r.services[served.Name]); ok {
 				r.addEdge(ir.EdgeSQL, d, db)
 				if r.services[db] != nil && r.services[db].Rules {

@@ -509,6 +509,9 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 	if schema.HasTableOperations() {
 		why = "whose tables its @tableOperation operations read and write"
 	}
+	if schema.HasSubscribableOperations() {
+		why = "whose tables its @subscribable operations watch"
+	}
 	if len(schema.IdempotentOperations()) > 0 {
 		why = "which keeps the keys of its @idempotent operations"
 	}

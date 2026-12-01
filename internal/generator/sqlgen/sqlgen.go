@@ -268,6 +268,9 @@ type DDLOutput struct {
 	// EnqueueTriggers are the tables' @enqueueOnChange declarations, by
 	// table and queue (enqueue.go, D80).
 	EnqueueTriggers []EnqueueTrigger
+	// SubscriptionTriggers are the tables' @notifyChanges pg_notify triggers,
+	// by table (notify.go, #696).
+	SubscriptionTriggers []SubscriptionTrigger
 	// ChangeTriggers are the change triggers of the tables whose writes
 	// behaviors hear, by table (changes.go, D103).
 	ChangeTriggers []ChangeTrigger
@@ -572,6 +575,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	subscriptionTriggers, err := buildSubscriptionTriggers(tableTypes, tables)
+	if err != nil {
+		return nil, err
+	}
 	changeTriggers, err := buildChangeTriggers(tableTypes, tables, schema)
 	if err != nil {
 		return nil, err
@@ -659,18 +666,19 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	}
 
 	output := &DDLOutput{
-		SchemaName:       opts.SchemaName,
-		Extensions:       collectExtensions(tables, historyTables, usedScalars),
-		Tables:           tables,
-		JoinTables:       joinTables,
-		HistoryTables:    historyTables,
-		OptimisticTables: optimisticTables,
-		EnqueueTriggers:  enqueueTriggers,
-		ChangeTriggers:   changeTriggers,
-		StateGuards:      stateGuards,
-		Fences:           fences,
-		AudienceTriggers: audienceTriggers,
-		AudienceCascades: audienceCascades,
+		SchemaName:           opts.SchemaName,
+		Extensions:           collectExtensions(tables, historyTables, usedScalars),
+		Tables:               tables,
+		JoinTables:           joinTables,
+		HistoryTables:        historyTables,
+		OptimisticTables:     optimisticTables,
+		EnqueueTriggers:      enqueueTriggers,
+		SubscriptionTriggers: subscriptionTriggers,
+		ChangeTriggers:       changeTriggers,
+		StateGuards:          stateGuards,
+		Fences:               fences,
+		AudienceTriggers:     audienceTriggers,
+		AudienceCascades:     audienceCascades,
 
 		ReferencesClears:    referencesClears,
 		AttachmentsReleases: attachmentsReleases,

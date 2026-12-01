@@ -458,6 +458,31 @@ export function enqueueOnChange<TMessage, TTable = any>(
   return noopClassDecorator;
 }
 
+/**
+ * Options for `@notifyChanges` (#696): emits a Postgres `pg_notify` trigger on
+ * the table after each insert, update, or delete so `@subscribable` read
+ * operations wake up when rows change.
+ */
+export interface NotifyChangesOptions<TTable = any> {
+  /**
+   * Optional fields or to-one relation keys (such as `"customerId"`,
+   * `"assigneeId"`, or `"createdBy"`) whose values are included in the
+   * notification's `by` object so narrowed subscriptions wake only on matching
+   * rows.
+   */
+  readonly by?: readonly (TableField<TTable> | (string & {}))[];
+}
+
+/**
+ * Emits a Postgres `pg_notify` trigger on the table after each insert, update,
+ * or delete so `@subscribable` API read operations over it receive change
+ * notices (#696). Each notice carries only the table name, row key, and any
+ * columns listed in `by` -- never row data.
+ */
+export function notifyChanges<TTable = any>(_options?: NotifyChangesOptions<TTable>): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /** The fields of a type, as a query's options name its params' and row's fields. */
 export type QueryField<T> = Extract<keyof T, string>;
 

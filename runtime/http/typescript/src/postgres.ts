@@ -6,6 +6,7 @@ import pg from 'pg';
 import type { Pool, PoolConfig } from 'pg';
 import { withTypeParsers } from './pgcodec.js';
 import type { CloudSqlConnection, DatabaseConnection } from './stackconfig.js';
+import { SUBSCRIPTION_NOTIFY_CHANNEL, parseSubscriptionNotice, type SubscriptionHub } from './subscribe.js';
 
 /*
 The database of a generated TypeScript server (D51, section 8.6 of
@@ -804,3 +805,206 @@ export type {
   UseView,
   WithoutUpserts,
 } from './rules.js';
+
+/** Minimal dedicated Postgres client surface used by createPostgresSubscriptionListener. */
+export interface PostgresListenClient {
+  connect(): Promise<unknown>;
+  query(sql: string): Promise<unknown>;
+  end(): Promise<void>;
+  on(event: 'notification', listener: (msg: { readonly channel: string; readonly payload?: string }) => void): unknown;
+  on(event: 'error', listener: (err: Error) => void): unknown;
+  on(event: 'end', listener: () => void): unknown;
+  removeAllListeners?(): unknown;
+}
+
+export interface PostgresSubscriptionListenerOptions {
+  /** Postgres LISTEN channel name; defaults to SUBSCRIPTION_NOTIFY_CHANNEL. */
+  readonly channel?: string;
+  /** Initial reconnect delay in ms after a connection error/drop; defaults to 250. */
+  readonly initialBackoffMs?: number;
+  /** Maximum reconnect delay in ms; defaults to 10000. */
+  readonly maxBackoffMs?: number;
+  /** Called on connection/reconnect errors; defaults to console.error. */
+  readonly onError?: (error: Error) => void;
+  /** Loads @google-cloud/cloud-sql-connector for Cloud SQL connections. */
+  readonly loadConnector?: () => Promise<CloudSqlConnectorModule>;
+  /** Custom client factory (for tests). */
+  readonly createClient?: () => Promise<PostgresListenClient>;
+}
+
+/** Handle for a dedicated Postgres LISTEN subscription listener. */
+export interface PostgresSubscriptionListener {
+  /** Opens the dedicated LISTEN connection (retrying with backoff on drops). */
+  start(): Promise<void>;
+  /** Stops reconnecting, closes the LISTEN client, and closes the hub cleanly. */
+  close(): Promise<void>;
+}
+
+const PG_CHANNEL_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+/**
+ * Opens a dedicated Postgres client (never borrowed from a pg.Pool) that
+ * executes LISTEN on `superschematic_changes` and fans parsed notices into
+ * `hub`. Reconnects automatically with exponential backoff on connection drop
+ * and wakes all open streams on reconnect so no update is lost across outages.
+ */
+export function createPostgresSubscriptionListener(
+  db: DatabaseConnection,
+  hub: SubscriptionHub,
+  options: PostgresSubscriptionListenerOptions = {}
+): PostgresSubscriptionListener {
+  const channel = options.channel ?? SUBSCRIPTION_NOTIFY_CHANNEL;
+  if (!PG_CHANNEL_PATTERN.test(channel)) {
+    throw new Error(`Invalid Postgres LISTEN channel name: ${JSON.stringify(channel)}`);
+  }
+  const initialBackoffMs = Math.max(10, options.initialBackoffMs ?? 250);
+  const maxBackoffMs = Math.max(initialBackoffMs, options.maxBackoffMs ?? 10_000);
+  const onError = options.onError ?? ((error: Error) => console.error(`postgres subscriptions: ${error.message}`));
+
+  let closed = false;
+  let hasConnectedOnce = false;
+  let backoffMs = initialBackoffMs;
+  let activeClient: PostgresListenClient | undefined;
+  let activeConnector: ConnectorState | undefined;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const openClient = async (): Promise<{ client: PostgresListenClient; connector?: ConnectorState }> => {
+    if (options.createClient) {
+      return { client: await options.createClient() };
+    }
+    if ('d1' in db) {
+      throw new Error(`D1 database ${db.d1.database} does not support Postgres LISTEN subscriptions`);
+    }
+    if ('hyperdrive' in db) {
+      throw new Error(`Hyperdrive config ${db.hyperdrive.config} does not support Postgres LISTEN subscriptions`);
+    }
+    if ('cloudSql' in db) {
+      const state = acquireConnector(options.loadConnector ?? importConnector);
+      try {
+        const { module, connector } = await state.connector;
+        const driver = await connector.getOptions({
+          instanceConnectionName: db.cloudSql.instance,
+          ipType: module.IpAddressTypes.PUBLIC,
+          authType: module.AuthTypes.IAM,
+        });
+        const client = new pg.Client({
+          stream: driver.stream,
+          user: db.cloudSql.user,
+          database: db.cloudSql.database,
+          ssl: false,
+        });
+        return { client, connector: state };
+      } catch (err) {
+        releaseConnector(state);
+        throw err;
+      }
+    }
+    return { client: new pg.Client({ connectionString: db.url }) };
+  };
+
+  const cleanupClient = async (client: PostgresListenClient | undefined, connector: ConnectorState | undefined): Promise<void> => {
+    if (client) {
+      client.removeAllListeners?.();
+      try {
+        await client.end();
+      } catch {
+        // Ignore close errors on an already-broken connection.
+      }
+    }
+    if (connector) {
+      releaseConnector(connector);
+    }
+  };
+
+  const scheduleReconnect = (): void => {
+    if (closed || reconnectTimer !== undefined) return;
+    const delay = backoffMs;
+    backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      void connectLoop();
+    }, delay);
+  };
+
+  const connectLoop = async (): Promise<void> => {
+    if (closed) return;
+    let client: PostgresListenClient | undefined;
+    let connector: ConnectorState | undefined;
+    try {
+      const opened = await openClient();
+      client = opened.client;
+      connector = opened.connector;
+      if (closed) {
+        await cleanupClient(client, connector);
+        return;
+      }
+
+      let dropped = false;
+      const handleDrop = (err?: Error): void => {
+        if (dropped || closed) return;
+        dropped = true;
+        if (err) onError(err);
+        if (activeClient === client) {
+          activeClient = undefined;
+          activeConnector = undefined;
+        }
+        void cleanupClient(client, connector).finally(() => scheduleReconnect());
+      };
+
+      client.on('notification', msg => {
+        if (closed || msg.channel !== channel || !msg.payload) return;
+        const notice = parseSubscriptionNotice(msg.payload);
+        if (notice) hub.notify(notice);
+      });
+      client.on('error', err => handleDrop(err));
+      client.on('end', () => handleDrop());
+
+      await client.connect();
+      if (closed) {
+        await cleanupClient(client, connector);
+        return;
+      }
+      await client.query(`LISTEN "${channel}"`);
+      if (closed) {
+        await cleanupClient(client, connector);
+        return;
+      }
+
+      activeClient = client;
+      activeConnector = connector;
+      backoffMs = initialBackoffMs;
+      if (hasConnectedOnce) {
+        // Re-evaluate open streams after a dropped LISTEN connection so no
+        // changes committed during the outage are missed.
+        hub.notifyAll();
+      }
+      hasConnectedOnce = true;
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      onError(error);
+      await cleanupClient(client, connector);
+      scheduleReconnect();
+    }
+  };
+
+  return {
+    async start(): Promise<void> {
+      if (closed) return;
+      await connectLoop();
+    },
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      const client = activeClient;
+      const connector = activeConnector;
+      activeClient = undefined;
+      activeConnector = undefined;
+      hub.close();
+      await cleanupClient(client, connector);
+    },
+  };
+}

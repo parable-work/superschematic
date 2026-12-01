@@ -335,6 +335,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkJobs(schema, r)
 	checkQueues(schema, r)
 	checkEnqueueOnChange(schema, in, r)
+	checkNotifyChanges(schema, r)
 	checkStateMachines(schema, in, r)
 	checkFences(schema, in, r)
 	checkAccess(schema, in, r)
@@ -375,6 +376,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSorts(schema, in, r)
 	checkFilters(schema, in, r)
 	checkTableOperations(schema, in, r)
+	checkSubscribable(schema, in, r)
 	checkVariants(schema, in, r)
 	if kind, ok := reg.Kind(string(schema.Kind)); ok && kind.Verify != nil {
 		kind.Verify(schema, r)

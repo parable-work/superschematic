@@ -548,6 +548,9 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 		}
 		fmt.Fprintf(&e.body, "  @%s({ defaultLimit: %d, maxLimit: %d%s })\n", e.use("paginated"), op.Page.DefaultLimit, op.Page.MaxLimit, sort)
 	}
+	if op.Subscribable != nil {
+		e.emitSubscribableDecorator("  ", owner, op.Subscribable)
+	}
 	e.emitMiddlewareDecorators("  ", op.Middleware)
 	e.emitIdempotentDecorator("  ", op.Idempotent)
 	e.emitExtensionDecorators("  ", op.Extensions, registry.TargetOperation, owner)
@@ -679,7 +682,9 @@ func (e *emitter) checkOperationField(op *ir.FieldDef, owner string) {
 	rest.TableOperation = nil
 	rest.FileDownload = nil
 	rest.HTTPBinaryStream = nil
+	rest.Subscribable = nil
 	rest.Middleware = nil
+	rest.Idempotent = nil
 	rest.Arguments = nil
 	rest.Extensions = nil
 	if !reflect.DeepEqual(&rest, &ir.FieldDef{}) {
@@ -827,6 +832,49 @@ func (e *emitter) emitIdempotentDecorator(indent string, config *ir.IdempotentCo
 		return
 	}
 	fmt.Fprintf(&e.body, "%s@%s({ %s })\n", indent, e.use("idempotent"), strings.Join(members, ", "))
+}
+
+// emitSubscribableDecorator renders @subscribable (#696), importing each
+// watched table class from the document's imports.
+func (e *emitter) emitSubscribableDecorator(indent, owner string, config *ir.SubscribableConfig) {
+	if config == nil {
+		return
+	}
+	var members []string
+	if len(config.Watches) > 0 {
+		watches := make([]string, len(config.Watches))
+		for i, table := range config.Watches {
+			imported := false
+			for _, imp := range e.doc.Imports {
+				if slices.Contains(imp.Types, table) {
+					e.importSymbol(imp.Package, table)
+					imported = true
+					break
+				}
+			}
+			if !imported {
+				if _, local := e.doc.Types[table]; !local {
+					e.failf("%s: @subscribable watch %s is not covered by the document's imports", owner, table)
+				}
+			}
+			watches[i] = e.ident(table, "table")
+		}
+		members = append(members, "watches: ["+strings.Join(watches, ", ")+"]")
+	}
+	if config.MaxStreamsPerCaller != nil {
+		members = append(members, fmt.Sprintf("maxStreamsPerCaller: %d", *config.MaxStreamsPerCaller))
+	}
+	if config.MinIntervalMs != nil {
+		members = append(members, fmt.Sprintf("minIntervalMs: %d", *config.MinIntervalMs))
+	}
+	if config.MaxLifetimeSeconds != nil {
+		members = append(members, fmt.Sprintf("maxLifetimeSeconds: %d", *config.MaxLifetimeSeconds))
+	}
+	if len(members) == 0 {
+		fmt.Fprintf(&e.body, "%s@%s()\n", indent, e.use("subscribable"))
+		return
+	}
+	fmt.Fprintf(&e.body, "%s@%s({ %s })\n", indent, e.use("subscribable"), strings.Join(members, ", "))
 }
 
 // oauthLiteral renders @userSessions' oauth (#695): true for every

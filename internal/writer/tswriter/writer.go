@@ -170,7 +170,7 @@ var symbolPackages = map[string]string{
 	// @superschematic/db
 	"index": "@superschematic/db", "rawSql": "@superschematic/db", "key": "@superschematic/db",
 	"searchField": "@superschematic/db", "sourceMustProject": "@superschematic/db", "unique": "@superschematic/db",
-	"versioned": "@superschematic/db", "optimistic": "@superschematic/db", "queue": "@superschematic/db", "enqueueOnChange": "@superschematic/db",
+	"versioned": "@superschematic/db", "optimistic": "@superschematic/db", "queue": "@superschematic/db", "enqueueOnChange": "@superschematic/db", "notifyChanges": "@superschematic/db",
 	"seedRoles": "@superschematic/db", "seedRows": "@superschematic/db", "agents": "@superschematic/db",
 	"calendarSource": "@superschematic/db", "event": "@superschematic/db", "notifier": "@superschematic/db",
 	"channelIdentities": "@superschematic/db", "references": "@superschematic/db", "attachments": "@superschematic/db",
@@ -194,7 +194,7 @@ var symbolPackages = map[string]string{
 	"FileUpload": "@superschematic/api", "FileDownload": "@superschematic/api",
 	"mcp": "@superschematic/api", "userSessions": "@superschematic/api", "userAdministration": "@superschematic/api", "behaviorOperations": "@superschematic/api", "graphOperations": "@superschematic/api", "rowFeatureOperations": "@superschematic/api", "triageOperations": "@superschematic/api", "accessGrantsOperations": "@superschematic/api",
 	"job": "@superschematic/api", "worker": "@superschematic/api", "behaviorWorker": "@superschematic/api", "deriver": "@superschematic/api", "app": "@superschematic/api",
-	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "autonomy": "@superschematic/api",
+	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "autonomy": "@superschematic/api", "subscribable": "@superschematic/api",
 	// @superschematic/schema-config
 	"envVars": "@superschematic/schema-config", "providers": "@superschematic/schema-config",
 	// @superschematic/stack

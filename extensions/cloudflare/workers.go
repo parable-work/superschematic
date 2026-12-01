@@ -167,6 +167,12 @@ func workerPublicAddress(ctx registry.PlatformContext) any {
 // that bootstrap records.
 func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
+	if d.Subscribable {
+		return registry.Lowered{}, registry.Unrealizable(
+			"server %s serves @subscribable operations (#696), which platform %s cannot realize yet because Cloudflare Workers lacks a persistent subscription carrier (tracked in #652); deploy this server on a container platform such as Cloud Run",
+			d.Name, Workers,
+		)
+	}
 	env := ctx.Environment
 	v := targetValuesOf(env.Values)
 	if err := checkWorkerName("the Worker of server "+d.Name, d.ResourceName, workerNameParts(env, d, "the deployable")); err != nil {

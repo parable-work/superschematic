@@ -5229,6 +5229,9 @@
           "default": "",
           "type": "string"
         },
+        "subscribable": {
+          "$ref": "#/$defs/SubscribableConfig"
+        },
         "tableOperation": {
           "$ref": "#/$defs/TableOperation"
         },
@@ -5995,6 +5998,19 @@
       "required": [
         "part"
       ],
+      "type": "object"
+    },
+    "NotifyChangesDef": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "OperationAutonomy": {
@@ -7480,6 +7496,31 @@
       ],
       "type": "object"
     },
+    "SubscribableConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "maxLifetimeSeconds": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxStreamsPerCaller": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minIntervalMs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "watches": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "TableOperation": {
       "additionalProperties": false,
       "properties": {
@@ -7939,6 +7980,9 @@
         },
         "notifier": {
           "$ref": "#/$defs/NotifierDef"
+        },
+        "notifyChanges": {
+          "$ref": "#/$defs/NotifyChangesDef"
         },
         "optimistic": {
           "default": false,

@@ -114,6 +114,17 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
+	// A @notifyChanges table's pg_notify trigger (#696): created after the
+	// table, replaced in place when `by` columns change, and dropped when
+	// removed; no backfill.
+	for _, s := range out.SubscriptionTriggers {
+		m.Functions = append(m.Functions, &Function{Name: s.FunctionName, Definition: s.FunctionSQL(), Origin: s.Origin})
+		trigger, err := modelTrigger(s.Trigger(), s.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
 	// A hearing table's change trigger (D103), which the planner creates
 	// after the queue's table, replaces in place and drops as it does
 	// @enqueueOnChange's; it has no backfill.

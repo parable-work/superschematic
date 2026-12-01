@@ -210,6 +210,12 @@ type Service struct {
 	// (D103, #600), so deployables connected to it carry the behaviors'
 	// core's WebAssembly module in Workers bundles.
 	Rules bool
+
+	// Subscribable reports that an API service declares at least one
+	// @subscribable read operation (#696), and MaxSubscriptionLifetimeSeconds
+	// holds the maximum effective maxLifetimeSeconds across them.
+	Subscribable                   bool
+	MaxSubscriptionLifetimeSeconds int
 }
 
 // Operation is what admits a caller to one operation of an API service.

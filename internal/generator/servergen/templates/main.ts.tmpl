@@ -35,7 +35,7 @@ import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Na
 import { {{ if .RoutesIdentity }}identityAuthenticator, {{ end }}parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
 {{- end }}
 {{- if .PostgresDatabases }}
-import { {{ if .CloudSQL }}{{ end }}connectPostgres, ping } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .HasPostgresSubscriptions }}createPostgresSubscriptionListener, type PostgresSubscriptionListener, {{ end }}connectPostgres, ping } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 import type { Pool } from 'pg';
 {{- end }}
 {{- if .AccessImports }}
@@ -200,6 +200,20 @@ async function main(): Promise<void> {
 {{- end }}
   ];
 {{- end }}
+{{- if .HasPostgresSubscriptions }}
+
+  // Dedicated Postgres LISTEN connections for @subscribable read operations (#696).
+{{- range .SubscriptionDatabases }}
+  const {{ .SubscriptionsHub }} = createSubscriptionHub();
+  const {{ .SubscriptionsListener }} = createPostgresSubscriptionListener(
+    {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }},
+    {{ .SubscriptionsHub }},
+    { onError: error => logger.warn('postgres subscription listener error', { database: {{ tsQuote .Service }}, error }) }
+  );
+  await {{ .SubscriptionsListener }}.start();
+{{- end }}
+  const subscriptionListeners: readonly PostgresSubscriptionListener[] = [{{ range $i, $d := .SubscriptionDatabases }}{{ if $i }}, {{ end }}{{ $d.SubscriptionsListener }}{{ end }}];
+{{- end }}
 {{- template "ts-loopback" . }}
 {{- if .Clients }}
 
@@ -350,7 +364,13 @@ async function main(): Promise<void> {
     draining = true;
     logger.info('shutting down', { signal });
     // The spans still buffered are flushed once the requests are done.
+{{- if .HasPostgresSubscriptions }}
+    // End SSE streams and LISTEN connections first so open streams reconnect cleanly before drain.
+    Promise.allSettled(subscriptionListeners.map(listener => listener.close()))
+      .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
+{{- else }}
     drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }})
+{{- end }}
 {{- if .MemoryStores }}
       // The memory stores close once the requests are done.
       .finally(() => Promise.allSettled(memoryStores.map(store => store.close())))

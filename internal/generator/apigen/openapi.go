@@ -373,6 +373,17 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 			parameters = append(parameters, idempotencyOpenAPIParameter(endpoint))
 		}
 
+		// A @subscribable GET operation accepts Last-Event-ID for SSE resume (#696).
+		if endpoint.Subscribable != nil {
+			parameters = append(parameters, map[string]interface{}{
+				"name":        "Last-Event-ID",
+				"in":          "header",
+				"required":    false,
+				"description": "Opaque SSE event ID from a previous stream to resume without resending unchanged state.",
+				"schema":      map[string]interface{}{"type": "string"},
+			})
+		}
+
 		if len(parameters) > 0 {
 			operation["parameters"] = parameters
 		}
@@ -524,6 +535,17 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		}
 		if endpoint.BinaryStream != nil {
 			success = binaryStreamResponse(endpoint.BinaryStream)
+		}
+		if endpoint.Subscribable != nil {
+			content := success["content"].(map[string]interface{})
+			content["text/event-stream"] = map[string]interface{}{
+				"schema": responseSchema,
+			}
+			operation["x-superschematic-subscribable"] = map[string]interface{}{
+				"maxStreamsPerCaller": endpoint.Subscribable.EffectiveMaxStreamsPerCaller(),
+				"minIntervalMs":       endpoint.Subscribable.EffectiveMinIntervalMs(),
+				"maxLifetimeSeconds":  endpoint.Subscribable.EffectiveMaxLifetimeSeconds(),
+			}
 		}
 		operation["responses"] = map[string]interface{}{
 			"200": success,

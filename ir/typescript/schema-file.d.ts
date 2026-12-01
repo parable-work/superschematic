@@ -396,6 +396,7 @@ export interface FieldDef {
   serviceCallers?: ServiceCallers;
   sourceMustProject?: boolean;
   sqlName?: string;
+  subscribable?: SubscribableConfig;
   tableOperation?: TableOperation;
   temporalFormat?: string;
   title?: string;
@@ -608,6 +609,10 @@ export interface NetworkPort {
 
 export interface NotifierDef {
   part: string;
+}
+
+export interface NotifyChangesDef {
+  by?: string[];
 }
 
 export interface OperationAutonomy {
@@ -997,6 +1002,13 @@ export interface StateTransition {
   toNull?: boolean;
 }
 
+export interface SubscribableConfig {
+  maxLifetimeSeconds?: number;
+  maxStreamsPerCaller?: number;
+  minIntervalMs?: number;
+  watches?: string[];
+}
+
 export interface TableOperation {
   behaviors?: string[];
   by?: string[];
@@ -1118,6 +1130,7 @@ export interface TypeDef {
   name: string;
   network?: NetworkDecl;
   notifier?: NotifierDef;
+  notifyChanges?: NotifyChangesDef;
   optimistic?: boolean;
   owner?: string;
   party?: PartyDef;

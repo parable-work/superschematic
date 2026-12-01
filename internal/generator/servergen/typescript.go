@@ -637,6 +637,12 @@ type TypeScriptAPI struct {
 	// job's, a worker's and a deriver's.
 	Triage bool
 
+	// Subscriptions is the variable of the SubscriptionHub backed by Postgres
+	// LISTEN for this API's @subscribable operations (#696), passed as
+	// RouterOptions.subscriptions. Empty when the API has no subscribable routes
+	// or is a background entrypoint.
+	Subscriptions string
+
 	// Calls are Deps' clients.
 	Calls []TypeScriptCall
 
@@ -744,6 +750,12 @@ type TypeScriptDatabase struct {
 	Field       string
 	From        string
 	LoadFromEnv bool
+
+	// SubscriptionsHub and SubscriptionsListener are the hub and dedicated
+	// Postgres LISTEN listener variables created when at least one served API
+	// on this Postgres database has @subscribable operations (#696).
+	SubscriptionsHub      string
+	SubscriptionsListener string
 
 	// Store is the variable of the identity store over the pool when an
 	// API on the database authenticates with the identity runtime (D50),
@@ -1156,6 +1168,13 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				api.IdempotencyStore = fmt.Sprintf("%s(%s, %s.idempotencyTable)", store, d.Var, api.Module)
 			}
+			if o.HasSubscribable() && !background && !d.SQLite {
+				if d.SubscriptionsHub == "" {
+					d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
+					d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+				}
+				api.Subscriptions = d.SubscriptionsHub
+			}
 			if o.DepsORM() {
 				api.ORM = true
 				// orm.ts of a database whose fields are behaviors imports
@@ -1542,6 +1561,10 @@ func (a *TypeScriptAPI) routerOptions(includeConfirmationStore bool) []string {
 		// Its triage operations run through the inbound path (#746).
 		out = append(out, "inbound: "+a.Deps+".inbound")
 	}
+	if includeConfirmationStore && a.Subscriptions != "" {
+		// Its @subscribable routes share the Postgres LISTEN hub (#696).
+		out = append(out, "subscriptions: "+a.Subscriptions)
+	}
 	return out
 }
 
@@ -1582,10 +1605,31 @@ func (s *TypeScriptServer) AnyCORS() bool {
 	return slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.CORS != "" })
 }
 
+// HasPostgresSubscriptions reports whether any Postgres database served by the
+// server backs @subscribable operations (#696).
+func (s *TypeScriptServer) HasPostgresSubscriptions() bool {
+	return len(s.SubscriptionDatabases()) > 0
+}
+
+// SubscriptionDatabases returns the Postgres databases that open a dedicated
+// LISTEN subscription listener (#696).
+func (s *TypeScriptServer) SubscriptionDatabases() []*TypeScriptDatabase {
+	var out []*TypeScriptDatabase
+	for _, d := range s.Databases {
+		if d.SubscriptionsListener != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // RuntimeImports are the names main.ts imports from the HTTP runtime's
 // main entry.
 func (s *TypeScriptServer) RuntimeImports() []string {
 	out := []string{"createLogger"}
+	if s.HasPostgresSubscriptions() {
+		out = append(out, "createSubscriptionHub")
+	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Callers != "" }) {
 		out = append(out, "serviceAuthenticator")
 	}

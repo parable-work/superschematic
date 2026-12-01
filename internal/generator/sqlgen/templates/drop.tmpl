@@ -26,6 +26,14 @@ DROP TRIGGER IF EXISTS {{ quote $enqueue.TriggerName }} ON {{ $enqueue.QuotedTab
 DROP FUNCTION IF EXISTS {{ quote $enqueue.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .SubscriptionTriggers }}
+
+-- Drop the triggers and functions that emit pg_notify change notices
+{{- range $sub := .SubscriptionTriggers }}
+DROP TRIGGER IF EXISTS {{ quote $sub.TriggerName }} ON {{ $sub.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $sub.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if .TargetChangeTriggers }}
 
 -- Drop the triggers and functions that write a recurring table's change

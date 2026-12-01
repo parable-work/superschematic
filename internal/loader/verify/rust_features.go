@@ -78,6 +78,16 @@ func RustServerFeatures(schema *ir.Schema) []RustFeature {
 			out = append(out, RustFeature{Type: "provider " + p.Name, Feature: fmt.Sprintf("a provider of no Rust crate (%s declares it in its package.json alone; a Rust server links a crate whose Cargo.toml declares it under [package.metadata.superschematic.provider], D185)", p.Path)})
 		}
 	}
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, op := range set.Operations {
+			if op != nil && op.Subscribable != nil {
+				out = append(out, RustFeature{Type: set.Name + "." + op.Name, Feature: "@subscribable (#696)"})
+			}
+		}
+	}
 	return out
 }
 

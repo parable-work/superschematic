@@ -267,6 +267,12 @@ type TypeDef struct {
 	// every other type. See [EnqueueOnChange].
 	EnqueueOnChange []*EnqueueOnChange `json:"enqueueOnChange,omitempty" yaml:"enqueueOnChange,omitempty"`
 
+	// NotifyChanges is the @notifyChanges declaration of a DB table (#696):
+	// a Postgres trigger that emits a pg_notify change notice after each
+	// insert, update, or delete so @subscribable API read operations wake up.
+	// Nil for every other type. See [NotifyChangesDef].
+	NotifyChanges *NotifyChangesDef `json:"notifyChanges,omitempty" yaml:"notifyChanges,omitempty"`
+
 	// StateMachines are the @stateMachine declarations of the type (D118):
 	// each the moves one enum field may make, at most one per field. A
 	// type of any schema kind may declare them; a DB table also gets a
@@ -843,6 +849,12 @@ type FieldDef struct {
 	// the first one was. Nil for every other operation and for data
 	// fields.
 	Idempotent *IdempotentConfig `json:"idempotent,omitempty" yaml:"idempotent,omitempty"`
+
+	// Subscribable is @subscribable on an API GET read operation (#696):
+	// when a caller sends Accept: text/event-stream, the server opens an SSE
+	// stream and pushes updated results when watched tables notify of changes.
+	// Nil for every other operation and for data fields.
+	Subscribable *SubscribableConfig `json:"subscribable,omitempty" yaml:"subscribable,omitempty"`
 
 	// ConflictUnit is the merge unit of a graph member's field
 	// (@conflictUnit): one of the ConflictUnit* strategies. Empty means

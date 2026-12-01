@@ -457,3 +457,93 @@ func TestOriginProxyRoutesOAuthDiscoveryAndAvoidsDoublePrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteProxyStreamsSubscribableSSE(t *testing.T) {
+	releaseSecond := make(chan struct{})
+	var gotAccept, gotLastEventID string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccept = r.Header.Get("Accept")
+		gotLastEventID = r.Header.Get("Last-Event-ID")
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		flusher := w.(http.Flusher)
+		_, _ = io.WriteString(w, "id: 2:h2\nevent: data\ndata: {\"status\":\"paid\"}\n\n")
+		flusher.Flush()
+		<-releaseSecond
+		_, _ = io.WriteString(w, "id: 3:h3\nevent: data\ndata: {\"status\":\"shipped\"}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(api.Close)
+
+	spa := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "spa")
+	})
+
+	proxy := httptest.NewServer(local.OriginProxy("shop-web", spa, map[string]*url.URL{
+		"shop-api": mustURL(t, api.URL),
+	}, nil))
+	t.Cleanup(proxy.Close)
+
+	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/api/shop-api/api/orders/o-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Last-Event-ID", "1:h1")
+
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", resp.Header.Get("Content-Type"))
+	}
+
+	readFrame := func(r *bufio.Reader) string {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			var b strings.Builder
+			for {
+				line, err := r.ReadString('\n')
+				if err != nil {
+					done <- b.String()
+					return
+				}
+				b.WriteString(line)
+				if line == "\n" {
+					done <- b.String()
+					return
+				}
+			}
+		}()
+		select {
+		case frame := <-done:
+			return frame
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for flushed SSE frame through SiteProxy")
+			return ""
+		}
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	first := readFrame(reader)
+	if !strings.Contains(first, `data: {"status":"paid"}`) {
+		t.Fatalf("first flushed SSE frame = %q", first)
+	}
+	if gotAccept != "text/event-stream" || gotLastEventID != "1:h1" {
+		t.Fatalf("forwarded headers Accept=%q Last-Event-ID=%q", gotAccept, gotLastEventID)
+	}
+
+	close(releaseSecond)
+	second := readFrame(reader)
+	if !strings.Contains(second, `data: {"status":"shipped"}`) {
+		t.Fatalf("second flushed SSE frame = %q", second)
+	}
+}

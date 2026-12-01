@@ -297,6 +297,38 @@ export function paginated(_cfg?: PaginatedConfig): MethodDecorator {
 }
 
 /**
+ * Options for `@subscribable` (#696): marks a GET read operation as
+ * subscribable over Server-Sent Events when a caller sends
+ * `Accept: text/event-stream`.
+ */
+export type SubscribableOptions = {
+  /**
+   * Database table classes whose writes wake this subscription. Optional for
+   * `@tableOperation` reads and operations returning a `@source` view, where
+   * the watched table is derived automatically; required for operations whose
+   * result has no `@source`.
+   */
+  readonly watches?: readonly (abstract new (...args: never[]) => unknown)[];
+  /** Maximum concurrent open subscription streams per caller. Defaults to 8. */
+  readonly maxStreamsPerCaller?: number;
+  /** Minimum interval in milliseconds between re-executions of a stream. Defaults to 250. */
+  readonly minIntervalMs?: number;
+  /** Maximum lifetime in seconds of one SSE stream before asking the client to reconnect. Defaults to 300. */
+  readonly maxLifetimeSeconds?: number;
+};
+
+/**
+ * Serves a GET read operation as a Server-Sent Events stream when the caller
+ * sends `Accept: text/event-stream` (#696), while keeping standard JSON
+ * responses unchanged. The server re-runs the operation as the authenticated
+ * caller whenever a watched table notifies of a matching change and pushes a
+ * new `data` event only when the serialized result changed.
+ */
+export function subscribable(_options?: SubscribableOptions): MethodDecorator {
+  return noopMethodDecorator;
+}
+
+/**
  * A table operation's row rule (D108): which rows of the table a caller
  * the route admits reaches.
  */

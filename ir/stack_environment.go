@@ -308,6 +308,12 @@ type ResolvedDeployable struct {
 	// the behaviors' core's WebAssembly module alongside superscalar's.
 	Rules bool `json:"rules,omitempty"`
 
+	// Subscribable is true when a server serves at least one API with
+	// @subscribable read operations (#696), and MaxSubscriptionLifetimeSeconds
+	// is the maximum effective maxLifetimeSeconds across those operations.
+	Subscribable                   bool `json:"subscribable,omitempty"`
+	MaxSubscriptionLifetimeSeconds int  `json:"maxSubscriptionLifetimeSeconds,omitempty"`
+
 	// Artifact is what a deploy builds, pins and records for a server, a
 	// job or a worker, as its platform says: an image, or a bundle of files
 	// (D64). Empty for every other kind.

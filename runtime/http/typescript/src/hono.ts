@@ -2,7 +2,7 @@ import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { authorize, type Authenticator, type PermissionMatcher } from './auth.js';
+import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher } from './auth.js';
 import { callEntry, type AccessLog } from './access.js';
 import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
@@ -27,6 +27,7 @@ import { CLIENT_VERSION_HEADER, clientTooOld, clientTooOldProblem, type MinClien
 import { downloadResponse } from './download.js';
 import { IDEMPOTENT_REPLAY_HEADER, peekIdempotent, runIdempotent, type IdempotencyStore } from './idempotency.js';
 import { decodeUploads, uploadBodyLimitBytes, type UploadedFiles } from './upload.js';
+import { acceptsEventStream, createSubscriptionHub, serveSubscription, type SubscriptionHub } from './subscribe.js';
 
 // What an operation runs within: its caller, whom an ORM opened with no
 // user acts as (D87). Both mountOperation and mountManualOperation bind
@@ -158,6 +159,12 @@ export interface RouterRuntimeOptions {
    * the database's @accessLog table. Absent, nothing is recorded.
    */
   accessLog?: AccessLog;
+  /**
+   * Shared subscription hub for @subscribable read routes (#696), fed by
+   * Postgres LISTEN (createPostgresSubscriptionListener in ./postgres.ts).
+   * Absent uses an in-process hub shared across routes mounted with these options.
+   */
+  subscriptions?: SubscriptionHub;
 }
 
 export interface MountOptions {
@@ -281,6 +288,19 @@ export function requestContextOf<E extends Env>(c: Context<E>, operation: Operat
 
 /** The store every mount without an explicit one shares, keyed by the options object it was mounted with. */
 const defaultStores = new WeakMap<RouterRuntimeOptions, RateLimitStore>();
+
+/** The subscription hub every mount without an explicit one shares, keyed by the options object. */
+const defaultSubscriptionHubs = new WeakMap<RouterRuntimeOptions, SubscriptionHub>();
+
+function subscriptionHubOf(options: RouterRuntimeOptions): SubscriptionHub {
+  if (options.subscriptions) return options.subscriptions;
+  let hub = defaultSubscriptionHubs.get(options);
+  if (!hub) {
+    hub = createSubscriptionHub();
+    defaultSubscriptionHubs.set(options, hub);
+  }
+  return hub;
+}
 
 function rateLimitStoreOf(options: RouterRuntimeOptions): RateLimitStore {
   if (options.rateLimit?.store) return options.rateLimit.store;
@@ -850,6 +870,29 @@ export function mountOperation<E extends Env>(
   app.on(spec.method, path, c =>
     runRoute(c, spec, options, steps, async ctx => {
       const request = await decode(ctx, spec);
+      if (spec.subscribable && acceptsEventStream(ctx.headers)) {
+        const hub = subscriptionHubOf(options);
+        const clientSignal = disconnectSignal(c);
+        return serveSubscription({
+          ctx,
+          spec,
+          subscribable: spec.subscribable,
+          hub,
+          signal: clientSignal,
+          permissionMatcher: options.permissionMatcher ?? hasAnyPermission,
+          recheckAuth: async () => {
+            let standsIn = false;
+            if (options.authenticateService || spec.service) {
+              standsIn = await establishServiceCaller(ctx, options);
+            }
+            if (!standsIn && !spec.auth.public && spec.auth.required) {
+              await establishCaller(ctx, options);
+            }
+          },
+          run: () => handler(ctx, request),
+          onError: options.onError,
+        });
+      }
       return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw);
     })
   );

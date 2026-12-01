@@ -302,6 +302,9 @@ export const operationSpecs = {
 {{- if .WebhookProvider }}
     webhookProvider: {{ tsString .WebhookProvider }},
 {{- end }}
+{{- if .Subscribable }}
+    subscribable: {{ .SubscribableLiteral }},
+{{- end }}
     manual: {{ .Manual }},
   },
 {{- end }}

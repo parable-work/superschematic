@@ -50,6 +50,9 @@ type NamespaceInfo struct {
 	// the namespace then imports the SDK's Page, as PageType, and
 	// pageItems.
 	HasPagedEndpoints bool
+	// HasSubscribableEndpoints reports whether an endpoint is @subscribable
+	// (#696); the namespace then imports toSubscribeOptions and SubscribeOptions.
+	HasSubscribableEndpoints bool
 	// PageType is the name the namespace gives the SDK's Page: Page, or
 	// SDKPage when the namespace imports a schema type named Page.
 	PageType string
@@ -148,6 +151,9 @@ type EndpointInfo struct {
 	// non-idempotent operations: the method sends an Idempotency-Key, its
 	// options' idempotencyKey or a UUID it makes.
 	Idempotent *ir.IdempotentConfig
+	// Subscribable is the endpoint's @subscribable config (#696), nil for
+	// non-subscribable operations.
+	Subscribable *ir.SubscribableConfig
 
 	// JSON parse configuration
 	HasOutputParser bool // True if the output type has a parseFromJSON function
@@ -289,18 +295,19 @@ func (a ScalarArg) Validator() string {
 
 // SDKOutput contains all generated SDK code metadata
 type SDKOutput struct {
-	SchemaName           string          // Schema name (e.g., "my-api")
-	Author               string          // package.json author, from Naming.PackageAuthor
-	SDKClassName         string          // Main SDK class name (e.g., "WebApiSDK")
-	PackageName          string          // NPM package name (e.g., "@schemas/my-api-sdk")
-	TypesPackage         string          // Types package name (e.g., "@schemas/my-api-types")
-	Namespaces           []NamespaceInfo // All namespaces
-	HasAuth              bool            // Whether any endpoint requires auth
-	HasFilteredEndpoints bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
-	HasPagedEndpoints    bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
-	HasSortedEndpoints   bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
-	Timestamp            string          // Generation timestamp
-	Version              string          // Package version
+	SchemaName               string          // Schema name (e.g., "my-api")
+	Author                   string          // package.json author, from Naming.PackageAuthor
+	SDKClassName             string          // Main SDK class name (e.g., "WebApiSDK")
+	PackageName              string          // NPM package name (e.g., "@schemas/my-api-sdk")
+	TypesPackage             string          // Types package name (e.g., "@schemas/my-api-types")
+	Namespaces               []NamespaceInfo // All namespaces
+	HasAuth                  bool            // Whether any endpoint requires auth
+	HasFilteredEndpoints     bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
+	HasPagedEndpoints        bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
+	HasSubscribableEndpoints bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
+	HasSortedEndpoints       bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
+	Timestamp                string          // Generation timestamp
+	Version                  string          // Package version
 
 	// CookieSessions reports whether the API's sessions can travel in the
 	// session cookie (D50): its authDb has a User table. SDKConfig then
@@ -469,6 +476,10 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 			output.HasPagedEndpoints = true
 			output.HasSortedEndpoints = output.HasSortedEndpoints || sdkEndpoint.Page.Sort != nil
 		}
+		if sdkEndpoint.Subscribable != nil {
+			namespaceMap[ns].HasSubscribableEndpoints = true
+			output.HasSubscribableEndpoints = true
+		}
 	}
 
 	// Each namespace's behavior uses become its members (D103), checked
@@ -634,6 +645,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		FileDownload:     ep.FileDownload,
 		BinaryStream:     ep.BinaryStream,
 		Idempotent:       ep.Idempotent,
+		Subscribable:     ep.Subscribable,
 		HasOutputParser:  hasOutputParser,
 
 		OutputIsArrayOfArrays: ep.OutputIsArrayOfArrays,
@@ -766,6 +778,12 @@ func (e EndpointInfo) MethodPath() string {
 // AllName is the name of a paged endpoint's iterator, <name>All (D60).
 func (e EndpointInfo) AllName() string {
 	return e.Name + "All"
+}
+
+// SubscribeName is the name of a @subscribable endpoint's SSE async iterator,
+// subscribe<PascalName> (#696).
+func (e EndpointInfo) SubscribeName() string {
+	return "subscribe" + codegen.ToPascalCase(e.Name)
 }
 
 // OutputArrayDepth is 0 for a T response, 1 for T[] and 2 for T[][].

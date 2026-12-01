@@ -162,8 +162,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// A DB service's queues, a message class each, and an API service's
 	// workers, which handle them (core_queues.go, D53); and the triggers
 	// that enqueue a queue's message on a write to a table
-	// (core_enqueue.go, D80).
-	specs = append(specs, queueDecorator(), workerDecorator(), enqueueOnChangeDecorator())
+	// (core_enqueue.go, D80), and that emit pg_notify notices for
+	// @subscribable read operations (core_subscribable.go, #696).
+	specs = append(specs, queueDecorator(), workerDecorator(), enqueueOnChangeDecorator(), notifyChangesDecorator())
 
 	// The moves an enum field of a class may make, in a schema of any kind
 	// (core_state_machine.go, D118).
@@ -437,6 +438,8 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	})
 	// A list operation that pages by a cursor (core_page.go, D60).
 	specs = append(specs, paginatedDecorator())
+	// A read operation that serves live updates over SSE (core_subscribable.go, #696).
+	specs = append(specs, subscribableDecorator())
 	// An operation the build serves from a table (core_table_operation.go,
 	// D106).
 	specs = append(specs, tableOperationDecorator())
