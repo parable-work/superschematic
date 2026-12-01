@@ -21,7 +21,9 @@ import (
 // passes it under a clippy.toml that bans std::env::var. Its test loads the
 // config: a `{:?}` of it prints `[secret]` for the Secret<T> field and
 // never its value, and the loader refuses a number outside its scalar's
-// range or its Validate<> min and max, and a float that is not finite.
+// range or its Validate<> min and max, and a float that is not finite. An
+// optional enum with no default is empty when unset, and one of its values
+// when set.
 func TestEnvOnlySchemaRustLoaderCompilesAndChecks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -47,6 +49,7 @@ func TestEnvOnlySchemaRustLoaderCompilesAndChecks(t *testing.T) {
 		&ir.FieldDef{Name: "REPLICA_POOL_MAX", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, ValueRules: ir.ValueRules{ValidateMin: &one}},
 		&ir.FieldDef{Name: "RETRIES", TypeRef: ir.TypeRef{Name: "number"}, ValueRules: ir.ValueRules{ValidateMax: &five}},
 		&ir.FieldDef{Name: "SAMPLE_RATE", TypeRef: ir.TypeRef{Name: "Generic.Float64"}, Default: &whole, ValueRules: ir.ValueRules{ValidateMin: &zero, ValidateMax: &one}},
+		&ir.FieldDef{Name: "FALLBACK_ENVIRONMENT", TypeRef: ir.TypeRef{Name: "FixtureEnvironment"}},
 	)
 	cfg.Outputs = map[string]any{"types": map[string]any{
 		LangGo:   map[string]any{"enabled": true},
@@ -127,6 +130,7 @@ fn the_loader_masks_secrets_and_checks_ranges() {
 
     let config = load_config().expect("load");
     assert_eq!(config.jwt_secret, "a-secret-never-printed");
+    assert_eq!((config.environment.as_str(), config.fallback_environment.as_str()), ("development", ""));
     assert_eq!(
         (config.pool_max, config.replica_pool_max, config.retries, config.sample_rate),
         (10, 0, 0, 1.0)
@@ -146,6 +150,11 @@ fn the_loader_masks_secrets_and_checks_ranges() {
         ("SAMPLE_RATE", "-0.5", "environment variable SAMPLE_RATE must be at least 0"),
         ("SAMPLE_RATE", "NaN", "environment variable SAMPLE_RATE must be a finite number"),
         ("SAMPLE_RATE", "inf", "environment variable SAMPLE_RATE must be a finite number"),
+        (
+            "FALLBACK_ENVIRONMENT",
+            "nowhere",
+            "environment variable FALLBACK_ENVIRONMENT has invalid value \"nowhere\", expected one of [\"development\", \"production\"]",
+        ),
     ] {
         std::env::set_var(key, value);
         let err = load_config().expect_err(key).to_string();
@@ -153,10 +162,17 @@ fn the_loader_masks_secrets_and_checks_ranges() {
         std::env::remove_var(key);
     }
 
-    for (key, value) in [("POOL_MAX", "100"), ("REPLICA_POOL_MAX", "1"), ("RETRIES", "5"), ("SAMPLE_RATE", "0.25")] {
+    for (key, value) in [
+        ("POOL_MAX", "100"),
+        ("REPLICA_POOL_MAX", "1"),
+        ("RETRIES", "5"),
+        ("SAMPLE_RATE", "0.25"),
+        ("FALLBACK_ENVIRONMENT", "production"),
+    ] {
         std::env::set_var(key, value);
     }
     let config = load_config().expect("load values on the bounds");
+    assert_eq!(config.fallback_environment, "production");
     assert_eq!(
         (config.pool_max, config.replica_pool_max, config.retries, config.sample_rate),
         (100, 1, 5, 0.25)

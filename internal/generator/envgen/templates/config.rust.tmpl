@@ -369,6 +369,9 @@ fn require_enum(lookup: &Lookup<'_>, key: &str, allowed: &[&str]) -> Result<Stri
 fn enum_or_default(lookup: &Lookup<'_>, key: &str, allowed: &[&str], default: &str) -> Result<String, ConfigError> {
     match lookup(key) {
         Ok(value) => validate_enum(key, value, allowed),
+        // An optional enum with no default is empty when unset, as the Go
+        // loader leaves it nil: only a set value must be one of allowed.
+        Err(env::VarError::NotPresent) if default.is_empty() => Ok(String::new()),
         Err(env::VarError::NotPresent) => validate_enum(key, default.to_string(), allowed),
         Err(err) => Err(ConfigError::new(format!(
             "failed reading environment variable {key}: {err}"

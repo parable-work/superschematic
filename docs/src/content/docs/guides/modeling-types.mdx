@@ -632,7 +632,9 @@ as a port's 1 to 65535, narrowed by the field's own
 `Validate<T, { min, max }>`, with `environment variable <NAME> must be at
 least <min>` or `must be at most <max>`. An optional field with no default
 is 0 when unset and is checked only when set. A float that is not finite
-is refused too. `src/config.rs` belongs to the Rust API crate when the
+is refused too. An optional string or enum with no default is an empty
+`String` when unset, and a set enum must be one of its values.
+`src/config.rs` belongs to the Rust API crate when the
 schema has one, and any other crate includes it by `#[path]` and depends
 on `dotenvy`. The functions that read the environment allow clippy's
 `disallowed_methods`, so a project whose `clippy.toml` bans `std::env::var`
