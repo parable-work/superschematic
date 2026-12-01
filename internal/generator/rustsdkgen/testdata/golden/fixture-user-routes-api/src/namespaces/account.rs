@@ -31,6 +31,11 @@ pub const LIST_API_KEYS_HTTP_METHOD: &str = "GET";
 /// The path of `AccountNamespace::list_api_keys` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const LIST_API_KEYS_PATH_TEMPLATE: &str = "/api/auth/keys";
+/// The HTTP method of `AccountNamespace::list_sessions`.
+pub const LIST_SESSIONS_HTTP_METHOD: &str = "GET";
+/// The path of `AccountNamespace::list_sessions` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LIST_SESSIONS_PATH_TEMPLATE: &str = "/api/auth/sessions";
 /// The HTTP method of `AccountNamespace::login`.
 pub const LOGIN_HTTP_METHOD: &str = "POST";
 /// The path of `AccountNamespace::login` as the schema declares
@@ -56,6 +61,11 @@ pub const REVOKE_API_KEY_HTTP_METHOD: &str = "DELETE";
 /// The path of `AccountNamespace::revoke_api_key` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const REVOKE_API_KEY_PATH_TEMPLATE: &str = "/api/auth/keys/{id}";
+/// The HTTP method of `AccountNamespace::revoke_session`.
+pub const REVOKE_SESSION_HTTP_METHOD: &str = "DELETE";
+/// The path of `AccountNamespace::revoke_session` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const REVOKE_SESSION_PATH_TEMPLATE: &str = "/api/auth/sessions/{id}";
 
 impl AccountNamespace {
     pub(crate) fn new(
@@ -249,10 +259,10 @@ impl AccountNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
-        let path = &format!("/api/auth/sessions/{}", runtime::path_segment(&id));
+        let path = format!("/api/auth/sessions/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("DELETE", path, &query_params, None, options)
+            .request_json("DELETE", &path, &query_params, None, options)
             .await
     }
 }
