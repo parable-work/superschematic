@@ -146,6 +146,12 @@ import (
 	types "example.com/schemas/types/go/fixture-tracker-api"
 )
 
+type labelsStub struct{}
+
+func (labelsStub) MergeLabel(ctx context.Context, id types.IdentityUUID, into types.IdentityUUID) (*types.LabelView, error) {
+	return nil, api.NotImplementedError("Labels.MergeLabel")
+}
+
 type summaries struct{}
 
 func (summaries) SummarizeTeam(ctx context.Context, id types.IdentityUUID) (*types.TeamSummary, error) {
@@ -201,7 +207,7 @@ func TestTableOperationsKeepZero(t *testing.T) {
 	if err := api.RegisterRoutes(router, api.Config{
 		DB:              db,
 		Logger:          zap.NewNop(),
-		Implementations: api.Implementations{Teams: summaries{}},
+		Implementations: api.Implementations{Labels: labelsStub{}, Teams: summaries{}},
 	}); err != nil {
 		t.Fatal(err)
 	}

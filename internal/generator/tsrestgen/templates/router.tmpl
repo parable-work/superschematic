@@ -80,7 +80,7 @@
 // The operations marked @tableOperation (D106) each read or write the rows
 // of one table of {{ .Deps.Database }} and have no implementation method: the route
 // runs the runtime's handler of the operation's kind, a read, a list, a
-// create, an update or a delete, with the operation's entry of
+// create, an update, a delete or a merge, with the operation's entry of
 // tableOperations, through options.orm, the database's repositories, in
 // one transaction, as the request's caller, and answers the row's view,
 // the members the operation's result lists. A key that holds no live row

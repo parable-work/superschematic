@@ -11,6 +11,15 @@ import (
 	"fmt"
 )
 
+// LabelsImplementation defines the interface for labels namespace handlers.
+// Implement in internal/route-impl to provide business logic.
+type LabelsImplementation interface {
+	// MergeLabel handles POST /api/labels/{id}/merge/{into}
+	//
+	// Folds one label into another (D147).
+	MergeLabel(ctx context.Context, id types.IdentityUUID, into types.IdentityUUID) (*types.LabelView, error)
+}
+
 // TeamsImplementation defines the interface for teams namespace handlers.
 // Implement in internal/route-impl to provide business logic.
 type TeamsImplementation interface {
@@ -24,12 +33,16 @@ type TeamsImplementation interface {
 // Implementations holds all namespace implementation interfaces.
 // Pass this to RegisterRoutes() to wire up your business logic.
 type Implementations struct {
-	Teams TeamsImplementation
+	Labels LabelsImplementation
+	Teams  TeamsImplementation
 }
 
 // ValidateImplementations checks that all required implementations are provided.
 // Returns an error if any implementation is nil.
 func (i *Implementations) ValidateImplementations() error {
+	if i.Labels == nil {
+		return fmt.Errorf("Implementations.Labels is required")
+	}
 	if i.Teams == nil {
 		return fmt.Errorf("Implementations.Teams is required")
 	}

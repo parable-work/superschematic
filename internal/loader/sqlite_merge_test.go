@@ -23,16 +23,15 @@ import (
 // table operation on SQLite are not refused here.
 func TestATypeScriptMergeOnASQLiteFirstDatabaseIsRefused(t *testing.T) {
 	loaded, tracker := loadTracker(t)
-	uuid := ir.TypeRef{Name: "Identity.UUID"}
 	check := func(merge, typeScript bool, dialects []string) []string {
 		db := copyOf(t, tracker)
-		db.Types["Team"].Mergeable = true
 		api := copyOf(t, loaded)
-		if merge {
-			op := trackerOperation(t, api, "getTeam")
-			op.HTTPMethod, op.RestPath = "POST", "teams/{id}/merge/{into}"
-			op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: "into", TypeRef: uuid, Required: true})
-			op.TableOperation = &ir.TableOperation{}
+		if !merge {
+			for _, set := range api.OperationSets {
+				set.Operations = slices.DeleteFunc(set.Operations, func(op *ir.FieldDef) bool {
+					return op.TableOperation != nil && op.TableOperation.Kind == ir.TableOperationMerge
+				})
+			}
 		}
 		var got []string
 		for _, d := range verify.CheckTableOperations(api, verify.Input{Database: db, TypeScriptServer: typeScript, DatabaseDialects: dialects}).Errors {

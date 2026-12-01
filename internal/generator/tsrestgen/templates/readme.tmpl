@@ -64,7 +64,7 @@ Generated TypeScript API server for the `{{ .SchemaName }}` schema. Built on
   method: each reads or writes the rows of one table of
   `{{ .Deps.Database }}` through `options.orm`, the database's repositories
   (`Deps.orm`), with the runtime's handler of its kind (a read, a list, a
-  create, an update or a delete) and its entry of `tableOperations`, in one
+  create, an update, a delete or a merge) and its entry of `tableOperations`, in one
   transaction and as the request's caller. A response holds the members
   the operation's result view lists and nothing else of the row. A key
   that holds no live row under the path's parents is 404 `not_found`, a

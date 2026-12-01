@@ -21,7 +21,7 @@ Generated TypeScript API server for the `fixture-tracker-api` schema. Built on
   method: each reads or writes the rows of one table of
   `fixture-tracker-db` through `options.orm`, the database's repositories
   (`Deps.orm`), with the runtime's handler of its kind (a read, a list, a
-  create, an update or a delete) and its entry of `tableOperations`, in one
+  create, an update, a delete or a merge) and its entry of `tableOperations`, in one
   transaction and as the request's caller. A response holds the members
   the operation's result view lists and nothing else of the row. A key
   that holds no live row under the path's parents is 404 `not_found`, a
@@ -57,6 +57,9 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/issues/{issueId}/comments` | `comments.createComment` (table: Comment, create) | issues.write |
 | `DELETE` | `/api/issues/{issueId}/comments/{id}` | `comments.deleteComment` (table: Comment, delete) | issues.write |
 | `POST` | `/api/issues/{issueId}/notes` | `notes.createNote` (table: Note, create) | authenticated |
+| `POST` | `/api/labels` | `labels.createLabel` (table: Label, create) | labels.write |
+| `GET` | `/api/labels/{id}` | `labels.getLabel` (table: Label, read) | authenticated |
+| `POST` | `/api/labels/{id}/merge/{into}` | `labels.mergeLabel` (table: Label, merge) | labels.write |
 | `GET` | `/api/members` | `members.listMembers` (table: Member, list) (paged) | authenticated |
 | `POST` | `/api/members` | `members.createMember` (table: Member, create) | members.write |
 | `GET` | `/api/notes` | `notes.listNotes` (table: Note, list) (filtered) (paged) | authenticated |

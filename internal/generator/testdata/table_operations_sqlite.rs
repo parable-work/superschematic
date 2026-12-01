@@ -8,7 +8,10 @@ use api::database_types::orm::sqlite::Repositories;
 use api::database_types::orm::{Equals, FindOptions, IssueFilter, Text};
 use api::runtime::orm::sqlite::{rusqlite, Database};
 use api::runtime::{ApiError, Authenticator, Principal, RequestContext};
-use api::{build_router, Api, Handlers, Implementations, TeamsImplementation, TeamsSummarizeTeamArgs};
+use api::{
+    build_router, Api, Handlers, Implementations, LabelsImplementation, LabelsMergeLabelArgs,
+    TeamsImplementation, TeamsSummarizeTeamArgs,
+};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
@@ -40,6 +43,20 @@ impl Authenticator for Bearer {
             let permissions: Vec<&str> = held.split(',').filter(|p| !p.is_empty()).collect();
             Principal::new(subject, permissions)
         }))
+    }
+}
+
+/// Stub for mergeLabel, which Rust leaves to the implementation (D147).
+struct Labels;
+
+#[async_trait]
+impl LabelsImplementation for Labels {
+    async fn merge_label(
+        &self,
+        _ctx: RequestContext,
+        _args: LabelsMergeLabelArgs,
+    ) -> Result<api::types::LabelView, ApiError> {
+        Err(ApiError::not_implemented("labels.merge_label is not implemented"))
     }
 }
 
@@ -102,6 +119,7 @@ fn implementations(name: &str) -> (Implementations, std::path::PathBuf) {
         .expect("create the tables");
     let db = Arc::new(Database::open(&path).expect("open the file"));
     let handlers = Handlers {
+        labels: Arc::new(Labels),
         teams: Arc::new(Teams { db: Arc::clone(&db) }),
         authenticator: Arc::new(Bearer),
     };

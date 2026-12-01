@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
@@ -127,6 +128,9 @@ func TestGenerateTableOperations(t *testing.T) {
 		"summarizeTeam":    nil,
 		"listMembers":      {Operation: "Members.listMembers", Kind: "list", Type: "Member", Repository: "member", View: []string{"id", "name"}},
 		"createMember":     {Operation: "Members.createMember", Kind: "create", Type: "Member", Repository: "member", View: []string{"id", "name"}, Body: []string{"name"}},
+		"getLabel":         {Operation: "Labels.getLabel", Kind: "read", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
+		"createLabel":      {Operation: "Labels.createLabel", Kind: "create", Type: "Label", Repository: "label", View: []string{"id", "name"}, Body: []string{"name"}},
+		"mergeLabel":       {Operation: "Labels.mergeLabel", Kind: "merge", Type: "Label", Repository: "label", Key: "id", View: []string{"id", "name"}},
 		"listIssues":       {Operation: "Issues.listIssues", Kind: "list", Type: "Issue", Repository: "issue", Parents: []string{"teamId"}, View: issueView, Search: "q"},
 		"getIssue":         {Operation: "Issues.getIssue", Kind: "read", Type: "Issue", Repository: "issue", Key: "id", View: issueView},
 		"getIssueForGuest": {Operation: "Issues.getIssueForGuest", Kind: "read", Type: "Issue", Repository: "issue", Key: "id", View: []string{"id", "title", "status"}},
@@ -175,6 +179,7 @@ func TestGenerateTableOperations(t *testing.T) {
 		"createTeam":    "{ kind: 'create', type: 'Team', repository: 'team', view: ['id', 'key', 'name'], body: ['key', 'name'] }",
 		"listIssues":    "{ kind: 'list', type: 'Issue', repository: 'issue', parents: ['teamId'], view: ['id', 'teamId', 'title', 'body', 'status', 'priority', 'estimate', 'dueOn', 'assigneeId', 'createdAt', 'createdBy', 'updatedAt'], search: 'q' }",
 		"deleteComment": "{ kind: 'delete', type: 'Comment', repository: 'comment', key: 'id', parents: ['issueId'], view: ['id', 'issueId', 'body', 'createdAt'] }",
+		"mergeLabel":    "{ kind: 'merge', type: 'Label', repository: 'label', key: 'id', view: ['id', 'name'] }",
 	} {
 		if got := byName[name].Table.Literal(); got != literal {
 			t.Errorf("%s's literal = %s, want %s", name, got, literal)
@@ -182,6 +187,9 @@ func TestGenerateTableOperations(t *testing.T) {
 	}
 	if got, want := byName["updateIssue"].Table.Handler()+" "+byName["updateIssue"].Table.Article(), "tableUpdate An update"; got != want {
 		t.Errorf("updateIssue is %q, want %q", got, want)
+	}
+	if got, want := byName["mergeLabel"].Table.Handler()+" "+byName["mergeLabel"].Table.Article(), "tableMerge A merge"; got != want {
+		t.Errorf("mergeLabel is %q, want %q", got, want)
 	}
 
 	// The routes are decoded as an implemented route's: the list keeps
@@ -224,7 +232,7 @@ func TestGenerateTableOperations(t *testing.T) {
 		t.Errorf("ImplementsPages %t, FilteredEndpoints %d, ReadsFilters %t, HasPages %t, HasSortedPages %t, HasFilters %t",
 			output.ImplementsPages(), len(output.FilteredEndpoints()), output.ReadsFilters(), output.HasPages, output.HasSortedPages, output.HasFilters)
 	}
-	wantImport := "import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
+	wantImport := "import { bindPage, readFilter, readPage, tableCreate, tableDelete, tableList, tableMerge, tableRead, tableUpdate, type FilterSpec, type OperationSpec, type PageSpec, type TableOperation } from '@superschematic/http-runtime';"
 	if got := output.RuntimeImport(); got != wantImport {
 		t.Errorf("router.ts's runtime import =\n%s\nwant\n%s", got, wantImport)
 	}
@@ -315,6 +323,40 @@ func TestTableOperationsTheLoaderDidNotFill(t *testing.T) {
 			},
 			`tsrestgen: Teams.summarizeTeam is a @tableOperation (D106) whose result, TeamSummary, is no @source view of fixture-tracker-api's with fields`,
 		},
+		"a merge without into": {
+			func(schema *ir.Schema) {
+				op := operation(schema, "mergeLabel")
+				op.RestPath = "labels/{id}/merge"
+				op.Arguments = op.Arguments[:1]
+			},
+			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose route, POST /api/labels/{id}/merge, has no path parameter "into" for the row merged into`,
+		},
+		"a merge with an extra path parameter": {
+			func(schema *ir.Schema) {
+				op := operation(schema, "mergeLabel")
+				op.RestPath = "teams/{teamId}/labels/{id}/merge/{into}"
+				op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: "teamId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true})
+			},
+			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose route, POST /api/teams/{teamId}/labels/{id}/merge/{into}, has a path parameter that is neither its key nor "into"`,
+		},
+		"a merge with a row rule": {
+			func(schema *ir.Schema) {
+				operation(schema, "mergeLabel").TableOperation.By = []string{"name"}
+			},
+			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose merge takes a row rule or a parent in its path`,
+		},
+		"a merge over a projection": {
+			func(schema *ir.Schema) {
+				operation(schema, "mergeLabel").TableOperation.Projection = true
+			},
+			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose merge is over a projection`,
+		},
+		"a merge with a body": {
+			func(schema *ir.Schema) {
+				operation(schema, "mergeLabel").TableOperation.Input = "input"
+			},
+			`tsrestgen: Labels.mergeLabel is a @tableOperation (D106) whose merge takes a body`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := trackerFixture(t, tc.rewrite)
@@ -351,6 +393,8 @@ export const implemented: keyof Implementations = 'teams';
 export const spec: 'updateIssue' = operationSpecs.updateIssue.name;
 export const update: TableOperation = tableOperations.updateIssue;
 export const kind: 'list' = tableOperations.listIssues.kind;
+export const merge: TableOperation = tableOperations.mergeLabel;
+export const mergeKind: 'merge' = tableOperations.mergeLabel.kind;
 // @ts-expect-error An operation the implementation writes is no table operation.
 export const handWritten = tableOperations.summarizeTeam;
 `
@@ -415,6 +459,9 @@ var tableCases = []string{
 	"the routes' guards hold: no caller, no permission, a public route",
 	"a row rule keeps each caller to the rows that name them, and its override permission lifts it",
 	"a row rule on a list of ids keeps out who is not in it, and a create puts the caller in it alone",
+	"a merge folds one row into another and answers the row that stays",
+	"a merge answers 404 when either row is missing",
+	"a merge of a row into itself is a conflict",
 	"an operation written by hand reaches the implementation",
 }
 
@@ -507,6 +554,49 @@ func TestTableRouteLiteralHoldsItsRuleAndItsStarts(t *testing.T) {
 			if strings.Contains(literal, not) {
 				t.Errorf("%s: the literal holds %s:\n%s", tc.name, not, literal)
 			}
+		}
+	}
+}
+
+// TestTableOperationKindsCompleteness walks every kind in
+// ir.TableOperationKinds and verifies tsrestgen handles every one: either
+// serving it with its runtime handler or explicitly leaving it to the
+// implementation by name (tsrestgen serves all of them). Adding a new
+// TableOperationKind without wiring it into tsrestgen fails this test.
+func TestTableOperationKindsCompleteness(t *testing.T) {
+	output := generateTrackerFixture(t)
+	served := map[string]*TableRoute{}
+	for _, route := range output.TableRoutes() {
+		served[route.Kind] = route
+	}
+	// Kinds tsrestgen intentionally leaves to the implementation by name.
+	unserved := map[string]string{}
+	handlers := output.TableHandlers()
+	runtimeImport := output.RuntimeImport()
+
+	for _, kind := range ir.TableOperationKinds {
+		route, isServed := served[kind]
+		reason, isUnserved := unserved[kind]
+		switch {
+		case isServed && isUnserved:
+			t.Errorf("kind %q is both served (%s) and marked unserved (%s)", kind, route.Operation, reason)
+		case isServed:
+			wantHandler := "table" + codegen.ToPascalCase(kind)
+			if route.Handler() != wantHandler {
+				t.Errorf("kind %q handler = %q, want %q", kind, route.Handler(), wantHandler)
+			}
+			if !slices.Contains(handlers, wantHandler) {
+				t.Errorf("kind %q handler %q not in TableHandlers(): %v", kind, wantHandler, handlers)
+			}
+			if !strings.Contains(runtimeImport, wantHandler) {
+				t.Errorf("kind %q handler %q not imported in RuntimeImport(): %s", kind, wantHandler, runtimeImport)
+			}
+		case isUnserved:
+			if reason == "" {
+				t.Errorf("kind %q marked unserved with empty reason", kind)
+			}
+		default:
+			t.Errorf("tsrestgen: table operation kind %q (from ir.TableOperationKinds) is neither served nor explicitly left to the implementation", kind)
 		}
 	}
 }

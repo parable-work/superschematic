@@ -190,6 +190,27 @@
         }
       ]
     },
+    "CreateLabelInput": {
+      "name": "CreateLabelInput",
+      "owner": "src/tracker.schema.ts",
+      "comment": "What a caller sets to add a label.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-tracker-db.Label",
+        "omittedFromSource": [
+          "id"
+        ]
+      },
+      "fields": [
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "Identity.Name"
+          },
+          "required": true
+        }
+      ]
+    },
     "CreateMemberInput": {
       "name": "CreateMemberInput",
       "owner": "src/tracker.schema.ts",
@@ -454,6 +475,31 @@
           "typeRef": {
             "name": "Temporal.DateTime"
           }
+        }
+      ]
+    },
+    "LabelView": {
+      "name": "LabelView",
+      "owner": "src/tracker.schema.ts",
+      "comment": "A label as the API shows it.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-tracker-db.Label"
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "Identity.Name"
+          },
+          "required": true
         }
       ]
     },
@@ -918,6 +964,87 @@
           "tableOperation": {},
           "httpMethod": "POST",
           "restPath": "members"
+        }
+      ]
+    },
+    {
+      "name": "Labels",
+      "operations": [
+        {
+          "name": "getLabel",
+          "comment": "One label.",
+          "typeRef": {
+            "name": "LabelView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {},
+          "httpMethod": "GET",
+          "restPath": "labels/{id}"
+        },
+        {
+          "name": "createLabel",
+          "comment": "A new label.",
+          "typeRef": {
+            "name": "LabelView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateLabelInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "permissions": [
+            "labels.write"
+          ],
+          "tableOperation": {},
+          "httpMethod": "POST",
+          "restPath": "labels"
+        },
+        {
+          "name": "mergeLabel",
+          "comment": "Folds one label into another (D147).",
+          "typeRef": {
+            "name": "LabelView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "into",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "permissions": [
+            "labels.write"
+          ],
+          "tableOperation": {},
+          "httpMethod": "POST",
+          "restPath": "labels/{id}/merge/{into}"
         }
       ]
     },

@@ -1,6 +1,6 @@
 import { Generic, Identity, Temporal } from "superscalar";
 import { Default, Nullable, Validate } from "@superschematic/schema";
-import { AutoGenerate, HasMany, Relation, index, key, searchField, unique } from "@superschematic/db";
+import { AutoGenerate, HasMany, Mergeable, Relation, index, key, searchField, unique } from "@superschematic/db";
 
 // Where an issue stands.
 export enum IssueStatus {
@@ -98,4 +98,15 @@ export abstract class Note {
 
   createdAt: Temporal.DateTime;
   createdBy: Identity.UUID;
+}
+
+// A label issues can be grouped under. Two labels that turn out to be one
+// are merged (D147): any reference to the first repoints to the second and
+// the first is deleted.
+export abstract class Label implements Mergeable {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  @unique
+  name: Identity.Name;
 }

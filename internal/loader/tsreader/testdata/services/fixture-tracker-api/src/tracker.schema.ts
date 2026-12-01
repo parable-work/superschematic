@@ -14,7 +14,7 @@ import {
   source,
   tableOperation
 } from "@superschematic/api";
-import { Comment, Issue, IssueStatus, Member, Note, Team } from "@schemas/fixture-tracker-db";
+import { Comment, Issue, IssueStatus, Label, Member, Note, Team } from "@schemas/fixture-tracker-db";
 
 // A team as the API shows it.
 @source(Team)
@@ -41,6 +41,19 @@ export abstract class MemberView {
 // What a caller sets to add a member.
 @source(Member)
 export abstract class CreateMemberInput {
+  name: Identity.Name;
+}
+
+// A label as the API shows it.
+@source(Label)
+export abstract class LabelView {
+  id: Identity.UUID;
+  name: Identity.Name;
+}
+
+// What a caller sets to add a label.
+@source(Label)
+export abstract class CreateLabelInput {
   name: Identity.Name;
 }
 
@@ -211,6 +224,31 @@ export class Members extends Authenticated {
   @requirePermission(["members.write"])
   @tableOperation()
   createMember(input: CreateMemberInput): MemberView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Labels extends Authenticated {
+  // One label.
+  @rest(HttpMethod.GET, "labels/{id}")
+  @tableOperation()
+  getLabel(id: Identity.UUID): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // A new label.
+  @rest(HttpMethod.POST, "labels")
+  @requirePermission(["labels.write"])
+  @tableOperation()
+  createLabel(input: CreateLabelInput): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // Folds one label into another (D147).
+  @rest(HttpMethod.POST, "labels/{id}/merge/{into}")
+  @requirePermission(["labels.write"])
+  @tableOperation()
+  mergeLabel(id: Identity.UUID, into: Identity.UUID): LabelView {
     throw new Error("schema declaration only");
   }
 }

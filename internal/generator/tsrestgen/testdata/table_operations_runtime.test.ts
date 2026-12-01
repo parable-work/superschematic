@@ -42,7 +42,7 @@ const uuid = (n: number) => parseIdentityUUID(`00000000-0000-4000-8000-${n.toStr
 const SAM_ID = uuid(0xa1);
 const KIM_ID = uuid(0xa2);
 const LEE_ID = uuid(0xa3);
-const SAM = `${SAM_ID}:teams.write,members.write,issues.read,issues.write`;
+const SAM = `${SAM_ID}:teams.write,members.write,labels.write,issues.read,issues.write`;
 const KIM = `${KIM_ID}:issues.read,issues.write`;
 const LEE = `${LEE_ID}`;
 
@@ -784,6 +784,39 @@ describe('the table operations of fixture-tracker-api', () => {
     expect(await refused('POST', `/api/teams/${other.id}/watching/issues`, { as: 'billing-worker', body: { title: 'x' } })).toMatchObject({ status: 403 });
   });
 
+  test('a merge folds one row into another and answers the row that stays', async () => {
+    const from = await ok('POST', '/api/labels', { name: 'defect' });
+    const into = await ok('POST', '/api/labels', { name: 'bug' });
+    const stayed = await ok('POST', `/api/labels/${from.id}/merge/${into.id}`);
+    expect(stayed).toEqual({ id: into.id, name: 'bug' });
+    expect(await refused('GET', `/api/labels/${from.id}`)).toMatchObject({
+      status: 404,
+      code: 'not_found',
+      title: 'Not Found',
+      detail: 'Label not found',
+    });
+    expect(await ok('GET', `/api/labels/${into.id}`)).toEqual({ id: into.id, name: 'bug' });
+  });
+
+  test('a merge answers 404 when either row is missing', async () => {
+    const kept = await ok('POST', '/api/labels', { name: 'triage' });
+    const missing = uuid(0x9999);
+    const notFound = { status: 404, code: 'not_found', title: 'Not Found', detail: 'Label not found' };
+    expect(await refused('POST', `/api/labels/${missing}/merge/${kept.id}`)).toMatchObject(notFound);
+    expect(await refused('POST', `/api/labels/${kept.id}/merge/${missing}`)).toMatchObject(notFound);
+    expect(await ok('GET', `/api/labels/${kept.id}`)).toEqual({ id: kept.id, name: 'triage' });
+  });
+
+  test('a merge of a row into itself is a conflict', async () => {
+    const solo = await ok('POST', '/api/labels', { name: 'urgent' });
+    expect(await refused('POST', `/api/labels/${solo.id}/merge/${solo.id}`)).toMatchObject({
+      status: 409,
+      code: 'conflict',
+      title: 'Conflict',
+    });
+    expect(await ok('GET', `/api/labels/${solo.id}`)).toEqual({ id: solo.id, name: 'urgent' });
+  });
+
   test('an operation written by hand reaches the implementation', async () => {
     const before = summarized.length;
     expect(await ok('GET', `/api/teams/${core.id}/summary`, undefined, LEE)).toEqual({
@@ -796,6 +829,7 @@ describe('the table operations of fixture-tracker-api', () => {
       [
         'createComment',
         'createIssue',
+        'createLabel',
         'createMember',
         'createNote',
         'createTeam',
@@ -805,6 +839,7 @@ describe('the table operations of fixture-tracker-api', () => {
         'deleteNote',
         'getIssue',
         'getIssueForGuest',
+        'getLabel',
         'getNote',
         'getTeam',
         'getWatchedIssue',
@@ -815,6 +850,7 @@ describe('the table operations of fixture-tracker-api', () => {
         'listTeams',
         'listWatchedComments',
         'listWatchedIssues',
+        'mergeLabel',
         'updateIssue',
         'updateNote',
         'updateWatchedIssue',
