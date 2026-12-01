@@ -638,7 +638,11 @@ is refused too. An optional string or enum with no default is an empty
 schema has one, and any other crate includes it by `#[path]` and depends
 on `dotenvy`. The functions that read the environment allow clippy's
 `disallowed_methods`, so a project whose `clippy.toml` bans `std::env::var`
-everywhere else still passes.
+everywhere else still passes. With
+[`rust.env_fragment_macros`](/superschematic/reference/naming/#rustenv_fragment_macros)
+on, the file also holds a macro for each class the config extends or
+composes, which implements a trait of yours with one method per field
+that class declares.
 
 Beside the loader, `api/<service>/values-schema.json` is a JSON Schema of
 the variables (types, defaults and which are required), with an

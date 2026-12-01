@@ -29,8 +29,16 @@ func WriteRustConfig(output *ConfigOutput, outputDir string) error {
 		return fmt.Errorf("failed to create output directory %s: %w", srcDir, err)
 	}
 
+	view := rustConfig{ConfigOutput: output, Env: rustEnvConfigOf(output)}
+	if output.Naming.Rust.WritesEnvFragmentMacros() {
+		fragments, err := rustEnvFragments(output.Fields)
+		if err != nil {
+			return fmt.Errorf("failed to generate Rust config loader: %w", err)
+		}
+		view.Fragments = fragments
+	}
 	target := filepath.Join(srcDir, "config.rs")
-	if err := generateRustFile("config.rust.tmpl", target, rustConfig{ConfigOutput: output, Env: rustEnvConfigOf(output)}); err != nil {
+	if err := generateRustFile("config.rust.tmpl", target, view); err != nil {
 		return fmt.Errorf("failed to generate Rust config loader: %w", err)
 	}
 
@@ -63,6 +71,8 @@ func rustTemplateFuncs() template.FuncMap {
 		"boundsRustInt":     func(fields []ConfigField) bool { return boundsRust(fields, "Int") },
 		"boundsRustFloat":   func(fields []ConfigField) bool { return boundsRust(fields, "Float") },
 		"hasSecret":         hasSecret,
+		"rustAccessorType":  rustAccessorType,
+		"rustAccessorExpr":  rustAccessorExpr,
 		"hasRuntime":        hasRuntime,
 	}
 }
@@ -296,6 +306,78 @@ type rustConfig struct {
 	*ConfigOutput
 	// Env is nil without an EnvConfig.
 	Env *rustEnvConfig
+	// Fragments are the bases the @envVars class takes fields from, each
+	// with its accessor macro (rust.env_fragment_macros); none with the
+	// key off.
+	Fragments []rustEnvFragment
+}
+
+// InCrate reports whether config.rs is the config module of a generated
+// API crate, which writes an EnvConfig for every API. Without one the
+// file is the standalone loader, which another crate includes by #[path].
+func (c rustConfig) InCrate() bool {
+	return c.Env != nil
+}
+
+// rustEnvFragment is a class or trait the @envVars class extends or
+// implements, with the fields it declares: an env fragment, the settings
+// several services declare once.
+type rustEnvFragment struct {
+	// Name is the base's name.
+	Name string
+	// MacroName is the accessor macro, impl_ and Name in snake case.
+	MacroName string
+	// Fields are the fields the base declares, in the order the config
+	// holds them.
+	Fields []ConfigField
+}
+
+// rustEnvFragments groups the inherited fields by the base that declares
+// them (ConfigField.InheritedFrom), in the order the bases first appear. A
+// field a base takes from a base of its own belongs to that one, so each
+// macro covers what one class declares. Two bases whose macros would share
+// a name are refused.
+func rustEnvFragments(fields []ConfigField) ([]rustEnvFragment, error) {
+	var fragments []rustEnvFragment
+	index := map[string]int{}
+	macros := map[string]string{}
+	for _, field := range fields {
+		if field.InheritedFrom == "" {
+			continue
+		}
+		i, ok := index[field.InheritedFrom]
+		if !ok {
+			macro := "impl_" + codegen.ToSnakeCase(field.InheritedFrom)
+			if other, taken := macros[macro]; taken {
+				return nil, fmt.Errorf("rust.env_fragment_macros: %s and %s both give the macro %s; rename one", other, field.InheritedFrom, macro)
+			}
+			macros[macro] = field.InheritedFrom
+			i = len(fragments)
+			index[field.InheritedFrom] = i
+			fragments = append(fragments, rustEnvFragment{Name: field.InheritedFrom, MacroName: macro})
+		}
+		fragments[i].Fields = append(fragments[i].Fields, field)
+	}
+	return fragments, nil
+}
+
+// rustAccessorType is the type a fragment accessor returns: a borrowed
+// str for a String field, and the field's own type, which is Copy, for
+// any other.
+func rustAccessorType(field ConfigField) string {
+	if t := rustType(field); t != "String" {
+		return t
+	}
+	return "&str"
+}
+
+// rustAccessorExpr is the body of a fragment accessor.
+func rustAccessorExpr(field ConfigField) string {
+	name := toRustFieldName(field.Key)
+	if rustType(field) == "String" {
+		return "&self." + name
+	}
+	return "self." + name
 }
 
 // rustEnvConfig is the template view of the Rust EnvConfig (D57).

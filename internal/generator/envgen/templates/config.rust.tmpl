@@ -173,6 +173,43 @@ impl LiveConfig {
     }
 }
 {{- end }}
+{{- range .Fragments }}
+
+/// Implements a trait for the config with one method per field of
+/// {{ .Name }}: the method has the field's name and returns its value.
+/// Invoke it as `{{ .MacroName }}!(Config: Trait)`, with {{ $.TypeName }}
+/// or an alias of it and a trait the invoking crate names. A method the
+/// trait lacks, or one it has and {{ .Name }} lacks, does not compile, so
+/// the trait follows the class.
+{{- if $.InCrate }}
+#[macro_export]
+{{- else }}
+#[allow(unused_macros)]
+{{- end }}
+macro_rules! {{ .MacroName }} {
+    ($ty:ty : $trait:path) => {
+        impl $trait for $ty {
+{{- range .Fields }}
+            fn {{ toRustFieldName .Key }}(&self) -> {{ rustAccessorType . }} {
+                {{ rustAccessorExpr . }}
+            }
+{{- end }}
+        }
+    };
+}
+{{- if $.InCrate }}
+
+// The crate exports the macro, so a crate that depends on this one invokes
+// it by this module's path.
+pub use {{ .MacroName }};
+{{- else }}
+
+// The crate that includes this file invokes the macro by this module's
+// path.
+#[allow(unused_imports)]
+pub(crate) use {{ .MacroName }};
+{{- end }}
+{{- end }}
 
 #[allow(dead_code)]
 fn require_string(lookup: &Lookup<'_>, key: &str) -> Result<String, ConfigError> {

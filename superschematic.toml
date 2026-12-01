@@ -212,6 +212,7 @@ enums_package = "off"
 [rust]
 limit_constants = "off"
 validate_methods = "off"
+env_fragment_macros = "off"
 
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's

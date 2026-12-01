@@ -3,8 +3,8 @@ package naming
 import "fmt"
 
 // RustConfig is the [rust] table of superschematic.toml: shapes of the
-// generated Rust types beyond the core's. Its defaults are the core's
-// output. A project whose hand-written Rust code another compiler's output
+// generated Rust types and env loader beyond the core's. Its defaults are
+// the core's output. A project whose hand-written Rust code another compiler's output
 // shaped sets it, so that code compiles and behaves the same against the
 // core's output.
 type RustConfig struct {
@@ -26,6 +26,16 @@ type RustConfig struct {
 	// src/validation.rs, which holds the map validate() returns. The
 	// validators of the JSON form in src/validators.rs stay as they are.
 	ValidateMethods string `toml:"validate_methods"`
+
+	// EnvFragmentMacros is "off" (default) or "on". "on" writes, in the
+	// Rust env loader (src/config.rs), a macro for each class or trait
+	// the @envVars class takes fields from, named impl_ and the base's
+	// name in snake case. impl_worker_env!(Config: Trait) implements
+	// Trait for Config with one method per field WorkerEnv declares: the
+	// method has the field's name in lower case and returns its value. A
+	// crate that several services share reads the base's settings through
+	// such a trait, which no service implements by hand.
+	EnvFragmentMacros string `toml:"env_fragment_macros"`
 }
 
 // The values of the [rust] keys.
@@ -35,18 +45,19 @@ const (
 )
 
 func defaultRustConfig() RustConfig {
-	return RustConfig{LimitConstants: RustOff, ValidateMethods: RustOff}
+	return RustConfig{LimitConstants: RustOff, ValidateMethods: RustOff, EnvFragmentMacros: RustOff}
 }
 
 // fill gives each empty key its default.
 func (c *RustConfig) fill(d RustConfig, fill func(dst *string, def string)) {
 	fill(&c.LimitConstants, d.LimitConstants)
 	fill(&c.ValidateMethods, d.ValidateMethods)
+	fill(&c.EnvFragmentMacros, d.EnvFragmentMacros)
 }
 
 // check refuses a value the [rust] table does not take.
 func (c RustConfig) check() error {
-	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"validate_methods", c.ValidateMethods}} {
+	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"validate_methods", c.ValidateMethods}, {"env_fragment_macros", c.EnvFragmentMacros}} {
 		if kv[1] != "" && kv[1] != RustOn && kv[1] != RustOff {
 			return fmt.Errorf("rust.%s is %q: use %q or %q", kv[0], kv[1], RustOn, RustOff)
 		}
@@ -59,3 +70,6 @@ func (c RustConfig) WritesLimitConstants() bool { return c.LimitConstants == Rus
 
 // WritesValidateMethods reports whether validate_methods is "on".
 func (c RustConfig) WritesValidateMethods() bool { return c.ValidateMethods == RustOn }
+
+// WritesEnvFragmentMacros reports whether env_fragment_macros is "on".
+func (c RustConfig) WritesEnvFragmentMacros() bool { return c.EnvFragmentMacros == RustOn }

@@ -1226,6 +1226,76 @@ A schema type, enum, union or scalar named `ValidationError` or
 those names. `off` writes neither `validate()` nor the module. Any other
 value fails the load.
 
+### `rust.env_fragment_macros`
+
+Default: `off`
+
+`on` writes, in the Rust env loader (`src/config.rs`), an accessor macro
+for each class the `@envVars` class takes fields from: one it `extends`,
+or composes with `implements Trait<X>` or `Trait<Partial<X>>`. A crate
+that several services share reads such a class's settings through a trait
+of its own, and each service implements the trait with one line.
+
+```ts
+export abstract class WorkerEnv {
+  WORKER_LABEL: Nullable<string>;
+  WORKER_CONCURRENCY: Nullable<Default<number, 4>>;
+}
+
+@envVars
+export abstract class BillingConfig extends WorkerEnv {
+  SERVICE_NAME: string;
+}
+```
+
+```rust
+macro_rules! impl_worker_env {
+    ($ty:ty : $trait:path) => {
+        impl $trait for $ty {
+            fn worker_label(&self) -> &str {
+                &self.worker_label
+            }
+            fn worker_concurrency(&self) -> i64 {
+                self.worker_concurrency
+            }
+        }
+    };
+}
+```
+
+The macro is named `impl_` and the class's name in snake case. It takes a
+type and a trait, `impl_worker_env!(BillingConfig: WorkerEnvSource)`,
+and implements the trait for the type with one method per field the class
+declares. A method has the field's name in lower case, takes `&self`, and
+returns `&str` for a `String` field and the value of an `i64`, an `f64`
+or a `bool` field. The type is the config or an alias of it, and the
+trait is any path the invoking crate can name: the macro names no crate.
+A method the trait lacks, or one it has and the class lacks, does not
+compile, so the trait cannot drift from the class.
+
+A field belongs to the class that declares it. When `WorkerEnv` itself
+extends `QueueEnv`, the config gets `impl_queue_env!` for `QueueEnv`'s
+fields and `impl_worker_env!` for `WorkerEnv`'s own, and its own fields
+get no macro. Two classes whose names are one in snake case fail the
+build.
+
+How a crate reaches the macro depends on where `config.rs` is:
+
+- In a generated Rust API crate, the macro is exported
+  (`#[macro_export]`) and the `config` module names it in public. A crate
+  that depends on the API crate writes
+  `shop_api::config::impl_worker_env!(EnvConfig: WorkerEnvSource);`. The
+  config is then another crate's type, so Rust lets that crate implement
+  only its own traits for it. To implement a trait of a third crate,
+  invoke the macro on a struct of your own that derefs to the config: the
+  methods read the fields through the deref.
+- A schema with no operations has no crate around its `src/config.rs`.
+  The crate that includes the file by `#[path]` invokes the macro by that
+  module's path, `generated::impl_worker_env!(...)`, and no other crate
+  can.
+
+`off` writes no macro. Any other value fails the load.
+
 ## `[go_api]`
 
 How the generated Go API routers answer a request they refuse, and the

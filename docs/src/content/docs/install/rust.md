@@ -652,6 +652,9 @@ outside its range, and a `{:?}` of the config prints `[secret]` for each
 `Secret<T>` field
 ([Secrets](/superschematic/guides/modeling-types/#secrets)). A schema
 with no operations gets the same `src/config.rs` and no crate around it.
+With [`rust.env_fragment_macros`](/superschematic/reference/naming/#rustenv_fragment_macros)
+on, the module also exports a macro for each class the config extends or
+composes, such as `config::impl_worker_env!`.
 
 ### The implementation crate
 

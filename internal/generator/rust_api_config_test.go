@@ -20,7 +20,10 @@ import (
 // it, the crate depends on dotenvy, and load_config reports the first
 // required variable it lacks. The build also writes the crate's
 // openapi.json. The class has secrets, which the Debug of the config and
-// of the API's EnvConfig mask.
+// of the API's EnvConfig mask. The build runs with rust.env_fragment_macros
+// on and three of the class's fields marked as two bases', so the config
+// module exports a macro per base, which a test binary, a crate that
+// depends on the API crate, invokes by the module's path.
 func TestRustAPIWithEnvVarsCompilesItsConfigModule(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -39,8 +42,12 @@ func TestRustAPIWithEnvVarsCompilesItsConfigModule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	inherited := map[string]string{"LOG_LEVEL": "FixtureLiveEnv", "BATCH_SIZE": "FixtureLiveEnv", "ALLOW_VIDEO": "FixtureMediaEnv"}
 	for name, def := range envSchema.Types {
 		if def.EnvVars {
+			for _, field := range def.Fields {
+				field.InheritedFrom = inherited[field.Name]
+			}
 			schema.Types[name] = def
 		}
 	}
@@ -57,10 +64,12 @@ func TestRustAPIWithEnvVarsCompilesItsConfigModule(t *testing.T) {
 		"api":   map[string]any{"enabled": true, "language": "RUST"},
 	}
 
+	names := naming.Default()
+	names.Rust.EnvFragmentMacros = naming.RustOn
 	outputRoot := testpaths.TempDir(t)
 	if _, err := Run(schema, cfg, Options{
 		OutputRoot: outputRoot,
-		Naming:     naming.Default(),
+		Naming:     names,
 		Paths:      paths,
 		LoadDependency: func(name string) (*ir.Schema, error) {
 			return loader.LoadService(filepath.Join(tsFixtures, name))
@@ -151,11 +160,64 @@ fn debug_of_the_config_masks_its_secrets() {
 	if err := os.WriteFile(filepath.Join(apiDir, "tests", "debug.rs"), []byte(debug), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The fragment macros, from a crate that depends on the API crate: it
+	// names the config module, aliases the settings type and implements
+	// traits of its own, one of them in a module. It also invokes one on a
+	// struct of its own that derefs to the config, which is how a crate
+	// implements a trait that is not its own for a config that is not its
+	// own either.
+	fragments := `use ` + crate + `::config as generated_config;
+
+type EnvConfig = generated_config::FixtureEnvConfig;
+
+trait LiveEnvSource {
+    fn log_level(&self) -> &str;
+    fn batch_size(&self) -> i64;
+}
+
+mod media {
+    pub trait MediaEnvSource {
+        fn allow_video(&self) -> bool;
+    }
+}
+
+generated_config::impl_fixture_live_env!(EnvConfig: LiveEnvSource);
+` + crate + `::config::impl_fixture_media_env!(EnvConfig: media::MediaEnvSource);
+
+struct Held(EnvConfig);
+
+impl std::ops::Deref for Held {
+    type Target = EnvConfig;
+
+    fn deref(&self) -> &EnvConfig {
+        &self.0
+    }
+}
+
+generated_config::impl_fixture_live_env!(Held: LiveEnvSource);
+
+#[test]
+fn a_dependent_crate_invokes_the_fragment_macros() {
+    use media::MediaEnvSource;
+    std::env::set_var("SERVICE_NAME", "fixture");
+    std::env::set_var("SIGNING_KEY", "fake-key");
+    std::env::set_var("UPSTREAM_URL", "http://upstream.internal:9000");
+    std::env::set_var("BATCH_SIZE", "7");
+    let config = generated_config::load_config().unwrap();
+    assert_eq!((config.log_level(), config.batch_size()), ("info", 7));
+    assert!(!config.allow_video());
+    let held = Held(config);
+    assert_eq!((LiveEnvSource::log_level(&held), LiveEnvSource::batch_size(&held)), ("info", 7));
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "tests", "fragments.rs"), []byte(fragments), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	targetDir := os.Getenv("CARGO_TARGET_DIR")
 	if targetDir == "" {
 		targetDir = filepath.Join(t.TempDir(), "target")
 	}
-	cmd := exec.Command(cargoPath, "test", "--quiet", "--test", "config", "--test", "live", "--test", "debug")
+	cmd := exec.Command(cargoPath, "test", "--quiet", "--test", "config", "--test", "live", "--test", "debug", "--test", "fragments")
 	cmd.Dir = apiDir
 	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+targetDir)
 	if out, err := cmd.CombinedOutput(); err != nil {

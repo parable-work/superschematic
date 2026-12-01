@@ -179,3 +179,173 @@ fn the_loader_masks_secrets_and_checks_ranges() {
     );
 }
 `
+
+// TestEnvFragmentMacrosImplementTheInvokersTraits builds fixture-env-fragments
+// through Run with rust.env_fragment_macros on. Its @envVars class extends
+// a class that extends another, and composes a third; the test adds a
+// float to the worker's fields. A crate includes src/config.rs by #[path]
+// in a private module and invokes each macro as
+// module::impl_<base>!(Alias: Trait), with a type alias of the config and
+// traits of its own, one of them in a module, and once with a struct of
+// its own. The crate builds with rustc's warnings denied, and its test
+// reads each base's settings through the traits.
+func TestEnvFragmentMacrosImplementTheInvokersTraits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping cargo build in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not available; skipping the env fragment macros' build")
+	}
+
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-env-fragments"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema.Scalars["Generic.Float64"] = &ir.ScalarDef{Name: "Generic.Float64"}
+	if err := loader.HydrateScalars(schema, registry.CoreScalars()); err != nil {
+		t.Fatal(err)
+	}
+	half := "0.5"
+	config := schema.Types["FixtureFragmentsConfig"]
+	config.Fields = append(config.Fields,
+		&ir.FieldDef{Name: "WORKER_SAMPLE_RATE", TypeRef: ir.TypeRef{Name: "Generic.Float64"}, Default: &half, InheritedFrom: "FixtureWorkerEnv"},
+	)
+	names := naming.Default()
+	names.Rust.EnvFragmentMacros = naming.RustOn
+
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(schema, cfg, Options{OutputRoot: out, Naming: names}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	generated := filepath.Join(APIDir(out, "fixture-env-fragments"), "src", "config.rs")
+	if _, err := os.Stat(generated); err != nil {
+		t.Fatalf("the build wrote no src/config.rs: %v", err)
+	}
+
+	crate := filepath.Join(out, "fragments-check")
+	files := map[string]string{
+		"Cargo.toml": `[package]
+name = "fragments-check"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+dotenvy = "0.15"
+`,
+		"src/lib.rs":         strings.ReplaceAll(envFragmentMacrosLib, "GENERATED_CONFIG", filepath.ToSlash(generated)),
+		"tests/fragments.rs": envFragmentMacrosTest,
+	}
+	for name, content := range files {
+		path := filepath.Join(crate, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	targetDir := os.Getenv("CARGO_TARGET_DIR")
+	if targetDir == "" {
+		targetDir = filepath.Join(out, "target")
+	}
+	cmd := exec.Command(cargo, "test", "--quiet")
+	cmd.Dir = crate
+	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+targetDir, "RUSTFLAGS=-D warnings")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cargo test: %v\n%s", err, output)
+	}
+}
+
+// envFragmentMacrosLib is a crate that reads a config's settings through
+// traits of its own, as a crate that several services share declares them.
+const envFragmentMacrosLib = `#[rustfmt::skip]
+#[path = "GENERATED_CONFIG"]
+mod generated_config;
+
+pub use generated_config::{load_config, ConfigError};
+
+pub type EnvConfig = generated_config::FixtureFragmentsConfig;
+
+pub trait QueueEnvSource {
+    fn queue_name(&self) -> &str;
+}
+
+pub trait WorkerEnvSource {
+    fn worker_mode(&self) -> &str;
+    fn worker_label(&self) -> &str;
+    fn worker_concurrency(&self) -> i64;
+    fn worker_enabled(&self) -> bool;
+    fn worker_sample_rate(&self) -> f64;
+}
+
+pub mod layouts {
+    pub trait LayoutEnvSource {
+        fn shared_layouts(&self) -> bool;
+    }
+}
+
+generated_config::impl_fixture_queue_env!(EnvConfig: QueueEnvSource);
+generated_config::impl_fixture_worker_env!(EnvConfig: WorkerEnvSource);
+generated_config::impl_fixture_layout_env!(EnvConfig: layouts::LayoutEnvSource);
+
+/// A struct of the crate's own with the base's field.
+pub struct FixedLayout {
+    pub shared_layouts: bool,
+}
+
+generated_config::impl_fixture_layout_env!(FixedLayout: layouts::LayoutEnvSource);
+`
+
+const envFragmentMacrosTest = `use fragments_check::layouts::LayoutEnvSource;
+use fragments_check::{load_config, FixedLayout, QueueEnvSource, WorkerEnvSource};
+
+fn queue(source: &impl QueueEnvSource) -> String {
+    source.queue_name().to_string()
+}
+
+fn worker(source: &impl WorkerEnvSource) -> (String, String, i64, bool, f64) {
+    (
+        source.worker_mode().to_string(),
+        source.worker_label().to_string(),
+        source.worker_concurrency(),
+        source.worker_enabled(),
+        source.worker_sample_rate(),
+    )
+}
+
+fn layouts(source: &dyn LayoutEnvSource) -> bool {
+    source.shared_layouts()
+}
+
+// One test: the environment belongs to the whole process.
+#[test]
+fn each_base_is_read_through_its_trait() {
+    std::env::set_var("SERVICE_NAME", "fixture");
+    std::env::set_var("QUEUE_NAME", "invoices");
+    let config = load_config().expect("load");
+    assert_eq!(queue(&config), "invoices");
+    assert_eq!(worker(&config), ("steady".to_string(), String::new(), 4, true, 0.5));
+    assert!(!layouts(&config));
+
+    for (key, value) in [
+        ("WORKER_MODE", "burst"),
+        ("WORKER_LABEL", "blue"),
+        ("WORKER_CONCURRENCY", "9"),
+        ("WORKER_ENABLED", "false"),
+        ("WORKER_SAMPLE_RATE", "0.25"),
+        ("SHARED_LAYOUTS", "true"),
+    ] {
+        std::env::set_var(key, value);
+    }
+    let config = load_config().expect("load the set values");
+    assert_eq!(worker(&config), ("burst".to_string(), "blue".to_string(), 9, false, 0.25));
+    assert!(layouts(&config));
+
+    assert!(layouts(&FixedLayout { shared_layouts: true }));
+}
+`

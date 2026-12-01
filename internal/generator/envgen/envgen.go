@@ -258,6 +258,11 @@ type ConfigField struct {
 	// loader checks both through the type's validator.
 	Minimum *float64
 	Maximum *float64
+	// InheritedFrom names the class or trait that declares the field, when
+	// the @envVars class takes it from one it extends or implements; it is
+	// empty for the class's own fields. Under rust.env_fragment_macros the
+	// Rust loader writes an accessor macro per such base.
+	InheritedFrom string
 }
 
 // Options configures env-config generation.
@@ -563,6 +568,7 @@ func extractConfigFieldIR(field *ir.FieldDef, schema *ir.Schema, enumMap map[str
 		Runtime:     field.Runtime,
 		OptionalBool: shapes.PrimitiveIsPointer(
 			typeName, field.Required, field.TypeRef.IsArray, field.TypeRef.IsMap, field.Default, true),
+		InheritedFrom: field.InheritedFrom,
 	}
 
 	if isEnum {
