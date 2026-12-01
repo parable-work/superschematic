@@ -196,6 +196,11 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 		return nil, err
 	}
 	plan.Steps = append(plan.Steps, aliased...)
+	rowRefs, err := mergeRowReferencesSteps(schema, tables, target)
+	if err != nil {
+		return nil, err
+	}
+	plan.Steps = append(plan.Steps, rowRefs...)
 	sort.SliceStable(plan.Steps, func(a, b int) bool {
 		if plan.Steps[a].Source != plan.Steps[b].Source {
 			return plan.Steps[a].Source < plan.Steps[b].Source
@@ -548,6 +553,99 @@ func mergeAliasedSteps(schema *ir.Schema, tables []TableModel, target *TableMode
 				Repoint: MergeStatement{SQL: "UPDATE " + names.Quoted + " SET " + holder.Quoted + " = $2, " + QuoteIdentifier(VersionColumn) + " = " + QuoteIdentifier(VersionColumn) + " + 1 WHERE " + holder.Quoted + " = $1"},
 			},
 		)
+	}
+	return steps, nil
+}
+
+// mergeRowReferencesSteps are the steps of every @references table whose
+// sub-table may hold incoming references to target, plus a step clearing
+// target's own outgoing references when target itself declares @references
+// (D154, #603). Running incoming repoints before mergeInto deletes `from`
+// ensures delete triggers on hard-delete tables do not emit spurious cleared
+// queue messages for references that were repointed to `into`.
+func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *TableModel) ([]MergeStep, error) {
+	byType := map[string]*TableModel{}
+	for i := range tables {
+		byType[tables[i].Type] = &tables[i]
+	}
+	targetTD := schema.Types[target.Type]
+	if targetTD == nil {
+		return nil, nil
+	}
+	targetLiteral := QuoteLiteral(target.Type)
+	var steps []MergeStep
+	for _, holderTD := range schema.RowReferencesTables() {
+		subName := ir.RowReferencesTypeName(holderTD.Name)
+		holder := byType[holderTD.Name]
+		sub := byType[subName]
+		subTD := schema.Types[subName]
+		if holder == nil || sub == nil || subTD == nil || subTD.RowTable == nil {
+			return nil, fmt.Errorf("sqlutil: @references on %s has no references sub-table %s (D154)", holderTD.Name, subName)
+		}
+		rowCol := sub.columnOfField(subTD.RowTable.RowField)
+		targetTableCol := sub.columnOfField(ir.RefTargetTableField)
+		targetKeyCol := sub.columnOfField(ir.RefTargetKeyField)
+		roleCol := sub.columnOfField(ir.RefRoleField)
+		if rowCol == nil || targetTableCol == nil || targetKeyCol == nil || roleCol == nil {
+			return nil, fmt.Errorf("sqlutil: @references sub-table %s lacks a column its merge needs (D154)", subName)
+		}
+
+		// Incoming references pointing at target.
+		allowsTarget := false
+		if len(holderTD.RowReferences.Tables) > 0 {
+			allowsTarget = slices.Contains(holderTD.RowReferences.Tables, target.Type)
+		} else {
+			allowsTarget = targetTD.IsReferenceTarget()
+		}
+		if allowsTarget {
+			collisionExists := "EXISTS (SELECT 1 FROM " + sub.Quoted + " AS held" +
+				" WHERE held." + rowCol.Quoted + " = moved." + rowCol.Quoted +
+				" AND held." + targetTableCol.Quoted + " = " + targetLiteral +
+				" AND held." + targetKeyCol.Quoted + " = CAST($2 AS TEXT)" +
+				" AND held." + roleCol.Quoted + " = moved." + roleCol.Quoted + ")"
+			var collisionCond, repointExtra string
+			if holderTD.Name == target.Type {
+				// Avoid turning `into -> from` into a self-reference `into -> into`,
+				// and leave `from -> from` to the outgoing delete step.
+				collisionCond = "moved." + rowCol.Quoted + " <> $1 AND (moved." + rowCol.Quoted + " = $2 OR " + collisionExists + ")"
+				repointExtra = " AND " + rowCol.Quoted + " <> $1"
+			} else {
+				collisionCond = collisionExists
+			}
+			collisionSQL := "DELETE FROM " + sub.Quoted + " AS moved" +
+				" WHERE moved." + targetTableCol.Quoted + " = " + targetLiteral +
+				" AND moved." + targetKeyCol.Quoted + " = CAST($1 AS TEXT)" +
+				" AND " + collisionCond
+			repointSQL := "UPDATE " + sub.Quoted +
+				" SET " + targetKeyCol.Quoted + " = CAST($2 AS TEXT)" +
+				" WHERE " + targetTableCol.Quoted + " = " + targetLiteral +
+				" AND " + targetKeyCol.Quoted + " = CAST($1 AS TEXT)" + repointExtra
+			reachRows := "SELECT 1 FROM " + holder.Quoted +
+				" WHERE " + Qualify(holder.Name, holder.Key) +
+				" IN (SELECT " + rowCol.Quoted + " FROM " + sub.Quoted +
+				" WHERE " + targetTableCol.Quoted + " = " + targetLiteral +
+				" AND " + targetKeyCol.Quoted + " = CAST($1 AS TEXT))"
+			steps = append(steps, MergeStep{
+				Source:     sub.Type,
+				Field:      ir.RefTargetKeyField,
+				Collisions: []MergeStatement{{SQL: collisionSQL}},
+				Repoint:    MergeStatement{SQL: repointSQL},
+				Reach:      &MergeReach{Type: holder.Type, Rows: reachRows},
+			})
+		}
+
+		// Outgoing references held by `from` when target itself declares @references.
+		if holderTD.Name == target.Type {
+			// Reference both $1 and $2 (mergeInto rejects from == into) so every
+			// MergeStatement binds its two parameters identically across ORMs.
+			outgoingDeleteSQL := "DELETE FROM " + sub.Quoted +
+				" WHERE " + rowCol.Quoted + " = $1 AND " + rowCol.Quoted + " <> $2"
+			steps = append(steps, MergeStep{
+				Source:     sub.Type,
+				Field:      rowCol.Field,
+				Collisions: []MergeStatement{{SQL: outgoingDeleteSQL}},
+			})
+		}
 	}
 	return steps, nil
 }

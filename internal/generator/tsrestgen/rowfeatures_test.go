@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -114,8 +115,35 @@ func TestGenerateRowFeatures(t *testing.T) {
 	for _, route := range output.RowFeatureRoutes() {
 		routes = append(routes, route.Type+"."+route.Operation)
 	}
-	if len(routes) != 19 || !slices.Contains(routes, "Ticket.removeAttachment") || slices.Contains(routes, "Note.removeAttachment") {
+	if len(routes) != 21 || !slices.Contains(routes, "Ticket.removeAttachment") || slices.Contains(routes, "Note.removeAttachment") ||
+		!slices.Contains(routes, "Ticket.captionAttachment") || !slices.Contains(routes, "Note.captionAttachment") {
 		t.Errorf("RowFeatureRoutes = %v", routes)
+	}
+	content := rowFeaturesDeps
+	content.Buckets = []DepsBucket{{Service: "fixture-references-files", Field: "fixtureReferencesFiles", ContentAddressed: true, MaxBytes: 1024}}
+	withContent, err := Generate(fixture.schema, fixture.endpoints, Options{SchemaName: fixture.name, Dependencies: fixture.deps, Clock: fixedClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := withContent.SetDeps(content); err != nil {
+		t.Fatalf("SetDeps with content-addressed bucket: %v", err)
+	}
+	if !withContent.RowFeatureBucketContentAddressed() {
+		t.Error("RowFeatureBucketContentAddressed = false, want true")
+	}
+	if imp := withContent.RuntimeImport(); !strings.Contains(imp, "type ContentBucket") {
+		t.Errorf("RuntimeImport without ContentBucket: %s", imp)
+	}
+	contentDir := t.TempDir()
+	if err := WriteAPI(withContent, contentDir); err != nil {
+		t.Fatalf("WriteAPI with content-addressed bucket: %v", err)
+	}
+	routerTS, err := os.ReadFile(filepath.Join(contentDir, "router.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(routerTS), "attachmentsBucket: ContentBucket;") {
+		t.Errorf("router.ts missing ContentBucket attachmentsBucket typing:\n%s", routerTS)
 	}
 	for _, ns := range output.Namespaces {
 		for _, ep := range ns.Endpoints {
@@ -194,7 +222,25 @@ func TestGeneratedRowFeaturesEndToEnd(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL to run the generated TypeScript server's references and files against Postgres")
 	}
+	runGeneratedRowFeaturesEndToEnd(t, "postgres", dsn)
+}
+
+// TestGeneratedRowFeaturesEndToEndOnSQLite serves fixture-references-api's
+// generated router under bun over fixture-references-db's generated
+// repositories on SQLite (D182, #723), needing no database server.
+func TestGeneratedRowFeaturesEndToEndOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated TypeScript server's references and files on SQLite in -short mode")
+	}
+	runGeneratedRowFeaturesEndToEnd(t, "sqlite", "")
+}
+
+func runGeneratedRowFeaturesEndToEnd(t *testing.T, dialect, dsn string) {
+	t.Helper()
 	fixture := rowFeaturesFixture(t)
+	if dialect == "sqlite" {
+		fixture.sqlite = true
+	}
 	tree := materializeAPI(t, fixture)
 	tree.typeCheck(t)
 
@@ -220,25 +266,50 @@ func TestGeneratedRowFeaturesEndToEnd(t *testing.T) {
 	typesPackage := names.NpmTypesPackage(rowFeaturesAPI)
 	link(t, tree.typesDirs[typesPackage], filepath.Join(sdkDir, "node_modules", filepath.FromSlash(typesPackage)))
 
-	ddl, err := sqlgen.Generate(fixture.deps[rowFeaturesDB], sqlgen.Options{SchemaName: rowFeaturesDB})
-	if err != nil {
-		t.Fatalf("generate %s's DDL: %v", rowFeaturesDB, err)
+	var createSQL string
+	if dialect == "sqlite" {
+		model, err := sqlmigrate.BuildModel(fixture.deps[rowFeaturesDB], sqlgen.Options{SchemaName: rowFeaturesDB}, sqlmigrate.SQLite)
+		if err != nil {
+			t.Fatalf("build %s's SQLite model: %v", rowFeaturesDB, err)
+		}
+		script, err := sqlmigrate.CreateSQL(model)
+		if err != nil {
+			t.Fatalf("write %s's SQLite create.sql: %v", rowFeaturesDB, err)
+		}
+		createSQL = filepath.Join(tree.root, "sql", rowFeaturesDB, "sqlite", "create.sql")
+		if err := os.MkdirAll(filepath.Dir(createSQL), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(createSQL, []byte(script), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		ddl, err := sqlgen.Generate(fixture.deps[rowFeaturesDB], sqlgen.Options{SchemaName: rowFeaturesDB})
+		if err != nil {
+			t.Fatalf("generate %s's DDL: %v", rowFeaturesDB, err)
+		}
+		ddlDir := filepath.Join(tree.root, "sql", rowFeaturesDB)
+		if err := sqlgen.WriteDDL(ddl, ddlDir); err != nil {
+			t.Fatalf("write %s's DDL: %v", rowFeaturesDB, err)
+		}
+		createSQL = filepath.Join(ddlDir, "test-create.sql")
+		pgtest.WriteCreateSQL(t, filepath.Join(ddlDir, "create.sql"), createSQL)
 	}
-	ddlDir := filepath.Join(tree.root, "sql", rowFeaturesDB)
-	if err := sqlgen.WriteDDL(ddl, ddlDir); err != nil {
-		t.Fatalf("write %s's DDL: %v", rowFeaturesDB, err)
-	}
-	createSQL := filepath.Join(ddlDir, "test-create.sql")
-	pgtest.WriteCreateSQL(t, filepath.Join(ddlDir, "create.sql"), createSQL)
 
 	testFile := tree.stage(t, "rowfeatures_runtime.test.ts")
-	report := filepath.Join(tree.root, "rowfeatures.junit.xml")
+	report := filepath.Join(tree.root, "rowfeatures-"+dialect+".junit.xml")
 	run := exec.Command(tree.bun, "test", testFile, "--timeout=120000", "--reporter=junit", "--reporter-outfile="+report)
 	run.Dir = tree.apiDir
-	run.Env = append(os.Environ(), "API_DIR="+tree.apiDir, "SDK_DIR="+sdkDir, "CREATE_SQL="+createSQL, "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL="+dsn)
+	env := []string{"API_DIR=" + tree.apiDir, "SDK_DIR=" + sdkDir, "CREATE_SQL=" + createSQL, "ORM_DIALECT=" + dialect}
+	if dialect == "sqlite" {
+		env = append(env, "SQLITE_FILE="+filepath.Join(tree.root, "rowfeatures.sqlite"))
+	} else {
+		env = append(env, "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL="+dsn)
+	}
+	run.Env = append(os.Environ(), env...)
 	out, err := run.CombinedOutput()
 	if err != nil {
-		t.Fatalf("rowfeatures_runtime.test.ts failed: %v\n%s", err, out)
+		t.Fatalf("rowfeatures_runtime.test.ts (%s) failed: %v\n%s", dialect, err, out)
 	}
 	junit, err := os.ReadFile(report)
 	if err != nil {
@@ -261,6 +332,6 @@ func TestGeneratedRowFeaturesEndToEnd(t *testing.T) {
 		t.Errorf("bun ran %d cases, and rowFeaturesCases names %d:\n%s", len(cases), len(rowFeaturesCases), junit)
 	}
 	if testing.Verbose() {
-		t.Logf("rowfeatures_runtime.test.ts:\n%s", out)
+		t.Logf("rowfeatures_runtime.test.ts (%s):\n%s", dialect, out)
 	}
 }

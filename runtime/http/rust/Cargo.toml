@@ -215,6 +215,10 @@ name = "orm_sqlite_file"
 required-features = ["sqlite"]
 
 [[test]]
+name = "rowfeatures_content_sqlite"
+required-features = ["sqlite"]
+
+[[test]]
 name = "queue_sqlite"
 required-features = ["sqlite"]
 

@@ -45,6 +45,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `GET` | `/api/note/{id}/files` | `note.attachments` | authenticated |
 | `POST` | `/api/note/{id}/files` | `note.beginUpload` | notes.upload |
 | `GET` | `/api/note/{id}/files/{file}` | `note.download` | authenticated |
+| `PATCH` | `/api/note/{id}/files/{file}/caption` | `note.captionAttachment` | authenticated |
 | `POST` | `/api/note/{id}/files/{file}/complete` | `note.completeUpload` | authenticated |
 | `POST` | `/api/note/{id}/files/{file}/file` | `note.fileAttachment` | authenticated |
 | `GET` | `/api/note/{id}/references` | `note.references` | authenticated |
@@ -55,6 +56,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/ticket/{id}/files` | `ticket.beginUpload` | authenticated |
 | `DELETE` | `/api/ticket/{id}/files/{file}` | `ticket.removeAttachment` | authenticated |
 | `GET` | `/api/ticket/{id}/files/{file}` | `ticket.download` | authenticated |
+| `PATCH` | `/api/ticket/{id}/files/{file}/caption` | `ticket.captionAttachment` | authenticated |
 | `POST` | `/api/ticket/{id}/files/{file}/complete` | `ticket.completeUpload` | authenticated |
 | `POST` | `/api/ticket/{id}/files/{file}/file` | `ticket.fileAttachment` | authenticated |
 | `GET` | `/api/ticket/{id}/references` | `ticket.references` | authenticated |

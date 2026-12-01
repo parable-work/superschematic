@@ -99,6 +99,18 @@ func (o *APIOutput) RowFeatureBucketField() string {
 	return ""
 }
 
+// RowFeatureBucketContentAddressed reports whether the bucket the router's
+// file operations read is content-addressed (D142).
+func (o *APIOutput) RowFeatureBucketContentAddressed() bool {
+	bucket := o.RowFeatureBucket()
+	for _, b := range o.Deps.Buckets {
+		if b.Service == bucket {
+			return b.ContentAddressed
+		}
+	}
+	return false
+}
+
 // rowFeatureEndpoint is a row feature operation (#723) as the router
 // mounts it: its route, its parameters, its input and its result, decoded
 // as an implemented endpoint's, and the marker it runs. Its types are

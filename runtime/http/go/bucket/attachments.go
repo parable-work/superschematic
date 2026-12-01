@@ -16,7 +16,36 @@ import (
 // once no file names it.
 func ForAttachments(b Bucket) rowrefs.Bucket { return attachmentsBucket{b} }
 
+// ForContentAttachments is b as the generated ORM's attachments read a
+// content-addressed bucket (D142, D154): objects are named sha256/<hex> on
+// b.Raw(), Begin skips signing an upload URL when the hash is already held
+// with matching size, and Release deletes from b.Raw() once no file names it.
+func ForContentAttachments(b *ContentBucket) rowrefs.ContentBucket {
+	return contentAttachmentsBucket{attachmentsBucket: attachmentsBucket{b: b.Raw()}, content: b}
+}
+
 type attachmentsBucket struct{ b Bucket }
+
+type contentAttachmentsBucket struct {
+	attachmentsBucket
+	content *ContentBucket
+}
+
+func (a contentAttachmentsBucket) ContentObjectName(hash string) (string, error) {
+	return ContentName(hash)
+}
+
+func (a contentAttachmentsBucket) Has(ctx context.Context, hash string) (bool, error) {
+	return a.content.Has(ctx, hash)
+}
+
+func (a contentAttachmentsBucket) Head(ctx context.Context, name string) (int64, bool, error) {
+	obj, held, err := a.b.Head(ctx, name)
+	if err != nil || !held {
+		return 0, false, err
+	}
+	return obj.Size, true, nil
+}
 
 func (a attachmentsBucket) SignedURL(ctx context.Context, name, method string, expires time.Duration, contentType string) (string, error) {
 	return a.b.SignedURL(ctx, name, SignedURLOptions{Method: method, Expires: expires, ContentType: contentType})

@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -114,18 +115,18 @@ func (r run) fieldKeysField(db string, dbSchema *ir.Schema) (*ir.FieldDef, error
 
 // rustFieldKeys sets in deps the field of the Rust API's EnvConfig that
 // holds the keys of the Encrypted<T> fields of db, its database, when the
-// API serves table operations (D106, D116): the router's handlers serve
-// them from the database's repositories, which seal and open such a field
-// with the keyring the entrypoint reads from that secret (D85). An API
-// with no table operation opens no repository of the build's, and is left
-// as it is; it refuses what fieldKeysField refuses.
+// API serves table operations (D106, D116) or row feature operations (#723):
+// the router's handlers serve them from the database's repositories, which
+// seal and open such a field with the keyring the entrypoint reads from that
+// secret (D85). An API with neither opens no repository of the build's, and
+// is left as it is; it refuses what fieldKeysField refuses.
 func (r run) rustFieldKeys(db string, deps *rustrestgen.DepsInfo) error {
-	if !r.Schema.HasTableOperations() {
+	if !r.Schema.HasTableOperations() && !slices.ContainsFunc(r.Schema.OperationSets, (*ir.OperationSet).IsRowFeatureOperations) {
 		return nil
 	}
 	schema, err := r.LoadDependency(db)
 	if err != nil {
-		return fmt.Errorf("generator: load %s, the database whose repositories serve the table operations of %s: %w", db, r.Config.Name, err)
+		return fmt.Errorf("generator: load %s, the database whose repositories serve the operations of %s: %w", db, r.Config.Name, err)
 	}
 	keys, err := r.fieldKeysField(db, schema)
 	if err != nil || keys == nil {

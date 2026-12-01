@@ -15,6 +15,7 @@ type FixtureReferencesApiSDK struct {
 	// - Attachments: Lists the row's ready files, oldest first. Requires authentication.
 	// - Backlinks: Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it. Requires authentication.
 	// - BeginUpload: Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires. Requires authentication.
+	// - CaptionAttachment: Sets or clears the caption of one of the row's files. Requires authentication.
 	// - CompleteUpload: Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed. Requires authentication.
 	// - Download: Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks. Requires authentication.
 	// - FileAttachment: Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks. Requires authentication.
@@ -28,6 +29,7 @@ type FixtureReferencesApiSDK struct {
 	// - Attachments: Lists the row's ready files, oldest first. Requires authentication.
 	// - Backlinks: Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it. Requires authentication.
 	// - BeginUpload: Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires. Requires authentication.
+	// - CaptionAttachment: Sets or clears the caption of one of the row's files. Requires authentication.
 	// - CompleteUpload: Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed. Requires authentication.
 	// - Download: Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks. Requires authentication.
 	// - FileAttachment: Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks. Requires authentication.

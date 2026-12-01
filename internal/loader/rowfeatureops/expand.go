@@ -65,6 +65,7 @@ const (
 	UploadType          = "RowAttachmentUpload"
 	BegunType           = "RowAttachmentBegun"
 	DownloadType        = "RowAttachmentDownload"
+	CaptionInputType    = "RowAttachmentCaptionInput"
 	FileInputType       = "RowAttachmentFileInput"
 )
 
@@ -76,16 +77,17 @@ type route struct {
 
 // routes are the operations' routes, by operation.
 var routes = map[string]route{
-	ir.RowOpReferences:       {"GET", "/references"},
-	ir.RowOpAddReference:     {"POST", "/references"},
-	ir.RowOpRemoveReference:  {"POST", "/references/remove"},
-	ir.RowOpBacklinks:        {"GET", "/backlinks"},
-	ir.RowOpAttachments:      {"GET", "/files"},
-	ir.RowOpBeginUpload:      {"POST", "/files"},
-	ir.RowOpCompleteUpload:   {"POST", "/files/{" + ir.RowFeatureFileParam + "}/complete"},
-	ir.RowOpDownload:         {"GET", "/files/{" + ir.RowFeatureFileParam + "}"},
-	ir.RowOpFileAttachment:   {"POST", "/files/{" + ir.RowFeatureFileParam + "}/file"},
-	ir.RowOpRemoveAttachment: {"DELETE", "/files/{" + ir.RowFeatureFileParam + "}"},
+	ir.RowOpReferences:        {"GET", "/references"},
+	ir.RowOpAddReference:      {"POST", "/references"},
+	ir.RowOpRemoveReference:   {"POST", "/references/remove"},
+	ir.RowOpBacklinks:         {"GET", "/backlinks"},
+	ir.RowOpAttachments:       {"GET", "/files"},
+	ir.RowOpBeginUpload:       {"POST", "/files"},
+	ir.RowOpCompleteUpload:    {"POST", "/files/{" + ir.RowFeatureFileParam + "}/complete"},
+	ir.RowOpDownload:          {"GET", "/files/{" + ir.RowFeatureFileParam + "}"},
+	ir.RowOpCaptionAttachment: {"PATCH", "/files/{" + ir.RowFeatureFileParam + "}/caption"},
+	ir.RowOpFileAttachment:    {"POST", "/files/{" + ir.RowFeatureFileParam + "}/file"},
+	ir.RowOpRemoveAttachment:  {"DELETE", "/files/{" + ir.RowFeatureFileParam + "}"},
 }
 
 // RowPath is the route every operation of the table's row sits under,
@@ -162,16 +164,17 @@ func RequireServiceToolReason(set string) string {
 // descriptions say what each operation does, as its comment, its @docs
 // description and its tool's.
 var descriptions = map[string]string{
-	ir.RowOpReferences:       "Lists the references the row holds, oldest first, each to a row the caller can read.",
-	ir.RowOpAddReference:     "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
-	ir.RowOpRemoveReference:  "Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed.",
-	ir.RowOpBacklinks:        "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
-	ir.RowOpAttachments:      "Lists the row's ready files, oldest first.",
-	ir.RowOpBeginUpload:      "Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires.",
-	ir.RowOpCompleteUpload:   "Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.",
-	ir.RowOpDownload:         "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
-	ir.RowOpFileAttachment:   "Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.",
-	ir.RowOpRemoveAttachment: "Removes one of the row's files; its object is released once no file names it.",
+	ir.RowOpReferences:        "Lists the references the row holds, oldest first, each to a row the caller can read.",
+	ir.RowOpAddReference:      "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
+	ir.RowOpRemoveReference:   "Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed.",
+	ir.RowOpBacklinks:         "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+	ir.RowOpAttachments:       "Lists the row's ready files, oldest first.",
+	ir.RowOpBeginUpload:       "Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires.",
+	ir.RowOpCompleteUpload:    "Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.",
+	ir.RowOpDownload:          "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
+	ir.RowOpCaptionAttachment: "Sets or clears the caption of one of the row's files.",
+	ir.RowOpFileAttachment:    "Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.",
+	ir.RowOpRemoveAttachment:  "Removes one of the row's files; its object is released once no file names it.",
 }
 
 // Permissions are the permissions the operation op of set needs: the list
@@ -355,6 +358,13 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		input(b.referenceInput())
 		out.TypeRef = b.removed()
 	case ir.RowOpBacklinks:
+		b.useScalar(int64Scalar)
+		out.Arguments = append(out.Arguments, &ir.ArgumentDef{
+			Name:    ir.RowFeatureLimitParam,
+			Comment: "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
+			TypeRef: ir.TypeRef{Name: int64Scalar},
+			IsQuery: true,
+		})
 		out.TypeRef = b.backlinks()
 	case ir.RowOpAttachments:
 		out.TypeRef = b.attachment()
@@ -366,6 +376,9 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		out.TypeRef = b.attachment()
 	case ir.RowOpDownload:
 		out.TypeRef = b.download()
+	case ir.RowOpCaptionAttachment:
+		input(b.captionInput())
+		out.TypeRef = b.attachment()
 	case ir.RowOpFileAttachment:
 		input(b.fileInput())
 		out.TypeRef = b.attachment()
@@ -615,9 +628,9 @@ func (b *builder) upload() ir.TypeRef {
 
 // begun is what an upload's begin answers.
 func (b *builder) begun() ir.TypeRef {
-	return b.addType(BegunType, "A pending file and the upload a browser sends its bytes with.", ir.RoleEmbeddedStruct,
-		b.fieldOf("attachment", b.attachment(), true, "The pending file."),
-		b.fieldOf("upload", b.upload(), true, "The upload."),
+	return b.addType(BegunType, "A file and, when an upload is needed, the upload a browser sends its bytes with.", ir.RoleEmbeddedStruct,
+		b.fieldOf("attachment", b.attachment(), true, "The file; pending while an upload is under way, or ready directly on a content-addressed dedup hit."),
+		b.fieldOf("upload", b.upload(), false, "The upload a browser sends its bytes with; absent when a content-addressed bucket already holds the bytes."),
 	)
 }
 
@@ -627,6 +640,13 @@ func (b *builder) download() ir.TypeRef {
 		b.field("url", "string", true, "The URL that downloads the bytes, straight from the bucket."),
 		b.field("expiresAt", dateTimeScalar, true, "When the URL expires."),
 		b.fieldOf("attachment", b.attachment(), true, "The file."),
+	)
+}
+
+// captionInput is the body of a file's caption update.
+func (b *builder) captionInput() ir.TypeRef {
+	return b.addType(CaptionInputType, "The caption to set on a file, or null/absent to clear it.", ir.RoleAPIInput,
+		b.field("caption", "string", false, "The file's caption (at most 2000 characters); null or absent clears it."),
 	)
 }
 

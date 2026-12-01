@@ -98,6 +98,18 @@ func (o *APIOutput) RowFeatureBucketField() string {
 	return ""
 }
 
+// RowFeatureBucketContentAddressed reports whether the bucket the file
+// operations read is content-addressed (D142).
+func (o *APIOutput) RowFeatureBucketContentAddressed() bool {
+	bucket := o.RowFeatureBucket()
+	for _, b := range o.Deps.Buckets {
+		if b.Service == bucket {
+			return b.ContentAddressed
+		}
+	}
+	return false
+}
+
 // RowFeatureRoutes is the type of rowfeatures.go whose method serves the
 // endpoint: one per namespace, whose methods are named as an
 // implementation's would be (ticketRowFeatures).
@@ -171,11 +183,6 @@ func (o *APIOutput) checkRowFeatures() error {
 		if o.RowFeatureBucketField() == "" {
 			return fmt.Errorf("apigen: %s serves files, in the bucket %s, and its Deps hold no field for it: list %s in the API's buckets (#723)", o.SchemaName, bucket, bucket)
 		}
-		for _, b := range o.Deps.Buckets {
-			if b.Service == bucket && b.ContentAddressed {
-				return fmt.Errorf("apigen: %s serves files, in the bucket %s, which is content addressed (D142): the Go server's attachments sign their uploads of a plain bucket until D142's naming of an object slots in (#723)", o.SchemaName, bucket)
-			}
-		}
 	}
 	return nil
 }
@@ -197,7 +204,7 @@ func (e EndpointInfo) RowFeatureCall() string {
 	case ir.RowOpRemoveReference:
 		return "r.removeReferences(ctx, rowrefs.RemoveInput{From: row, To: body.To, Role: body.Role})"
 	case ir.RowOpBacklinks:
-		return "r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{})"
+		return "r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{Limit: rowFeatureLimit(limit)})"
 	case ir.RowOpAttachments:
 		return "r.attachments().List(ctx, row)"
 	case ir.RowOpBeginUpload:
@@ -206,6 +213,8 @@ func (e EndpointInfo) RowFeatureCall() string {
 		return "r.attachments().Complete(ctx, ref, r.bucket)"
 	case ir.RowOpDownload:
 		return "r.attachments().Download(ctx, ref, r.bucket, 0)"
+	case ir.RowOpCaptionAttachment:
+		return "r.attachments().Caption(ctx, ref, body.Caption)"
 	case ir.RowOpFileAttachment:
 		return "r.attachments().File(ctx, rowrefs.FileInput{FileRef: ref, To: body.To, Move: body.Move != nil && *body.Move, Role: body.role()})"
 	case ir.RowOpRemoveAttachment:
@@ -232,6 +241,8 @@ func (e EndpointInfo) RowFeatureBody() string {
 		return "rowFeatureReferenceBody"
 	case ir.RowOpBeginUpload:
 		return "rowFeatureBeginBody"
+	case ir.RowOpCaptionAttachment:
+		return "rowFeatureCaptionBody"
 	case ir.RowOpFileAttachment:
 		return "rowFeatureFileBody"
 	}
@@ -250,6 +261,10 @@ func (o *APIOutput) RowFeatureUses(feature string) bool {
 				if f != ir.RowFeatureAttachments {
 					return true
 				}
+			}
+		case "backlinks":
+			if op.Operation == ir.RowOpBacklinks {
+				return true
 			}
 		case "attachments":
 			if op.Feature() == ir.RowFeatureAttachments {

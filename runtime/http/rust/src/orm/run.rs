@@ -919,11 +919,13 @@ impl<C: Client> Runner<'_, C> {
                     *result.deleted.entry(step.source.clone()).or_default() += n;
                 }
             }
-            let n = self
-                .execute(&self.plan.merge_statement(&step.repoint, from, into)?)
-                .await?;
-            if n > 0 {
-                *result.repointed.entry(step.source.clone()).or_default() += n;
+            if !step.repoint.sql.is_empty() {
+                let n = self
+                    .execute(&self.plan.merge_statement(&step.repoint, from, into)?)
+                    .await?;
+                if n > 0 {
+                    *result.repointed.entry(step.source.clone()).or_default() += n;
+                }
             }
         }
         if merge.history_actor {

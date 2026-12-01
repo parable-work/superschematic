@@ -62,7 +62,8 @@ func TestRowFeaturesOnAGoServer(t *testing.T) {
 	if !slices.Equal(implemented, []string{"getTicket"}) {
 		t.Errorf("the implementation's interface holds %v, want getTicket alone", implemented)
 	}
-	if len(served) != 19 || !slices.Contains(served, "Ticket.removeAttachment") || slices.Contains(served, "Note.removeAttachment") {
+	if len(served) != 21 || !slices.Contains(served, "Ticket.removeAttachment") || slices.Contains(served, "Note.removeAttachment") ||
+		!slices.Contains(served, "Ticket.captionAttachment") || !slices.Contains(served, "Note.captionAttachment") {
 		t.Errorf("rowfeatures.go serves %v", served)
 	}
 
@@ -113,6 +114,68 @@ func TestRowFeaturesAPIWithoutItsBucket(t *testing.T) {
 	output := generatePairAPI(t, rowFeaturesFixtures, api, db)
 	if _, err := apigen.ImplementedOutput(output); err == nil || !strings.Contains(err.Error(), "its Deps hold no field for it") {
 		t.Errorf("ImplementedOutput without the bucket = %v", err)
+	}
+}
+
+// TestRowFeaturesContentAddressedBucket verifies that a content-addressed
+// bucket (D142) is accepted for row feature file operations and wired via
+// bucket.ForContentAttachments.
+func TestRowFeaturesContentAddressedBucket(t *testing.T) {
+	api, db := loadFixturePair(t, rowFeaturesFixtures)
+	output := generatePairAPI(t, rowFeaturesFixtures, api, db)
+	output.Deps.Buckets = []apigen.DepsBucket{{
+		Service:          "fixture-references-files",
+		Field:            "FixtureReferencesFiles",
+		ContentAddressed: true,
+		MaxBytes:         1024,
+	}}
+	if !output.RowFeatureBucketContentAddressed() {
+		t.Fatal("RowFeatureBucketContentAddressed = false, want true")
+	}
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI with content-addressed bucket: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outDir, "rowfeatures.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "bucket.ForContentAttachments(deps.FixtureReferencesFiles)") {
+		t.Errorf("rowfeatures.go does not wire ForContentAttachments:\n%s", got)
+	}
+}
+
+// TestRowFeaturesOpenAPIErrors checks that generated OpenAPI documents 404
+// not_found and per-operation 422 refusal codes on row feature endpoints (#723).
+func TestRowFeaturesOpenAPIErrors(t *testing.T) {
+	output := generateRowFeaturesAPI(t)
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(data)
+	for _, want := range []string{
+		"not_found:",
+		"table_not_allowed:",
+		"too_many:",
+		"invalid:",
+		"media_type:",
+		"too_large:",
+		"row_full:",
+		"not_pending:",
+		"expired:",
+		"not_uploaded:",
+		"mismatch:",
+		"not_ready:",
+		"/api/ticket/{id}/files/{file}/caption",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("openapi.json missing %q", want)
+		}
 	}
 }
 

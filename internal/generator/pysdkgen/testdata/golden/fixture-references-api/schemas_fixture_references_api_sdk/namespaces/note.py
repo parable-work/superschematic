@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         RowAttachment,
         RowAttachmentBeginInput,
         RowAttachmentBegun,
+        RowAttachmentCaptionInput,
         RowAttachmentDownload,
         RowAttachmentFileInput,
         RowBacklinks,
@@ -416,9 +417,13 @@ class NoteNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "RowAttachment", True)
-    def backlinks(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowBacklinks:
+    def backlinks(self, id: str, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowBacklinks:
         path = f"/api/note/{path_segment(id)}/backlinks"
-        query_params: dict[str, Any] | None = None
+        query_params: dict[str, Any] | None = {}
+        if limit is not None:
+            query_params["limit"] = limit
+        if not query_params:
+            query_params = None
         response = self._client.request(
             method="GET",
             path=path,
@@ -448,6 +453,25 @@ class NoteNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "RowAttachmentBegun", False)
+    def caption_attachment(self, id: str, file: str, input_data: RowAttachmentCaptionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachment:
+        path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}/caption"
+        if input_data is None:
+            raise ValidationError(
+                {"": [{"validator": "required", "message": "input is required"}]},
+            )
+        validated_input_data = self._validate_input_model(input_data, "RowAttachmentCaptionInput")
+        query_params: dict[str, Any] | None = None
+        payload: Any = self._client.to_dict(validated_input_data)
+        response = self._client.request(
+            method="PATCH",
+            path=path,
+            body=payload,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "RowAttachment", False)
     def complete_upload(self, id: str, file: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachment:
         path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}/complete"
         query_params: dict[str, Any] | None = None

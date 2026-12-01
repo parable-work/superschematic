@@ -359,6 +359,7 @@ export {
   type Attachment,
   type AttachmentBlock,
   type Attachments,
+  type AttachmentsBucket,
   type AttachmentsDefinition,
   type AttachmentsHolderDefinition,
   type AttachmentsMembers,

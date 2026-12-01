@@ -65,6 +65,20 @@ pub const NOTE_DOWNLOAD: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// note.captionAttachment (`PATCH /api/note/{id}/files/{file}/caption`).
+pub const NOTE_CAPTION_ATTACHMENT: OperationInfo = OperationInfo {
+    namespace: "note",
+    name: "captionAttachment",
+    method: "PATCH",
+    path: "/api/note/{id}/files/{file}/caption",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    service: None,
+};
+
 /// note.completeUpload (`POST /api/note/{id}/files/{file}/complete`).
 pub const NOTE_COMPLETE_UPLOAD: OperationInfo = OperationInfo {
     namespace: "note",
@@ -205,6 +219,20 @@ pub const TICKET_DOWNLOAD: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// ticket.captionAttachment (`PATCH /api/ticket/{id}/files/{file}/caption`).
+pub const TICKET_CAPTION_ATTACHMENT: OperationInfo = OperationInfo {
+    namespace: "ticket",
+    name: "captionAttachment",
+    method: "PATCH",
+    path: "/api/ticket/{id}/files/{file}/caption",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    service: None,
+};
+
 /// ticket.completeUpload (`POST /api/ticket/{id}/files/{file}/complete`).
 pub const TICKET_COMPLETE_UPLOAD: OperationInfo = OperationInfo {
     namespace: "ticket",
@@ -295,6 +323,7 @@ pub const ALL: &[OperationInfo] = &[
     NOTE_ATTACHMENTS,
     NOTE_BEGIN_UPLOAD,
     NOTE_DOWNLOAD,
+    NOTE_CAPTION_ATTACHMENT,
     NOTE_COMPLETE_UPLOAD,
     NOTE_FILE_ATTACHMENT,
     NOTE_REFERENCES,
@@ -305,6 +334,7 @@ pub const ALL: &[OperationInfo] = &[
     TICKET_BEGIN_UPLOAD,
     TICKET_REMOVE_ATTACHMENT,
     TICKET_DOWNLOAD,
+    TICKET_CAPTION_ATTACHMENT,
     TICKET_COMPLETE_UPLOAD,
     TICKET_FILE_ATTACHMENT,
     TICKET_REFERENCES,

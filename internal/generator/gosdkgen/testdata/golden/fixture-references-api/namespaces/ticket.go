@@ -3,7 +3,9 @@ package namespaces
 import (
 	"context"
 	"fmt"
+	"net/url"
 
+	"example.com/schemas/sdk/go/fixture-references-api/runtime"
 	types "example.com/schemas/types/go/fixture-references-api"
 )
 
@@ -14,6 +16,7 @@ import (
 // - Attachments: Lists the row's ready files, oldest first. Requires authentication.
 // - Backlinks: Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it. Requires authentication.
 // - BeginUpload: Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires. Requires authentication.
+// - CaptionAttachment: Sets or clears the caption of one of the row's files. Requires authentication.
 // - CompleteUpload: Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed. Requires authentication.
 // - Download: Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks. Requires authentication.
 // - FileAttachment: Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks. Requires authentication.
@@ -90,13 +93,25 @@ func (n *TicketNamespace) Attachments(
 	return out, nil
 }
 
+type TicketBacklinksQueryParams struct {
+	Limit *int64 `json:"limit,omitempty"`
+}
+
 // Backlinks Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.
 // Requires authentication.
 func (n *TicketNamespace) Backlinks(
 	ctx context.Context,
 	Id string,
+	query *TicketBacklinksQueryParams,
 ) (types.RowBacklinks, error) {
 	path := fmt.Sprintf("/api/ticket/%v/backlinks", pathSegment(Id))
+	var queryValues url.Values
+	if query != nil {
+		queryValues = url.Values{}
+		if query.Limit != nil {
+			runtime.AddQueryParam(queryValues, "limit", *query.Limit)
+		}
+	}
 
 	var requestBody any
 	var out types.RowBacklinks
@@ -104,7 +119,7 @@ func (n *TicketNamespace) Backlinks(
 		ctx,
 		"GET",
 		path,
-		nil,
+		queryValues,
 		requestBody,
 		&out,
 	); err != nil {
@@ -141,6 +156,39 @@ func (n *TicketNamespace) BeginUpload(
 		&out,
 	); err != nil {
 		var zero types.RowAttachmentBegun
+		return zero, err
+	}
+	return out, nil
+}
+
+// CaptionAttachment Sets or clears the caption of one of the row's files.
+// Requires authentication.
+func (n *TicketNamespace) CaptionAttachment(
+	ctx context.Context,
+	Id string,
+	File string,
+	input types.RowAttachmentCaptionInput,
+) (types.RowAttachment, error) {
+	path := fmt.Sprintf("/api/ticket/%v/files/%v/caption", pathSegment(Id), pathSegment(File))
+	validationErrors := types.NewValidationErrors()
+	appendInputValidationErrors(validationErrors, any(&input))
+	if validationErrors.HasErrors() {
+		var zero types.RowAttachment
+		return zero, NewValidationError(validationErrors)
+	}
+
+	var requestBody any
+	requestBody = input
+	var out types.RowAttachment
+	if err := n.client.DoJSON(
+		ctx,
+		"PATCH",
+		path,
+		nil,
+		requestBody,
+		&out,
+	); err != nil {
+		var zero types.RowAttachment
 		return zero, err
 	}
 	return out, nil

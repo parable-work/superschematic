@@ -969,6 +969,9 @@ impl Inbound {
             tx.commit().await?;
             attachment
         };
+        if begun.state != super::rowfeatures::FileState::Pending {
+            return Ok(());
+        }
         bucket
             .put(
                 &begun.object_key,

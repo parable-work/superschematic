@@ -29,7 +29,9 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::rowfeatures::{Attachment, BeginFile, FileOnto, FileRef, Reference, RowRef, Upload};
+use super::rowfeatures::{
+    Attachment, AttachmentBucketRef, BeginFile, FileOnto, FileRef, Reference, RowRef, Upload,
+};
 #[cfg(feature = "sqlite")]
 use super::Table;
 use super::{
@@ -37,7 +39,6 @@ use super::{
     Found, PageOptions, RowPage, Session, Values, WriteOptions,
 };
 use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
-use crate::bucket::Bucket;
 use crate::queue::{QueueDefinition, QueueError};
 
 #[cfg(feature = "postgres")]
@@ -830,12 +831,13 @@ pub struct StoreAttachments<'r, 'c, C>(&'r StoreRepositories<'c, C>);
 
 impl<C: PgCore> StoreAttachments<'_, '_, C> {
     /// Starts an upload of a file to its row.
-    pub async fn begin(
+    pub async fn begin<'b>(
         &self,
         input: &BeginFile,
-        bucket: &dyn Bucket,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
-    ) -> Result<(Attachment, Upload), Error> {
+    ) -> Result<(Attachment, Option<Upload>), Error> {
+        let bucket = bucket.into();
         match &self.0.inner {
             #[cfg(feature = "postgres")]
             Inner::Postgres(repositories) => {
@@ -852,7 +854,12 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
     }
 
     /// Checks an upload's bytes and makes the file ready.
-    pub async fn complete(&self, file: &FileRef, bucket: &dyn Bucket) -> Result<Attachment, Error> {
+    pub async fn complete<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+    ) -> Result<Attachment, Error> {
+        let bucket = bucket.into();
         match &self.0.inner {
             #[cfg(feature = "postgres")]
             Inner::Postgres(repositories) => {

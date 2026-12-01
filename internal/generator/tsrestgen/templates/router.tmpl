@@ -469,7 +469,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    * upload's begin and a download sign a URL of it, and an upload's
    * completion reads the object back.
    */
-  attachmentsBucket: Bucket;
+  attachmentsBucket: {{ if .RowFeatureBucketContentAddressed }}ContentBucket{{ else }}Bucket{{ end }};
 {{- end }}
 {{- if .HasTriage }}
   /**

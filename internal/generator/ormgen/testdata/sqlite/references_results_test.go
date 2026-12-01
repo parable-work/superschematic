@@ -311,10 +311,10 @@ func referencesCases(t *testing.T, db orm.DatabaseInterface, query queryFunc) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if begun.Attachment.State != rowrefs.StatePending {
-			t.Fatalf("a begun file is %s", begun.Attachment.State)
+		if begun.Attachment.State != rowrefs.StatePending || begun.Upload == nil {
+			t.Fatalf("a begun file is %s (upload=%v)", begun.Attachment.State, begun.Upload)
 		}
-		if code := put(t, begun.Upload, begun.Upload.Headers["content-type"], body); code != http.StatusOK {
+		if code := put(t, *begun.Upload, begun.Upload.Headers["content-type"], body); code != http.StatusOK {
 			t.Fatalf("the upload: %d", code)
 		}
 		return begun.Attachment
@@ -339,7 +339,10 @@ func referencesCases(t *testing.T, db orm.DatabaseInterface, query queryFunc) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if code := put(t, begun.Upload, "text/html", []byte("x")); code != http.StatusForbidden {
+		if begun.Upload == nil {
+			t.Fatal("expected signed upload")
+		}
+		if code := put(t, *begun.Upload, "text/html", []byte("x")); code != http.StatusForbidden {
 			t.Fatalf("a PUT of another content type: %d", code)
 		}
 		file, err := db.Attachments().Complete(as(alice), rowrefs.FileRef{Table: "Ticket", ID: pending.ID}, files)

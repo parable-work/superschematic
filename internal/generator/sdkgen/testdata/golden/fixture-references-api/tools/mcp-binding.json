@@ -17,6 +17,12 @@
           "required": true,
           "kind": "path",
           "target": "path.id"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "query",
+          "target": "query.limit"
         }
       ],
       "methodArgs": [
@@ -25,6 +31,12 @@
           "kind": "path",
           "target": "path",
           "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["limit"]
         }
       ]
     },
@@ -136,6 +148,47 @@
           "kind": "path",
           "target": "path",
           "sources": ["id", "file"]
+        }
+      ]
+    },
+    {
+      "toolName": "note.captionAttachment",
+      "apiId": "fixture-references-api",
+      "namespace": "note",
+      "methodName": "captionAttachment",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "file",
+          "required": true,
+          "kind": "path",
+          "target": "path.file"
+        },
+        {
+          "toolParameter": "caption",
+          "required": false,
+          "kind": "input",
+          "target": "input.caption"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["caption"]
         }
       ]
     },
@@ -338,6 +391,12 @@
           "required": true,
           "kind": "path",
           "target": "path.id"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "query",
+          "target": "query.limit"
         }
       ],
       "methodArgs": [
@@ -346,6 +405,12 @@
           "kind": "path",
           "target": "path",
           "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["limit"]
         }
       ]
     },
@@ -486,6 +551,47 @@
           "kind": "path",
           "target": "path",
           "sources": ["id", "file"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket.captionAttachment",
+      "apiId": "fixture-references-api",
+      "namespace": "ticket",
+      "methodName": "captionAttachment",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "file",
+          "required": true,
+          "kind": "path",
+          "target": "path.file"
+        },
+        {
+          "toolParameter": "caption",
+          "required": false,
+          "kind": "input",
+          "target": "input.caption"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["caption"]
         }
       ]
     },

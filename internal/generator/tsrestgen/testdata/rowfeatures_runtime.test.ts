@@ -27,8 +27,12 @@ import { createOrm } from '@schemas/fixture-references-db-types/orm';
 const apiDir = process.env.API_DIR;
 const sdkDir = process.env.SDK_DIR;
 const createSQL = process.env.CREATE_SQL;
+const dialect = process.env.ORM_DIALECT ?? 'postgres';
 const dsn = process.env.SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL;
-if (!apiDir || !sdkDir || !createSQL || !dsn) throw new Error('API_DIR, SDK_DIR, CREATE_SQL and SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL are required');
+const sqliteFile = process.env.SQLITE_FILE;
+if (!apiDir || !sdkDir || !createSQL || (dialect === 'sqlite' ? !sqliteFile : !dsn)) {
+  throw new Error('API_DIR, SDK_DIR, CREATE_SQL and SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL, or ORM_DIALECT=sqlite and SQLITE_FILE, are required');
+}
 const { buildRouter } = await import(`${apiDir}/router.ts`);
 const { FixtureReferencesApiSDK, ApiError } = await import(`${sdkDir}/index.ts`);
 
@@ -124,19 +128,32 @@ const hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const text = (s: string) => new TextEncoder().encode(s);
 
 const schema = `row_features_ts_${process.hrtime.bigint()}`;
-let admin: pg.Client;
-let pool: pg.Pool;
+let admin: pg.Client | undefined;
+let pool: pg.Pool | undefined;
+let sqlite: { close(): void } | undefined;
 let orm: ReturnType<typeof createOrm>;
 let r2: ReturnType<typeof memoryR2>;
 let app: Hono;
 
 beforeAll(async () => {
-  admin = new pg.Client({ connectionString: dsn });
-  await admin.connect();
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public`, max: 4 });
-  await pool.query(readFileSync(createSQL, 'utf8'));
-  orm = createOrm(pool);
+  if (dialect === 'sqlite') {
+    const { Database } = await import('bun:sqlite');
+    const raw = new Database(sqliteFile!, { create: true });
+    raw.exec(readFileSync(createSQL, 'utf8'));
+    raw.close();
+    const { openSqlite } = await import('@superschematic/http-runtime/sqlite');
+    const db = openSqlite(sqliteFile!);
+    sqlite = db;
+    const onSQLite = await import('@schemas/fixture-references-db-types/orm/sqlite');
+    orm = onSQLite.createOrm(db) as unknown as ReturnType<typeof createOrm>;
+  } else {
+    admin = new pg.Client({ connectionString: dsn });
+    await admin.connect();
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public`, max: 4 });
+    await pool.query(readFileSync(createSQL, 'utf8'));
+    orm = createOrm(pool);
+  }
   r2 = memoryR2();
   const implementations = {
     ticket: {
@@ -151,6 +168,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  sqlite?.close();
   await pool?.end();
   await admin?.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
   await admin?.end();
@@ -185,8 +203,9 @@ const note = async (title: string, owner: string, audience: 'everyone' | 'privat
 const upload = async (as: string, row: string, name: string, bytes: Uint8Array, declared = hex(bytes)) => {
   const begun = await sdk(as).ticket.beginUpload(row, { name, mediaType: 'text/plain', size: bytes.length, sha256: declared });
   expect(begun.attachment.state).toBe('pending');
-  expect(begun.upload.method).toBe('PUT');
-  expect(await s3Put(r2, begun.upload.url, begun.upload.headers, bytes)).toBe(200);
+  expect(begun.upload).toBeDefined();
+  expect(begun.upload!.method).toBe('PUT');
+  expect(await s3Put(r2, begun.upload!.url, begun.upload!.headers, bytes)).toBe(200);
   return begun.attachment;
 };
 
@@ -198,9 +217,14 @@ describe('the references and files of fixture-references-api', () => {
     const pending = await upload(alice, thread, 'plan.txt', bytes);
     // A signature the stand-in did not make is refused, as R2 refuses it.
     const begun = await sdk(alice).ticket.beginUpload(thread, { name: 'x.txt', mediaType: 'text/plain', size: 1, sha256: hex(text('x')) });
-    expect(await s3Put(r2, begun.upload.url, { 'content-type': 'text/html' }, text('x'))).toBe(403);
+    expect(await s3Put(r2, begun.upload!.url, { 'content-type': 'text/html' }, text('x'))).toBe(403);
     const file = await sdk(alice).ticket.completeUpload(thread, pending.id);
     expect([file.state, file.size, file.contentHash, file.table, file.key]).toEqual(['ready', bytes.length, hex(bytes), 'Ticket', thread]);
+    // Caption can be set and cleared through the caption route.
+    const captioned = await sdk(alice).ticket.captionAttachment(thread, file.id, { caption: 'Summary notes' });
+    expect(captioned.caption).toBe('Summary notes');
+    const cleared = await sdk(alice).ticket.captionAttachment(thread, file.id, {});
+    expect(cleared.caption ?? null).toBeNull();
     // Posted on the ticket's thread as an attachment block.
     await orm.withBehaviorCaller({ subject: alice, permissions: [] }).ticket.comments.post(thread, { body: 'The plan.', blocks: [attachmentBlock(file as never)] } as never);
     expect((await sdk(alice).ticket.attachments(thread)).map((f: { id: string }) => f.id)).toEqual([file.id]);
@@ -248,6 +272,7 @@ describe('the references and files of fixture-references-api', () => {
 
   test('a reference is added, listed and removed through the routes', async () => {
     const from = await ticket('Login fails');
+    const from2 = await ticket('OAuth fails');
     const to = await ticket('Session store');
     const added = await sdk(alice).ticket.addReference(from, { to: { table: 'Ticket', key: to }, role: 'blocks' });
     expect([added.from, added.to, added.role]).toEqual([{ table: 'Ticket', key: from }, { table: 'Ticket', key: to }, 'blocks']);
@@ -255,6 +280,9 @@ describe('the references and files of fixture-references-api', () => {
     expect((await sdk(alice).ticket.addReference(from, { to: { table: 'Ticket', key: to }, role: 'blocks' })).id).toBe(added.id);
     expect((await sdk(alice).ticket.references(from)).map((r: { id: string }) => r.id)).toEqual([added.id]);
     expect((await sdk(alice).ticket.backlinks(to)).items).toEqual([{ table: 'Ticket', key: from, via: 'reference', role: 'blocks' }]);
+    await sdk(alice).ticket.addReference(from2, { to: { table: 'Ticket', key: to }, role: 'blocks' });
+    expect((await sdk(alice).ticket.backlinks(to, { limit: 1 })).items.length).toBe(1);
+    expect(await refusal(sdk(alice).ticket.backlinks(to, { limit: 0 }))).toMatchObject({ status: 422, code: 'invalid' });
     // A note points at tickets and notes alone; a ticket at any table.
     expect(await refusal(sdk(alice).ticket.addReference(from, { to: { table: 'Nowhere', key: to } }))).toMatchObject({ status: 422, code: 'not_a_target' });
     expect(await sdk(alice).ticket.removeReference(from, { to: { table: 'Ticket', key: to } })).toEqual({ removed: 1 });
@@ -287,7 +315,7 @@ describe('the references and files of fixture-references-api', () => {
     // An upload to a note needs notes.upload, which bob does not hold.
     expect(await refusal(sdk(bob).note.beginUpload(owned, input))).toMatchObject({ status: 403 });
     const begun = await sdk(ALICE).note.beginUpload(owned, input);
-    expect(await s3Put(r2, begun.upload.url, begun.upload.headers, bytes)).toBe(200);
+    expect(await s3Put(r2, begun.upload!.url, begun.upload!.headers, bytes)).toBe(200);
     expect((await sdk(alice).note.completeUpload(owned, begun.attachment.id)).state).toBe('ready');
     // Every route needs a caller (@auth).
     expect(await refusal(sdk().note.backlinks(owned))).toMatchObject({ status: 401 });

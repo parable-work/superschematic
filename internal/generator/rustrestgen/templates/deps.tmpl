@@ -214,11 +214,11 @@ impl Implementations {
     /// The keys of the @idempotent operations are kept in `db`, {{ .Deps.Database }}, in
     /// the table `IDEMPOTENCY_TABLE` names (D140): what `Deps.db` holds.
 {{- end }}
-{{- if .TableFieldKeys }}
+{{- if .AnyFieldKeys }}
     ///
-    /// `field_keys` are the keys of the `Encrypted<T>` fields of {{ .TableDatabase }}
-    /// (D85), which the table operations' repositories seal and open with:
-    /// `tables::field_keys` reads them from the API's config.
+    /// `field_keys` are the keys of the `Encrypted<T>` fields of {{ if .TableFieldKeys }}{{ .TableDatabase }}{{ else }}{{ .RowFeatureDatabase }}{{ end }}
+    /// (D85), which the repositories seal and open with:
+    /// `{{ if .TableFieldKeys }}tables{{ else }}rowfeatures{{ end }}::field_keys` reads them from the API's config.
 {{- end }}
 {{- if .RowFeatureBucket }}
     ///
@@ -255,13 +255,13 @@ impl Implementations {
             behaviors: crate::behaviors::Behaviors::new(db{{ if or .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}),
 {{- end }}
 {{- if .HasTableOperations }}
-            tables: crate::tables::tables(db{{ if or .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}{{ if .TableFieldKeys }}, field_keys{{ end }}),
+            tables: crate::tables::tables(db{{ if or .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}{{ if .TableFieldKeys }}, {{ if .RowFeatureFieldKeys }}Arc::clone(&field_keys){{ else }}field_keys{{ end }}{{ end }}),
 {{- end }}
 {{- if .HasGraphOperations }}
             graphs: crate::graphs::Graphs::new(db{{ if or .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}),
 {{- end }}
 {{- if .HasRowFeatureOperations }}
-            row_features: crate::rowfeatures::RowFeatures::new(db{{ if .HasAccessGrantOperations }}.clone(){{ end }}{{ if .RowFeatureBucket }}, attachments{{ end }}),
+            row_features: crate::rowfeatures::RowFeatures::new(db{{ if .HasAccessGrantOperations }}.clone(){{ end }}{{ if .RowFeatureFieldKeys }}, field_keys{{ end }}{{ if .RowFeatureBucket }}, attachments{{ end }}),
 {{- end }}
 {{- if .HasAccessGrantOperations }}
             access_grants: crate::accessgrants::AccessGrants::new(db),

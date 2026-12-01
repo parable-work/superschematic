@@ -247,6 +247,7 @@ impl File {
             .tx(who, |r| ready(r.attachments()?.begin(&begin(table, key, name, media_type, bytes.len() as u64, declared), bucket.as_ref(), None)))
             .unwrap();
         assert_eq!(file.state, FileState::Pending);
+        let upload = upload.expect("upload");
         assert_eq!(self.bucket.put_signed(&upload.url, &upload.headers, bytes), 200);
         file
     }
@@ -331,6 +332,7 @@ fn references_and_attachments_on_sqlite() {
         let (_, upload) = db
             .tx(&alice, |r| ready(r.attachments()?.begin(&begin("Ticket", &thread, "x.txt", "text/plain", 1, &hex(b"x")), bucket.as_ref(), None)))
             .unwrap();
+        let upload = upload.expect("upload");
         let wrong = BTreeMap::from([("content-type".to_owned(), "text/html".to_owned())]);
         assert_eq!(db.bucket.put_signed(&upload.url, &wrong, b"x"), 403);
         let file = db.complete(&alice, "Ticket", &pending.id).unwrap();

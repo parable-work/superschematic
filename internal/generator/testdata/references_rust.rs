@@ -289,6 +289,7 @@ impl Database {
             .await
             .unwrap();
         assert_eq!(file.state, FileState::Pending);
+        let upload = upload.expect("upload");
         assert_eq!(self.bucket.put_signed(&upload.url, &upload.headers, bytes), 200);
         file
     }
@@ -384,6 +385,7 @@ async fn references_and_attachments_on_postgres() {
             })
             .await
             .unwrap();
+        let upload = upload.expect("upload");
         let wrong = std::collections::BTreeMap::from([("content-type".to_owned(), "text/html".to_owned())]);
         assert_eq!(db.bucket.put_signed(&upload.url, &wrong, b"x"), 403);
         let file = db.complete(&alice, "Ticket", &pending.id).await.unwrap();

@@ -509,7 +509,9 @@ pub struct MergeStep {
     /// Each deletes the rows a unique key would refuse once repointed.
     #[serde(default)]
     pub collisions: Vec<MergeStatement>,
-    /// Repoints every row that references the row merged away.
+    /// Repoints every row that references the row merged away; empty for a
+    /// delete-only step such as clearing outgoing `@references`.
+    #[serde(default)]
     pub repoint: MergeStatement,
     /// The rows the step writes as per-record access holds them (D156);
     /// none for a step whose rows are the merged rows' own (an Aliased

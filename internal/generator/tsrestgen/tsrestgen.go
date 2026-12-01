@@ -1132,7 +1132,11 @@ func (o *APIOutput) RuntimeImport() string {
 		types = append(types, "Authenticator")
 	}
 	if o.RowFeatureBucket() != "" {
-		types = append(types, "Bucket")
+		if o.RowFeatureBucketContentAddressed() {
+			types = append(types, "ContentBucket")
+		} else {
+			types = append(types, "Bucket")
+		}
 	}
 	if o.HasFilters {
 		types = append(types, "FilterSpec")

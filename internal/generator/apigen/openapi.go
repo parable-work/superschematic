@@ -550,6 +550,11 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		if graph := endpoint.GraphOperation(); graph != nil {
 			addGraphErrorResponses(operation["responses"].(map[string]interface{}), graph.Operation)
 		}
+		// A row feature operation declares the 404 and per-operation 422
+		// refusals of References and Attachments (#723).
+		if rf := endpoint.RowFeatureOperation(); rf != nil {
+			addRowFeatureErrorResponses(operation["responses"].(map[string]interface{}), rf.Operation)
+		}
 		// Under approval register answers 202 with the same envelope when
 		// the user waits for approval and starts no session (D81).
 		if endpoint.IdentityOperation == ir.IdentityOpRegister && endpoint.OutputType == ir.IdentityRegisterResultType {

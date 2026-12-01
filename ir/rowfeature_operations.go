@@ -37,6 +37,10 @@ const RowFeatureInputArgument = "input"
 // its id, on the routes of one file.
 const RowFeatureFileParam = "file"
 
+// RowFeatureLimitParam is the optional query parameter that bounds how many
+// backlinks are returned.
+const RowFeatureLimitParam = "limit"
+
 // The operations a @rowFeatureOperations set serves, by the names its
 // operations and permissions options take.
 const (
@@ -58,6 +62,8 @@ const (
 	RowOpCompleteUpload = "completeUpload"
 	// RowOpDownload signs a URL that downloads one of the row's files.
 	RowOpDownload = "download"
+	// RowOpCaptionAttachment sets or clears the caption of one of the row's files.
+	RowOpCaptionAttachment = "captionAttachment"
 	// RowOpFileAttachment files one of the row's files onto another row.
 	RowOpFileAttachment = "fileAttachment"
 	// RowOpRemoveAttachment removes one of the row's files, whose object
@@ -71,7 +77,7 @@ const (
 var RowFeatureOperationNames = []string{
 	RowOpReferences, RowOpAddReference, RowOpRemoveReference, RowOpBacklinks,
 	RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload,
-	RowOpFileAttachment, RowOpRemoveAttachment,
+	RowOpCaptionAttachment, RowOpFileAttachment, RowOpRemoveAttachment,
 }
 
 // The features a row feature operation runs on.
@@ -91,7 +97,7 @@ func RowFeatureOf(op string) string {
 		return RowFeatureReferences
 	case RowOpBacklinks:
 		return RowFeatureBacklinks
-	case RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload, RowOpFileAttachment, RowOpRemoveAttachment:
+	case RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload, RowOpCaptionAttachment, RowOpFileAttachment, RowOpRemoveAttachment:
 		return RowFeatureAttachments
 	}
 	return ""

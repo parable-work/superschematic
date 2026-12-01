@@ -1,4 +1,4 @@
-import { ObjectNotFoundError, type Bucket } from './bucket.js';
+import { contentObjectName, ObjectNotFoundError, type Bucket, type ContentBucket } from './bucket.js';
 import type { AccessCaller } from './caller.js';
 import { sha256Stream } from './sha256.js';
 import { sqlitePlaceholders } from './sql-text.js';
@@ -188,6 +188,9 @@ export interface References {
   referencedBy(row: RowRef, options?: { readonly limit?: number }): Promise<Backlinks>;
 }
 
+/** A bucket an attachment's upload, download or release reads: a plain bucket, or a content-addressed one (D142) whose objects are sha256/<hex>. */
+export type AttachmentsBucket = Bucket | ContentBucket;
+
 /** The attachment operations of an ORM whose database declares @attachments (orm.attachments). */
 export interface Attachments {
   /** Whether table is an @attachments table, whose rows hold files; no other is asked for a file. */
@@ -196,20 +199,30 @@ export interface Attachments {
    * Starts an upload of a file to row: a pending file, held to the
    * declaration's bounds with the row's other files and uploads, and a URL
    * the browser PUTs the bytes to, which expires after expiresInSeconds
-   * (an hour unless set).
+   * (an hour unless set). Over a ContentBucket (D142), objects are named
+   * sha256/<hex>; when the bucket already holds those bytes (matching size
+   * on head), the file is marked ready directly and upload is omitted.
    */
   begin(
     input: { readonly to: RowRef; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string; readonly caption?: string },
     options: { readonly bucket: Bucket; readonly expiresInSeconds?: number }
   ): Promise<{ readonly attachment: Attachment; readonly upload: Upload }>;
+  begin(
+    input: { readonly to: RowRef; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string; readonly caption?: string },
+    options: { readonly bucket: ContentBucket; readonly expiresInSeconds?: number }
+  ): Promise<{ readonly attachment: Attachment; readonly upload?: Upload }>;
+  begin(
+    input: { readonly to: RowRef; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string; readonly caption?: string },
+    options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number }
+  ): Promise<{ readonly attachment: Attachment; readonly upload?: Upload }>;
   /** Checks an upload's bytes against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed. */
-  complete(file: FileRef, options: { readonly bucket: Bucket }): Promise<Attachment>;
+  complete(file: FileRef, options: { readonly bucket: AttachmentsBucket }): Promise<Attachment>;
   /** The ready files of row, oldest first. */
   list(row: RowRef): Promise<Attachment[]>;
   /** One file of a table's row. */
   get(file: FileRef): Promise<Attachment>;
   /** A URL that downloads the file's bytes until it expires (an hour unless set), and the file, whose preview this first view asks. */
-  download(file: FileRef, options: { readonly bucket: Bucket; readonly expiresInSeconds?: number }): Promise<{ readonly url: string; readonly expiresAt: Date; readonly attachment: Attachment }>;
+  download(file: FileRef, options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number }): Promise<{ readonly url: string; readonly expiresAt: Date; readonly attachment: Attachment }>;
   /** Sets the file's caption, or clears it with null. */
   caption(file: FileRef & { readonly caption: string | null }): Promise<Attachment>;
   /** Removes the file from its row; its object is released once no file names it. */
@@ -223,7 +236,7 @@ export interface Attachments {
    */
   file(input: FileRef & { readonly to: RowRef; readonly move?: boolean; readonly role?: string }): Promise<Attachment>;
   /** A released message's work, which the released queue's worker calls: deletes the object, and its preview's, once no file names it; uploads never completed are removed first. */
-  release(message: { readonly objectKey: string }, options: { readonly bucket: Bucket }): Promise<{ readonly deleted: boolean }>;
+  release(message: { readonly objectKey: string }, options: { readonly bucket: AttachmentsBucket }): Promise<{ readonly deleted: boolean }>;
   /** The objects whose extraction or preview a processor has yet to make, each once, oldest first. */
   pending(kind: 'extraction' | 'preview', options?: { readonly limit?: number }): Promise<{ objectKey: string; mediaType: string; contentHash: string }[]>;
   /** Records what a file processor made of an object, on every file that names it; answers how many. */
@@ -678,6 +691,14 @@ function checkName(name: string): void {
   }
 }
 
+function isContentBucket(bucket: AttachmentsBucket): bucket is ContentBucket {
+  return 'raw' in bucket && typeof bucket.has === 'function';
+}
+
+function rawBucketOf(bucket: AttachmentsBucket): Bucket {
+  return isContentBucket(bucket) ? bucket.raw : bucket;
+}
+
 function attachmentsOf(host: RowFeatureHost): Attachments {
   const definition = host.attachments!;
   const sql = sqlOf(host);
@@ -748,48 +769,72 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     return id === undefined ? null : uuidToDb(id);
   };
 
+  const begin: Attachments['begin'] = (async (
+    input: { readonly to: RowRef; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string; readonly caption?: string },
+    options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number }
+  ): Promise<{ readonly attachment: Attachment; readonly upload?: Upload }> => {
+    const holder = holderOf(input.to.table);
+    checkName(input.name);
+    if (typeof input.mediaType !== 'string' || !MEDIA_TYPE.test(input.mediaType)) {
+      throw new RowFeatureError('invalid', `a file's media type is type/subtype in lower case with no parameters, not ${JSON.stringify(input.mediaType)}`);
+    }
+    if (!Number.isSafeInteger(input.size) || input.size < 0) throw new RowFeatureError('invalid', `a file's size is a whole number of bytes, not ${input.size}`);
+    if (typeof input.sha256 !== 'string' || !SHA256_HEX.test(input.sha256)) {
+      throw new RowFeatureError('invalid', 'a file\'s sha256 is the SHA-256 of its bytes, 64 lowercase hex digits');
+    }
+    const seconds = options.expiresInSeconds ?? DEFAULT_UPLOAD_SECONDS;
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_UPLOAD_SECONDS) {
+      throw new RowFeatureError('invalid', `an upload's URL lives 1 to ${MAX_UPLOAD_SECONDS} seconds, not ${seconds}`);
+    }
+    const content = isContentBucket(options.bucket) ? options.bucket : undefined;
+    const raw = rawBucketOf(options.bucket);
+    const objectKey = content ? contentObjectName(input.sha256) : `attachments/${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + seconds * 1000);
+    const { created, ready } = await host.transaction(async h => {
+      await mustSee(h, holder, input.to);
+      await admit(h, holder, input.to, input.mediaType, input.size);
+      if (content) {
+        await lock(h, `attachment-object:${objectKey}`);
+        if (await content.has(input.sha256)) {
+          const existing = await raw.head(objectKey);
+          if (existing !== undefined && existing.size === input.size) {
+            const row = (
+              await h.query(
+                `INSERT INTO ${holder.table} (${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, NULL, 'pending') RETURNING ${attachmentColumns(holder)}`,
+                [dbKey(holder.uuid, input.to.key), input.name, input.mediaType, String(input.size), input.sha256, objectKey, input.caption ?? null, user(h)]
+              )
+            ).rows[0]!;
+            return { created: attachment(input.to.table, holder, row), ready: true };
+          }
+        }
+      }
+      const row = (
+        await h.query(
+          `INSERT INTO ${holder.table} (${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING ${attachmentColumns(holder)}`,
+          [dbKey(holder.uuid, input.to.key), input.name, input.mediaType, String(input.size), input.sha256, objectKey, input.caption ?? null, user(h), expiresAt]
+        )
+      ).rows[0]!;
+      // An upload never completed is released once its URL has expired.
+      await h.query(`INSERT INTO ${holder.released} ("object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, 'expired', $3)`, [
+        objectKey,
+        input.sha256,
+        new Date(expiresAt.getTime() + RELEASE_GRACE_SECONDS * 1000),
+      ]);
+      return { created: attachment(input.to.table, holder, row), ready: false };
+    });
+    if (ready) return { attachment: created };
+    const url = await raw.signedUrl(objectKey, { method: 'PUT', expiresInSeconds: seconds, contentType: input.mediaType });
+    return { attachment: created, upload: { url, method: 'PUT', headers: { 'content-type': input.mediaType }, expiresAt } };
+  }) as Attachments['begin'];
+
   return {
     holds(table) {
       return Object.hasOwn(definition.holders, table);
     },
 
-    async begin(input, options) {
-      const holder = holderOf(input.to.table);
-      checkName(input.name);
-      if (typeof input.mediaType !== 'string' || !MEDIA_TYPE.test(input.mediaType)) {
-        throw new RowFeatureError('invalid', `a file's media type is type/subtype in lower case with no parameters, not ${JSON.stringify(input.mediaType)}`);
-      }
-      if (!Number.isSafeInteger(input.size) || input.size < 0) throw new RowFeatureError('invalid', `a file's size is a whole number of bytes, not ${input.size}`);
-      if (typeof input.sha256 !== 'string' || !SHA256_HEX.test(input.sha256)) {
-        throw new RowFeatureError('invalid', 'a file\'s sha256 is the SHA-256 of its bytes, 64 lowercase hex digits');
-      }
-      const seconds = options.expiresInSeconds ?? DEFAULT_UPLOAD_SECONDS;
-      if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_UPLOAD_SECONDS) {
-        throw new RowFeatureError('invalid', `an upload's URL lives 1 to ${MAX_UPLOAD_SECONDS} seconds, not ${seconds}`);
-      }
-      const objectKey = `attachments/${crypto.randomUUID()}`;
-      const expiresAt = new Date(Date.now() + seconds * 1000);
-      const created = await host.transaction(async h => {
-        await mustSee(h, holder, input.to);
-        await admit(h, holder, input.to, input.mediaType, input.size);
-        const row = (
-          await h.query(
-            `INSERT INTO ${holder.table} (${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING ${attachmentColumns(holder)}`,
-            [dbKey(holder.uuid, input.to.key), input.name, input.mediaType, String(input.size), input.sha256, objectKey, input.caption ?? null, user(h), expiresAt]
-          )
-        ).rows[0]!;
-        // An upload never completed is released once its URL has expired.
-        await h.query(`INSERT INTO ${holder.released} ("object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, 'expired', $3)`, [
-          objectKey,
-          input.sha256,
-          new Date(expiresAt.getTime() + RELEASE_GRACE_SECONDS * 1000),
-        ]);
-        return attachment(input.to.table, holder, row);
-      });
-      const url = await options.bucket.signedUrl(objectKey, { method: 'PUT', expiresInSeconds: seconds, contentType: input.mediaType });
-      return { attachment: created, upload: { url, method: 'PUT', headers: { 'content-type': input.mediaType }, expiresAt } };
-    },
+    begin,
 
     async complete(ref, options) {
       const { holder, file } = await read(host, ref);
@@ -797,7 +842,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       if (!file.expiresAt || file.expiresAt.getTime() <= Date.now()) throw new RowFeatureError('expired', `the upload of file ${ref.id} expired at ${file.expiresAt?.toISOString()}`);
       let got;
       try {
-        got = await options.bucket.get(file.objectKey);
+        got = await rawBucketOf(options.bucket).get(file.objectKey);
       } catch (error) {
         if (error instanceof ObjectNotFoundError) throw new RowFeatureError('not_uploaded', `the bucket holds no bytes of file ${ref.id} yet`);
         throw error;
@@ -841,7 +886,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const { holder, file } = await read(host, ref);
       if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${ref.id} is still being uploaded`);
       const seconds = options.expiresInSeconds ?? DEFAULT_UPLOAD_SECONDS;
-      const url = await options.bucket.signedUrl(file.objectKey, { method: 'GET', expiresInSeconds: seconds });
+      const url = await rawBucketOf(options.bucket).signedUrl(file.objectKey, { method: 'GET', expiresInSeconds: seconds });
       // A file's first view asks its preview (D154): most files are never
       // viewed, so none is made at upload.
       let viewed = file;
@@ -914,9 +959,10 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           held += Number((await h.query(`SELECT ${sql.int('count(*)')} AS n FROM ${holder.table} WHERE "object_key" = $1`, [objectKey])).rows[0]?.n ?? 0);
         }
         if (held > 0) return { deleted: false };
+        const raw = rawBucketOf(options.bucket);
         for (const name of [objectKey, previewObjectOf(objectKey)]) {
           try {
-            await options.bucket.delete(name);
+            await raw.delete(name);
           } catch (error) {
             if (!(error instanceof ObjectNotFoundError)) throw error;
           }

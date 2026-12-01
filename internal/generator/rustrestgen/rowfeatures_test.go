@@ -84,7 +84,7 @@ func TestWriteRustAPIGoldenRowFeatureOperations(t *testing.T) {
 	if !output.HasRowFeatureOperations() || !output.HasDatabaseTypes() || output.HasTableOperations() || output.HasGraphOperations() {
 		t.Fatalf("row features %t, database types %t", output.HasRowFeatureOperations(), output.HasDatabaseTypes())
 	}
-	namesFile := []string{ir.RowOpCompleteUpload, ir.RowOpDownload, ir.RowOpFileAttachment, ir.RowOpRemoveAttachment}
+	namesFile := []string{ir.RowOpCompleteUpload, ir.RowOpDownload, ir.RowOpCaptionAttachment, ir.RowOpFileAttachment, ir.RowOpRemoveAttachment}
 	var ticket, note []string
 	for _, endpoint := range output.RowFeatureEndpoints() {
 		r := endpoint.RowFeature
@@ -165,22 +165,19 @@ func TestRowFeatureOperationsOnSQLite(t *testing.T) {
 
 // TestRowFeatureOperationsNeedTheirDeps: the operations run through the
 // repositories in the database's Rust types, and the file operations sign
-// the URLs of a plain bucket the API lists, so Deps without the types, of
-// another database, without the bucket or with a content bucket are
-// refused.
+// the URLs of a bucket the API lists, so Deps without the types, of
+// another database, or without the bucket are refused.
 func TestRowFeatureOperationsNeedTheirDeps(t *testing.T) {
 	_, db, _ := rowFeaturesFixture.load(t)
 	const prefix = "rustrestgen: fixture-references-api serves "
 	typesCrate := naming.Default().RustTypesCrate(rowFeaturesFixture.db)
-	content := DepsBucket{Service: rowFeaturesBucket.Service, Field: rowFeaturesBucket.Field, ContentAddressed: true, MaxBytes: 1}
 	for name, tc := range map[string]struct {
 		deps DepsInfo
 		want string
 	}{
-		"no Rust types":  {DepsInfo{Database: rowFeaturesFixture.db, Buckets: []DepsBucket{rowFeaturesBucket}}, "the references and files of tables of fixture-references-db (#723), whose repositories are in its Rust types, and fixture-references-db generates none; enable outputs.types.rust in fixture-references-db's config"},
-		"another db":     {DepsInfo{Database: "shop-db", DatabaseTypesCrate: typesCrate, Buckets: []DepsBucket{rowFeaturesBucket}}, "the references and files of tables of fixture-references-db (#723), and its Deps hold shop-db's"},
-		"no bucket":      {DepsInfo{Database: rowFeaturesFixture.db, DatabaseTypesCrate: typesCrate}, "files, in the bucket fixture-references-files, and its Deps hold no field for it: list fixture-references-files in the API's buckets (#723)"},
-		"content bucket": {DepsInfo{Database: rowFeaturesFixture.db, DatabaseTypesCrate: typesCrate, Buckets: []DepsBucket{content}}, "files, in the bucket fixture-references-files, which is content addressed (D142): the attachments sign their uploads of a plain bucket until D142's naming of an object slots in (#723)"},
+		"no Rust types": {DepsInfo{Database: rowFeaturesFixture.db, Buckets: []DepsBucket{rowFeaturesBucket}}, "the references and files of tables of fixture-references-db (#723), whose repositories are in its Rust types, and fixture-references-db generates none; enable outputs.types.rust in fixture-references-db's config"},
+		"another db":    {DepsInfo{Database: "shop-db", DatabaseTypesCrate: typesCrate, Buckets: []DepsBucket{rowFeaturesBucket}}, "the references and files of tables of fixture-references-db (#723), and its Deps hold shop-db's"},
+		"no bucket":     {DepsInfo{Database: rowFeaturesFixture.db, DatabaseTypesCrate: typesCrate}, "files, in the bucket fixture-references-files, and its Deps hold no field for it: list fixture-references-files in the API's buckets (#723)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := rowFeaturesFixture.generate(t, db).SetDeps(tc.deps)
@@ -188,5 +185,64 @@ func TestRowFeatureOperationsNeedTheirDeps(t *testing.T) {
 				t.Errorf("SetDeps = %v,\nwant %s", err, prefix+tc.want)
 			}
 		})
+	}
+}
+
+// TestRowFeatureOperationsContentBucketAndFieldKeys verifies that a Rust API
+// with @rowFeatureOperations (and no @tableOperation) wires both a
+// content-addressed ContentBucket (D142) and Encrypted<T> field keys (#723).
+func TestRowFeatureOperationsContentBucketAndFieldKeys(t *testing.T) {
+	output := rowFeaturesOutputWith(t, false, func(_ *ir.Schema, deps *DepsInfo) {
+		deps.FieldKeys = "vault_field_keys"
+		deps.Buckets = []DepsBucket{{
+			Service:          rowFeaturesBucket.Service,
+			Field:            rowFeaturesBucket.Field,
+			ContentAddressed: true,
+			MaxBytes:         4096,
+		}}
+	})
+	if !output.RowFeatureFieldKeys() || !output.AnyFieldKeys() || output.TableFieldKeys() {
+		t.Fatalf("field keys flags: row=%t any=%t table=%t", output.RowFeatureFieldKeys(), output.AnyFieldKeys(), output.TableFieldKeys())
+	}
+	if !output.RowFeatureBucketContentAddressed() {
+		t.Fatal("RowFeatureBucketContentAddressed = false, want true")
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("write api: %v", err)
+	}
+	rf, err := os.ReadFile(filepath.Join(dir, "src", RowFeaturesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"use crate::runtime::bucket::ContentBucket;",
+		"use crate::runtime::orm::rowfeatures::AttachmentBucket;",
+		"pub fn field_keys(",
+		"FieldKeyring::parse(&config.vault_field_keys)",
+		"field_keys: Arc<crate::runtime::orm::FieldKeyring>,",
+		"attachments: ContentBucket,",
+		"database_types::orm::postgres::tables(db).with_keys(field_keys)",
+		"bucket: AttachmentBucket::Content(attachments),",
+		".with_limit(args.limit)",
+		"RowFeatureOp::CaptionAttachment",
+	} {
+		if !strings.Contains(string(rf), want) {
+			t.Errorf("src/rowfeatures.rs missing %q:\n%s", want, rf)
+		}
+	}
+	depsRS, err := os.ReadFile(filepath.Join(dir, "src", "deps.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"`rowfeatures::field_keys` reads them from the API's config.",
+		"field_keys: Arc<crate::runtime::orm::FieldKeyring>,",
+		"attachments: ContentBucket,",
+		"crate::rowfeatures::RowFeatures::new(db, field_keys, attachments)",
+	} {
+		if !strings.Contains(string(depsRS), want) {
+			t.Errorf("src/deps.rs missing %q:\n%s", want, depsRS)
+		}
 	}
 }

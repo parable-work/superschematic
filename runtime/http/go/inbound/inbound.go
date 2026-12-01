@@ -551,6 +551,9 @@ func (in *Inbound) store(ctx context.Context, message string, files []providers.
 			if err != nil {
 				return err
 			}
+			if begun.Attachment.State != rowrefs.StatePending {
+				return nil
+			}
 			if err := in.opts.Bucket.PutObject(ctx, begun.Attachment.ObjectKey, file.MediaType, file.Bytes); err != nil {
 				return err
 			}

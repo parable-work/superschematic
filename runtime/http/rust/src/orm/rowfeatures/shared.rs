@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::bucket::{Bucket, SignedUrlOptions};
+use crate::bucket::{content_name, Bucket, ContentBucket, SignedUrlOptions};
 use crate::orm::{epoch_millis, rfc3339_millis, Definition, Error, Values};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -882,6 +882,17 @@ pub(super) struct AttachmentsIn<'d, H> {
     definition: &'d AttachmentsDefinition,
 }
 
+/// The validated inputs and locks of an upload's `begin`, ready to insert
+/// either an immediately ready row (on a content-addressed dedup hit) or a
+/// pending row.
+pub(super) struct PreparedBegin<'d> {
+    pub(super) holder: &'d AttachmentsHolder,
+    pub(super) row_key: String,
+    pub(super) object_key: String,
+    pub(super) seconds: u64,
+    pub(super) expires_at: SystemTime,
+}
+
 impl<'d, H: RowHost> AttachmentsIn<'d, H> {
     pub(super) fn new(
         inner: H,
@@ -1051,13 +1062,14 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok(())
     }
 
-    /// The database's half of `begin`: the pending file and its release
-    /// once its URL has expired, held to the declaration's bounds.
-    pub(super) async fn begin_row(
+    /// Validates `begin`, checks visibility and bounds, and takes the locks
+    /// before checking the bucket or inserting the row.
+    pub(super) async fn prepare_begin(
         &self,
         input: &BeginFile,
+        content_addressed: bool,
         expires_in: Option<Duration>,
-    ) -> Result<(Attachment, u64, SystemTime), Error> {
+    ) -> Result<PreparedBegin<'d>, Error> {
         let to = &input.to;
         let holder = self.holder(&to.table)?;
         check_name(&input.name)?;
@@ -1084,12 +1096,72 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             )));
         }
         self.host.transaction("attachments().begin")?;
-        let object_key = format!("attachments/{}", uuid::Uuid::new_v4());
+        let object_key = if content_addressed {
+            content_name(&input.sha256).map_err(|err| invalid(err.to_string()))?
+        } else {
+            format!("attachments/{}", uuid::Uuid::new_v4())
+        };
         let now = SystemTime::now();
         let expires_at = now + Duration::from_secs(seconds);
+        let row_key = db_key(holder.uuid, &to.key)?;
         self.host.must_see(to, holder.uuid).await?;
         self.admit(holder, to, &input.media_type, input.size)
             .await?;
+        if content_addressed {
+            self.host
+                .lock(&format!("attachment-object:{object_key}"))
+                .await?;
+        }
+        Ok(PreparedBegin {
+            holder,
+            row_key,
+            object_key,
+            seconds,
+            expires_at,
+        })
+    }
+
+    /// Inserts an immediately ready file row when a content-addressed bucket
+    /// already holds the bytes of `input.sha256` with matching size.
+    pub(super) async fn insert_ready(
+        &self,
+        input: &BeginFile,
+        prepared: &PreparedBegin<'d>,
+    ) -> Result<Attachment, Error> {
+        let holder = prepared.holder;
+        let row = self
+            .host
+            .row(
+                &format!(
+                    r#"INSERT INTO {} ({}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, NULL, 'pending') RETURNING {}"#,
+                    holder.table,
+                    holder.row,
+                    self.columns(holder)
+                ),
+                &[
+                    Value::from(prepared.row_key.clone()),
+                    Value::from(input.name.clone()),
+                    Value::from(input.media_type.clone()),
+                    Value::from(input.size.to_string()),
+                    Value::from(input.sha256.clone()),
+                    Value::from(prepared.object_key.clone()),
+                    input.caption.clone().map_or(Value::Null, Value::from),
+                    self.host.user(),
+                ],
+            )
+            .await?
+            .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
+        Ok(Self::attachment(&input.to.table, holder, &row))
+    }
+
+    /// Inserts a pending file row and its expiry release entry.
+    pub(super) async fn insert_pending(
+        &self,
+        input: &BeginFile,
+        prepared: &PreparedBegin<'d>,
+    ) -> Result<Attachment, Error> {
+        let holder = prepared.holder;
         let row = self
             .host
             .row(
@@ -1101,15 +1173,15 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     self.columns(holder)
                 ),
                 &[
-                    Value::from(db_key(holder.uuid, &to.key)?),
+                    Value::from(prepared.row_key.clone()),
                     Value::from(input.name.clone()),
                     Value::from(input.media_type.clone()),
                     Value::from(input.size.to_string()),
                     Value::from(input.sha256.clone()),
-                    Value::from(object_key.clone()),
+                    Value::from(prepared.object_key.clone()),
                     input.caption.clone().map_or(Value::Null, Value::from),
                     self.host.user(),
-                    Value::from(rfc3339_millis(expires_at)),
+                    Value::from(rfc3339_millis(prepared.expires_at)),
                 ],
             )
             .await?
@@ -1122,31 +1194,39 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     holder.released
                 ),
                 &[
-                    Value::from(object_key),
+                    Value::from(prepared.object_key.clone()),
                     Value::from(input.sha256.clone()),
                     Value::from(rfc3339_millis(
-                        expires_at + Duration::from_secs(RELEASE_GRACE_SECONDS),
+                        prepared.expires_at + Duration::from_secs(RELEASE_GRACE_SECONDS),
                     )),
                 ],
             )
             .await?;
-        Ok((
-            Self::attachment(&to.table, holder, &row),
-            seconds,
-            expires_at,
-        ))
+        Ok(Self::attachment(&input.to.table, holder, &row))
     }
 
     #[cfg(feature = "postgres")]
     pub(super) async fn begin(
         &self,
         input: &BeginFile,
-        bucket: &dyn Bucket,
+        bucket: AttachmentBucketRef<'_>,
         expires_in: Option<Duration>,
-    ) -> Result<(Attachment, Upload), Error> {
-        let (attachment, seconds, expires_at) = self.begin_row(input, expires_in).await?;
-        let url = sign_upload(bucket, &attachment, seconds).await?;
-        Ok((attachment, upload(url, &input.media_type, expires_at)))
+    ) -> Result<(Attachment, Option<Upload>), Error> {
+        let prepared = self
+            .prepare_begin(input, bucket.content().is_some(), expires_in)
+            .await?;
+        if let Some(content) = bucket.content() {
+            if content_held(content, &input.sha256, &prepared.object_key, input.size).await? {
+                let attachment = self.insert_ready(input, &prepared).await?;
+                return Ok((attachment, None));
+            }
+        }
+        let attachment = self.insert_pending(input, &prepared).await?;
+        let url = sign_upload(bucket.raw(), &attachment, prepared.seconds).await?;
+        Ok((
+            attachment,
+            Some(upload(url, &input.media_type, prepared.expires_at)),
+        ))
     }
 
     /// The file `complete` checks, once it is an upload under way whose
@@ -1604,6 +1684,28 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
 }
 
 // ---- the bucket's half ----
+
+/// Whether `bucket` already holds `sha256` at `object_key` with matching `size`.
+pub(super) async fn content_held(
+    bucket: &ContentBucket,
+    sha256: &str,
+    object_key: &str,
+    size: u64,
+) -> Result<bool, Error> {
+    let has = bucket
+        .has(sha256)
+        .await
+        .map_err(|err| Error::Database(format!("check content object {object_key}: {err:?}")))?;
+    if !has {
+        return Ok(false);
+    }
+    let head = bucket
+        .raw()
+        .head(object_key)
+        .await
+        .map_err(|err| Error::Database(format!("head content object {object_key}: {err:?}")))?;
+    Ok(head.is_some_and(|obj| obj.size == size))
+}
 
 /// The URL a browser PUTs a file's bytes to, which lives `seconds`.
 pub(super) async fn sign_upload(

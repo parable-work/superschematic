@@ -36,7 +36,7 @@ func TestRowFeatureOperationsRoundTrip(t *testing.T) {
 		FormatTS: {
 			`import { Note, Ticket } from "@schemas/fixture-references-db";`,
 			"@rowFeatureOperations(Ticket)\n@auth\nexport abstract class TicketActions {}\n",
-			`@rowFeatureOperations(Note, { operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "fileAttachment"], permissions: { beginUpload: ["notes.upload"] } })`,
+			`@rowFeatureOperations(Note, { operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "captionAttachment", "fileAttachment"], permissions: { beginUpload: ["notes.upload"] } })`,
 		},
 		FormatJSON: {`"rowFeatureOperations": {`, `"type": "Ticket"`, `"notes.upload"`, `"operations": []`},
 		FormatYAML: {"rowFeatureOperations:\n", "type: Ticket", "- notes.upload", "operations: []"},

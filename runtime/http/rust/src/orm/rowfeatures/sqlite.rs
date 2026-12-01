@@ -24,14 +24,13 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::Value;
 
 use super::shared::{
-    delete_objects, read_upload, sign_download, sign_upload, upload, AttachmentsIn, BeginFile,
-    FileOnto, ReferencesIn, RowHost, Sql,
+    content_held, delete_objects, read_upload, sign_download, sign_upload, upload, AttachmentsIn,
+    BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
 };
 use super::{
-    Attachment, Backlinks, Download, FileRef, PendingFile, Processed, ProcessingKind, Reference,
-    RowRef, Upload,
+    Attachment, AttachmentBucketRef, Backlinks, Download, FileRef, PendingFile, Processed,
+    ProcessingKind, Reference, RowRef, Upload,
 };
-use crate::bucket::Bucket;
 use crate::orm::sqlite::{failure, Repositories};
 use crate::orm::{Definition, Error, FindOptions, Values};
 
@@ -220,27 +219,47 @@ impl<'r, 'a> Attachments<'r, 'a> {
         AttachmentsIn::new(SqliteHost { repositories }, definition).map(Self)
     }
 
-    /// Starts an upload of a file to its row: the pending file, written in
-    /// the caller's transaction when first polled, and a URL the bucket
-    /// signs, which the browser PUTs the bytes to until `expires_in` (an
-    /// hour unless set).
-    pub async fn begin(
+    /// Starts an upload of a file to its row: the file, written in the
+    /// caller's transaction when first polled, and a URL the bucket signs,
+    /// which the browser PUTs the bytes to until `expires_in` (an hour
+    /// unless set). Over a [`crate::bucket::ContentBucket`] (D142), objects
+    /// are named `sha256/<hex>`; when the bucket already holds the hash with
+    /// matching size, the file is marked ready directly and the returned
+    /// upload is `None`.
+    pub async fn begin<'b>(
         &self,
         input: &BeginFile,
-        bucket: &dyn Bucket,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
-    ) -> Result<(Attachment, Upload), Error> {
-        let (attachment, seconds, expires_at) = now(self.0.begin_row(input, expires_in))?;
-        let url = sign_upload(bucket, &attachment, seconds).await?;
-        Ok((attachment, upload(url, &input.media_type, expires_at)))
+    ) -> Result<(Attachment, Option<Upload>), Error> {
+        let bucket = bucket.into();
+        let prepared = now(self
+            .0
+            .prepare_begin(input, bucket.content().is_some(), expires_in))?;
+        if let Some(content) = bucket.content() {
+            if content_held(content, &input.sha256, &prepared.object_key, input.size).await? {
+                let attachment = now(self.0.insert_ready(input, &prepared))?;
+                return Ok((attachment, None));
+            }
+        }
+        let attachment = now(self.0.insert_pending(input, &prepared))?;
+        let url = sign_upload(bucket.raw(), &attachment, prepared.seconds).await?;
+        Ok((
+            attachment,
+            Some(upload(url, &input.media_type, prepared.expires_at)),
+        ))
     }
 
     /// Checks an upload's bytes, read back from the bucket, against the
     /// size and SHA-256 its `begin` declared, and makes the file ready; a
     /// file whose bytes differ is removed.
-    pub async fn complete(&self, file: &FileRef, bucket: &dyn Bucket) -> Result<Attachment, Error> {
+    pub async fn complete<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+    ) -> Result<Attachment, Error> {
         let (holder, found) = now(self.0.pending_upload(file))?;
-        let uploaded = read_upload(bucket, &found).await?;
+        let uploaded = read_upload(bucket.into().raw(), &found).await?;
         now(self.0.complete_row(file, holder, &found, &uploaded))
     }
 
@@ -256,14 +275,14 @@ impl<'r, 'a> Attachments<'r, 'a> {
 
     /// A URL that downloads the file's bytes until it expires (an hour
     /// unless set), and the file, whose preview this first view asks.
-    pub async fn download(
+    pub async fn download<'b>(
         &self,
         file: &FileRef,
-        bucket: &dyn Bucket,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
     ) -> Result<Download, Error> {
         let (holder, found) = now(self.0.ready(file))?;
-        let (url, expires_at) = sign_download(bucket, &found, expires_in).await?;
+        let (url, expires_at) = sign_download(bucket.into().raw(), &found, expires_in).await?;
         let attachment = now(self.0.viewed(holder, file, found))?;
         Ok(Download {
             url,
@@ -296,11 +315,15 @@ impl<'r, 'a> Attachments<'r, 'a> {
     /// the object removed, in the caller's transaction when first polled,
     /// and the object and its preview's deleted from the bucket once no
     /// file names it. Answers whether it deleted the object.
-    pub async fn release(&self, object_key: &str, bucket: &dyn Bucket) -> Result<bool, Error> {
+    pub async fn release<'b>(
+        &self,
+        object_key: &str,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+    ) -> Result<bool, Error> {
         if !now(self.0.release_rows(object_key))? {
             return Ok(false);
         }
-        delete_objects(bucket, object_key).await?;
+        delete_objects(bucket.into().raw(), object_key).await?;
         Ok(true)
     }
 

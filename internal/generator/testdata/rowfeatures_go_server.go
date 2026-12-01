@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,10 +36,12 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 	"go.uber.org/zap"
+	_ "modernc.org/sqlite"
 
 	api "example.com/schemas/api/fixture-references-api"
 	orm "example.com/schemas/orm/fixture-references-db"
 	sdk "example.com/schemas/sdk/go/fixture-references-api"
+	sdkns "example.com/schemas/sdk/go/fixture-references-api/namespaces"
 	types "example.com/schemas/types/go/fixture-references-api"
 	dbtypes "example.com/schemas/types/go/fixture-references-db"
 )
@@ -173,15 +177,34 @@ func hexOf(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// openDatabase is the ORM of fixture-references-db over a schema of its
-// own, holding the build's create.sql, which it drops when the test ends.
-func openDatabase(t *testing.T) *orm.Database {
+// openDatabase is the ORM of fixture-references-db: on a SQLite file when
+// ROW_FEATURES_TEST_DIALECT=sqlite, or in a Postgres schema of its own.
+func openDatabase(t *testing.T) orm.DatabaseInterface {
 	t.Helper()
+	ctx := context.Background()
+	if os.Getenv("ROW_FEATURES_TEST_DIALECT") == "sqlite" {
+		ddl, err := os.ReadFile("testdata/sqlite.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := sql.Open("sqlite", orm.SQLiteDSN(filepath.Join(t.TempDir(), "references.sqlite")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.ExecContext(ctx, string(ddl)); err != nil {
+			t.Fatalf("apply sqlite.sql: %v", err)
+		}
+		db, err := orm.OpenSQLite(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(db.Close)
+		return db
+	}
 	target := os.Getenv("ROW_FEATURES_TEST_DATABASE_URL")
 	if target == "" {
 		t.Skip("set ROW_FEATURES_TEST_DATABASE_URL")
 	}
-	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, target)
 	if err != nil {
 		t.Fatal(err)
@@ -287,10 +310,10 @@ func TestRowFeatures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
-		if begun.Attachment.State != types.RowAttachmentState_Pending {
-			t.Fatalf("a begun file is %s", begun.Attachment.State)
+		if begun.Attachment.State != types.RowAttachmentState_Pending || begun.Upload == nil {
+			t.Fatalf("a begun file is %+v", begun)
 		}
-		if code := put(t, begun.Upload, begun.Upload.Headers["content-type"], body); code != http.StatusOK {
+		if code := put(t, *begun.Upload, begun.Upload.Headers["content-type"], body); code != http.StatusOK {
 			t.Fatalf("the upload: %d", code)
 		}
 		return begun.Attachment
@@ -315,6 +338,16 @@ func TestRowFeatures(t *testing.T) {
 		if file.State != types.RowAttachmentState_Ready || file.Size != types.GenericInt64(len(body)) || file.ContentHash != hexOf(body) {
 			t.Fatalf("the file is %+v", file)
 		}
+		captioned, err := alices.TicketNamespace.CaptionAttachment(ctx, thread, file.Id, types.RowAttachmentCaptionInput{
+			Caption: types.InputField[string]{Set: true, Value: "Summary notes"},
+		})
+		if err != nil || captioned.Caption != "Summary notes" {
+			t.Fatalf("caption set: %+v, %v", captioned, err)
+		}
+		cleared, err := alices.TicketNamespace.CaptionAttachment(ctx, thread, file.Id, types.RowAttachmentCaptionInput{})
+		if err != nil || cleared.Caption != "" {
+			t.Fatalf("caption clear: %+v, %v", cleared, err)
+		}
 		objects := files.size()
 		filed, err := alices.TicketNamespace.FileAttachment(ctx, thread, file.Id, types.RowAttachmentFileInput{To: ref("Note", other)})
 		if err != nil {
@@ -327,7 +360,7 @@ func TestRowFeatures(t *testing.T) {
 		if err != nil || len(listed) != 1 || listed[0].Id != filed.Id {
 			t.Fatalf("the note's files: %+v, %v", listed, err)
 		}
-		backlinks, err := alices.NoteNamespace.Backlinks(ctx, other)
+		backlinks, err := alices.NoteNamespace.Backlinks(ctx, other, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -361,28 +394,43 @@ func TestRowFeatures(t *testing.T) {
 		if err != nil || len(refs) != 1 || refs[0].To.Table != "Ticket" || !sameKey(refs[0].To.Key, shared) {
 			t.Fatalf("carol's read of the open note's references: %+v, %v", refs, err)
 		}
-		seen, err := carols.TicketNamespace.Backlinks(ctx, shared)
+		seen, err := carols.TicketNamespace.Backlinks(ctx, shared, nil)
 		if err != nil || len(seen.Items) != 1 || !sameKey(seen.Items[0].Key, open) || seen.Hidden != nil {
 			t.Fatalf("carol's backlinks of the ticket: %+v, %v", seen, err)
 		}
-		if _, err := carols.NoteNamespace.Backlinks(ctx, hidden); failed(t, "carol's backlinks of bob's note", err).status != 404 {
+		if _, err := carols.NoteNamespace.Backlinks(ctx, hidden, nil); failed(t, "carol's backlinks of bob's note", err).status != 404 {
 			t.Fatalf("carol's backlinks of bob's note: %v, want 404", err)
 		}
 		if _, err := carols.NoteNamespace.AddReference(ctx, open, types.RowReferenceInput{To: ref("Note", hidden)}); failed(t, "carol's reference to bob's note", err).status != 404 {
 			t.Fatalf("carol's reference to bob's note: %v, want 404", err)
 		}
-		owned, err := bobs.NoteNamespace.Backlinks(ctx, hidden)
+		owned, err := bobs.NoteNamespace.Backlinks(ctx, hidden, nil)
 		if err != nil || len(owned.Items) != 1 || !sameKey(owned.Items[0].Key, open) || owned.Hidden == nil || *owned.Hidden != 1 {
 			t.Fatalf("bob's backlinks of his note: %+v, %v, want the open note and one hidden", owned, err)
 		}
 	})
 
 	t.Run("a reference is added, listed and removed through the routes", func(t *testing.T) {
-		from, to := ticket(t, "Login fails"), ticket(t, "Session store")
+		from, from2, to := ticket(t, "Login fails"), ticket(t, "OAuth fails"), ticket(t, "Session store")
 		role := "blocks"
 		added, err := alices.TicketNamespace.AddReference(ctx, from, types.RowReferenceInput{To: ref("Ticket", to), Role: types.InputField[string]{Set: true, Value: role}})
 		if err != nil || added.Role != "blocks" || !sameKey(added.To.Key, to) {
 			t.Fatalf("add: %+v, %v", added, err)
+		}
+		if _, err := alices.TicketNamespace.AddReference(ctx, from2, types.RowReferenceInput{To: ref("Ticket", to), Role: types.InputField[string]{Set: true, Value: role}}); err != nil {
+			t.Fatalf("add second: %v", err)
+		}
+		one := int64(1)
+		limited, err := alices.TicketNamespace.Backlinks(ctx, to, &sdkns.TicketBacklinksQueryParams{Limit: &one})
+		if err != nil || len(limited.Items) != 1 {
+			t.Fatalf("backlinks limit=1: %+v, %v", limited, err)
+		}
+		zero := int64(0)
+		if got := failed(t, "backlinks limit=0", func() error {
+			_, err := alices.TicketNamespace.Backlinks(ctx, to, &sdkns.TicketBacklinksQueryParams{Limit: &zero})
+			return err
+		}()); got.status != 422 || got.code != "invalid" {
+			t.Fatalf("backlinks limit=0: %+v, want 422 invalid", got)
 		}
 		listed, err := alices.TicketNamespace.References(ctx, from)
 		if err != nil || len(listed) != 1 || listed[0].Id != added.Id {

@@ -507,6 +507,12 @@ async fn row_features() {
         assert_eq!(file["state"], "ready", "{file}");
         assert_eq!(file["size"], body.len(), "{file}");
         assert_eq!(file["contentHash"], hex(body), "{file}");
+        let captioned = s
+            .ok(&alice, Method::PATCH, &format!("{ticket}/files/{id}/caption"), Some(json!({ "caption": "Summary notes" })))
+            .await;
+        assert_eq!(captioned["caption"], "Summary notes", "{captioned}");
+        let cleared = s.ok(&alice, Method::PATCH, &format!("{ticket}/files/{id}/caption"), Some(json!({}))).await;
+        assert!(cleared.get("caption").is_none_or(Value::is_null), "{cleared}");
         let listed = s.ok(&alice, Method::GET, &format!("{ticket}/files"), None).await;
         assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
         let objects = s.bucket.len();
@@ -571,12 +577,18 @@ async fn row_features() {
 
     case("a reference is added, listed and removed through the routes");
     {
-        let (from, to) = (s.ticket("Login fails").await, s.ticket("Session store").await);
+        let (from, from2, to) = (s.ticket("Login fails").await, s.ticket("OAuth fails").await, s.ticket("Session store").await);
         let path = format!("/api/ticket/{from}/references");
         let added = s.ok(&alice, Method::POST, &path, Some(json!({ "to": { "table": "Ticket", "key": to }, "role": "blocks" }))).await;
         assert_eq!(added["role"], "blocks", "{added}");
         assert!(same_key(added["to"]["key"].as_str().unwrap(), &to), "{added}");
         assert!(same_key(added["addedBy"].as_str().unwrap(), &alice), "the reference records its caller: {added}");
+        s.ok(&alice, Method::POST, &format!("/api/ticket/{from2}/references"), Some(json!({ "to": { "table": "Ticket", "key": to }, "role": "blocks" }))).await;
+        let limited = s.ok(&alice, Method::GET, &format!("/api/ticket/{to}/backlinks?limit=1"), None).await;
+        assert_eq!(limited["items"].as_array().map(Vec::len), Some(1), "{limited}");
+        let (status, problem) = s.call(&alice, Method::GET, &format!("/api/ticket/{to}/backlinks?limit=0"), None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(problem["code"], "invalid", "{problem}");
         let listed = s.ok(&alice, Method::GET, &path, None).await;
         assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
         assert_eq!(listed[0]["id"], added["id"], "{listed}");

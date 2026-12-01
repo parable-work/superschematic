@@ -129,12 +129,13 @@
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:889d9d22cb68e4f9e68fac978fbb58d82402cce448157d77a83f3f69dff3eb46",
+      "inputSchemaDigest": "sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
         },
         "required": ["id"]
       },
@@ -183,6 +184,45 @@
       "returns": {
         "type": "object",
         "description": "RowAttachmentBegun object"
+      }
+    },
+    {
+      "name": "note.captionAttachment",
+      "operationId": "NoteCaptionAttachmentHandler",
+      "title": "Note: caption attachment",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
+      },
+      "capability": "note.caption-attachment",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Sets or clears the caption of one of the row's files.",
+      "namespace": "note",
+      "methodName": "caption_attachment",
+      "httpMethod": "PATCH",
+      "httpPath": "/api/note/{id}/files/{file}/caption",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:6c3814d3fc05bc0c3774714a247f40d76b6f9e8606f97d3e60306f10aa0ddaea",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "caption": {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
+          "file": {"description":"The id of the file, one of the row's.","type":"string"},
+          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["file", "id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowAttachment object"
       }
     },
     {
@@ -521,12 +561,13 @@
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:cbaebb02a108f4452d031fdb00a88e187bff8eb43a16aa8d2420d22777af15bd",
+      "inputSchemaDigest": "sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
         },
         "required": ["id"]
       },
@@ -575,6 +616,45 @@
       "returns": {
         "type": "object",
         "description": "RowAttachmentBegun object"
+      }
+    },
+    {
+      "name": "ticket.captionAttachment",
+      "operationId": "TicketCaptionAttachmentHandler",
+      "title": "Ticket: caption attachment",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
+      },
+      "capability": "ticket.caption-attachment",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Sets or clears the caption of one of the row's files.",
+      "namespace": "ticket",
+      "methodName": "caption_attachment",
+      "httpMethod": "PATCH",
+      "httpPath": "/api/ticket/{id}/files/{file}/caption",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:f86c02730e7097a76f363ec342bee86fc00ae1383b354c3e1199a0695124ce18",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "caption": {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
+          "file": {"description":"The id of the file, one of the row's.","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["file", "id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowAttachment object"
       }
     },
     {

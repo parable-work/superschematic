@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub struct NoteBacklinksArgs {
     /// The `id` path parameter.
     pub id: types::IdentityUUID,
+    /// The `limit` query parameter.
+    pub limit: Option<types::GenericInt64>,
 }
 
 /// The arguments of note.attachments (`GET /api/note/{id}/files`),
@@ -46,6 +48,19 @@ pub struct NoteDownloadArgs {
     pub id: types::IdentityUUID,
     /// The `file` path parameter.
     pub file: String,
+}
+
+/// The arguments of note.captionAttachment (`PATCH /api/note/{id}/files/{file}/caption`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct NoteCaptionAttachmentArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+    /// The `file` path parameter.
+    pub file: String,
+    /// The request body.
+    pub input: types::RowAttachmentCaptionInput,
 }
 
 /// The arguments of note.completeUpload (`POST /api/note/{id}/files/{file}/complete`),
@@ -110,6 +125,8 @@ pub struct NoteRemoveReferenceArgs {
 pub struct TicketBacklinksArgs {
     /// The `id` path parameter.
     pub id: types::IdentityUUID,
+    /// The `limit` query parameter.
+    pub limit: Option<types::GenericInt64>,
 }
 
 /// The arguments of ticket.attachments (`GET /api/ticket/{id}/files`),
@@ -152,6 +169,19 @@ pub struct TicketDownloadArgs {
     pub id: types::IdentityUUID,
     /// The `file` path parameter.
     pub file: String,
+}
+
+/// The arguments of ticket.captionAttachment (`PATCH /api/ticket/{id}/files/{file}/caption`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct TicketCaptionAttachmentArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+    /// The `file` path parameter.
+    pub file: String,
+    /// The request body.
+    pub input: types::RowAttachmentCaptionInput,
 }
 
 /// The arguments of ticket.completeUpload (`POST /api/ticket/{id}/files/{file}/complete`),

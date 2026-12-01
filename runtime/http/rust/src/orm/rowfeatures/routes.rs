@@ -65,6 +65,8 @@ pub enum RowFeatureOp {
     CompleteUpload,
     /// Signs a URL that downloads one of the row's files.
     Download,
+    /// Sets or clears the caption of one of the row's files.
+    CaptionAttachment,
     /// Files one of the row's files onto another row.
     FileAttachment,
     /// Removes one of the row's files.
@@ -84,7 +86,11 @@ impl RowFeatureOp {
     pub fn names_file(self) -> bool {
         matches!(
             self,
-            Self::CompleteUpload | Self::Download | Self::FileAttachment | Self::RemoveAttachment
+            Self::CompleteUpload
+                | Self::Download
+                | Self::CaptionAttachment
+                | Self::FileAttachment
+                | Self::RemoveAttachment
         )
     }
 
@@ -114,12 +120,13 @@ impl RowFeatureOperation {
 }
 
 /// What a row feature route decoded: the row's key in its wire form, the
-/// file the path names, and the body as the operation's input type holds
-/// it.
+/// file the path names, optional query limit, and the body as the
+/// operation's input type holds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowFeatureRequest {
     pub key: String,
     pub file: Option<String>,
+    pub limit: Option<i64>,
     pub body: Value,
 }
 
@@ -137,6 +144,13 @@ impl RowFeatureRequest {
     #[must_use]
     pub fn with_file(mut self, file: impl Into<String>) -> Self {
         self.file = Some(file.into());
+        self
+    }
+
+    /// The request carrying an optional `limit` query parameter (for `backlinks`).
+    #[must_use]
+    pub fn with_limit(mut self, limit: Option<i64>) -> Self {
+        self.limit = limit;
         self
     }
 
@@ -190,6 +204,13 @@ struct BeginBody {
     caption: Option<String>,
 }
 
+/// The body of a file's caption update.
+#[derive(Deserialize)]
+struct CaptionBody {
+    #[serde(default)]
+    caption: Option<String>,
+}
+
 /// The body of a file's filing onto another row.
 #[derive(Deserialize)]
 struct FileBody {
@@ -203,13 +224,25 @@ struct FileBody {
 /// An operation with its body read: what each dialect runs.
 enum Call {
     References,
-    AddReference { to: RowRef, role: String },
-    RemoveReference { to: RowRef, role: Option<String> },
-    Backlinks,
+    AddReference {
+        to: RowRef,
+        role: String,
+    },
+    RemoveReference {
+        to: RowRef,
+        role: Option<String>,
+    },
+    Backlinks {
+        limit: Option<u32>,
+    },
     Attachments,
     BeginUpload(BeginFile),
     CompleteUpload(FileRef),
     Download(FileRef),
+    CaptionAttachment {
+        file: FileRef,
+        caption: Option<String>,
+    },
     FileAttachment(FileOnto),
     RemoveAttachment(FileRef),
 }
@@ -260,7 +293,16 @@ impl Call {
                 let ReferenceBody { to, role } = body(operation, &request.body)?;
                 Self::RemoveReference { to, role }
             }
-            RowFeatureOp::Backlinks => Self::Backlinks,
+            RowFeatureOp::Backlinks => {
+                let limit = request.limit.map(|n| {
+                    if n <= 0 {
+                        0
+                    } else {
+                        u32::try_from(n).unwrap_or(u32::MAX)
+                    }
+                });
+                Self::Backlinks { limit }
+            }
             RowFeatureOp::Attachments => Self::Attachments,
             RowFeatureOp::BeginUpload => {
                 let BeginBody {
@@ -281,6 +323,13 @@ impl Call {
             }
             RowFeatureOp::CompleteUpload => Self::CompleteUpload(file()?),
             RowFeatureOp::Download => Self::Download(file()?),
+            RowFeatureOp::CaptionAttachment => {
+                let CaptionBody { caption } = body(operation, &request.body)?;
+                Self::CaptionAttachment {
+                    file: file()?,
+                    caption,
+                }
+            }
             RowFeatureOp::FileAttachment => {
                 let FileBody { to, r#move, role } = body(operation, &request.body)?;
                 Self::FileAttachment(FileOnto {
@@ -297,9 +346,10 @@ impl Call {
     /// The file the call names, which must be one of the row's.
     fn file(&self) -> Option<&FileRef> {
         match self {
-            Self::CompleteUpload(file) | Self::Download(file) | Self::RemoveAttachment(file) => {
-                Some(file)
-            }
+            Self::CompleteUpload(file)
+            | Self::Download(file)
+            | Self::CaptionAttachment { file, .. }
+            | Self::RemoveAttachment(file) => Some(file),
             Self::FileAttachment(onto) => Some(&onto.file),
             _ => None,
         }
@@ -332,7 +382,10 @@ fn answer(value: impl Serialize) -> Result<Value, Error> {
 
 /// The bucket an operation that signs a URL reads, or the server's error
 /// of a router that holds none.
-fn bucket_of<B: ?Sized>(operation: RowFeatureOperation, bucket: Option<&B>) -> Result<&B, Error> {
+fn bucket_of<'a>(
+    operation: RowFeatureOperation,
+    bucket: Option<super::AttachmentBucketRef<'a>>,
+) -> Result<super::AttachmentBucketRef<'a>, Error> {
     bucket.ok_or_else(|| {
         Error::Definition(format!(
             "row feature operation: {}'s {:?} signs a URL of a bucket, and the router holds none",
@@ -343,16 +396,13 @@ fn bucket_of<B: ?Sized>(operation: RowFeatureOperation, bucket: Option<&B>) -> R
 
 #[cfg(feature = "postgres")]
 mod pg {
-    use std::sync::Arc;
-
     use serde_json::{json, Value};
 
     use super::{answer, bucket_of, held_to, Call, RowFeatureOperation, RowFeatureRequest};
     use crate::auth::Principal;
-    use crate::bucket::Bucket;
     use crate::error::{chain, ApiError};
     use crate::orm::postgres::{CoreClient, Repositories, Tables};
-    use crate::orm::rowfeatures::RowRef;
+    use crate::orm::rowfeatures::{AttachmentBucket, AttachmentBucketRef, RowRef};
     use crate::orm::{routes, AccessCaller, Caller, Definition, Error, FieldKeys};
 
     /// Runs `call` of `row` through `repositories`.
@@ -361,7 +411,7 @@ mod pg {
         operation: RowFeatureOperation,
         row: &RowRef,
         call: Call,
-        bucket: Option<&dyn Bucket>,
+        bucket: Option<AttachmentBucketRef<'_>>,
     ) -> Result<Value, Error> {
         if let Some(file) = call.file() {
             let found = repositories.attachments()?.get(file).await?;
@@ -379,7 +429,9 @@ mod pg {
                     .await?;
                 Ok(json!({ "removed": removed }))
             }
-            Call::Backlinks => answer(repositories.references()?.referenced_by(row, None).await?),
+            Call::Backlinks { limit } => {
+                answer(repositories.references()?.referenced_by(row, limit).await?)
+            }
             Call::Attachments => answer(repositories.attachments()?.list(row).await?),
             Call::BeginUpload(input) => {
                 let bucket = bucket_of(operation, bucket)?;
@@ -387,7 +439,12 @@ mod pg {
                     .attachments()?
                     .begin(&input, bucket, None)
                     .await?;
-                Ok(json!({ "attachment": answer(attachment)?, "upload": answer(upload)? }))
+                match upload {
+                    Some(upload) => {
+                        Ok(json!({ "attachment": answer(attachment)?, "upload": answer(upload)? }))
+                    }
+                    None => Ok(json!({ "attachment": answer(attachment)? })),
+                }
             }
             Call::CompleteUpload(file) => {
                 let bucket = bucket_of(operation, bucket)?;
@@ -402,6 +459,12 @@ mod pg {
                         .await?,
                 )
             }
+            Call::CaptionAttachment { file, caption } => answer(
+                repositories
+                    .attachments()?
+                    .caption(&file, caption.as_deref())
+                    .await?,
+            ),
             Call::FileAttachment(input) => answer(repositories.attachments()?.file(&input).await?),
             Call::RemoveAttachment(file) => {
                 repositories.attachments()?.detach(&file).await?;
@@ -439,7 +502,7 @@ mod pg {
             operation: RowFeatureOperation,
             principal: Option<Principal>,
             request: RowFeatureRequest,
-            bucket: Option<Arc<dyn Bucket>>,
+            bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
@@ -448,7 +511,7 @@ mod pg {
             };
             let mut client = self.pool().get().await.map_err(|err| unreachable(&err))?;
             let definition = self.definition()?;
-            let bucket = bucket.as_deref();
+            let bucket = bucket.as_ref().map(AttachmentBucket::as_ref);
             let keys = self.keys().map(|keys| keys.as_ref());
             if !operation.operation.locks() {
                 let repositories = open(&client, definition, principal.as_ref(), keys)?;
@@ -483,15 +546,13 @@ mod pg {
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use std::future::Future;
-    use std::sync::Arc;
 
     use serde_json::{json, Value};
 
     use super::{answer, bucket_of, held_to, Call, RowFeatureOperation, RowFeatureRequest};
     use crate::auth::Principal;
-    use crate::bucket::Bucket;
     use crate::error::ApiError;
-    use crate::orm::rowfeatures::RowRef;
+    use crate::orm::rowfeatures::{AttachmentBucket, AttachmentBucketRef, RowRef};
     use crate::orm::sqlite::{Repositories, Tables};
     use crate::orm::{routes, AccessCaller, Caller, Error};
 
@@ -511,7 +572,7 @@ mod sqlite {
         operation: RowFeatureOperation,
         row: &RowRef,
         call: Call,
-        bucket: Option<&dyn Bucket>,
+        bucket: Option<AttachmentBucketRef<'_>>,
     ) -> Result<Value, Error> {
         if let Some(file) = call.file() {
             let found = repositories.attachments()?.get(file)?;
@@ -528,13 +589,20 @@ mod sqlite {
                     .remove(row, &to, role.as_deref())?;
                 Ok(json!({ "removed": removed }))
             }
-            Call::Backlinks => answer(repositories.references()?.referenced_by(row, None)?),
+            Call::Backlinks { limit } => {
+                answer(repositories.references()?.referenced_by(row, limit)?)
+            }
             Call::Attachments => answer(repositories.attachments()?.list(row)?),
             Call::BeginUpload(input) => {
                 let bucket = bucket_of(operation, bucket)?;
                 let attachments = repositories.attachments()?;
                 let (attachment, upload) = wait(attachments.begin(&input, bucket, None))?;
-                Ok(json!({ "attachment": answer(attachment)?, "upload": answer(upload)? }))
+                match upload {
+                    Some(upload) => {
+                        Ok(json!({ "attachment": answer(attachment)?, "upload": answer(upload)? }))
+                    }
+                    None => Ok(json!({ "attachment": answer(attachment)? })),
+                }
             }
             Call::CompleteUpload(file) => {
                 let bucket = bucket_of(operation, bucket)?;
@@ -546,6 +614,11 @@ mod sqlite {
                 let attachments = repositories.attachments()?;
                 answer(wait(attachments.download(&file, bucket, None))?)
             }
+            Call::CaptionAttachment { file, caption } => answer(
+                repositories
+                    .attachments()?
+                    .caption(&file, caption.as_deref())?,
+            ),
             Call::FileAttachment(input) => answer(repositories.attachments()?.file(&input)?),
             Call::RemoveAttachment(file) => {
                 repositories.attachments()?.detach(&file)?;
@@ -566,7 +639,7 @@ mod sqlite {
             operation: RowFeatureOperation,
             principal: Option<Principal>,
             request: RowFeatureRequest,
-            bucket: Option<Arc<dyn Bucket>>,
+            bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
@@ -583,7 +656,13 @@ mod sqlite {
                         repositories = repositories.with_keys(keys.as_ref());
                     }
                     let completes = matches!(call, Call::CompleteUpload(_));
-                    match run(&repositories, operation, &row, call, bucket.as_deref()) {
+                    match run(
+                        &repositories,
+                        operation,
+                        &row,
+                        call,
+                        bucket.as_ref().map(AttachmentBucket::as_ref),
+                    ) {
                         // A completion whose bytes differ removes the file
                         // before it refuses, and the removal stays: the
                         // transaction commits.

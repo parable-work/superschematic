@@ -559,7 +559,7 @@ type RustAPI struct {
 	// AttachmentsBucket, the bucket main.rs opened that holds the files,
 	// when its file operations sign URLs of one.
 	RowFeatures       bool
-	AttachmentsBucket *RustBucket
+	AttachmentsBucket *RustBucketUse
 
 	// AccessGrants is true when the API lists the active grants (#735):
 	// Implementations::new then takes Database's pool too, through whose
@@ -1109,6 +1109,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose row feature operations run on %s (#723), and opens no pool on it", in.Stack, s.Kind, in.Server, o.SchemaName, o.RowFeatureDatabase())
 			}
 			api.RowFeatures = true
+			api.FieldKeys = api.FieldKeys || o.RowFeatureFieldKeys()
 		}
 		if o.HasAccessGrantOperations() && !background {
 			if api.Database == nil || api.Database.Service != o.AccessGrantsDatabase() {
@@ -1186,9 +1187,11 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				buckets[b.Service] = h
 				s.Buckets = append(s.Buckets, h)
 			}
-			api.Buckets = append(api.Buckets, RustBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes})
+			use := RustBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes}
+			api.Buckets = append(api.Buckets, use)
 			if b.Field == o.RowFeatureBucketField() {
-				api.AttachmentsBucket = h
+				u := use
+				api.AttachmentsBucket = &u
 			}
 		}
 		if api.RowFeatures && o.RowFeatureBucket() != "" && api.AttachmentsBucket == nil {
@@ -2103,10 +2106,18 @@ func (a *RustAPI) ImplementationsArgs() []string {
 		args = append(args, a.Database.Var+".clone()")
 	}
 	if a.FieldKeys {
-		args = append(args, a.Alias+"::tables::field_keys(&"+a.Config+")?")
+		if a.Tables {
+			args = append(args, a.Alias+"::tables::field_keys(&"+a.Config+")?")
+		} else {
+			args = append(args, a.Alias+"::rowfeatures::field_keys(&"+a.Config+")?")
+		}
 	}
 	if a.RowFeatures && a.AttachmentsBucket != nil {
-		args = append(args, "Arc::clone(&"+a.AttachmentsBucket.Var+")")
+		if a.AttachmentsBucket.ContentAddressed {
+			args = append(args, "ContentBucket::new(Arc::clone(&"+a.AttachmentsBucket.Bucket.Var+"), "+strconv.FormatInt(a.AttachmentsBucket.MaxBytes, 10)+")")
+		} else {
+			args = append(args, "Arc::clone(&"+a.AttachmentsBucket.Bucket.Var+")")
+		}
 	}
 	if a.Triage && a.Wiring != nil {
 		args = append(args, a.Wiring.Wired+".inbound.clone()")

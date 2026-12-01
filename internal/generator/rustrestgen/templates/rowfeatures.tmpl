@@ -12,7 +12,7 @@
 //! the row's files reads it first, and a file of another row is the 404 of
 //! one that is not there. A refusal of the declaration's rules is the 422
 //! of its code (the HTTP runtime's orm::rowfeatures::routes).
-{{- if or .RowFeatureBucket (eq .DatabaseDialect "sqlite") }}
+{{- if or (and .RowFeatureBucket (not .RowFeatureBucketContentAddressed)) .RowFeatureFieldKeys (eq .DatabaseDialect "sqlite") }}
 
 use std::sync::Arc;
 {{- end }}
@@ -20,7 +20,11 @@ use std::sync::Arc;
 use crate::database_types;
 {{ .RowFeaturesInterfacesUse }}
 {{- if .RowFeatureBucket }}
+{{- if .RowFeatureBucketContentAddressed }}
+use crate::runtime::bucket::ContentBucket;
+{{- else }}
 use crate::runtime::bucket::Bucket;
+{{- end }}
 {{- end }}
 {{- if eq .DatabaseDialect "sqlite" }}
 use crate::runtime::orm::sqlite::{Database, Tables};
@@ -30,12 +34,31 @@ use crate::runtime::orm::postgres::Tables;
 use crate::runtime::orm::rowfeatures::routes::{
     recode, RowFeatureOp, RowFeatureOperation, RowFeatureRequest,
 };
+{{- if .RowFeatureBucket }}
+use crate::runtime::orm::rowfeatures::AttachmentBucket;
+{{- end }}
 {{- if ne .DatabaseDialect "sqlite" }}
 use crate::runtime::postgres::Pool;
 {{- end }}
 use crate::runtime::{ApiError, Principal};
 {{- if .RowFeaturesUseTypes }}
 use crate::types;
+{{- end }}
+{{- if .RowFeatureFieldKeys }}
+
+/// The keys of the `Encrypted<T>` fields of {{ .RowFeatureDatabase }} (D85): the keyring
+/// of the secret the API's config holds in `{{ .FieldKeysField }}`, which its DB
+/// service's config names (`outputs.sql.encryption.key`). The server's
+/// entrypoint passes it to `Implementations::new`, and an implementation
+/// opens its own repositories with it (`with_keys`).
+pub fn field_keys(
+    config: &crate::config::EnvConfig,
+) -> Result<
+    Arc<crate::runtime::orm::FieldKeyring>,
+    crate::runtime::orm::fieldcrypt::FieldEncryptionError,
+> {
+    crate::runtime::orm::FieldKeyring::parse(&config.{{ .FieldKeysField }}).map(Arc::new)
+}
 {{- end }}
 
 /// What the row feature operations run on: the repositories of
@@ -44,22 +67,27 @@ use crate::types;
 pub struct RowFeatures {
     tables: Tables,
 {{- if .RowFeatureBucket }}
-    bucket: Arc<dyn Bucket>,
+    bucket: AttachmentBucket,
 {{- end }}
 }
 
 impl RowFeatures {
-    /// The row feature operations over `db`{{ if .RowFeatureBucket }}, signing the URLs of a file's
+    /// The row feature operations over `db`{{ if .RowFeatureFieldKeys }}, sealing and opening `Encrypted<T>`
+    /// fields with `field_keys` (D85){{ end }}{{ if .RowFeatureBucket }}, signing the URLs of a file's
     /// upload and download of `attachments`{{ end }}.
-    pub fn new(db: {{ if eq .DatabaseDialect "sqlite" }}Arc<Database>{{ else }}Pool{{ end }}{{ if .RowFeatureBucket }}, attachments: Arc<dyn Bucket>{{ end }}) -> Self {
+{{ .RowFeaturesNewSignature }}
         Self {
 {{- if eq .DatabaseDialect "sqlite" }}
-            tables: database_types::orm::sqlite::tables(db),
+            tables: database_types::orm::sqlite::tables(db){{ if .RowFeatureFieldKeys }}.with_keys(field_keys){{ end }},
 {{- else }}
-            tables: database_types::orm::postgres::tables(db),
+            tables: database_types::orm::postgres::tables(db){{ if .RowFeatureFieldKeys }}.with_keys(field_keys){{ end }},
 {{- end }}
 {{- if .RowFeatureBucket }}
-            bucket: attachments,
+{{- if .RowFeatureBucketContentAddressed }}
+            bucket: AttachmentBucket::Content(attachments),
+{{- else }}
+            bucket: AttachmentBucket::Plain(attachments),
+{{- end }}
 {{- end }}
         }
     }
@@ -75,12 +103,7 @@ impl RowFeatures {
         let answered = self
             .tables
 {{- if .RowFeatureBucket }}
-            .row_feature(
-                operation,
-                principal,
-                request,
-                Some(Arc::clone(&self.bucket)),
-            )
+            .row_feature(operation, principal, request, Some(self.bucket.clone()))
 {{- else }}
             .row_feature(operation, principal, request, None)
 {{- end }}
@@ -103,7 +126,7 @@ pub(crate) async fn {{ .SnakeName }}(
         .with_file(args.{{ $r.FileField }})
         .with_body(&args.input)?;
 {{- else }}
-    let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?{{ if $r.FileField }}.with_file(args.{{ $r.FileField }}){{ end }}{{ if $r.Input }}.with_body(&args.input)?{{ end }};
+    let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?{{ if $r.FileField }}.with_file(args.{{ $r.FileField }}){{ end }}{{ if $r.LimitField }}.with_limit(args.{{ $r.LimitField }}){{ end }}{{ if $r.Input }}.with_body(&args.input)?{{ end }};
 {{- end }}
     row_features.serve(operation, principal, request).await
 }

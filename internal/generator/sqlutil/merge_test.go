@@ -308,3 +308,140 @@ func TestMergePlanOfUniqueIndexes(t *testing.T) {
 		t.Errorf("MergePlanOf with a unique index that lists no keys = %v, want it refused", err)
 	}
 }
+
+// TestMergePlanOfRowReferences verifies that merging a Mergeable table repoints
+// incoming @references from allowed holder tables (removing unique collisions
+// and self-references), clears outgoing @references held by `from` when the
+// merged table itself declares @references, populates MergeReach on incoming
+// holders, respects RowReferences.Tables filtering, and lowers cleanly to SQLite.
+func TestMergePlanOfRowReferences(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-references-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema.Types["Ticket"].Mergeable = true
+	schema.Types["Note"].Mergeable = true
+	// Restrict Note's @references to Note only so we also verify Tables filtering
+	// when merging Ticket (Ticket must include TicketReferences, NOT NoteReferences).
+	schema.Types["Note"].RowReferences.Tables = []string{"Note"}
+
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Merging Ticket: Ticket has unrestricted @references (self-referencing + outgoing),
+	// Note restricts @references to Note (so NoteReferences is excluded).
+	ticketPlan, err := MergePlanOf(schema, tables, "Ticket")
+	if err != nil {
+		t.Fatalf("MergePlanOf(Ticket): %v", err)
+	}
+	byStep := map[string]MergeStep{}
+	for _, s := range ticketPlan.Steps {
+		byStep[s.Source+"."+s.Field] = s
+	}
+	if _, ok := byStep["NoteReferences.targetKey"]; ok {
+		t.Fatalf("NoteReferences should be excluded when Note.RowReferences.Tables = [Note], got steps %+v", ticketPlan.Steps)
+	}
+
+	incoming, ok := byStep["TicketReferences.targetKey"]
+	if !ok {
+		t.Fatalf("missing incoming TicketReferences.targetKey step; steps = %+v", ticketPlan.Steps)
+	}
+	if len(incoming.Collisions) != 1 {
+		t.Fatalf("TicketReferences.targetKey collisions = %+v, want 1", incoming.Collisions)
+	}
+	wantSelfCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Ticket' AND moved.target_key = CAST($1 AS TEXT) AND moved.ticket_id <> $1 AND (moved.ticket_id = $2 OR EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Ticket' AND held.target_key = CAST($2 AS TEXT) AND held.role = moved.role))"
+	if incoming.Collisions[0].SQL != wantSelfCollision {
+		t.Errorf("self-holder incoming collision =\n%s\nwant\n%s", incoming.Collisions[0].SQL, wantSelfCollision)
+	}
+	wantSelfRepoint := "UPDATE ticket_references SET target_key = CAST($2 AS TEXT) WHERE target_table = 'Ticket' AND target_key = CAST($1 AS TEXT) AND ticket_id <> $1"
+	if incoming.Repoint.SQL != wantSelfRepoint {
+		t.Errorf("self-holder incoming repoint =\n%s\nwant\n%s", incoming.Repoint.SQL, wantSelfRepoint)
+	}
+	wantTicketReach := MergeReach{
+		Type: "Ticket",
+		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Ticket' AND target_key = CAST($1 AS TEXT))",
+	}
+	if incoming.Reach == nil || *incoming.Reach != wantTicketReach {
+		t.Errorf("TicketReferences.targetKey reach = %+v, want %+v", incoming.Reach, wantTicketReach)
+	}
+
+	outgoing, ok := byStep["TicketReferences.ticket"]
+	if !ok {
+		t.Fatalf("missing outgoing TicketReferences.ticket step; steps = %+v", ticketPlan.Steps)
+	}
+	wantOutgoing := "DELETE FROM ticket_references WHERE ticket_id = $1 AND ticket_id <> $2"
+	if len(outgoing.Collisions) != 1 || outgoing.Collisions[0].SQL != wantOutgoing {
+		t.Errorf("outgoing collisions = %+v, want [%s]", outgoing.Collisions, wantOutgoing)
+	}
+	if outgoing.Repoint.SQL != "" {
+		t.Errorf("outgoing repoint = %q, want empty", outgoing.Repoint.SQL)
+	}
+	if outgoing.Reach != nil {
+		t.Errorf("outgoing reach = %+v, want nil", outgoing.Reach)
+	}
+
+	// 2. Merging Note: both TicketReferences (different holder, unrestricted) and
+	// NoteReferences (same holder, Tables=[Note]) point at Note.
+	notePlan, err := MergePlanOf(schema, tables, "Note")
+	if err != nil {
+		t.Fatalf("MergePlanOf(Note): %v", err)
+	}
+	noteSteps := map[string]MergeStep{}
+	for _, s := range notePlan.Steps {
+		noteSteps[s.Source+"."+s.Field] = s
+	}
+	fromTicket, ok := noteSteps["TicketReferences.targetKey"]
+	if !ok {
+		t.Fatalf("missing TicketReferences.targetKey on Note merge; steps = %+v", notePlan.Steps)
+	}
+	wantOtherCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Note' AND moved.target_key = CAST($1 AS TEXT) AND EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Note' AND held.target_key = CAST($2 AS TEXT) AND held.role = moved.role)"
+	if len(fromTicket.Collisions) != 1 || fromTicket.Collisions[0].SQL != wantOtherCollision {
+		t.Errorf("other-holder incoming collision =\n%s\nwant\n%s", fromTicket.Collisions[0].SQL, wantOtherCollision)
+	}
+	wantOtherRepoint := "UPDATE ticket_references SET target_key = CAST($2 AS TEXT) WHERE target_table = 'Note' AND target_key = CAST($1 AS TEXT)"
+	if fromTicket.Repoint.SQL != wantOtherRepoint {
+		t.Errorf("other-holder incoming repoint =\n%s\nwant\n%s", fromTicket.Repoint.SQL, wantOtherRepoint)
+	}
+	wantFromTicketReach := MergeReach{
+		Type: "Ticket",
+		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Note' AND target_key = CAST($1 AS TEXT))",
+	}
+	if fromTicket.Reach == nil || *fromTicket.Reach != wantFromTicketReach {
+		t.Errorf("TicketReferences.targetKey reach on Note = %+v, want %+v", fromTicket.Reach, wantFromTicketReach)
+	}
+	if _, ok := noteSteps["NoteReferences.targetKey"]; !ok {
+		t.Errorf("missing NoteReferences.targetKey on Note merge")
+	}
+	if _, ok := noteSteps["NoteReferences.note"]; !ok {
+		t.Errorf("missing outgoing NoteReferences.note on Note merge")
+	}
+
+	// 3. SQLite lowering replaces $1/$2 and CAST($n AS TEXT) cleanly with ?1/?2.
+	sqlitePlan, err := SQLiteMergePlanOf(schema, tables, "Note")
+	if err != nil {
+		t.Fatalf("SQLiteMergePlanOf(Note): %v", err)
+	}
+	sqliteSteps := map[string]MergeStep{}
+	for _, s := range sqlitePlan.Steps {
+		sqliteSteps[s.Source+"."+s.Field] = s
+	}
+	sTicket := sqliteSteps["TicketReferences.targetKey"]
+	if want := "UPDATE ticket_references SET target_key = ?2 WHERE target_table = 'Note' AND target_key = ?1"; sTicket.Repoint.SQL != want {
+		t.Errorf("SQLite incoming repoint =\n%s\nwant\n%s", sTicket.Repoint.SQL, want)
+	}
+	if strings.Contains(sTicket.Collisions[0].SQL, "$") || strings.Contains(sTicket.Collisions[0].SQL, "CAST(") {
+		t.Errorf("SQLite incoming collision still contains Postgres syntax: %s", sTicket.Collisions[0].SQL)
+	}
+	if sTicket.Reach == nil || !strings.Contains(sTicket.Reach.Rows, "target_key = ?1") || strings.Contains(sTicket.Reach.Rows, "$") {
+		t.Errorf("SQLite incoming reach = %+v, want ?1", sTicket.Reach)
+	}
+	sOutgoing := sqliteSteps["NoteReferences.note"]
+	if want := "DELETE FROM note_references WHERE note_id = ?1 AND note_id <> ?2"; len(sOutgoing.Collisions) != 1 || sOutgoing.Collisions[0].SQL != want {
+		t.Errorf("SQLite outgoing delete = %+v, want [%s]", sOutgoing.Collisions, want)
+	}
+	if sOutgoing.Repoint.SQL != "" {
+		t.Errorf("SQLite outgoing repoint = %q, want empty", sOutgoing.Repoint.SQL)
+	}
+}

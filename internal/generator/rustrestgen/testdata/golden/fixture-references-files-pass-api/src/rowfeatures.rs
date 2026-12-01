@@ -18,16 +18,18 @@ use std::sync::Arc;
 use crate::database_types;
 use crate::interfaces::{
     NoteAddReferenceArgs, NoteAttachmentsArgs, NoteBacklinksArgs, NoteBeginUploadArgs,
-    NoteCompleteUploadArgs, NoteDownloadArgs, NoteFileAttachmentArgs, NoteReferencesArgs,
-    NoteRemoveReferenceArgs, TicketAddReferenceArgs, TicketAttachmentsArgs, TicketBacklinksArgs,
-    TicketBeginUploadArgs, TicketCompleteUploadArgs, TicketDownloadArgs, TicketFileAttachmentArgs,
-    TicketReferencesArgs, TicketRemoveAttachmentArgs, TicketRemoveReferenceArgs,
+    NoteCaptionAttachmentArgs, NoteCompleteUploadArgs, NoteDownloadArgs, NoteFileAttachmentArgs,
+    NoteReferencesArgs, NoteRemoveReferenceArgs, TicketAddReferenceArgs, TicketAttachmentsArgs,
+    TicketBacklinksArgs, TicketBeginUploadArgs, TicketCaptionAttachmentArgs,
+    TicketCompleteUploadArgs, TicketDownloadArgs, TicketFileAttachmentArgs, TicketReferencesArgs,
+    TicketRemoveAttachmentArgs, TicketRemoveReferenceArgs,
 };
 use crate::runtime::bucket::Bucket;
 use crate::runtime::orm::postgres::Tables;
 use crate::runtime::orm::rowfeatures::routes::{
     recode, RowFeatureOp, RowFeatureOperation, RowFeatureRequest,
 };
+use crate::runtime::orm::rowfeatures::AttachmentBucket;
 use crate::runtime::postgres::Pool;
 use crate::runtime::{ApiError, Principal};
 use crate::types;
@@ -37,7 +39,7 @@ use crate::types;
 #[derive(Clone)]
 pub struct RowFeatures {
     tables: Tables,
-    bucket: Arc<dyn Bucket>,
+    bucket: AttachmentBucket,
 }
 
 impl RowFeatures {
@@ -46,7 +48,7 @@ impl RowFeatures {
     pub fn new(db: Pool, attachments: Arc<dyn Bucket>) -> Self {
         Self {
             tables: database_types::orm::postgres::tables(db),
-            bucket: attachments,
+            bucket: AttachmentBucket::Plain(attachments),
         }
     }
 
@@ -60,12 +62,7 @@ impl RowFeatures {
     ) -> Result<T, ApiError> {
         let answered = self
             .tables
-            .row_feature(
-                operation,
-                principal,
-                request,
-                Some(Arc::clone(&self.bucket)),
-            )
+            .row_feature(operation, principal, request, Some(self.bucket.clone()))
             .await?;
         recode(answered)
     }
@@ -78,7 +75,7 @@ pub(crate) async fn note_backlinks(
     args: NoteBacklinksArgs,
 ) -> Result<types::RowBacklinks, ApiError> {
     let operation = RowFeatureOperation::new("Note", RowFeatureOp::Backlinks);
-    let request = RowFeatureRequest::new(&args.id)?;
+    let request = RowFeatureRequest::new(&args.id)?.with_limit(args.limit);
     row_features.serve(operation, principal, request).await
 }
 
@@ -112,6 +109,19 @@ pub(crate) async fn note_download(
 ) -> Result<types::RowAttachmentDownload, ApiError> {
     let operation = RowFeatureOperation::new("Note", RowFeatureOp::Download);
     let request = RowFeatureRequest::new(&args.id)?.with_file(args.file);
+    row_features.serve(operation, principal, request).await
+}
+
+/// note.captionAttachment (`PATCH /api/note/{id}/files/{file}/caption`): Note's captionAttachment (#723).
+pub(crate) async fn note_caption_attachment(
+    row_features: &RowFeatures,
+    principal: Option<Principal>,
+    args: NoteCaptionAttachmentArgs,
+) -> Result<types::RowAttachment, ApiError> {
+    let operation = RowFeatureOperation::new("Note", RowFeatureOp::CaptionAttachment);
+    let request = RowFeatureRequest::new(&args.id)?
+        .with_file(args.file)
+        .with_body(&args.input)?;
     row_features.serve(operation, principal, request).await
 }
 
@@ -179,7 +189,7 @@ pub(crate) async fn ticket_backlinks(
     args: TicketBacklinksArgs,
 ) -> Result<types::RowBacklinks, ApiError> {
     let operation = RowFeatureOperation::new("Ticket", RowFeatureOp::Backlinks);
-    let request = RowFeatureRequest::new(&args.id)?;
+    let request = RowFeatureRequest::new(&args.id)?.with_limit(args.limit);
     row_features.serve(operation, principal, request).await
 }
 
@@ -224,6 +234,19 @@ pub(crate) async fn ticket_download(
 ) -> Result<types::RowAttachmentDownload, ApiError> {
     let operation = RowFeatureOperation::new("Ticket", RowFeatureOp::Download);
     let request = RowFeatureRequest::new(&args.id)?.with_file(args.file);
+    row_features.serve(operation, principal, request).await
+}
+
+/// ticket.captionAttachment (`PATCH /api/ticket/{id}/files/{file}/caption`): Ticket's captionAttachment (#723).
+pub(crate) async fn ticket_caption_attachment(
+    row_features: &RowFeatures,
+    principal: Option<Principal>,
+    args: TicketCaptionAttachmentArgs,
+) -> Result<types::RowAttachment, ApiError> {
+    let operation = RowFeatureOperation::new("Ticket", RowFeatureOp::CaptionAttachment);
+    let request = RowFeatureRequest::new(&args.id)?
+        .with_file(args.file)
+        .with_body(&args.input)?;
     row_features.serve(operation, principal, request).await
 }
 

@@ -204,12 +204,14 @@ func (r *CompanyRepository) MergeInto(ctx context.Context, from, into types.Iden
 					result.Deleted[step.source] += n
 				}
 			}
-			n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
-			if err != nil {
-				return nil, fmt.Errorf("merge Company: repoint %s.%s: %w", step.source, step.field, err)
-			}
-			if n > 0 {
-				result.Repointed[step.source] += n
+			if step.repoint.sql != "" {
+				n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
+				if err != nil {
+					return nil, fmt.Errorf("merge Company: repoint %s.%s: %w", step.source, step.field, err)
+				}
+				if n > 0 {
+					result.Repointed[step.source] += n
+				}
 			}
 		}
 		if err := (&CompanyRepository{tx: tx, txDB: r.database()}).DeleteOne(ctx, from); err != nil {

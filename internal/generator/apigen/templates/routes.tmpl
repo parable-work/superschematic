@@ -155,7 +155,11 @@ type Config struct {
 	// Attachments is the bucket that holds the files (#723), {{ .RowFeatureBucket }}:
 	// an upload's begin and a download sign a URL of it, and an upload's
 	// completion reads the object back. A server builds it from Deps with
+{{- if .RowFeatureBucketContentAddressed }}
+	// bucket.ForContentAttachments(deps.{{ .RowFeatureBucketField }}).
+{{- else }}
 	// bucket.ForAttachments(deps.{{ .RowFeatureBucketField }}).
+{{- end }}
 	Attachments rowrefs.Bucket
 {{- end }}
 {{- if .HasGraphEndpoints }}

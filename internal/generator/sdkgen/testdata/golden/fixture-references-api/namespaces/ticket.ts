@@ -3,9 +3,11 @@
 import { HttpClient, toRequestOptions } from '../client';
 import { ValidationError } from '../types';
 import type {
+  GenericInt64,
   RowAttachment,
   RowAttachmentBeginInput,
   RowAttachmentBegun,
+  RowAttachmentCaptionInput,
   RowAttachmentDownload,
   RowAttachmentFileInput,
   RowBacklinks,
@@ -23,6 +25,7 @@ import {
   parseRowReferenceFromJSON,
   parseRowReferencesRemovedFromJSON,
   validateRowAttachmentBeginInput,
+  validateRowAttachmentCaptionInput,
   validateRowAttachmentFileInput,
   validateRowReferenceInput,
 } from '@schemas/fixture-references-api-types';
@@ -41,6 +44,7 @@ export class TicketNamespace {
    * Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.
    * @requires Authentication
    * @param id - id parameter
+   * @param params - Optional query parameters
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
    * @returns RowBacklinks
    * @throws {ValidationError} if input validation fails
@@ -48,13 +52,14 @@ export class TicketNamespace {
    */
   public async backlinks(
     id: string,
+    params?: any,
     signal?: any,
     ...extraArgs: any[]
   ): Promise<RowBacklinks> {
     // Make GET request
     const result = await this.client.get<RowBacklinks>(
       `/api/ticket/${encodeURIComponent(id)}/backlinks`,
-      { ...toRequestOptions(signal) }
+      { ...toRequestOptions(signal), params }
     );
     return parseRowBacklinksFromJSON(result);
   }
@@ -161,6 +166,41 @@ export class TicketNamespace {
       { ...toRequestOptions(signal) }
     );
     return parseRowAttachmentDownloadFromJSON(result);
+  }
+
+  /**
+   * Sets or clears the caption of one of the row's files.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param file - file parameter
+   * @param input - Request payload
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns RowAttachment
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async captionAttachment(
+    id: string,
+    file: string,
+    input: RowAttachmentCaptionInput,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<RowAttachment> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateRowAttachmentCaptionInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make PATCH request
+    const result = await this.client.patch<RowAttachment>(
+      `/api/ticket/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}/caption`,
+      input,
+      { ...toRequestOptions(signal) }
+    );
+    return parseRowAttachmentFromJSON(result);
   }
 
   /**

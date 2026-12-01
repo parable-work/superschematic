@@ -31,6 +31,8 @@ import type {
 import {
   parseRowAttachmentBeginInputFromJSON,
   parseRowAttachmentBeginInputJson,
+  parseRowAttachmentCaptionInputFromJSON,
+  parseRowAttachmentCaptionInputJson,
   parseRowAttachmentFileInputFromJSON,
   parseRowAttachmentFileInputJson,
   parseRowReferenceInputFromJSON,
@@ -46,6 +48,7 @@ export type OperationName =
   | 'noteAttachments'
   | 'noteBeginUpload'
   | 'noteDownload'
+  | 'noteCaptionAttachment'
   | 'noteCompleteUpload'
   | 'noteFileAttachment'
   | 'noteReferences'
@@ -56,6 +59,7 @@ export type OperationName =
   | 'ticketBeginUpload'
   | 'removeAttachment'
   | 'ticketDownload'
+  | 'ticketCaptionAttachment'
   | 'ticketCompleteUpload'
   | 'ticketFileAttachment'
   | 'ticketReferences'
@@ -71,7 +75,7 @@ export const operationSpecs = {
     method: 'GET',
     path: '/api/note/{id}/backlinks',
     pathParams: [{ name: 'id', kind: 'uuid', required: true }],
-    queryParams: [],
+    queryParams: [{ name: 'limit', kind: 'integer', required: false, scalar: { name: 'Generic.Int64', min: -9007199254740991, max: 9007199254740991 } }],
     bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
@@ -107,6 +111,18 @@ export const operationSpecs = {
     pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'file', kind: 'string', required: true }],
     queryParams: [],
     bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  noteCaptionAttachment: {
+    name: 'captionAttachment',
+    namespace: 'note',
+    method: 'PATCH',
+    path: '/api/note/{id}/files/{file}/caption',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'file', kind: 'string', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    input: { parse: (value: unknown) => parseRowAttachmentCaptionInputFromJSON(parseRowAttachmentCaptionInputJson(value)), required: true },
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -174,7 +190,7 @@ export const operationSpecs = {
     method: 'GET',
     path: '/api/ticket/{id}/backlinks',
     pathParams: [{ name: 'id', kind: 'uuid', required: true }],
-    queryParams: [],
+    queryParams: [{ name: 'limit', kind: 'integer', required: false, scalar: { name: 'Generic.Int64', min: -9007199254740991, max: 9007199254740991 } }],
     bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
@@ -221,6 +237,18 @@ export const operationSpecs = {
     pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'file', kind: 'string', required: true }],
     queryParams: [],
     bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  ticketCaptionAttachment: {
+    name: 'captionAttachment',
+    namespace: 'ticket',
+    method: 'PATCH',
+    path: '/api/ticket/{id}/files/{file}/caption',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }, { name: 'file', kind: 'string', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    input: { parse: (value: unknown) => parseRowAttachmentCaptionInputFromJSON(parseRowAttachmentCaptionInputJson(value)), required: true },
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -305,6 +333,7 @@ export const rowFeatureOperations = {
   noteAttachments: { type: 'Note', key: 'id', operation: 'attachments' },
   noteBeginUpload: { type: 'Note', key: 'id', operation: 'beginUpload' },
   noteDownload: { type: 'Note', key: 'id', operation: 'download' },
+  noteCaptionAttachment: { type: 'Note', key: 'id', operation: 'captionAttachment' },
   noteCompleteUpload: { type: 'Note', key: 'id', operation: 'completeUpload' },
   noteFileAttachment: { type: 'Note', key: 'id', operation: 'fileAttachment' },
   noteReferences: { type: 'Note', key: 'id', operation: 'references' },
@@ -315,6 +344,7 @@ export const rowFeatureOperations = {
   ticketBeginUpload: { type: 'Ticket', key: 'id', operation: 'beginUpload' },
   removeAttachment: { type: 'Ticket', key: 'id', operation: 'removeAttachment' },
   ticketDownload: { type: 'Ticket', key: 'id', operation: 'download' },
+  ticketCaptionAttachment: { type: 'Ticket', key: 'id', operation: 'captionAttachment' },
   ticketCompleteUpload: { type: 'Ticket', key: 'id', operation: 'completeUpload' },
   ticketFileAttachment: { type: 'Ticket', key: 'id', operation: 'fileAttachment' },
   ticketReferences: { type: 'Ticket', key: 'id', operation: 'references' },
@@ -418,6 +448,19 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.noteDownload,
       rateLimitPerMinute: rateLimits.noteDownload,
       timeoutSeconds: timeouts.noteDownload,
+    }
+  );
+  // Note's captionAttachment (#723): the runtime's handler runs it through the
+  // repositories' references and attachments, as the request's caller.
+  mountOperation(
+    router,
+    operationSpecs.noteCaptionAttachment,
+    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.noteCaptionAttachment, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.noteCaptionAttachment,
+      rateLimitPerMinute: rateLimits.noteCaptionAttachment,
+      timeoutSeconds: timeouts.noteCaptionAttachment,
     }
   );
   // Note's completeUpload (#723): the runtime's handler runs it through the
@@ -548,6 +591,19 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.ticketDownload,
       rateLimitPerMinute: rateLimits.ticketDownload,
       timeoutSeconds: timeouts.ticketDownload,
+    }
+  );
+  // Ticket's captionAttachment (#723): the runtime's handler runs it through the
+  // repositories' references and attachments, as the request's caller.
+  mountOperation(
+    router,
+    operationSpecs.ticketCaptionAttachment,
+    (ctx, request) => rowFeatureOperation(options.orm, rowFeatureOperations.ticketCaptionAttachment, ctx, request),
+    options,
+    {
+      bodyLimitBytes: bodyLimits.ticketCaptionAttachment,
+      rateLimitPerMinute: rateLimits.ticketCaptionAttachment,
+      timeoutSeconds: timeouts.ticketCaptionAttachment,
     }
   );
   // Ticket's completeUpload (#723): the runtime's handler runs it through the

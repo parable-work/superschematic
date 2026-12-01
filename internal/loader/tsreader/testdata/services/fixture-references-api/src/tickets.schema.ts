@@ -13,7 +13,7 @@ export abstract class TicketActions {}
 // removal, an upload needing notes.upload in the place of @auth's
 // any caller.
 @rowFeatureOperations(Note, {
-  operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "fileAttachment"],
+  operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "captionAttachment", "fileAttachment"],
   permissions: { beginUpload: ["notes.upload"] }
 })
 @auth

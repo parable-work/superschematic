@@ -31,6 +31,21 @@ type Bucket interface {
 	Delete(ctx context.Context, name string) error
 }
 
+// ContentBucket is a content-addressed Bucket (D142): its objects are named
+// by the SHA-256 of their bytes (sha256/<hex>), and Begin checks Has and Head
+// before signing an upload URL. When the bucket already holds the hash with
+// matching size, Begin marks the file ready directly and leaves Begun.Upload
+// nil; otherwise it signs a PUT to sha256/<hex> on the raw bucket.
+type ContentBucket interface {
+	Bucket
+	// ContentObjectName returns the object name for hash (sha256/<hex>).
+	ContentObjectName(hash string) (string, error)
+	// Has reports whether the bucket holds the bytes of hash.
+	Has(ctx context.Context, hash string) (bool, error)
+	// Head reports whether the bucket holds name and its size in bytes.
+	Head(ctx context.Context, name string) (size int64, held bool, err error)
+}
+
 // ErrObjectNotFound is what a Bucket wraps for an object that is not
 // there.
 var ErrObjectNotFound = errors.New("rowrefs: no such object")
@@ -131,10 +146,12 @@ type BeginInput struct {
 	Caption   *string
 }
 
-// Begun is what Begin answers: the pending file and its upload.
+// Begun is what Begin answers: the file and, when an upload is needed, the
+// signed PUT a browser sends its bytes with. For a ContentBucket that already
+// holds the hash with matching size, Attachment is ready and Upload is nil.
 type Begun struct {
 	Attachment Attachment `json:"attachment"`
-	Upload     Upload     `json:"upload"`
+	Upload     *Upload    `json:"upload,omitempty"`
 }
 
 // Download is what Download answers: a URL that downloads the file's
@@ -421,9 +438,17 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	if err != nil {
 		return Begun{}, err
 	}
+	cb, isContent := bucket.(ContentBucket)
 	objectKey := "attachments/" + newUUID()
+	if isContent {
+		objectKey, err = cb.ContentObjectName(in.SHA256)
+		if err != nil {
+			return Begun{}, refuse(CodeInvalid, nil, "%s", err.Error())
+		}
+	}
 	expiresAt := a.now().Add(lives)
 	var created Attachment
+	ready := false
 	err = a.host.Transaction(ctx, func(h Host) error {
 		if err := mustSee(ctx, h, in.To); err != nil {
 			return err
@@ -434,6 +459,32 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 		var caption any
 		if in.Caption != nil {
 			caption = *in.Caption
+		}
+		if isContent {
+			if err := lock(ctx, h, "attachment-object:"+objectKey); err != nil {
+				return err
+			}
+			has, err := cb.Has(ctx, in.SHA256)
+			if err != nil {
+				return err
+			}
+			if has {
+				size, held, err := cb.Head(ctx, objectKey)
+				if err != nil {
+					return err
+				}
+				if held && size == in.Size {
+					rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, NULL, 'pending') RETURNING %s`, holder.Table, holder.Row, columnsOf(wordsOf(h), holder)),
+						rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h))
+					if err != nil {
+						return err
+					}
+					created = attachmentOf(in.To.Table, holder, rows[0])
+					ready = true
+					return nil
+				}
+			}
 		}
 		rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING %s`, holder.Table, holder.Row, columnsOf(wordsOf(h), holder)),
@@ -451,11 +502,14 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	if err != nil {
 		return Begun{}, err
 	}
+	if ready {
+		return Begun{Attachment: created}, nil
+	}
 	url, err := bucket.SignedURL(ctx, objectKey, "PUT", lives, in.MediaType)
 	if err != nil {
 		return Begun{}, err
 	}
-	return Begun{Attachment: created, Upload: Upload{URL: url, Method: "PUT", Headers: map[string]string{"content-type": in.MediaType}, ExpiresAt: expiresAt}}, nil
+	return Begun{Attachment: created, Upload: &Upload{URL: url, Method: "PUT", Headers: map[string]string{"content-type": in.MediaType}, ExpiresAt: expiresAt}}, nil
 }
 
 // hashOf is the SHA-256 and the size of body, reading at most limit+1

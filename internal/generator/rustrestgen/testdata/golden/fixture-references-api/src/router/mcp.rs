@@ -29,6 +29,13 @@ pub const TOOLS: &str = r#"[
           "type": "string",
           "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "limit": {
+          "x-superschematic-scalar": "Generic.Int64",
+          "type": "integer",
+          "description": "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -55,6 +62,11 @@ pub const TOOLS: &str = r#"[
         "key": "id",
         "in": "path",
         "name": "id"
+      },
+      {
+        "key": "limit",
+        "in": "query",
+        "name": "limit"
       }
     ]
   },
@@ -234,6 +246,13 @@ pub const TOOLS: &str = r#"[
           "type": "string",
           "description": "The key of the Ticket row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "limit": {
+          "x-superschematic-scalar": "Generic.Int64",
+          "type": "integer",
+          "description": "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -260,6 +279,11 @@ pub const TOOLS: &str = r#"[
         "key": "id",
         "in": "path",
         "name": "id"
+      },
+      {
+        "key": "limit",
+        "in": "query",
+        "name": "limit"
       }
     ]
   },

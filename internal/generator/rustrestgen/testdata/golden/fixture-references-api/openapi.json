@@ -198,21 +198,42 @@
         "type": "object"
       },
       "RowAttachmentBegun": {
-        "description": "A pending file and the upload a browser sends its bytes with.",
+        "description": "A file and, when an upload is needed, the upload a browser sends its bytes with.",
         "properties": {
           "attachment": {
             "$ref": "#/components/schemas/RowAttachment",
-            "description": "The pending file."
+            "description": "The file; pending while an upload is under way, or ready directly on a content-addressed dedup hit."
           },
           "upload": {
-            "$ref": "#/components/schemas/RowAttachmentUpload",
-            "description": "The upload."
+            "description": "The upload a browser sends its bytes with; absent when a content-addressed bucket already holds the bytes.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowAttachmentUpload"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
           }
         },
         "required": [
-          "attachment",
-          "upload"
+          "attachment"
         ],
+        "type": "object"
+      },
+      "RowAttachmentCaptionInput": {
+        "description": "The caption to set on a file, or null/absent to clear it.",
+        "properties": {
+          "caption": {
+            "description": "The file's caption (at most 2000 characters); null or absent clears it.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RowAttachmentDownload": {
@@ -519,6 +540,18 @@
               "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -553,6 +586,26 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
           },
           "500": {
             "content": {
@@ -640,6 +693,16 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
           },
           "500": {
             "content": {
@@ -733,6 +796,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long). media_type: the file's media type is not allowed by the table's `@attachments` declaration. too_large: the file exceeds the maximum size the table's `@attachments` declaration allows. row_full: the row already holds the maximum number of files its `@attachments` declaration allows."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -821,6 +904,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_ready: the file is not ready to download or file onto another row."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -852,6 +955,124 @@
             "mode": "read_only"
           },
           "title": "Note: download",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/note/{id}/files/{file}/caption": {
+      "patch": {
+        "description": "Sets or clears the caption of one of the row's files.",
+        "operationId": "NoteCaptionAttachmentHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "description": "file parameter",
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowAttachmentCaptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/RowAttachment"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Note: caption attachment",
+        "tags": [
+          "note"
+        ],
+        "x-superschematic-docs": {
+          "capability": "note.caption-attachment",
+          "description": "Sets or clears the caption of one of the row's files.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Note: caption attachment",
           "visibility": "public"
         }
       }
@@ -913,6 +1134,26 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared."
           },
           "500": {
             "content": {
@@ -1012,6 +1253,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_holder: the destination table does not accept attachments. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long). media_type: the file's media type is not allowed by the table's `@attachments` declaration. too_large: the file exceeds the maximum size the table's `@attachments` declaration allows. row_full: the row already holds the maximum number of files its `@attachments` declaration allows. not_ready: the file is not ready to download or file onto another row."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1093,6 +1354,16 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
           },
           "500": {
             "content": {
@@ -1186,6 +1457,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_target: the target table does not exist in this database. table_not_allowed: the target table is not allowed by the holder's `@references` declaration. too_many: the row already holds the maximum number of references its `@references` declaration allows. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1275,6 +1566,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_target: the target table does not exist in this database. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1319,6 +1630,18 @@
               "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -1353,6 +1676,26 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
           },
           "500": {
             "content": {
@@ -1440,6 +1783,16 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
           },
           "500": {
             "content": {
@@ -1533,6 +1886,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long). media_type: the file's media type is not allowed by the table's `@attachments` declaration. too_large: the file exceeds the maximum size the table's `@attachments` declaration allows. row_full: the row already holds the maximum number of files its `@attachments` declaration allows."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1621,6 +1994,16 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1707,6 +2090,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_ready: the file is not ready to download or file onto another row."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1738,6 +2141,124 @@
             "mode": "read_only"
           },
           "title": "Ticket: download",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/ticket/{id}/files/{file}/caption": {
+      "patch": {
+        "description": "Sets or clears the caption of one of the row's files.",
+        "operationId": "TicketCaptionAttachmentHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "description": "file parameter",
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowAttachmentCaptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/RowAttachment"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Ticket: caption attachment",
+        "tags": [
+          "ticket"
+        ],
+        "x-superschematic-docs": {
+          "capability": "ticket.caption-attachment",
+          "description": "Sets or clears the caption of one of the row's files.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Ticket: caption attachment",
           "visibility": "public"
         }
       }
@@ -1799,6 +2320,26 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared."
           },
           "500": {
             "content": {
@@ -1898,6 +2439,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_holder: the destination table does not accept attachments. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long). media_type: the file's media type is not allowed by the table's `@attachments` declaration. too_large: the file exceeds the maximum size the table's `@attachments` declaration allows. row_full: the row already holds the maximum number of files its `@attachments` declaration allows. not_ready: the file is not ready to download or file onto another row."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -1979,6 +2540,16 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
           },
           "500": {
             "content": {
@@ -2072,6 +2643,26 @@
             },
             "description": "The request is not valid. `detail` says why."
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_target: the target table does not exist in this database. table_not_allowed: the target table is not allowed by the holder's `@references` declaration. too_many: the row already holds the maximum number of references its `@references` declaration allows. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
+          },
           "500": {
             "content": {
               "application/problem+json": {
@@ -2160,6 +2751,26 @@
               }
             },
             "description": "The request is not valid. `detail` says why."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_a_target: the target table does not exist in this database. invalid: an argument violates the operation's rules (for example a self-reference, an invalid role, an out-of-range limit, a malformed hash or filename, or a caption that is too long)."
           },
           "500": {
             "content": {

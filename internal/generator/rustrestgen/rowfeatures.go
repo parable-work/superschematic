@@ -38,11 +38,13 @@ type RowFeatureInfo struct {
 	Type     string
 	Bucket   string
 	// KeyField is the Args' field of the row's key, FileField the one of
-	// the file the path names (empty when it names none), and Input
-	// whether the Args hold a body.
-	KeyField  string
-	FileField string
-	Input     bool
+	// the file the path names (empty when it names none), LimitField the
+	// optional query limit of backlinks (empty for other operations), and
+	// Input whether the Args hold a body.
+	KeyField   string
+	FileField  string
+	LimitField string
+	Input      bool
 }
 
 // rowFeatureInfo is the row feature operation endpoint runs, nil for every
@@ -73,6 +75,11 @@ func rowFeatureInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*RowFeatur
 			r.KeyField = arg.Field
 		case ir.RowFeatureFileParam:
 			r.FileField = arg.Field
+		}
+	}
+	for _, arg := range info.QueryArgs {
+		if arg.Name == ir.RowFeatureLimitParam {
+			r.LimitField = arg.Field
 		}
 	}
 	if r.KeyField == "" {
@@ -137,6 +144,38 @@ func (o *APIOutput) RowFeatureBucketField() string {
 	return ""
 }
 
+// RowFeatureBucketContentAddressed reports whether the bucket the file
+// operations read is content-addressed (D142).
+func (o *APIOutput) RowFeatureBucketContentAddressed() bool {
+	bucket := o.RowFeatureBucket()
+	if bucket == "" || o.Deps == nil {
+		return false
+	}
+	for _, b := range o.Deps.Buckets {
+		if b.Service == bucket {
+			return b.ContentAddressed
+		}
+	}
+	return false
+}
+
+// RowFeaturesNewSignature is the signature of RowFeatures::new, indented as a
+// method of an impl, formatted as rustfmt lays it out.
+func (o *APIOutput) RowFeaturesNewSignature() string {
+	params := []string{"db: " + o.DatabaseType()}
+	if o.RowFeatureFieldKeys() {
+		params = append(params, "field_keys: Arc<crate::runtime::orm::FieldKeyring>")
+	}
+	if o.RowFeatureBucket() != "" {
+		if o.RowFeatureBucketContentAddressed() {
+			params = append(params, "attachments: ContentBucket")
+		} else {
+			params = append(params, "attachments: Arc<dyn Bucket>")
+		}
+	}
+	return rustFn("    ", "pub fn new", params, "Self")
+}
+
 // RowFeaturesInterfacesUse is src/rowfeatures.rs's import of the row
 // feature operations' Args structs.
 func (o *APIOutput) RowFeaturesInterfacesUse() string {
@@ -161,8 +200,7 @@ func (o *APIOutput) RowFeaturesUseTypes() bool {
 // checkRowFeatureDeps refuses row feature operations the crate cannot
 // serve: an API with no database of its own in Deps, one whose operations
 // are of another DB service, a database whose Rust types are not
-// generated, and a bucket Deps holds no field for or holds as a content
-// bucket (D142).
+// generated, and a bucket Deps holds no field for.
 func (o *APIOutput) checkRowFeatureDeps() error {
 	if !o.HasRowFeatureOperations() {
 		return nil
@@ -182,11 +220,6 @@ func (o *APIOutput) checkRowFeatureDeps() error {
 	}
 	if o.RowFeatureBucketField() == "" {
 		return fmt.Errorf("rustrestgen: %s serves files, in the bucket %s, and its Deps hold no field for it: list %s in the API's buckets (#723)", o.SchemaName, bucket, bucket)
-	}
-	for _, b := range o.Deps.Buckets {
-		if b.Service == bucket && b.ContentAddressed {
-			return fmt.Errorf("rustrestgen: %s serves files, in the bucket %s, which is content addressed (D142): the attachments sign their uploads of a plain bucket until D142's naming of an object slots in (#723)", o.SchemaName, bucket)
-		}
 	}
 	return nil
 }

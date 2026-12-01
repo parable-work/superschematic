@@ -58,11 +58,12 @@ func TestRowFeatureOperationsExpand(t *testing.T) {
 		{"references", "GET", "ticket/{id}/references", []string{"id:" + uuid}, "RowReference[]", "ticket_references", "", nil},
 		{"addReference", "POST", "ticket/{id}/references", []string{"id:" + uuid, "input:RowReferenceInput"}, "RowReference", "ticket_add_reference", "", nil},
 		{"removeReference", "POST", "ticket/{id}/references/remove", []string{"id:" + uuid, "input:RowReferenceInput"}, "RowReferencesRemoved", "", "", nil},
-		{"backlinks", "GET", "ticket/{id}/backlinks", []string{"id:" + uuid}, "RowBacklinks", "ticket_backlinks", "", nil},
+		{"backlinks", "GET", "ticket/{id}/backlinks", []string{"id:" + uuid, "limit:Generic.Int64"}, "RowBacklinks", "ticket_backlinks", "", nil},
 		{"attachments", "GET", "ticket/{id}/files", []string{"id:" + uuid}, "RowAttachment[]", "ticket_attachments", "", nil},
 		{"beginUpload", "POST", "ticket/{id}/files", []string{"id:" + uuid, "input:RowAttachmentBeginInput"}, "RowAttachmentBegun", "", "fixture-references-files", nil},
 		{"completeUpload", "POST", "ticket/{id}/files/{file}/complete", []string{"id:" + uuid, "file:string"}, "RowAttachment", "", "fixture-references-files", nil},
 		{"download", "GET", "ticket/{id}/files/{file}", []string{"id:" + uuid, "file:string"}, "RowAttachmentDownload", "", "fixture-references-files", nil},
+		{"captionAttachment", "PATCH", "ticket/{id}/files/{file}/caption", []string{"id:" + uuid, "file:string", "input:RowAttachmentCaptionInput"}, "RowAttachment", "", "", nil},
 		{"fileAttachment", "POST", "ticket/{id}/files/{file}/file", []string{"id:" + uuid, "file:string", "input:RowAttachmentFileInput"}, "RowAttachment", "", "", nil},
 		{"removeAttachment", "DELETE", "ticket/{id}/files/{file}", []string{"id:" + uuid, "file:string"}, "boolean", "", "", nil},
 	}
@@ -133,7 +134,7 @@ func TestRowFeatureOperationsExpand(t *testing.T) {
 	for _, name := range []string{
 		rowfeatureops.RowRefType, rowfeatureops.ReferenceType, rowfeatureops.ReferenceInputType, rowfeatureops.RemovedType,
 		rowfeatureops.BacklinkType, rowfeatureops.BacklinksType, rowfeatureops.AttachmentType, rowfeatureops.BeginInputType,
-		rowfeatureops.UploadType, rowfeatureops.BegunType, rowfeatureops.DownloadType, rowfeatureops.FileInputType,
+		rowfeatureops.UploadType, rowfeatureops.BegunType, rowfeatureops.DownloadType, rowfeatureops.CaptionInputType, rowfeatureops.FileInputType,
 	} {
 		if td := schema.Types[name]; td == nil || td.Origin != ir.OriginRowFeatures || td.Owner != schema.Name {
 			t.Errorf("type %s = %s", name, marshal(t, td))

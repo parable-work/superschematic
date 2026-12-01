@@ -407,8 +407,10 @@ export function createInbound(options: InboundOptions): Inbound {
           { to: { table: messageType, key: message }, name: file.name, mediaType: file.mediaType, size: file.bytes.length, sha256: sha256Hex(file.bytes) },
           { bucket: options.bucket }
         );
-        await options.bucket.put(begun.attachment.objectKey, file.bytes, { contentType: file.mediaType });
-        await attachments.complete({ table: messageType, id: begun.attachment.id }, { bucket: options.bucket });
+        if (begun.attachment.state === 'pending') {
+          await options.bucket.put(begun.attachment.objectKey, file.bytes, { contentType: file.mediaType });
+          await attachments.complete({ table: messageType, id: begun.attachment.id }, { bucket: options.bucket });
+        }
       } catch (err) {
         log.warn('inbound file dropped', { message, name: file.name, detail: err instanceof Error ? err.message : String(err) });
         dropped.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);

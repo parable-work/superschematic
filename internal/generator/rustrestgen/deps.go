@@ -684,11 +684,15 @@ func (o *APIOutput) NewSignature() string {
 	if o.HasBehaviorOperations() || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasIdempotent() {
 		params = append(params, "db: "+o.DatabaseType())
 	}
-	if o.TableFieldKeys() {
+	if o.AnyFieldKeys() {
 		params = append(params, "field_keys: Arc<crate::runtime::orm::FieldKeyring>")
 	}
 	if o.RowFeatureBucket() != "" {
-		params = append(params, "attachments: Arc<dyn Bucket>")
+		if o.RowFeatureBucketContentAddressed() {
+			params = append(params, "attachments: ContentBucket")
+		} else {
+			params = append(params, "attachments: Arc<dyn Bucket>")
+		}
 	}
 	if o.HasTriageOperations() {
 		params = append(params, "inbound: Inbound")
@@ -702,6 +706,20 @@ func (o *APIOutput) NewSignature() string {
 // API's config (field_keys).
 func (o *APIOutput) TableFieldKeys() bool {
 	return o.HasTableOperations() && o.Deps != nil && o.Deps.FieldKeys != ""
+}
+
+// RowFeatureFieldKeys reports whether the router's row feature operations
+// seal and open Encrypted<T> fields (D85, #723): Implementations::new then
+// takes the keyring of the database's key secret, which src/rowfeatures.rs
+// reads from the API's config (field_keys).
+func (o *APIOutput) RowFeatureFieldKeys() bool {
+	return o.HasRowFeatureOperations() && o.Deps != nil && o.Deps.FieldKeys != ""
+}
+
+// AnyFieldKeys reports whether either table operations or row feature
+// operations need the Encrypted<T> field keyring (D85, #723).
+func (o *APIOutput) AnyFieldKeys() bool {
+	return o.TableFieldKeys() || o.RowFeatureFieldKeys()
 }
 
 // FieldKeysField is the field of EnvConfig that holds the key secret.

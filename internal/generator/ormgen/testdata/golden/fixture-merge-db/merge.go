@@ -204,12 +204,14 @@ func (r *CustomerRepository) MergeInto(ctx context.Context, from, into types.Ide
 					result.Deleted[step.source] += n
 				}
 			}
-			n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
-			if err != nil {
-				return nil, fmt.Errorf("merge Customer: repoint %s.%s: %w", step.source, step.field, err)
-			}
-			if n > 0 {
-				result.Repointed[step.source] += n
+			if step.repoint.sql != "" {
+				n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
+				if err != nil {
+					return nil, fmt.Errorf("merge Customer: repoint %s.%s: %w", step.source, step.field, err)
+				}
+				if n > 0 {
+					result.Repointed[step.source] += n
+				}
 			}
 		}
 		if err := (&CustomerRepository{tx: tx, txDB: r.database()}).DeleteOne(ctx, from); err != nil {
@@ -401,12 +403,14 @@ func (r *LabelRepository) MergeInto(ctx context.Context, from, into types.Identi
 					result.Deleted[step.source] += n
 				}
 			}
-			n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
-			if err != nil {
-				return nil, fmt.Errorf("merge Label: repoint %s.%s: %w", step.source, step.field, err)
-			}
-			if n > 0 {
-				result.Repointed[step.source] += n
+			if step.repoint.sql != "" {
+				n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
+				if err != nil {
+					return nil, fmt.Errorf("merge Label: repoint %s.%s: %w", step.source, step.field, err)
+				}
+				if n > 0 {
+					result.Repointed[step.source] += n
+				}
 			}
 		}
 		if err := (&LabelRepository{tx: tx, txDB: r.database()}).DeleteOne(ctx, from); err != nil {

@@ -1,4 +1,4 @@
-import type { Bucket } from './bucket.js';
+import type { Bucket, ContentBucket } from './bucket.js';
 import type { RequestContext } from './operation.js';
 import { HttpProblem, internal, notFound } from './problem.js';
 import { uuidValue } from './uuid.js';
@@ -47,6 +47,7 @@ export type RowFeatureOperationName =
   | 'beginUpload'
   | 'completeUpload'
   | 'download'
+  | 'captionAttachment'
   | 'fileAttachment'
   | 'removeAttachment';
 
@@ -60,6 +61,8 @@ export interface RowFeatureOperation {
 /** A route's request as a row feature handler reads it. */
 export interface RowFeatureRequest {
   readonly path: Readonly<Record<string, unknown>>;
+  /** The query parameters, as the route's decoders read them. */
+  readonly query?: Readonly<Record<string, unknown>>;
   /** The body, as the operation's input type's parser read it. */
   readonly input?: unknown;
 }
@@ -80,14 +83,15 @@ interface RowFeatureOrm {
     add(input: { from: RowRefShape; to: RowRefShape; role?: string }): Promise<unknown>;
     remove(input: { from: RowRefShape; to: RowRefShape; role?: string }): Promise<number>;
     of(row: RowRefShape): Promise<unknown>;
-    referencedBy(row: RowRefShape): Promise<unknown>;
+    referencedBy(row: RowRefShape, options?: { readonly limit?: number }): Promise<unknown>;
   };
   readonly attachments?: {
-    begin(input: Record<string, unknown>, options: { bucket: Bucket }): Promise<unknown>;
-    complete(file: { table: string; id: string }, options: { bucket: Bucket }): Promise<unknown>;
+    begin(input: Record<string, unknown>, options: { bucket: Bucket | ContentBucket }): Promise<unknown>;
+    complete(file: { table: string; id: string }, options: { bucket: Bucket | ContentBucket }): Promise<unknown>;
     list(row: RowRefShape): Promise<unknown>;
     get(file: { table: string; id: string }): Promise<FileShape>;
-    download(file: { table: string; id: string }, options: { bucket: Bucket }): Promise<unknown>;
+    download(file: { table: string; id: string }, options: { bucket: Bucket | ContentBucket }): Promise<unknown>;
+    caption(file: { table: string; id: string; caption: string | null }): Promise<unknown>;
     detach(file: { table: string; id: string }): Promise<void>;
     file(input: Record<string, unknown>): Promise<unknown>;
   };
@@ -133,7 +137,7 @@ export async function rowFeatureOperation(
   operation: RowFeatureOperation,
   ctx: RequestContext,
   request: RowFeatureRequest,
-  bucket?: Bucket
+  bucket?: Bucket | ContentBucket
 ): Promise<unknown> {
   // The repositories as the route's principal, explicitly, so the reads
   // keep to the caller and the writes record them whichever copy of the
@@ -170,8 +174,11 @@ export async function rowFeatureOperation(
         return await references().add({ from: row, to: rowRefOf(body.to), ...(typeof body.role === 'string' ? { role: body.role } : {}) });
       case 'removeReference':
         return { removed: await references().remove({ from: row, to: rowRefOf(body.to), ...(typeof body.role === 'string' ? { role: body.role } : {}) }) };
-      case 'backlinks':
-        return await references().referencedBy(row);
+      case 'backlinks': {
+        const raw = request.query?.limit;
+        const limit = typeof raw === 'bigint' ? Number(raw) : typeof raw === 'number' ? raw : undefined;
+        return await references().referencedBy(row, limit !== undefined ? { limit } : undefined);
+      }
       case 'attachments':
         return await attachments().list(row);
       case 'beginUpload':
@@ -180,6 +187,8 @@ export async function rowFeatureOperation(
         return await attachments().complete(await file(), { bucket: files() });
       case 'download':
         return await attachments().download(await file(), { bucket: files() });
+      case 'captionAttachment':
+        return await attachments().caption({ ...(await file()), caption: typeof body.caption === 'string' ? body.caption : null });
       case 'fileAttachment':
         return await attachments().file({ ...(await file()), to: rowRefOf(body.to), ...(body.move === true ? { move: true } : {}), ...(typeof body.role === 'string' ? { role: body.role } : {}) });
       case 'removeAttachment':

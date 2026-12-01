@@ -38,6 +38,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::bucket::{Bucket, ContentBucket};
 
 /// A `@references` table's sub-table: the sub-table, its column of the
 /// row's key, whether that key is a UUID, the tables it may point at
@@ -357,6 +360,115 @@ pub fn attachment_block(file: &Attachment) -> AttachmentBlock {
 /// processor writes and a release deletes with it.
 pub fn preview_object_of(object_key: &str) -> String {
     format!("previews/{object_key}")
+}
+
+/// A bucket an attachment's upload, download or release reads: a plain
+/// bucket, or a content-addressed one (D142) whose objects are named
+/// `sha256/<hex>`.
+#[derive(Clone)]
+pub enum AttachmentBucket {
+    /// A plain bucket whose objects are named `attachments/<uuid>`.
+    Plain(Arc<dyn Bucket>),
+    /// A content-addressed bucket whose objects are named `sha256/<hex>`.
+    Content(ContentBucket),
+}
+
+impl std::fmt::Debug for AttachmentBucket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(bucket) => f.debug_tuple("Plain").field(&bucket.name()).finish(),
+            Self::Content(bucket) => f.debug_tuple("Content").field(bucket).finish(),
+        }
+    }
+}
+
+impl AttachmentBucket {
+    /// Borrows this bucket for attachment operations.
+    pub fn as_ref(&self) -> AttachmentBucketRef<'_> {
+        match self {
+            Self::Plain(bucket) => AttachmentBucketRef::Plain(bucket.as_ref()),
+            Self::Content(bucket) => AttachmentBucketRef::Content(bucket),
+        }
+    }
+
+    /// The plain bucket underlying this attachment bucket.
+    pub fn raw(&self) -> &dyn Bucket {
+        match self {
+            Self::Plain(bucket) => bucket.as_ref(),
+            Self::Content(bucket) => bucket.raw().as_ref(),
+        }
+    }
+}
+
+impl From<Arc<dyn Bucket>> for AttachmentBucket {
+    fn from(bucket: Arc<dyn Bucket>) -> Self {
+        Self::Plain(bucket)
+    }
+}
+
+impl From<ContentBucket> for AttachmentBucket {
+    fn from(bucket: ContentBucket) -> Self {
+        Self::Content(bucket)
+    }
+}
+
+/// Borrowed view of a plain or content-addressed bucket for attachment
+/// operations (`begin`, `complete`, `download`, `release`).
+#[derive(Clone, Copy)]
+pub enum AttachmentBucketRef<'a> {
+    /// A plain bucket whose objects are named `attachments/<uuid>`.
+    Plain(&'a dyn Bucket),
+    /// A content-addressed bucket whose objects are named `sha256/<hex>`.
+    Content(&'a ContentBucket),
+}
+
+impl<'a> AttachmentBucketRef<'a> {
+    /// The plain bucket whose `get`, `delete`, `head` and `signed_url` read
+    /// and write objects.
+    pub fn raw(self) -> &'a dyn Bucket {
+        match self {
+            Self::Plain(bucket) => bucket,
+            Self::Content(bucket) => bucket.raw().as_ref(),
+        }
+    }
+
+    /// The content-addressed bucket, when this is one.
+    pub fn content(self) -> Option<&'a ContentBucket> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Content(bucket) => Some(bucket),
+        }
+    }
+}
+
+impl<'a> From<&'a dyn Bucket> for AttachmentBucketRef<'a> {
+    fn from(bucket: &'a dyn Bucket) -> Self {
+        Self::Plain(bucket)
+    }
+}
+
+impl<'a> From<&'a Arc<dyn Bucket>> for AttachmentBucketRef<'a> {
+    fn from(bucket: &'a Arc<dyn Bucket>) -> Self {
+        Self::Plain(bucket.as_ref())
+    }
+}
+
+impl<'a, B: Bucket + 'static> From<&'a B> for AttachmentBucketRef<'a> {
+    fn from(bucket: &'a B) -> Self {
+        Self::Plain(bucket)
+    }
+}
+
+impl<'a> From<&'a ContentBucket> for AttachmentBucketRef<'a> {
+    fn from(bucket: &'a ContentBucket) -> Self {
+        Self::Content(bucket)
+    }
+}
+
+impl<'a> From<&'a AttachmentBucket> for AttachmentBucketRef<'a> {
+    fn from(bucket: &'a AttachmentBucket) -> Self {
+        bucket.as_ref()
+    }
 }
 
 /// The status a references or attachments refusal answers with.

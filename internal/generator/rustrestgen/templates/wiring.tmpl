@@ -353,7 +353,8 @@ impl Wired {
 {{- end }}
     pub fn new(deps: &WiringDeps, wire: Arc<dyn Wire>) -> Result<Self, BoxError> {
         let tables = {{ databaseTypesModule }}::orm::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}::tables(deps.db.clone()){{ if .TableFieldKeys }}
-            .with_keys(crate::tables::field_keys(&deps.config)?){{ end }};
+            .with_keys(crate::tables::field_keys(&deps.config)?){{ else if .RowFeatureFieldKeys }}
+            .with_keys(crate::rowfeatures::field_keys(&deps.config)?){{ end }};
 {{- if $w.Agents }}
         let requests = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.RequestsConst }})?;
         let agents = Agents::new(tables.clone(), requests.clone(), &wire.agent_endpoint())?{{ if .Providers }}

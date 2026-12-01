@@ -35,7 +35,11 @@ import (
 // AttachmentsOf is the bucket that holds the files, {{ .RowFeatureBucket }}, as the
 // ORM's attachments read it: Config.Attachments.
 func AttachmentsOf(deps Deps) rowrefs.Bucket {
+{{- if .RowFeatureBucketContentAddressed }}
+	return bucket.ForContentAttachments(deps.{{ .RowFeatureBucketField }})
+{{- else }}
 	return bucket.ForAttachments(deps.{{ .RowFeatureBucketField }})
+{{- end }}
 }
 {{- end }}
 
@@ -131,6 +135,11 @@ type rowFeatureBeginBody struct {
 	Caption   *string `json:"caption"`
 }
 
+// rowFeatureCaptionBody is the body of a file's caption update.
+type rowFeatureCaptionBody struct {
+	Caption *string `json:"caption"`
+}
+
 // rowFeatureFileBody is the body of a file's filing onto another row.
 type rowFeatureFileBody struct {
 	To   rowrefs.RowRef `json:"to"`
@@ -210,12 +219,31 @@ func (r *rowFeatureRoutes) removeAttachment(ctx context.Context, file rowrefs.Fi
 	return true, nil
 }
 {{- end }}
+{{- if .RowFeatureUses "backlinks" }}
+
+// rowFeatureLimit converts an optional backlinks limit query parameter into
+// rowrefs.ReferencedByOptions.Limit. A nil pointer leaves the default (0);
+// a non-positive value passes -1 so the runtime refuses it as invalid rather
+// than falling back to the default.
+func rowFeatureLimit(limit *int64) int {
+	if limit == nil {
+		return 0
+	}
+	if *limit <= 0 {
+		return -1
+	}
+	if *limit > 1001 {
+		return 1001
+	}
+	return int(*limit)
+}
+{{- end }}
 {{- range .RowFeatureEndpoints }}
 {{- $op := .RowFeatureOperation }}
 {{- $result := .GoResultType }}
 
 // {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: {{ $op.Type }}'s {{ $op.Operation }} (#723).
-func (r *{{ .RowFeatureRoutes }}) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- if .HasInput }}, input *types.{{ .InputType }}{{- end }}) ({{ .GoResultType }}, error) {
+func (r *{{ .RowFeatureRoutes }}) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .ArgQueryParams }}, {{ .Name }} {{ if .IsArray }}[]{{ else if not .Required }}*{{ end }}{{ .GoType }}{{- end }}{{- if .HasInput }}, input *types.{{ .InputType }}{{- end }}) ({{ .GoResultType }}, error) {
 	row := rowrefs.RowRef{Table: {{ printf "%q" $op.Type }}, Key: rowFeatureKey({{ .RowFeatureKeyParam }})}
 {{- if .RowFeatureNamesFile }}
 	ref, err := r.file(ctx, row, file)

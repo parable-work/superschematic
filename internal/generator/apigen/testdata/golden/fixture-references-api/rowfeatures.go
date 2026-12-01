@@ -122,6 +122,11 @@ type rowFeatureBeginBody struct {
 	Caption   *string `json:"caption"`
 }
 
+// rowFeatureCaptionBody is the body of a file's caption update.
+type rowFeatureCaptionBody struct {
+	Caption *string `json:"caption"`
+}
+
 // rowFeatureFileBody is the body of a file's filing onto another row.
 type rowFeatureFileBody struct {
 	To   rowrefs.RowRef `json:"to"`
@@ -198,10 +203,27 @@ func (r *rowFeatureRoutes) removeAttachment(ctx context.Context, file rowrefs.Fi
 	return true, nil
 }
 
+// rowFeatureLimit converts an optional backlinks limit query parameter into
+// rowrefs.ReferencedByOptions.Limit. A nil pointer leaves the default (0);
+// a non-positive value passes -1 so the runtime refuses it as invalid rather
+// than falling back to the default.
+func rowFeatureLimit(limit *int64) int {
+	if limit == nil {
+		return 0
+	}
+	if *limit <= 0 {
+		return -1
+	}
+	if *limit > 1001 {
+		return 1001
+	}
+	return int(*limit)
+}
+
 // Backlinks serves GET /api/note/{id}/backlinks: Note's backlinks (#723).
-func (r *noteRowFeatures) Backlinks(ctx context.Context, id types.IdentityUUID) (*types.RowBacklinks, error) {
+func (r *noteRowFeatures) Backlinks(ctx context.Context, id types.IdentityUUID, limit *int64) (*types.RowBacklinks, error) {
 	row := rowrefs.RowRef{Table: "Note", Key: rowFeatureKey(id)}
-	out, err := r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{})
+	out, err := r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{Limit: rowFeatureLimit(limit)})
 	return rowFeatureResult[*types.RowBacklinks](out, err)
 }
 
@@ -232,6 +254,21 @@ func (r *noteRowFeatures) Download(ctx context.Context, id types.IdentityUUID, f
 	}
 	out, err := r.attachments().Download(ctx, ref, r.bucket, 0)
 	return rowFeatureResult[*types.RowAttachmentDownload](out, err)
+}
+
+// CaptionAttachment serves PATCH /api/note/{id}/files/{file}/caption: Note's captionAttachment (#723).
+func (r *noteRowFeatures) CaptionAttachment(ctx context.Context, id types.IdentityUUID, file string, input *types.RowAttachmentCaptionInput) (*types.RowAttachment, error) {
+	row := rowrefs.RowRef{Table: "Note", Key: rowFeatureKey(id)}
+	ref, err := r.file(ctx, row, file)
+	if err != nil {
+		return rowFeatureResult[*types.RowAttachment](nil, err)
+	}
+	var body rowFeatureCaptionBody
+	if err := rowFeatureDecode(input, &body); err != nil {
+		return rowFeatureResult[*types.RowAttachment](nil, err)
+	}
+	out, err := r.attachments().Caption(ctx, ref, body.Caption)
+	return rowFeatureResult[*types.RowAttachment](out, err)
 }
 
 // CompleteUpload serves POST /api/note/{id}/files/{file}/complete: Note's completeUpload (#723).
@@ -290,9 +327,9 @@ func (r *noteRowFeatures) RemoveReference(ctx context.Context, id types.Identity
 }
 
 // Backlinks serves GET /api/ticket/{id}/backlinks: Ticket's backlinks (#723).
-func (r *ticketRowFeatures) Backlinks(ctx context.Context, id types.IdentityUUID) (*types.RowBacklinks, error) {
+func (r *ticketRowFeatures) Backlinks(ctx context.Context, id types.IdentityUUID, limit *int64) (*types.RowBacklinks, error) {
 	row := rowrefs.RowRef{Table: "Ticket", Key: rowFeatureKey(id)}
-	out, err := r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{})
+	out, err := r.references().ReferencedBy(ctx, row, rowrefs.ReferencedByOptions{Limit: rowFeatureLimit(limit)})
 	return rowFeatureResult[*types.RowBacklinks](out, err)
 }
 
@@ -334,6 +371,21 @@ func (r *ticketRowFeatures) Download(ctx context.Context, id types.IdentityUUID,
 	}
 	out, err := r.attachments().Download(ctx, ref, r.bucket, 0)
 	return rowFeatureResult[*types.RowAttachmentDownload](out, err)
+}
+
+// CaptionAttachment serves PATCH /api/ticket/{id}/files/{file}/caption: Ticket's captionAttachment (#723).
+func (r *ticketRowFeatures) CaptionAttachment(ctx context.Context, id types.IdentityUUID, file string, input *types.RowAttachmentCaptionInput) (*types.RowAttachment, error) {
+	row := rowrefs.RowRef{Table: "Ticket", Key: rowFeatureKey(id)}
+	ref, err := r.file(ctx, row, file)
+	if err != nil {
+		return rowFeatureResult[*types.RowAttachment](nil, err)
+	}
+	var body rowFeatureCaptionBody
+	if err := rowFeatureDecode(input, &body); err != nil {
+		return rowFeatureResult[*types.RowAttachment](nil, err)
+	}
+	out, err := r.attachments().Caption(ctx, ref, body.Caption)
+	return rowFeatureResult[*types.RowAttachment](out, err)
 }
 
 // CompleteUpload serves POST /api/ticket/{id}/files/{file}/complete: Ticket's completeUpload (#723).

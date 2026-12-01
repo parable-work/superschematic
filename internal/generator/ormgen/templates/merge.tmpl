@@ -126,7 +126,9 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 			{{- end }}
 		},
 		{{- end }}
+		{{- if .Repoint.SQL }}
 		repoint: mergeStatement{sql: {{ goRawString .Repoint.SQL }}{{ if .Repoint.Actor }}, actor: true{{ end }}},
+		{{- end }}
 		{{- if and $.HeldByAccess .Reach }}
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
@@ -272,12 +274,14 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 					result.Deleted[step.source] += n
 				}
 			}
-			n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
-			if err != nil {
-				return nil, fmt.Errorf("merge {{ .TypeName }}: repoint %s.%s: %w", step.source, step.field, err)
-			}
-			if n > 0 {
-				result.Repointed[step.source] += n
+			if step.repoint.sql != "" {
+				n, err := step.repoint.run(ctx, tx, fromKey, intoKey, actor)
+				if err != nil {
+					return nil, fmt.Errorf("merge {{ .TypeName }}: repoint %s.%s: %w", step.source, step.field, err)
+				}
+				if n > 0 {
+					result.Repointed[step.source] += n
+				}
 			}
 		}
 		{{- if .Merge.HistoryActor }}

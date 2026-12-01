@@ -16,7 +16,7 @@ export abstract class IssueOperations {}
 
 // A note's: the same, but its files are never removed through the API.
 @rowFeatureOperations(Note, {
-  operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "fileAttachment"]
+  operations: ["references", "addReference", "removeReference", "backlinks", "attachments", "beginUpload", "completeUpload", "download", "captionAttachment", "fileAttachment"]
 })
 @auth
 export abstract class NoteOperations {}

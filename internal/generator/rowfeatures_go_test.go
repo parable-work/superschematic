@@ -47,6 +47,20 @@ func TestRowFeaturesGoServerEndToEnd(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set " + behaviorServerDatabaseEnv + " to run the generated Go server's references and files against Postgres")
 	}
+	runGoRowFeatures(t, "postgres", dsn)
+}
+
+// TestRowFeaturesGoServerOnSQLite runs the same cases over a SQLite file
+// with the build's SQLite DDL applied, needing no database server (#723).
+func TestRowFeaturesGoServerOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated Go server's references and files on SQLite in -short mode")
+	}
+	runGoRowFeatures(t, "sqlite", "")
+}
+
+func runGoRowFeatures(t *testing.T, dialect, dsn string) {
+	t.Helper()
 	const db, api = "fixture-references-db", "fixture-references-api"
 	paths := testpaths.Local(t)
 	outputRoot := t.TempDir()
@@ -54,17 +68,20 @@ func TestRowFeaturesGoServerEndToEnd(t *testing.T) {
 	loadDependency := func(name string) (*ir.Schema, error) {
 		return loader.LoadService(filepath.Join(tsFixtures, name))
 	}
+	dialects := []any{"postgres"}
+	if dialect == "sqlite" {
+		dialects = []any{"sqlite", "postgres"}
+	}
 	for _, service := range []string{db, api} {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)
 		}
 		if service == db {
-			// The database's Go types and ORM, beside its TypeScript ones,
-			// on Postgres alone.
+			// The database's Go types and ORM, beside its TypeScript ones.
 			types, _ := cfg.Outputs["types"].(map[string]any)
 			types["go"] = map[string]any{"enabled": true}
-			cfg.Outputs["sql"] = map[string]any{"dialects": []any{"postgres"}}
+			cfg.Outputs["sql"] = map[string]any{"dialects": dialects}
 		}
 		if _, err := Run(schema, cfg, Options{
 			OutputRoot:     outputRoot,
@@ -80,14 +97,27 @@ func TestRowFeaturesGoServerEndToEnd(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(apiDir, "testdata"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, db), "create.sql"), filepath.Join(apiDir, "testdata", "create.sql"))
+	if dialect == "sqlite" {
+		ddl, err := os.ReadFile(filepath.Join(SQLDir(outputRoot, db), SQLiteSubdir, "create.sql"))
+		if err != nil {
+			t.Fatalf("read SQLite DDL: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(apiDir, "testdata", "sqlite.sql"), ddl, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, db), "create.sql"), filepath.Join(apiDir, "testdata", "create.sql"))
+	}
 	if err := os.WriteFile(filepath.Join(apiDir, "rowfeatures_server_test.go"), []byte(rowFeaturesGoServerTest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	names := naming.Default()
 	sdkModule := names.GoSDKModule(api)
 	dbTypes := names.GoTypesModule(db)
-	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "ROW_FEATURES_TEST_DATABASE_URL=" + dsn}
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "ROW_FEATURES_TEST_DIALECT=" + dialect}
+	if dsn != "" {
+		env = append(env, "ROW_FEATURES_TEST_DATABASE_URL="+dsn)
+	}
 	var out []byte
 	for _, args := range [][]string{
 		{"mod", "edit", "-require=" + sdkModule + "@v0.0.0-00010101000000-000000000000", "-replace=" + sdkModule + "=../../sdk/go/" + api,

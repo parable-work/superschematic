@@ -8,10 +8,9 @@ use tokio_postgres::types::ToSql;
 
 use super::shared::{AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql};
 use super::{
-    Attachment, Backlinks, Download, FileRef, PendingFile, Processed, ProcessingKind, Reference,
-    RowRef, Upload,
+    Attachment, AttachmentBucketRef, Backlinks, Download, FileRef, PendingFile, Processed,
+    ProcessingKind, Reference, RowRef, Upload,
 };
-use crate::bucket::Bucket;
 use crate::orm::postgres::{cell_value, failure, CoreClient, Repositories};
 use crate::orm::{Column, Definition, Error, FindOptions, Values};
 use crate::queue::codec::{param_text, Text};
@@ -197,22 +196,29 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     /// Starts an upload of a file to its row: a pending file, held to the
     /// declaration's bounds with the row's other files and uploads, and a
     /// URL the browser PUTs the bytes to, which expires after `expires_in`
-    /// (an hour unless set). In the caller's transaction.
-    pub async fn begin(
+    /// (an hour unless set). Over a [`crate::bucket::ContentBucket`] (D142),
+    /// objects are named `sha256/<hex>`; when the bucket already holds the
+    /// hash with matching size, the file is marked ready directly and the
+    /// returned upload is `None`. In the caller's transaction.
+    pub async fn begin<'b>(
         &self,
         input: &BeginFile,
-        bucket: &dyn Bucket,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
-    ) -> Result<(Attachment, Upload), Error> {
-        self.0.begin(input, bucket, expires_in).await
+    ) -> Result<(Attachment, Option<Upload>), Error> {
+        self.0.begin(input, bucket.into(), expires_in).await
     }
 
     /// Checks an upload's bytes against the size and SHA-256 its `begin`
     /// declared, and makes the file ready; a file whose bytes differ is
     /// removed, and its object with it once the released message's worker
     /// runs.
-    pub async fn complete(&self, file: &FileRef, bucket: &dyn Bucket) -> Result<Attachment, Error> {
-        self.0.complete(file, bucket).await
+    pub async fn complete<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+    ) -> Result<Attachment, Error> {
+        self.0.complete(file, bucket.into().raw()).await
     }
 
     /// The ready files of `row`, oldest first.
@@ -228,13 +234,13 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     /// A URL that downloads the file's bytes until it expires (an hour
     /// unless set), and the file, whose preview this first view asks: most
     /// files are never viewed, so none is made at upload.
-    pub async fn download(
+    pub async fn download<'b>(
         &self,
         file: &FileRef,
-        bucket: &dyn Bucket,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
     ) -> Result<Download, Error> {
-        self.0.download(file, bucket, expires_in).await
+        self.0.download(file, bucket.into().raw(), expires_in).await
     }
 
     /// Sets the file's caption, or clears it with `None`.
@@ -266,8 +272,12 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     /// calls: deletes the object, and its preview's, once no file names
     /// it; uploads never completed are removed first. Answers whether it
     /// deleted the object. In the caller's transaction.
-    pub async fn release(&self, object_key: &str, bucket: &dyn Bucket) -> Result<bool, Error> {
-        self.0.release(object_key, bucket).await
+    pub async fn release<'b>(
+        &self,
+        object_key: &str,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+    ) -> Result<bool, Error> {
+        self.0.release(object_key, bucket.into().raw()).await
     }
 
     /// The objects whose extraction or preview a processor has yet to

@@ -176,6 +176,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/note/{id}/files/{file}",
 			Handler: createNoteDownloadHandler(&noteRowFeatures{rowFeatureRoutes{db: cfg.DB, bucket: cfg.Attachments}}),
 		},
+		// Sets or clears the caption of one of the row's files.
+		{
+			Method:  "PATCH",
+			Path:    "/note/{id}/files/{file}/caption",
+			Handler: createNoteCaptionAttachmentHandler(&noteRowFeatures{rowFeatureRoutes{db: cfg.DB}}),
+		},
 		// Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.
 		{
 			Method:  "POST",
@@ -235,6 +241,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Method:  "GET",
 			Path:    "/ticket/{id}/files/{file}",
 			Handler: createTicketDownloadHandler(&ticketRowFeatures{rowFeatureRoutes{db: cfg.DB, bucket: cfg.Attachments}}),
+		},
+		// Sets or clears the caption of one of the row's files.
+		{
+			Method:  "PATCH",
+			Path:    "/ticket/{id}/files/{file}/caption",
+			Handler: createTicketCaptionAttachmentHandler(&ticketRowFeatures{rowFeatureRoutes{db: cfg.DB}}),
 		},
 		// Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.
 		{
@@ -304,6 +316,8 @@ func createNoteBacklinksHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
 			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
 			return
 		}
+		// Extract query parameters
+		Limit := parseIntQueryParamPtr(r, "limit")
 
 		// Ensure request context is still valid before entering implementation logic.
 		if err := CheckContext(r.Context()); err != nil {
@@ -313,7 +327,7 @@ func createNoteBacklinksHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
 		}
 
 		// Call implementation
-		result, err := impl.Backlinks(callerContext(r.Context()), Id)
+		result, err := impl.Backlinks(callerContext(r.Context()), Id, Limit)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
@@ -484,6 +498,84 @@ func createNoteDownloadHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
 
 		// Call implementation
 		result, err := impl.Download(callerContext(r.Context()), Id, File)
+		if err != nil {
+			// Get logger from context and use proper error handling
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createNoteCaptionAttachmentHandler creates a handler for PATCH /api/note/{id}/files/{file}/caption
+//
+// Sets or clears the caption of one of the row's files.
+//
+// It runs Note's captionAttachment (#723), an operation of a table's references and
+// files of fixture-references-db, through the method of rowfeatures.go that serves it:
+// no implementation method serves it.
+func createNoteCaptionAttachmentHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		FileStr, err := runtimerouting.PathParam(r, "file")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "file must be percent-encoded UTF-8")
+			return
+		}
+		if FileStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "file is required")
+			return
+		}
+		File := FileStr
+		// Parse and validate input: a body, JSON, an object with only the
+		// keys the input type declares, then the type's decoding and rules,
+		// each refused with the 400 every generated server sends.
+		var input types.RowAttachmentCaptionInput
+		rawInput, refusal := bodyargs.ReadInput(r.Body, input.JSONFieldNames())
+		if refusal != nil {
+			RespondInputRefusal(w, r, refusal)
+			return
+		}
+		if err := json.Unmarshal(rawInput, &input); err != nil {
+			// A string an enum lacks, which its decoder refuses, is "enum"
+			// at its path beside the type's other rules, as every server
+			// answers it.
+			RespondInputRefusal(w, r, bodyargs.DecodeRefusal(rawInput, &input, err))
+			return
+		}
+
+		// Validate input
+		if validationErrors := input.Validate(); validationErrors.HasErrors() {
+			RespondInputRefusal(w, r, bodyargs.Mismatch("validation failed", validationErrors))
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Call implementation
+		result, err := impl.CaptionAttachment(callerContext(r.Context()), Id, File, &input)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
@@ -836,6 +928,8 @@ func createTicketBacklinksHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
 			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
 			return
 		}
+		// Extract query parameters
+		Limit := parseIntQueryParamPtr(r, "limit")
 
 		// Ensure request context is still valid before entering implementation logic.
 		if err := CheckContext(r.Context()); err != nil {
@@ -845,7 +939,7 @@ func createTicketBacklinksHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
 		}
 
 		// Call implementation
-		result, err := impl.Backlinks(callerContext(r.Context()), Id)
+		result, err := impl.Backlinks(callerContext(r.Context()), Id, Limit)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
@@ -1072,6 +1166,84 @@ func createTicketDownloadHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
 
 		// Call implementation
 		result, err := impl.Download(callerContext(r.Context()), Id, File)
+		if err != nil {
+			// Get logger from context and use proper error handling
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Respond with result
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createTicketCaptionAttachmentHandler creates a handler for PATCH /api/ticket/{id}/files/{file}/caption
+//
+// Sets or clears the caption of one of the row's files.
+//
+// It runs Ticket's captionAttachment (#723), an operation of a table's references and
+// files of fixture-references-db, through the method of rowfeatures.go that serves it:
+// no implementation method serves it.
+func createTicketCaptionAttachmentHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+		FileStr, err := runtimerouting.PathParam(r, "file")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "file must be percent-encoded UTF-8")
+			return
+		}
+		if FileStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "file is required")
+			return
+		}
+		File := FileStr
+		// Parse and validate input: a body, JSON, an object with only the
+		// keys the input type declares, then the type's decoding and rules,
+		// each refused with the 400 every generated server sends.
+		var input types.RowAttachmentCaptionInput
+		rawInput, refusal := bodyargs.ReadInput(r.Body, input.JSONFieldNames())
+		if refusal != nil {
+			RespondInputRefusal(w, r, refusal)
+			return
+		}
+		if err := json.Unmarshal(rawInput, &input); err != nil {
+			// A string an enum lacks, which its decoder refuses, is "enum"
+			// at its path beside the type's other rules, as every server
+			// answers it.
+			RespondInputRefusal(w, r, bodyargs.DecodeRefusal(rawInput, &input, err))
+			return
+		}
+
+		// Validate input
+		if validationErrors := input.Validate(); validationErrors.HasErrors() {
+			RespondInputRefusal(w, r, bodyargs.Mismatch("validation failed", validationErrors))
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Call implementation
+		result, err := impl.CaptionAttachment(callerContext(r.Context()), Id, File, &input)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())

@@ -11,6 +11,12 @@ use crate::types;
 pub struct NoteNamespace {
     client: HttpClient,
 }
+#[derive(Debug, Clone)]
+pub struct BacklinksQueryParams {
+    pub limit: Option<types::GenericInt64>,
+}
+
+
 
 impl NoteNamespace {
     pub(crate) fn new(
@@ -62,15 +68,23 @@ impl NoteNamespace {
     ///
     /// Requires authentication.
     ///
+    /// - `query`: optional query parameters for this request.
+    ///
     /// - `options.timeout_ms`: optional per-request timeout override.
     /// - `options.request_hook`: optional request builder hook.
     pub async fn backlinks(
         &self,
         id: types::IdentityUUID,
+        query: Option<&BacklinksQueryParams>,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowBacklinks, SDKError> {
         let path = &format!("/api/note/{}/backlinks", runtime::path_segment(&id));
-        let query_params: Vec<(String, String)> = Vec::new();
+        let mut query_params: Vec<(String, String)> = Vec::new();
+        if let Some(query) = query {
+            if let Some(query_param_value) = &query.limit {
+            query_params.push(("limit".to_string(), query_param_value.to_string()));
+            }
+        }
         self.client
             .request_json("GET", path, &query_params, None, options)
             .await
@@ -94,6 +108,28 @@ impl NoteNamespace {
         let body = Some(input_value);
         self.client
             .request_json("POST", path, &query_params, body, options)
+            .await
+    }
+    /// Sets or clears the caption of one of the row's files.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn caption_attachment(
+        &self,
+        id: types::IdentityUUID,
+        file: String,
+        input: types::RowAttachmentCaptionInput,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<types::RowAttachment, SDKError> {
+        let path = &format!("/api/note/{}/files/{}/caption", runtime::path_segment(&id), runtime::path_segment(&file));
+        let input_value = serde_json::to_value(&input)?;
+        runtime::validate_input("RowAttachmentCaptionInput", &input_value)?;
+        let query_params: Vec<(String, String)> = Vec::new();
+        let body = Some(input_value);
+        self.client
+            .request_json("PATCH", path, &query_params, body, options)
             .await
     }
     /// Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.

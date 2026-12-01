@@ -3412,8 +3412,10 @@ class TableRepository implements PlainRepository<Values> {
           const { rowCount } = await run(runner, collision.sql, args(collision));
           if (rowCount > 0) deleted[step.source] = (deleted[step.source] ?? 0) + rowCount;
         }
-        const { rowCount } = await run(runner, step.repoint.sql, args(step.repoint));
-        if (rowCount > 0) repointed[step.source] = (repointed[step.source] ?? 0) + rowCount;
+        if (step.repoint.sql !== '') {
+          const { rowCount } = await run(runner, step.repoint.sql, args(step.repoint));
+          if (rowCount > 0) repointed[step.source] = (repointed[step.source] ?? 0) + rowCount;
+        }
       }
       if (merge.historyActor) await run(runner, this.orm.clearHistoryActor, []);
       await repo.deleteOne(input.from);

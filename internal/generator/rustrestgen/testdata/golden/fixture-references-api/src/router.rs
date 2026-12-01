@@ -31,10 +31,13 @@ mod mcp;
 // How the router decodes each operation's arguments (ParamSpec): the kind,
 // the declared bounds and the scalar's own constraints of each.
 static NOTE_BACKLINKS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static NOTE_BACKLINKS_LIMIT: ParamSpec = ParamSpec::new("limit", ParamKind::Integer).scalar(ScalarConstraints::new("Generic.Int64").min(-9007199254740991.0).max(9007199254740991.0));
 static NOTE_ATTACHMENTS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_BEGIN_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_DOWNLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_DOWNLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
+static NOTE_CAPTION_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static NOTE_CAPTION_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static NOTE_COMPLETE_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_COMPLETE_UPLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static NOTE_FILE_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -43,12 +46,15 @@ static NOTE_REFERENCES_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).req
 static NOTE_ADD_REFERENCE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_REMOVE_REFERENCE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_BACKLINKS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static TICKET_BACKLINKS_LIMIT: ParamSpec = ParamSpec::new("limit", ParamKind::Integer).scalar(ScalarConstraints::new("Generic.Int64").min(-9007199254740991.0).max(9007199254740991.0));
 static TICKET_ATTACHMENTS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_BEGIN_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_REMOVE_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_REMOVE_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static TICKET_DOWNLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_DOWNLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
+static TICKET_CAPTION_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static TICKET_CAPTION_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static TICKET_COMPLETE_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_COMPLETE_UPLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static TICKET_FILE_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -117,6 +123,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     router = router.route("/api/note/{id}/files/{file}", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("captionAttachment")
+        .apply(patch(handle_note_caption_attachment));
+    router = router.route("/api/note/{id}/files/{file}/caption", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("completeUpload")
         .apply(post(handle_note_complete_upload));
     router = router.route("/api/note/{id}/files/{file}/complete", route);
@@ -165,6 +176,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("download")
         .apply(get(handle_ticket_download));
     router = router.route("/api/ticket/{id}/files/{file}", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("captionAttachment")
+        .apply(patch(handle_ticket_caption_attachment));
+    router = router.route("/api/ticket/{id}/files/{file}/caption", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("completeUpload")
@@ -236,9 +252,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of note.backlinks in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_backlinks(captures: &HashMap<String, String>) -> Result<NoteBacklinksArgs, ApiError> {
+fn decode_note_backlinks(captures: &HashMap<String, String>, query: &QueryValues) -> Result<NoteBacklinksArgs, ApiError> {
     Ok(NoteBacklinksArgs {
         id: NOTE_BACKLINKS_ID.path(captures)?,
+        limit: NOTE_BACKLINKS_LIMIT.query(query)?,
     })
 }
 
@@ -249,6 +266,7 @@ impl NoteBacklinksArgs {
     /// answers.
     pub fn check(&self) -> Result<(), ApiError> {
         NOTE_BACKLINKS_ID.check_value(ParamLocation::Path, &self.id)?;
+        NOTE_BACKLINKS_LIMIT.check_value(ParamLocation::Query, &self.limit)?;
         Ok(())
     }
 }
@@ -278,7 +296,7 @@ async fn handle_note_backlinks(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let args = match decode_note_backlinks(&path_params) {
+    let args = match decode_note_backlinks(&path_params, &query) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -574,6 +592,105 @@ async fn handle_note_download(
     // Note's download (#723): run through the references and
     // attachments of fixture-references-db's repositories, as the request's caller.
     let result = crate::rowfeatures::note_download(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_response(result, request_id.as_deref())
+}
+
+/// Decodes the arguments of note.captionAttachment in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_note_caption_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteCaptionAttachmentArgs, ApiError> {
+    Ok(NoteCaptionAttachmentArgs {
+        id: NOTE_CAPTION_ATTACHMENT_ID.path(captures)?,
+        file: NOTE_CAPTION_ATTACHMENT_FILE.path(captures)?,
+        input: required_input(body, types::validators::parse_row_attachment_caption_input)?,
+    })
+}
+
+impl NoteCaptionAttachmentArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        NOTE_CAPTION_ATTACHMENT_ID.check_value(ParamLocation::Path, &self.id)?;
+        NOTE_CAPTION_ATTACHMENT_FILE.check_value(ParamLocation::Path, &self.file)?;
+        check_input(&self.input, types::validators::prepare_row_attachment_caption_input)?;
+        Ok(())
+    }
+}
+
+async fn handle_note_caption_attachment(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    // The body is JSON whatever its Content-Type, as the Go and TypeScript
+    // servers read it; an empty body is none.
+    let body = match json_body(body) {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        body.clone()
+    } else {
+        None
+    };
+    let args = match decode_note_caption_attachment(&path_params, body) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("patch"), "/api/note/{id}/files/{file}/caption".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "note.captionAttachment",
+            method: "PATCH",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        gate_body.as_ref(),
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    // Note's captionAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_caption_attachment(
         &state.implementations.row_features,
         ctx.principal.clone(),
         args,
@@ -1045,9 +1162,10 @@ async fn handle_note_remove_reference(
 
 /// Decodes the arguments of ticket.backlinks in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_backlinks(captures: &HashMap<String, String>) -> Result<TicketBacklinksArgs, ApiError> {
+fn decode_ticket_backlinks(captures: &HashMap<String, String>, query: &QueryValues) -> Result<TicketBacklinksArgs, ApiError> {
     Ok(TicketBacklinksArgs {
         id: TICKET_BACKLINKS_ID.path(captures)?,
+        limit: TICKET_BACKLINKS_LIMIT.query(query)?,
     })
 }
 
@@ -1058,6 +1176,7 @@ impl TicketBacklinksArgs {
     /// answers.
     pub fn check(&self) -> Result<(), ApiError> {
         TICKET_BACKLINKS_ID.check_value(ParamLocation::Path, &self.id)?;
+        TICKET_BACKLINKS_LIMIT.check_value(ParamLocation::Query, &self.limit)?;
         Ok(())
     }
 }
@@ -1087,7 +1206,7 @@ async fn handle_ticket_backlinks(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let args = match decode_ticket_backlinks(&path_params) {
+    let args = match decode_ticket_backlinks(&path_params, &query) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -1468,6 +1587,105 @@ async fn handle_ticket_download(
     // Ticket's download (#723): run through the references and
     // attachments of fixture-references-db's repositories, as the request's caller.
     let result = crate::rowfeatures::ticket_download(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_response(result, request_id.as_deref())
+}
+
+/// Decodes the arguments of ticket.captionAttachment in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_ticket_caption_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCaptionAttachmentArgs, ApiError> {
+    Ok(TicketCaptionAttachmentArgs {
+        id: TICKET_CAPTION_ATTACHMENT_ID.path(captures)?,
+        file: TICKET_CAPTION_ATTACHMENT_FILE.path(captures)?,
+        input: required_input(body, types::validators::parse_row_attachment_caption_input)?,
+    })
+}
+
+impl TicketCaptionAttachmentArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        TICKET_CAPTION_ATTACHMENT_ID.check_value(ParamLocation::Path, &self.id)?;
+        TICKET_CAPTION_ATTACHMENT_FILE.check_value(ParamLocation::Path, &self.file)?;
+        check_input(&self.input, types::validators::prepare_row_attachment_caption_input)?;
+        Ok(())
+    }
+}
+
+async fn handle_ticket_caption_attachment(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    // The body is JSON whatever its Content-Type, as the Go and TypeScript
+    // servers read it; an empty body is none.
+    let body = match json_body(body) {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        body.clone()
+    } else {
+        None
+    };
+    let args = match decode_ticket_caption_attachment(&path_params, body) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("patch"), "/api/ticket/{id}/files/{file}/caption".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "ticket.captionAttachment",
+            method: "PATCH",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        gate_body.as_ref(),
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    // Ticket's captionAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_caption_attachment(
         &state.implementations.row_features,
         ctx.principal.clone(),
         args,

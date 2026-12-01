@@ -12,6 +12,7 @@ import type {
 
 export interface NoteBacklinksParams {
   id: string;
+  limit?: number;
 }
 
 export interface NoteAttachmentsParams {
@@ -28,6 +29,12 @@ export interface NoteBeginUploadParams {
 }
 
 export interface NoteDownloadParams {
+  file: string;
+  id: string;
+}
+
+export interface NoteCaptionAttachmentParams {
+  caption?: string;
   file: string;
   id: string;
 }
@@ -63,6 +70,7 @@ export interface NoteRemoveReferenceParams {
 
 export interface TicketBacklinksParams {
   id: string;
+  limit?: number;
 }
 
 export interface TicketAttachmentsParams {
@@ -84,6 +92,12 @@ export interface TicketRemoveAttachmentParams {
 }
 
 export interface TicketDownloadParams {
+  file: string;
+  id: string;
+}
+
+export interface TicketCaptionAttachmentParams {
+  caption?: string;
   file: string;
   id: string;
 }
@@ -236,6 +250,7 @@ export const NOTE_BACKLINKS = 'note.backlinks' as const;
 export const NOTE_ATTACHMENTS = 'note.attachments' as const;
 export const NOTE_BEGIN_UPLOAD = 'note.beginUpload' as const;
 export const NOTE_DOWNLOAD = 'note.download' as const;
+export const NOTE_CAPTION_ATTACHMENT = 'note.captionAttachment' as const;
 export const NOTE_COMPLETE_UPLOAD = 'note.completeUpload' as const;
 export const NOTE_FILE_ATTACHMENT = 'note.fileAttachment' as const;
 export const NOTE_REFERENCES = 'note.references' as const;
@@ -246,6 +261,7 @@ export const TICKET_ATTACHMENTS = 'ticket.attachments' as const;
 export const TICKET_BEGIN_UPLOAD = 'ticket.beginUpload' as const;
 export const TICKET_REMOVE_ATTACHMENT = 'ticket.removeAttachment' as const;
 export const TICKET_DOWNLOAD = 'ticket.download' as const;
+export const TICKET_CAPTION_ATTACHMENT = 'ticket.captionAttachment' as const;
 export const TICKET_COMPLETE_UPLOAD = 'ticket.completeUpload' as const;
 export const TICKET_FILE_ATTACHMENT = 'ticket.fileAttachment' as const;
 export const TICKET_REFERENCES = 'ticket.references' as const;
@@ -261,6 +277,7 @@ export type ToolName =
   | typeof NOTE_ATTACHMENTS
   | typeof NOTE_BEGIN_UPLOAD
   | typeof NOTE_DOWNLOAD
+  | typeof NOTE_CAPTION_ATTACHMENT
   | typeof NOTE_COMPLETE_UPLOAD
   | typeof NOTE_FILE_ATTACHMENT
   | typeof NOTE_REFERENCES
@@ -271,6 +288,7 @@ export type ToolName =
   | typeof TICKET_BEGIN_UPLOAD
   | typeof TICKET_REMOVE_ATTACHMENT
   | typeof TICKET_DOWNLOAD
+  | typeof TICKET_CAPTION_ATTACHMENT
   | typeof TICKET_COMPLETE_UPLOAD
   | typeof TICKET_FILE_ATTACHMENT
   | typeof TICKET_REFERENCES
@@ -286,6 +304,7 @@ export const TOOL_NAMES: ToolName[] = [
   NOTE_ATTACHMENTS,
   NOTE_BEGIN_UPLOAD,
   NOTE_DOWNLOAD,
+  NOTE_CAPTION_ATTACHMENT,
   NOTE_COMPLETE_UPLOAD,
   NOTE_FILE_ATTACHMENT,
   NOTE_REFERENCES,
@@ -296,6 +315,7 @@ export const TOOL_NAMES: ToolName[] = [
   TICKET_BEGIN_UPLOAD,
   TICKET_REMOVE_ATTACHMENT,
   TICKET_DOWNLOAD,
+  TICKET_CAPTION_ATTACHMENT,
   TICKET_COMPLETE_UPLOAD,
   TICKET_FILE_ATTACHMENT,
   TICKET_REFERENCES,
@@ -337,12 +357,13 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:889d9d22cb68e4f9e68fac978fbb58d82402cce448157d77a83f3f69dff3eb46',
+    inputSchemaDigest: 'sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     },
@@ -476,6 +497,43 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachmentDownload object`
+    }
+  },
+  [NOTE_CAPTION_ATTACHMENT]: {
+    name: 'note.captionAttachment',
+    operationId: 'NoteCaptionAttachmentHandler',
+    title: `Note: caption attachment`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
+    },
+    capability: 'note.caption-attachment',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Sets or clears the caption of one of the row's files.`,
+    namespace: 'note',
+    methodName: 'captionAttachment',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:6c3814d3fc05bc0c3774714a247f40d76b6f9e8606f97d3e60306f10aa0ddaea',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowAttachment object`
     }
   },
   [NOTE_COMPLETE_UPLOAD]: {
@@ -707,12 +765,13 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:cbaebb02a108f4452d031fdb00a88e187bff8eb43a16aa8d2420d22777af15bd',
+    inputSchemaDigest: 'sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     },
@@ -882,6 +941,43 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachmentDownload object`
+    }
+  },
+  [TICKET_CAPTION_ATTACHMENT]: {
+    name: 'ticket.captionAttachment',
+    operationId: 'TicketCaptionAttachmentHandler',
+    title: `Ticket: caption attachment`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
+    },
+    capability: 'ticket.caption-attachment',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Sets or clears the caption of one of the row's files.`,
+    namespace: 'ticket',
+    methodName: 'captionAttachment',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:f86c02730e7097a76f363ec342bee86fc00ae1383b354c3e1199a0695124ce18',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowAttachment object`
     }
   },
   [TICKET_COMPLETE_UPLOAD]: {
@@ -1131,6 +1227,7 @@ export const openAIFunctions: OpenAIFunction[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1171,6 +1268,20 @@ export const openAIFunctions: OpenAIFunction[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'note.captionAttachment',
+    description: `Sets or clears the caption of one of the row's files.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
@@ -1254,6 +1365,7 @@ export const openAIFunctions: OpenAIFunction[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1307,6 +1419,20 @@ export const openAIFunctions: OpenAIFunction[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'ticket.captionAttachment',
+    description: `Sets or clears the caption of one of the row's files.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
@@ -1409,6 +1535,7 @@ export const anthropicTools: AnthropicTool[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1449,6 +1576,20 @@ export const anthropicTools: AnthropicTool[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'note.captionAttachment',
+    description: `Sets or clears the caption of one of the row's files.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
@@ -1532,6 +1673,7 @@ export const anthropicTools: AnthropicTool[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1585,6 +1727,20 @@ export const anthropicTools: AnthropicTool[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'ticket.captionAttachment',
+    description: `Sets or clears the caption of one of the row's files.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caption: {"description":"The file's caption (at most 2000 characters); null or absent clears it.","type":["string","null"]},
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
@@ -1682,6 +1838,7 @@ export type ToolParams = {
   [NOTE_ATTACHMENTS]: NoteAttachmentsParams;
   [NOTE_BEGIN_UPLOAD]: NoteBeginUploadParams;
   [NOTE_DOWNLOAD]: NoteDownloadParams;
+  [NOTE_CAPTION_ATTACHMENT]: NoteCaptionAttachmentParams;
   [NOTE_COMPLETE_UPLOAD]: NoteCompleteUploadParams;
   [NOTE_FILE_ATTACHMENT]: NoteFileAttachmentParams;
   [NOTE_REFERENCES]: NoteReferencesParams;
@@ -1692,6 +1849,7 @@ export type ToolParams = {
   [TICKET_BEGIN_UPLOAD]: TicketBeginUploadParams;
   [TICKET_REMOVE_ATTACHMENT]: TicketRemoveAttachmentParams;
   [TICKET_DOWNLOAD]: TicketDownloadParams;
+  [TICKET_CAPTION_ATTACHMENT]: TicketCaptionAttachmentParams;
   [TICKET_COMPLETE_UPLOAD]: TicketCompleteUploadParams;
   [TICKET_FILE_ATTACHMENT]: TicketFileAttachmentParams;
   [TICKET_REFERENCES]: TicketReferencesParams;
@@ -1724,13 +1882,15 @@ export async function invokeTool<T extends ToolName>(
 ): Promise<unknown> {
   switch (toolName) {
     case NOTE_BACKLINKS:
-      return sdk.note.backlinks((params as NoteBacklinksParams).id);
+      return sdk.note.backlinks((params as NoteBacklinksParams).id, { limit: (params as NoteBacklinksParams).limit });
     case NOTE_ATTACHMENTS:
       return sdk.note.attachments((params as NoteAttachmentsParams).id);
     case NOTE_BEGIN_UPLOAD:
       return sdk.note.beginUpload((params as NoteBeginUploadParams).id, { name: (params as NoteBeginUploadParams).name, mediaType: (params as NoteBeginUploadParams).mediaType, size: (params as NoteBeginUploadParams).size, sha256: (params as NoteBeginUploadParams).sha256, caption: (params as NoteBeginUploadParams).caption });
     case NOTE_DOWNLOAD:
       return sdk.note.download((params as NoteDownloadParams).id, (params as NoteDownloadParams).file);
+    case NOTE_CAPTION_ATTACHMENT:
+      return sdk.note.captionAttachment((params as NoteCaptionAttachmentParams).id, (params as NoteCaptionAttachmentParams).file, { caption: (params as NoteCaptionAttachmentParams).caption });
     case NOTE_COMPLETE_UPLOAD:
       return sdk.note.completeUpload((params as NoteCompleteUploadParams).id, (params as NoteCompleteUploadParams).file);
     case NOTE_FILE_ATTACHMENT:
@@ -1742,7 +1902,7 @@ export async function invokeTool<T extends ToolName>(
     case NOTE_REMOVE_REFERENCE:
       return sdk.note.removeReference((params as NoteRemoveReferenceParams).id, { to: (params as NoteRemoveReferenceParams).to, role: (params as NoteRemoveReferenceParams).role });
     case TICKET_BACKLINKS:
-      return sdk.ticket.backlinks((params as TicketBacklinksParams).id);
+      return sdk.ticket.backlinks((params as TicketBacklinksParams).id, { limit: (params as TicketBacklinksParams).limit });
     case TICKET_ATTACHMENTS:
       return sdk.ticket.attachments((params as TicketAttachmentsParams).id);
     case TICKET_BEGIN_UPLOAD:
@@ -1751,6 +1911,8 @@ export async function invokeTool<T extends ToolName>(
       return sdk.ticket.removeAttachment((params as TicketRemoveAttachmentParams).id, (params as TicketRemoveAttachmentParams).file);
     case TICKET_DOWNLOAD:
       return sdk.ticket.download((params as TicketDownloadParams).id, (params as TicketDownloadParams).file);
+    case TICKET_CAPTION_ATTACHMENT:
+      return sdk.ticket.captionAttachment((params as TicketCaptionAttachmentParams).id, (params as TicketCaptionAttachmentParams).file, { caption: (params as TicketCaptionAttachmentParams).caption });
     case TICKET_COMPLETE_UPLOAD:
       return sdk.ticket.completeUpload((params as TicketCompleteUploadParams).id, (params as TicketCompleteUploadParams).file);
     case TICKET_FILE_ATTACHMENT:
