@@ -318,12 +318,15 @@ fails the build:
 
 A General schema whose class carries `@envVars` gets the class's
 `values-schema.json` in `api/<name>`, and an environment loader next to it
-in the language `outputs.types` picks: Go when `go` is on, Rust when only
-`rust` is. The Go loader imports the Go types, so with neither on the build
-writes no loader there, rather than a Go module that cannot compile. When
-`typescript` is on, the TypeScript types package gets the TypeScript
-loader, `config.ts`, exported as `<types package>/config`, whichever
-standalone loader the build writes. With none of the three the build logs
+in each language `outputs.types` picks: the Go loader (`config.go` and its
+`go.mod`) when `go` is on, the Rust loader (`src/config.rs`) when `rust`
+is, and both, side by side, when both are, as for a schema that a Go
+service and a Rust one share. The Go loader imports the Go types, so with
+neither on the build writes no loader there, rather than a Go module that
+cannot compile. When `typescript` is on, the TypeScript types package gets
+the TypeScript loader, `config.ts`, exported as `<types package>/config`,
+whichever standalone loaders the build writes. With none of the three the
+build logs
 `- env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one`.
 
 `--with-deps` also builds every service the target transitively depends
@@ -919,7 +922,8 @@ and D59 records it; [Stacks](/superschematic/guides/stacks/#start-a-stack)
 walks through it.
 
 1. Write each service's sentinel, as a build does, and discover the
-   services under `<services-root>`, `./schemas/services` without one.
+   services under `<services-root>`: without one, `./services` when the
+   working directory holds `superschematic.toml`, else `./schemas/services`.
 2. Read each API's operations. An API is exposed when an end user or a
    third party calls one of its operations: one whose service clause,
    its own or its set's, is none or `@allowService`. An API whose every
@@ -1091,8 +1095,9 @@ runs it on `127.0.0.1` at the environment's port until Ctrl-C. It needs
 cargo, and Bun for a site, and no Docker.
 
 Without a directory, dev runs the working directory when it is a Stack
-service, else the one Stack service under `./schemas/services`. It needs
-Docker and Go.
+service, else the one Stack service under `./services` when the working
+directory holds `superschematic.toml`, else under `./schemas/services`. It
+needs Docker and Go.
 
 Dev builds once. A schema edit while it runs reaches the servers only
 through another `stack dev`, which rebuilds the stack's services and
@@ -1263,7 +1268,7 @@ It refuses a queue no DB service of the stack declares.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./schemas/services` | the Stack service directory |
+| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
 | `--naming` | `<stack>/../../superschematic.toml` | naming config file |
 | `--format` | `text` | `text`, or `json` for the runner's result: the operation, and the `total` and `messages` it listed or the `ids` it changed |
 | `--param` | none | `<name>=<value>`, repeatable: a parameter's value, for a member of a parameterized environment on a cloud target |
@@ -1304,7 +1309,7 @@ Each of the others takes these flags:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./schemas/services` | the Stack service directory |
+| `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
 | `--naming` | `<stack>/../../superschematic.toml` | naming config file |
 | `--program-dir` | `<schemas-root>/dist/program/<stack>/<environment>` | where to render the provisioner's program |
 | `--param` | none | a parameter's value for one run of a parameterized environment, `<name>=<value>`; repeatable. `plan`, `build`, `deploy`, `destroy`, `outputs` and `unlock` take it |

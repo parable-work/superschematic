@@ -101,7 +101,8 @@ of the same name, its config and src, or writes another beside it.
 Last, it loads the stack and resolves each environment, as the stack
 generator does, and prints the commands to run next.
 
-Without a directory, init writes under ./schemas/services.
+Without a directory, init writes under ./services when the working
+directory holds superschematic.toml, else ./schemas/services.
 
 Examples:
   superschematic stack init
@@ -110,7 +111,7 @@ Examples:
   superschematic stack init ./schemas/services --name shop-stack --expose shop-api`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root := defaultServicesRoot
+			root := ""
 			if len(args) == 1 {
 				root = args[0]
 			}
@@ -183,6 +184,13 @@ type stackInitValues struct {
 }
 
 func runStackInit(cmd *cobra.Command, a *app, flags *stackInitFlags, servicesRoot string) error {
+	if servicesRoot == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		servicesRoot = defaultServicesRoot(cwd)
+	}
 	servicesRoot, err := filepath.Abs(servicesRoot)
 	if err != nil {
 		return err
@@ -531,12 +539,14 @@ func printStackInitSummary(w io.Writer, tree *stackInitTree, plan *stackinit.Pla
 // directory when the stack commands would not find it on their own.
 func printStackInitNext(w io.Writer, tree *stackInitTree, plan *stackinit.Plan, dir string) {
 	// The stack commands take the working directory when it is a Stack
-	// service, else the one Stack service under ./schemas/services.
+	// service, else the one Stack service under the default services root
+	// (./services when the working directory holds superschematic.toml,
+	// else ./schemas/services).
 	found := true
 	if cwd, err := os.Getwd(); err == nil {
 		alone := len(tree.stacks) == 0 || (len(tree.stacks) == 1 && filepath.Clean(tree.stacks[0].Dir) == filepath.Clean(dir))
 		found = filepath.Clean(dir) == filepath.Clean(cwd) ||
-			(filepath.Clean(tree.servicesRoot) == filepath.Join(cwd, defaultServicesRoot) && alone)
+			(filepath.Clean(tree.servicesRoot) == filepath.Clean(defaultServicesRoot(cwd)) && alone)
 	}
 	devDir, stackFlag := "", ""
 	if !found {

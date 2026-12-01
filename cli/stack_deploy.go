@@ -80,7 +80,7 @@ type stackFlags struct {
 // register adds the shared flags; a command that runs one run of an
 // environment takes --param too.
 func (f *stackFlags) register(cmd *cobra.Command, run bool) {
-	cmd.Flags().StringVar(&f.stackDir, "stack", "", "the Stack service directory (default: the working directory when it is one, else the one Stack service under ./schemas/services)")
+	cmd.Flags().StringVar(&f.stackDir, "stack", "", stackFlagUsage)
 	addNamingFlag(cmd, &f.namingPath, "(default <stack>/../../superschematic.toml)")
 	cmd.Flags().StringVar(&f.programDir, "program-dir", "", "render the provisioner's program here (default <schemas-root>/dist/program/<stack>/<environment>)")
 	if run {

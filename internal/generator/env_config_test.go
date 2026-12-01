@@ -14,12 +14,15 @@ import (
 
 const envLoaderSkippedLine = "  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one\n"
 
-// The standalone env loader's language follows outputs.types. The Go
-// loader's go.mod requires and replaces the Go types module, so it is
-// written only when that module is; with neither Go nor Rust types the run
-// writes the language-neutral values schema alone. The TypeScript loader is
-// config.ts in the TypeScript types package, beside whichever standalone
-// loader the run writes. A run with no loader in any language logs why.
+// The standalone env loaders' languages follow outputs.types: a Go loader
+// with the Go types, a Rust loader with the Rust types, and both, side by
+// side with one values schema, with both. The Go loader's go.mod requires
+// and replaces the Go types module, so it is written only when that module
+// is; with neither Go nor Rust types the run writes the language-neutral
+// values schema alone. The TypeScript loader is config.ts in the
+// TypeScript types package, beside whichever standalone loaders the run
+// writes. A run with no loader in any language logs why. A file holds the
+// same bytes whichever other loaders the run writes beside it.
 func TestRunWritesTheEnvLoaderInATypesLanguage(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -31,9 +34,12 @@ func TestRunWritesTheEnvLoaderInATypesLanguage(t *testing.T) {
 		{"none", nil, []string{"values-schema.json"}},
 		{"go", []string{LangGo}, []string{"config.go", "go.mod", "values-schema.json"}},
 		{"rust", []string{LangRust}, []string{"src/config.rs", "values-schema.json"}},
-		{"go and rust", []string{LangGo, LangRust}, []string{"config.go", "go.mod", "values-schema.json"}},
+		{"go and rust", []string{LangGo, LangRust}, []string{"config.go", "go.mod", "src/config.rs", "values-schema.json"}},
 		{"go and typescript", []string{LangGo, LangTypeScript}, []string{"config.go", "go.mod", "values-schema.json"}},
+		{"rust and typescript", []string{LangRust, LangTypeScript}, []string{"src/config.rs", "values-schema.json"}},
+		{"every language", []string{LangGo, LangRust, LangTypeScript, LangPython}, []string{"config.go", "go.mod", "src/config.rs", "values-schema.json"}},
 	}
+	written := map[string]string{}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-general"))
@@ -66,6 +72,16 @@ func TestRunWritesTheEnvLoaderInATypesLanguage(t *testing.T) {
 			}
 			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 				t.Errorf("%s holds %v, want %v", dir, got, tc.want)
+			}
+			for _, file := range got {
+				data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if before, ok := written[file]; ok && before != string(data) {
+					t.Errorf("%s differs from the one an earlier case wrote:\n%s", file, data)
+				}
+				written[file] = string(data)
 			}
 
 			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {

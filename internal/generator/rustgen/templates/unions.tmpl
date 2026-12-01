@@ -111,5 +111,19 @@ impl {{.Name}} {
     }
 }
 {{- end}}
+{{- if $.HasValidation}}
+
+impl {{.Name}} {
+    /// Checks the member the union holds, as the member's `validate()` does.
+    #[must_use]
+    pub fn validate(&self) -> crate::validation::ValidationErrors {
+        match self {
+{{- range .Types}}
+            Self::{{.}}(member) => member.validate(),
+{{- end}}
+        }
+    }
+}
+{{- end}}
 
 {{end -}}

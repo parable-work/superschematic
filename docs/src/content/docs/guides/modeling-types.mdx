@@ -265,6 +265,20 @@ also writes each bound as a constant beside its type,
 a form or a truncation reads it from the type. It writes the bounds of
 operation arguments too, `<Namespace><Operation><Argument>Max` and the
 like in `argument_limits.go`, so a caller pages at the router's maximum.
+In TypeScript,
+[`typescript.limit_constants = "on"`](/superschematic/reference/naming/#typescriptlimit_constants)
+writes the same bounds as one object per type, `<Type>Limits`, and one
+per operation, `<Namespace><Operation>ArgumentLimits`, in the types
+package's `types/types.ts`.
+
+In Rust,
+[`rust.limit_constants = "on"`](/superschematic/reference/naming/#rustlimit_constants)
+writes the same bounds as associated constants of each struct,
+`Order::NOTES_MAX_LENGTH` and the like, and the arguments' in
+`src/argument_limits.rs`, and
+[`rust.validate_methods = "on"`](/superschematic/reference/naming/#rustvalidate_methods)
+gives each struct and union `validate()`, which checks these rules on a
+typed value and returns the broken ones by field path.
 
 A field, list element or map value whose object type another service
 declares is checked by that service's own generated validator, in every
@@ -291,7 +305,10 @@ Go gets `type Currency string` with a constant per member, `IsValid()` and
 `Values()`, and, with the naming file's
 [`go.enum_text_methods = "on"`](/superschematic/reference/naming/#goenum_text_methods),
 `Title()` and `Action()` from the `title:` and `action:` lines of each
-member's comment. TypeScript gets the same `enum`, Python a `str` `Enum`
+member's comment. With
+[`go.enums_package = "on"`](/superschematic/reference/naming/#goenums_package)
+the enum is declared in a package of the module that has no cgo, and the
+types package aliases it. TypeScript gets the same `enum`, Python a `str` `Enum`
 and Rust an `enum` with one serde rename per member. A value outside the
 enum fails validation with the `enum` rule, and a DB table's column of
 the enum has a `CHECK` that its members' values hold it to.
@@ -605,8 +622,27 @@ reports every one that is missing or invalid at once, never a value:
 | Language | Loader | Where |
 | --- | --- | --- |
 | Go | `LoadConfig() (*ServiceConfig, error)`; it also reads a `.env` file when one is present | `api/<service>`, when `outputs.types` lists Go |
-| Rust | `load_config()` | `api/<service>`, when `outputs.types` lists Rust but not Go |
+| Rust | `load_config()`; it also reads a `.env` file when one is present | `api/<service>/src/config.rs`, when `outputs.types` lists Rust, beside the Go loader when it lists Go too |
 | TypeScript | `loadServiceConfig()`, from the types package's `./config` export; it reads no `.env` file | the TypeScript types package ([TypeScript](/superschematic/install/typescript/#load-environment-variables)) |
+
+The Rust loader holds a number as an `i64` or an `f64` and a scalar's
+text as a `String`, so it checks a number's range itself: it refuses a
+value below the minimum or above the maximum of the field's scalar, such
+as a port's 1 to 65535, narrowed by the field's own
+`Validate<T, { min, max }>`, with `environment variable <NAME> must be at
+least <min>` or `must be at most <max>`. An optional field with no default
+is 0 when unset and is checked only when set. A float that is not finite
+is refused too. An optional string or enum with no default is an empty
+`String` when unset, and a set enum must be one of its values.
+`src/config.rs` belongs to the Rust API crate when the
+schema has one, and any other crate includes it by `#[path]` and depends
+on `dotenvy`. The functions that read the environment allow clippy's
+`disallowed_methods`, so a project whose `clippy.toml` bans `std::env::var`
+everywhere else still passes. With
+[`rust.env_fragment_macros`](/superschematic/reference/naming/#rustenv_fragment_macros)
+on, the file also holds a macro for each class the config extends or
+composes, which implements a trait of yours with one method per field
+that class declares.
 
 Beside the loader, `api/<service>/values-schema.json` is a JSON Schema of
 the variables (types, defaults and which are required), with an
@@ -650,7 +686,12 @@ TypeScript API package's `loadEnvConfig()` and the Rust API crate's
   Python, and `maskSecrets<Type>()` in TypeScript;
 - an `@envVars` field marked secret is `"secret": true` in
   `values-schema.json`, and the TypeScript loader holds it as a
-  `SecretValue` that prints as `[secret]` until you call `reveal()`.
+  `SecretValue` that prints as `[secret]` until you call `reveal()`;
+- the Rust loader holds it as a `String`, and the `Debug` of a config
+  with a secret, and of the API's `EnvConfig` that holds the same
+  settings, is written by hand: `{:?}` prints `[secret]` for each secret
+  field, set or not, and every other field's value. A config with no
+  secret derives `Debug`.
 
 Rust types have no mask helper.
 

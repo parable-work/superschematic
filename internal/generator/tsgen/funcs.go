@@ -27,6 +27,7 @@ func customTemplateFuncs() template.FuncMap {
 		"ormPGTypesVersion":        func() string { return ORMPGTypesVersion },
 		"typescriptVersion":        func() string { return tsutil.TypeScriptVersion },
 		"tsDoc":                    tsDoc,
+		"enumHasText":              enumHasText,
 		"secretMaskValue":          secretMaskValue,
 		"hasStringValidator": func(s ScalarInfo) bool {
 			return s.TSType() == "string" && s.Primitive == ir.LanguageString
@@ -251,8 +252,10 @@ func tsDoc(doc, linePrefix string) string {
 // from there.
 func scalarLibTypeName(s ScalarInfo) string {
 	// JSONValue (Generic.JSON) is declared by superscalar whatever the
-	// scalar's primitive.
-	if s.Primitive != ir.LanguageObject && s.TSType() != "JSONValue" {
+	// scalar's primitive, and so is the type of a scalar whose value is a
+	// JSON object or array: its primitive is string when the catalog reads
+	// it from JSON text, and its validator still names the type.
+	if s.Primitive != ir.LanguageObject && s.TSType() != "JSONValue" && s.StructuredJSON == "" {
 		return ""
 	}
 	if s.TSType() == "" || !isImportableType(s.TSType()) {

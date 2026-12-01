@@ -328,7 +328,8 @@ func (o *ModuleOutput) filterImports(usedAliases map[string]bool) []ModuleImport
 
 // WriteTypes writes all generated module files into outputDir: go.mod,
 // scalars.go, enums.go, types.go, unions.go, identity.go, behaviors.go,
-// state_machines.go, projection_capture.go, README.md and the descriptors.
+// state_machines.go, projection_capture.go, README.md and the descriptors,
+// and with go.enums_package = "on" the enums package, enums/enums.go.
 // Files whose content would be empty are removed when stale.
 func WriteTypes(output *ModuleOutput, outputDir string) error {
 	return WriteTypesWithProfile(output, outputDir, nil, false)
@@ -357,6 +358,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		// uncompilable Go (the go.mod requires superscalar unconditionally).
 		{Condition: output.WritesScalars(), Template: "scalars.tmpl", Filename: "scalars.go"},
 		{Condition: len(output.Enums) > 0 || len(output.ImportedEnums) > 0, Template: "enums.tmpl", Filename: "enums.go"},
+		{Condition: output.WritesEnumsPackage(), Template: "enums.tmpl", Filename: enumsPackageFile},
 		{Condition: len(output.Types) > 0 || len(output.ImportedTypes) > 0 || len(output.ImportedUnions) > 0, Template: "types.tmpl", Filename: "types.go"},
 		{Condition: len(output.Unions) > 0, Template: "unions.tmpl", Filename: "unions.go"},
 		{Condition: output.Identity != nil, Template: "identity.tmpl", Filename: "identity.go"},
@@ -366,10 +368,24 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		{Condition: len(output.ArgumentLimits) > 0, Template: "argument_limits.tmpl", Filename: "argument_limits.go"},
 	}
 
+	// enums.tmpl renders a file of enums: enums.go of the types package,
+	// and enums.go of the enums package (go.enums_package).
+	enumsFiles := map[string]EnumsFile{
+		filepath.Join(outputDir, "enums.go"):       output.enumsFile(),
+		filepath.Join(outputDir, enumsPackageFile): output.enumsPackage(),
+	}
 	if err := codegen.WriteConditionalFilesParallel(conditionalFiles, outputDir, func(templateName, outputPath string) error {
+		if file, ok := enumsFiles[outputPath]; ok {
+			return generateFile(generator, templateName, outputPath, file)
+		}
 		return generateFile(generator, templateName, outputPath, output)
 	}); err != nil {
 		return err
+	}
+	if !output.WritesEnumsPackage() {
+		if err := removeEmptyEnumsPackage(outputDir); err != nil {
+			return err
+		}
 	}
 
 	if err := generateFile(generator, "readme.tmpl", filepath.Join(outputDir, "README.md"), output); err != nil {

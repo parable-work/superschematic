@@ -235,9 +235,17 @@ type Naming struct {
 	// Go is the [go] table: shapes of the generated Go types and ORM that
 	// a project whose Go code another compiler's output shaped can set.
 	Go GoConfig `toml:"go"`
+	// Rust is the [rust] table: shapes of the generated Rust types and env
+	// loader that a project whose Rust code another compiler's output
+	// shaped can set.
+	Rust RustConfig `toml:"rust"`
 	// GoAPI is the [go_api] table: how the generated Go API routers answer
 	// a request they refuse, and the symbols they write beside the routes.
 	GoAPI GoAPIConfig `toml:"go_api"`
+	// TypeScript is the [typescript] table: shapes of the generated
+	// TypeScript types package that a project whose TypeScript code
+	// another compiler's output shaped can set.
+	TypeScript TypeScriptConfig `toml:"typescript"`
 
 	// TypeComments is how the TypeScript reader reads the comment of a
 	// declaration: a class, an interface, a type alias or an enum.
@@ -1015,7 +1023,9 @@ func Default() Naming {
 			StateGuardTerminal: DefaultGuardTerminal,
 			StateGuardRefused:  DefaultGuardRefused,
 		},
-		Go: defaultGoConfig(),
+		Go:         defaultGoConfig(),
+		Rust:       defaultRustConfig(),
+		TypeScript: defaultTypeScriptConfig(),
 		AuthoringPackages: []string{
 			"@superschematic/api",
 			"@superschematic/db",
@@ -1086,6 +1096,8 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.SQL.StateGuardTerminal, d.SQL.StateGuardTerminal)
 	fill(&n.SQL.StateGuardRefused, d.SQL.StateGuardRefused)
 	n.Go.fill(d.Go, fill)
+	n.Rust.fill(d.Rust, fill)
+	n.TypeScript.fill(d.TypeScript, fill)
 	if len(n.AuthoringPackages) == 0 {
 		n.AuthoringPackages = append([]string(nil), d.AuthoringPackages...)
 		// The default list names the default scalar package; a fork that
@@ -1487,7 +1499,13 @@ func Parse(data []byte, name string) (Naming, error) {
 	if err := n.Go.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
+	if err := n.Rust.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
 	if err := n.GoAPI.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.TypeScript.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.Tasks.check(); err != nil {

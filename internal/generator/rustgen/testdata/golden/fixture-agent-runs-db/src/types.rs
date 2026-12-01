@@ -243,6 +243,10 @@ fn default_agent_control_paused() -> bool {
     false
 }
 
+fn default_agent_control_warn_at() -> GenericInt64 {
+    80_i64
+}
+
 /// One row per agent and one for every agent: the stop switch, and each
 /// agent's monthly budget, spent within every agent's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -268,10 +272,27 @@ pub struct AgentControl {
     #[serde(default, rename = "pausedAt", skip_serializing_if = "Option::is_none")]
     pub paused_at: Option<TemporalDateTime>,
     /// The percent of the limit at which a warning event is raised.
-    #[serde(rename = "warnAt")]
+    #[serde(default = "default_agent_control_warn_at", rename = "warnAt")]
     pub warn_at: GenericInt64,
     #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Default for AgentControl {
+    fn default() -> Self {
+        Self {
+            id: None,
+            budget_limit: None,
+            total: None,
+            agent: None,
+            paused: default_agent_control_paused(),
+            paused_reason: None,
+            paused_by: None,
+            paused_at: None,
+            warn_at: default_agent_control_warn_at(),
+            version: Default::default(),
+        }
+    }
 }
 
 /// A rolling meter's usage, a sixtieth of its period each, keyed by the meter and the bucket's start; a write deletes the ones that left the window.
@@ -362,6 +383,46 @@ pub struct AgentControlBudgetMeters {
     /// The resetsAt observe was given; absent without one.
     #[serde(default, rename = "observedUntil", skip_serializing_if = "Option::is_none")]
     pub observed_until: Option<TemporalDateTime>,
+}
+
+fn default_agent_run_attempts() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_turns() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_reads() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_writes() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_messages_sent() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_approvals() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_untrusted() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_input_tokens() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_output_tokens() -> GenericInt64 {
+    0_i64
+}
+
+fn default_agent_run_cost() -> GenericInt64 {
+    0_i64
 }
 
 /// The runs. The dispatcher holds a run's lease while its sandbox instance
@@ -489,27 +550,34 @@ pub struct AgentRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// How many sandbox instances it started.
+    #[serde(default = "default_agent_run_attempts")]
     pub attempts: GenericInt64,
     /// How many model turns it took.
+    #[serde(default = "default_agent_run_turns")]
     pub turns: GenericInt64,
     /// How many tool calls that read it made.
+    #[serde(default = "default_agent_run_reads")]
     pub reads: GenericInt64,
     /// How many tool calls that write it made.
+    #[serde(default = "default_agent_run_writes")]
     pub writes: GenericInt64,
     /// How many messages to a party it sent.
-    #[serde(rename = "messagesSent")]
+    #[serde(default = "default_agent_run_messages_sent", rename = "messagesSent")]
     pub messages_sent: GenericInt64,
     /// How many approvals it asked for.
+    #[serde(default = "default_agent_run_approvals")]
     pub approvals: GenericInt64,
     /// How many tool results it read that carried outside content, marked untrusted.
+    #[serde(default = "default_agent_run_untrusted")]
     pub untrusted: GenericInt64,
     /// The model's input tokens.
-    #[serde(rename = "inputTokens")]
+    #[serde(default = "default_agent_run_input_tokens", rename = "inputTokens")]
     pub input_tokens: GenericInt64,
     /// The model's output tokens.
-    #[serde(rename = "outputTokens")]
+    #[serde(default = "default_agent_run_output_tokens", rename = "outputTokens")]
     pub output_tokens: GenericInt64,
     /// What the run cost, in the budget's units.
+    #[serde(default = "default_agent_run_cost")]
     pub cost: GenericInt64,
     /// Each credential the sandbox used: its reference, provider, target and time; never its value.
     #[serde(default, rename = "credentialUses", skip_serializing_if = "Option::is_none")]
@@ -749,6 +817,10 @@ fn default_channel_identity_trust() -> String {
     "unverified".to_string()
 }
 
+fn default_channel_identity_code_attempts() -> GenericInt64 {
+    0_i64
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -781,7 +853,7 @@ pub struct ChannelIdentity {
     #[serde(default, rename = "codeExpiresAt", skip_serializing_if = "Option::is_none")]
     pub code_expires_at: Option<TemporalDateTime>,
     /// How many wrong answers the code has had.
-    #[serde(rename = "codeAttempts")]
+    #[serde(default = "default_channel_identity_code_attempts", rename = "codeAttempts")]
     pub code_attempts: GenericInt64,
     /// When the identity was added.
     #[serde(rename = "createdAt")]
@@ -849,6 +921,10 @@ fn default_delivery_purpose() -> String {
     "notice".to_string()
 }
 
+fn default_delivery_attempt() -> GenericInt64 {
+    1_i64
+}
+
 fn default_delivery_state() -> String {
     "queued".to_string()
 }
@@ -876,6 +952,7 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     /// Which attempt of its notice it is, from 1.
+    #[serde(default = "default_delivery_attempt")]
     pub attempt: GenericInt64,
     /// queued, sent, delivered, read, failed or acknowledged.
     #[serde(default = "default_delivery_state")]
@@ -1056,6 +1133,10 @@ fn default_notice_state() -> String {
     "unread".to_string()
 }
 
+fn default_notice_escalation() -> GenericInt64 {
+    0_i64
+}
+
 /// The notifier's tables (D153): it routes a schedule's run to an agent and
 /// an approval to those who may give it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1099,6 +1180,7 @@ pub struct Notice {
     #[serde(default = "default_notice_state")]
     pub state: String,
     /// How many steps of its route's escalation have run.
+    #[serde(default = "default_notice_escalation")]
     pub escalation: GenericInt64,
     #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,

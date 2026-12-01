@@ -104,4 +104,32 @@ func TestCleanForeignAPIDir(t *testing.T) {
 			t.Fatalf("keep.txt should remain when target/node_modules exist alongside same language: %v", err)
 		}
 	})
+
+	t.Run("multiple allowed languages keep side-by-side env loaders until one is dropped", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(filepath.Join(dir, "go.mod"), "module example.com/env\n")
+		writeFile(filepath.Join(dir, "config.go"), "package config\n")
+		writeFile(filepath.Join(dir, "src", "config.rs"), "pub struct Config;\n")
+		writeFile(filepath.Join(dir, "keep.txt"), "keep")
+
+		var log bytes.Buffer
+		r := run{GenerateContext: registry.GenerateContext{Options: registry.Options{Log: &log}}}
+		if err := r.cleanForeignAPIDir(dir, APILanguageGo, APILanguageRust); err != nil {
+			t.Fatalf("cleanForeignAPIDir both: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
+			t.Fatalf("keep.txt should remain when both Go and Rust are allowed: %v", err)
+		}
+		if log.Len() != 0 {
+			t.Fatalf("unexpected log when both Go and Rust are allowed: %q", log.String())
+		}
+
+		// Dropping Go clears stale Go files when rebuilding Rust alone.
+		if err := r.cleanForeignAPIDir(dir, APILanguageRust); err != nil {
+			t.Fatalf("cleanForeignAPIDir rust-only: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); !os.IsNotExist(err) {
+			t.Fatalf("go.mod should have been cleared after dropping Go")
+		}
+	})
 }

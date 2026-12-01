@@ -1028,6 +1028,55 @@ enum with no such line gets neither method. The member's `@title` tag
 (D48) is a separate label, which the methods do not read. `off` writes
 neither method. Any other value fails the load.
 
+### `go.enums_package`
+
+Default: `off`
+
+`on` declares a schema's own enums in a second package of its Go types
+module, `enums`, at `<module>/enums` (the file `enums/enums.go`). The
+package holds each enum's type, its members and its methods, and imports
+the standard library and the scalar library's `validation` package,
+nothing else. It has no cgo, so a Go program that needs only a schema's
+enums imports it and links no scalar archive:
+
+```go
+import orders "example.com/schemas/types/go/orders/enums"
+
+const paid = string(orders.OrderStatus_Paid)
+```
+
+`enums.go` of the types package then declares each enum and each member
+as an alias of the `enums` package's, so `types.OrderStatus` and
+`enums.OrderStatus` are one type and code that names the enum through
+the types package compiles unchanged:
+
+```go
+type OrderStatus = localenums.OrderStatus
+
+const OrderStatus_Paid OrderStatus = localenums.OrderStatus_Paid
+```
+
+An enum the schema imports stays an alias of the dependency's types
+package, which aliases the dependency's own `enums` package. The methods
+[`go.enum_text_methods`](#goenum_text_methods) writes are methods of the
+type, so they are in the `enums` package too. A schema with no enum of
+its own gets no `enums` package, and `go.mod` does not change. A types
+package that has no `scalars.go`, which is a schema of enums alone, also
+takes `ValidationError` from the `validation` package and has no cgo
+either.
+
+The key needs a scalar library whose Go module has a `validation`
+package, `<scalar_go_module>/validation`, that has no cgo and declares
+`ValidationError`, and whose own `ValidationError` is an alias of it. An
+enum's `Validate()` returns that type, and the types package's
+validators take it. With a scalar library that has no such package the
+generated module does not compile. A decoder's refusal of a string that
+is not a member names the type `enums.OrderStatus`, where it names
+`types.OrderStatus` without the key.
+
+`off` declares the enums in `enums.go` of the types package and writes no
+`enums` package. Any other value fails the load.
+
 ### `[go.projection_capture]`
 
 Default: unset
@@ -1074,6 +1123,178 @@ different exported Go identifiers. `setting` is two or more lowercase
 identifiers joined by dots, and `pool` is one lowercase identifier. A
 function name that a type, a union or an enum of the module already
 declares fails the build.
+
+## `[rust]`
+
+Shapes of the generated Rust types and env loader. The defaults are the
+core's output. A project whose hand-written Rust code another compiler's
+output shaped sets these keys, so that code compiles and behaves the same.
+Every schema of a build reads the same file, so a crate and the crates it
+depends on agree. The keys are independent: each works without the others.
+
+### `rust.limit_constants`
+
+Default: `off`
+
+`on` gives each Rust struct an associated constant for each limit a field
+declares with `Validate<T, {...}>`: `<FIELD>_MIN_LENGTH`, `_MAX_LENGTH`,
+`_MIN`, `_MAX`, `_LIST_MIN` and `_LIST_MAX`, such as
+`Order::NOTES_MAX_LENGTH`. The value is the field's limit merged with its
+scalar's, the larger minimum and the smaller maximum, as
+[`go.limit_constants`](/superschematic/reference/naming/#golimit_constants) writes it. A length counts
+Unicode code points.
+
+| Limit | Type of the constant |
+| --- | --- |
+| `minLength`, `maxLength`, `listMin`, `listMax` | `usize` |
+| `min`, `max`, a whole number on a field of a signed integer type, such as `Generic.Int64` | the field's integer type, `i64` |
+| `min`, `max` otherwise | `f64` |
+
+```rust
+impl Order {
+    /// The most code points of `notes`.
+    pub const NOTES_MAX_LENGTH: usize = 2000;
+    /// The smallest value of `quantity`.
+    pub const QUANTITY_MIN: i64 = 1;
+}
+```
+
+A crate that imports a dependency's type aliases the dependency crate's
+struct, so the constants come with the alias.
+
+It also writes `src/argument_limits.rs` in the types crate of a schema
+whose operations declare limits on their arguments: one constant for each
+limit an argument declares, re-exported from the crate's root. The name is
+the operation's handler name in the router without `Handler`, then the
+argument and the kind, in upper snake case: the `ids` argument of
+`CatalogQueries.listItems`,
+`Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
+`CATALOG_LIST_ITEMS_IDS_LIST_MIN: usize = 1` and
+`CATALOG_LIST_ITEMS_IDS_LIST_MAX: usize = 100`. The value is the
+argument's own bound, the one the router checks. It is not merged with the
+scalar's.
+
+Two constants of one type with one name, such as the `listMax` of `a` and
+the `max` of `aList`, fail the build, as two argument constants with one
+name do. `off` writes none. Any other value fails the load.
+
+### `rust.validate_methods`
+
+Default: `off`
+
+`on` gives each Rust struct and union `validate()`, which checks a typed
+value and returns the rules it breaks by field path, and writes
+`src/validation.rs`, which declares what it returns:
+
+```rust
+pub type ValidationErrors = BTreeMap<String, Vec<ValidationError>>;
+```
+
+`ValidationError` is the schema runtime crate's, with a `validator`, such
+as `max`, and a `message`. The crate's root re-exports both names. The map
+is empty when every rule holds:
+
+```rust
+let order: Order = serde_json::from_str(body)?;
+let broken = order.validate();
+if broken.contains_key("notes") { /* ... */ }
+```
+
+`validate()` checks the rules a field declares with `Validate<T, {...}>`,
+also when `T` is a scalar: `min`, `max`, `minLength`, `maxLength`,
+`pattern`, `listMin` and `listMax`. It checks a limit at the field's bound
+merged with its scalar's, the bound `rust.limit_constants` writes, and
+compares with the constant when that key is on. On a list or a map field
+a value rule applies to each item or entry, and `listMin` and `listMax`
+count the list's items or the map's entries; on a list of lists they
+bound the outer list. It also calls `validate()` on each nested struct
+and union, a dependency's among them.
+
+A path is spelled as the validators of the JSON form spell it: `notes`,
+`lines[0]` for a list's item, `labels.color` for a map's entry, and
+`lines[0].sku` or `address.city` for a nested value's field.
+
+It does not check what a decode already settles or what the validators of
+the JSON form own: a required field's presence, a value's JSON type, an
+enum's members, a scalar's own rules of another kind (a UUID's form), and
+a decimal's digits or a vector's length. `validators::validate_<type>` and
+`validators::parse_<type>` in `src/validators.rs` check those, and stay as
+they are under either value.
+
+A schema type, enum, union or scalar named `ValidationError` or
+`ValidationErrors` fails the build under `on`: the crate's root exports
+those names. `off` writes neither `validate()` nor the module. Any other
+value fails the load.
+
+### `rust.env_fragment_macros`
+
+Default: `off`
+
+`on` writes, in the Rust env loader (`src/config.rs`), an accessor macro
+for each class the `@envVars` class takes fields from: one it `extends`,
+or composes with `implements Trait<X>` or `Trait<Partial<X>>`. A crate
+that several services share reads such a class's settings through a trait
+of its own, and each service implements the trait with one line.
+
+```ts
+export abstract class WorkerEnv {
+  WORKER_LABEL: Nullable<string>;
+  WORKER_CONCURRENCY: Nullable<Default<number, 4>>;
+}
+
+@envVars
+export abstract class BillingConfig extends WorkerEnv {
+  SERVICE_NAME: string;
+}
+```
+
+```rust
+macro_rules! impl_worker_env {
+    ($ty:ty : $trait:path) => {
+        impl $trait for $ty {
+            fn worker_label(&self) -> &str {
+                &self.worker_label
+            }
+            fn worker_concurrency(&self) -> i64 {
+                self.worker_concurrency
+            }
+        }
+    };
+}
+```
+
+The macro is named `impl_` and the class's name in snake case. It takes a
+type and a trait, `impl_worker_env!(BillingConfig: WorkerEnvSource)`,
+and implements the trait for the type with one method per field the class
+declares. A method has the field's name in lower case, takes `&self`, and
+returns `&str` for a `String` field and the value of an `i64`, an `f64`
+or a `bool` field. The type is the config or an alias of it, and the
+trait is any path the invoking crate can name: the macro names no crate.
+A method the trait lacks, or one it has and the class lacks, does not
+compile, so the trait cannot drift from the class.
+
+A field belongs to the class that declares it. When `WorkerEnv` itself
+extends `QueueEnv`, the config gets `impl_queue_env!` for `QueueEnv`'s
+fields and `impl_worker_env!` for `WorkerEnv`'s own, and its own fields
+get no macro. Two classes whose names are one in snake case fail the
+build.
+
+How a crate reaches the macro depends on where `config.rs` is:
+
+- In a generated Rust API crate, the macro is exported
+  (`#[macro_export]`) and the `config` module names it in public. A crate
+  that depends on the API crate writes
+  `shop_api::config::impl_worker_env!(EnvConfig: WorkerEnvSource);`. The
+  config is then another crate's type, so Rust lets that crate implement
+  only its own traits for it. To implement a trait of a third crate,
+  invoke the macro on a struct of your own that derefs to the config: the
+  methods read the fields through the deref.
+- A schema with no operations has no crate around its `src/config.rs`.
+  The crate that includes the file by `#[path]` invokes the macro by that
+  module's path, `generated::impl_worker_env!(...)`, and no other crate
+  can.
+
+`off` writes no macro. Any other value fails the load.
 
 ## `[go_api]`
 
@@ -1225,6 +1446,146 @@ fields `FileUploadData` has (`Filename`, `ContentType`, `Size`, `Data`,
 `Closer`, `Width`, `Height`) and its methods (`Close`, `ReadAllBytes`,
 `ResetReader`). Empty, the API defines `FileUploadData` itself. A value
 that is not an exported Go identifier fails the load.
+
+## `[typescript]`
+
+Shapes of the generated TypeScript packages. The defaults are the core's
+output. A project whose hand-written TypeScript code another compiler's
+output shaped sets these keys, so that code compiles.
+
+### `typescript.limit_constants`
+
+Default: `off`
+
+`on` writes, after each type in `types/types.ts`, the constant
+`<Type>Limits`: an object with an entry for each field that declares a
+limit with `Validate<T, {...}>`, which holds each limit the field
+declares (`minLength`, `maxLength`, `min`, `max`, `listMin`, `listMax`):
+
+```ts
+export const OrderLimits = {
+  notes: { maxLength: 2000 },
+  lines: { listMin: 1, listMax: 50 },
+} as const satisfies { readonly [K in keyof Order]?: FieldLimits };
+```
+
+The value is the bound `validate<Type>` checks: the field's limit merged
+with its scalar's, the larger minimum and the smaller maximum, the bound
+[`go.limit_constants`](#golimit_constants) writes for Go. A length counts
+Unicode code points, so compare it with `[...value].length`, not
+`value.length`. A type none of whose fields declares a limit has no
+constant. `types/types.ts` also declares the `FieldLimits` interface each
+entry satisfies, and a package that aliases a dependency's type aliases
+its `<Type>Limits` beside it. `./types` and the package's root export
+them.
+
+It also writes `<Namespace><Operation>ArgumentLimits` for each operation
+whose arguments declare limits with `Validate<T, {...}>`, with an entry
+per argument. The name is the operation's handler name in the router
+without `Handler`: the `ids` argument of `CatalogQueries.listItems`,
+`Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
+`CatalogListItemsArgumentLimits.ids.listMax`, which is `100`. The value is
+the argument's own bound, the one the router checks. It is not merged with
+the scalar's.
+
+A constant with the name of a type, an enum, a union or another constant,
+or a schema that declares `FieldLimits` itself, fails the build. `off`
+writes none. Any other value fails the load.
+
+### `typescript.union_validator_modules`
+
+Default: `off`
+
+The core writes every union's `parse<Union>FromJSON`, `validate<Union>`
+and `parse<Union>Json` in `validators/unions.ts`, which `./validators`
+exports. `on` also writes `validators/types/<union>.ts` for each union,
+named by the union's name in lower case as a type's module is, which
+exports the union's functions from `validators/unions.ts`, a variant
+union's `validate<Union>By` and `parse<Union>FromJSONBy` among them, and
+lists it in `validators/types/index.ts`. An import by the path of a module
+of the union's own then resolves through the package's
+`./validators/types/*` export:
+
+```ts
+import { parsePaymentFromJSON } from '@schemas/shop-db-types/validators/types/payment';
+```
+
+The functions are the ones `./validators` exports, and
+`validators/unions.ts` is the same file under either value. A union whose
+module would take the file of a type's module, or of the directory's
+index, fails the build. `off` writes none. Any other value fails the
+load.
+
+### `typescript.enum_text_constants`
+
+Default: `off`
+
+`on` writes, after a TypeScript enum whose members' comments carry a
+`title:` or an `action:` line, the constant `<Enum>Text` in
+`types/enums.ts`: each member's two lines, `""` for a line a member
+lacks. It is the text
+[`go.enum_text_methods`](#goenum_text_methods) gives a Go enum as
+`Title()` and `Action()`, so the words a person reads for an error code
+have one source in both languages.
+
+```ts
+export const UploadErrorText: Readonly<Record<UploadError, { readonly title: string; readonly action: string }>> = {
+  [UploadError.TOO_LARGE]: { title: "The upload was refused", action: "Pick a smaller file and try again." },
+  [UploadError.UNKNOWN]: { title: "", action: "" },
+};
+```
+
+The comments keep the lines. An enum none of whose members carries a line
+has no constant, and neither has an enum a package aliases from a
+dependency: import its text from the package that declares it. A constant
+with the name of a type, an enum or a union fails the build. `off` writes
+none. Any other value fails the load.
+
+### `typescript.sdk_operation_permissions`
+
+Default: `off`
+
+`on` writes `permissions.ts` in a TypeScript SDK, which its `package.json`
+exports as `./permissions`: `operationPermissions`, the permissions each
+operation's route requires
+([`@requirePermission`](/superschematic/guides/auth-and-permissions/)),
+keyed by the operation's tool name, its namespace and method joined by a
+dot, and `OperationName`, the type of its keys.
+
+```ts
+import { operationPermissions } from '@schemas/shop-orders-sdk/permissions';
+
+const canPlace = operationPermissions['orders.placeOrder'].some((p) => held.has(p));
+```
+
+A caller holding any one of an operation's permissions is admitted, and
+an empty list means the route checks none. A client reads it to offer a
+control only when the route would admit the call. The module imports
+nothing, so reading it does not load the SDK. `off` writes no file, and a
+build removes the one a build with `on` left. Any other value fails the
+load.
+
+### `typescript.hono_version`
+
+Default: empty
+
+The version of Hono that a generated TypeScript API package names as its
+peer and development dependency and in its README, and that a generated
+TypeScript server depends on. Empty names the version the core is checked
+against, the one the HTTP runtime's own `package.json` names. A project
+whose workspace pins another release sets it, so the workspace installs
+one Hono: two versions of Hono in one program do not share their types,
+and a router built with one does not mount on an app of the other.
+
+```toml
+[typescript]
+hono_version = "4.13.22"
+```
+
+The HTTP runtime the project names
+([`http_runtime_npm_package`](#http_runtime_npm_package)) must accept the
+version as its peer. The value is a release version, three numbers joined
+by dots. A range, a tag or a prerelease fails the load.
 
 ## `[tasks.sections.<name>]`
 

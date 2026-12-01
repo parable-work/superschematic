@@ -14,7 +14,7 @@ export * from './enums';
 {{if .Unions}}
 export * from './unions';
 {{end}}
-{{if or .Types .ImportedTypes}}
+{{if or .Types .ImportedTypes .ArgumentLimits}}
 export * from './types';
 {{end}}
 {{if .Behaviors}}

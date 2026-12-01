@@ -190,6 +190,7 @@ env_number_scalars = "parse"
 orm_relation_filter_suffix = ""
 orm_default_selection = "all"
 enum_text_methods = "off"
+enums_package = "off"
 
 # The Go types of a DB schema can write two functions that return the
 # SELECT behind each @projection view that reads only one setting, and the
@@ -201,6 +202,20 @@ enum_text_methods = "off"
 #   uuid_columns = "AccountUUIDColumns"
 #   setting = "app.account_id"
 #   pool = "scope"
+
+# Shapes of the generated Rust types and env loader beyond the core's. A
+# project whose Rust code another compiler's output shaped sets them, so
+# that code compiles and behaves the same. limit_constants gives each
+# struct a constant per limit a field declares with Validate<>, and writes
+# src/argument_limits.rs; validate_methods gives each struct and union
+# validate() on the typed value, and writes src/validation.rs;
+# env_fragment_macros writes, in the Rust env loader, a macro for each
+# class the @envVars class takes fields from, which implements a trait of
+# the caller's with one method per field.
+[rust]
+limit_constants = "off"
+validate_methods = "off"
+env_fragment_macros = "off"
 
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's
@@ -218,3 +233,22 @@ manual_route_constants = false
 body_arguments = "values"
 query_param_list_empty_item = ""
 file_upload_type = ""
+
+# Shapes of the generated TypeScript packages beyond the core's. A project
+# whose TypeScript code another compiler's output shaped sets them, so that
+# code compiles: limit_constants writes each type's Validate<> limits as
+# <Type>Limits and each operation's as <Operation>ArgumentLimits in
+# types/types.ts, and union_validator_modules also writes a union's
+# functions as a module of its own, validators/types/<union>.ts.
+# enum_text_constants writes <Enum>Text, the `title:` and `action:` lines
+# of an enum's members' comments, and sdk_operation_permissions writes a
+# TypeScript SDK's permissions.ts, the permissions each operation's route
+# requires. hono_version is the Hono release the generated API package and
+# server name in package.json, for a workspace that pins another than the
+# core's; empty names the core's.
+[typescript]
+limit_constants = "off"
+union_validator_modules = "off"
+enum_text_constants = "off"
+sdk_operation_permissions = "off"
+hono_version = ""

@@ -39,6 +39,9 @@ type ArgumentLimits struct {
 	SetName       string
 	OperationName string
 	ArgumentName  string
+	// TypeName is the argument's type, such as "number" or
+	// "Generic.Int64". A generator whose constants are typed reads it.
+	TypeName string
 	// Limits are the declared limits in LimitKinds order. Each value is
 	// the argument's own bound, which the generated router checks. Unlike
 	// a field limit, it is not merged with the scalar's limit.
@@ -69,6 +72,7 @@ func ExtractArgumentLimits(schema *ir.Schema) []ArgumentLimits {
 					SetName:       set.Name,
 					OperationName: op.Name,
 					ArgumentName:  arg.Name,
+					TypeName:      arg.TypeRef.Name,
 					Limits:        limits,
 				})
 			}

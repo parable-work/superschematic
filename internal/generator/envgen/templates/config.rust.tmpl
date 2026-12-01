@@ -24,12 +24,30 @@ use std::{ {{- if .UsesEnv }}env, {{ end }}error::Error, fmt};
 {{- if .TypeName }}
 
 /// {{ .TypeName }} holds environment-backed runtime configuration.
-#[derive(Debug, Clone)]
+{{ if hasSecret .Fields }}#[derive(Clone)]{{ else }}#[derive(Debug, Clone)]{{ end }}
 pub struct {{ .TypeName }} {
 {{- range .Fields }}
     pub {{ toRustFieldName .Key }}: {{ rustType . }},
 {{- end }}
 }
+{{- if hasSecret .Fields }}
+
+/// Debug writes `[secret]` for each Secret<T> field, whether it is set or
+/// not, so a `{:?}` of the config never holds a secret's value.
+impl fmt::Debug for {{ .TypeName }} {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("{{ .TypeName }}")
+{{- range $.Fields }}
+{{- if .Secret }}
+            .field("{{ toRustFieldName .Key }}", &format_args!("[secret]"))
+{{- else }}
+            .field("{{ toRustFieldName .Key }}", &self.{{ toRustFieldName .Key }})
+{{- end }}
+{{- end }}
+            .finish()
+    }
+}
+{{- end }}
 {{- end }}
 
 /// ConfigError reports environment loading and parse failures.
@@ -57,6 +75,9 @@ impl Error for ConfigError {}
 type Lookup<'a> = dyn Fn(&str) -> Result<String, env::VarError> + 'a;
 
 /// LoadConfig loads {{ .TypeName }} from process environment.
+// A project's clippy.toml may ban reading the environment
+// (disallowed_methods): the loader is where it is read.
+#[allow(clippy::disallowed_methods)]
 pub fn load_config() -> Result<{{ .TypeName }}, ConfigError> {
     dotenvy::dotenv().ok();
     load_config_from(&|key| env::var(key))
@@ -122,6 +143,9 @@ impl LiveConfig {
     /// error for a refused value; the config in effect then does not change.
     /// A key that is not a Runtime<T> field is ignored. It returns whether a
     /// value changed; receivers then see the new config.
+    // A project's clippy.toml may ban reading the environment
+    // (disallowed_methods): the loader is where it is read.
+    #[allow(clippy::disallowed_methods)]
     pub fn apply(
         &self,
         values: &std::collections::HashMap<String, String>,
@@ -148,6 +172,43 @@ impl LiveConfig {
         }))
     }
 }
+{{- end }}
+{{- range .Fragments }}
+
+/// Implements a trait for the config with one method per field of
+/// {{ .Name }}: the method has the field's name and returns its value.
+/// Invoke it as `{{ .MacroName }}!(Config: Trait)`, with {{ $.TypeName }}
+/// or an alias of it and a trait the invoking crate names. A method the
+/// trait lacks, or one it has and {{ .Name }} lacks, does not compile, so
+/// the trait follows the class.
+{{- if $.InCrate }}
+#[macro_export]
+{{- else }}
+#[allow(unused_macros)]
+{{- end }}
+macro_rules! {{ .MacroName }} {
+    ($ty:ty : $trait:path) => {
+        impl $trait for $ty {
+{{- range .Fields }}
+            fn {{ toRustFieldName .Key }}(&self) -> {{ rustAccessorType . }} {
+                {{ rustAccessorExpr . }}
+            }
+{{- end }}
+        }
+    };
+}
+{{- if $.InCrate }}
+
+// The crate exports the macro, so a crate that depends on this one invokes
+// it by this module's path.
+pub use {{ .MacroName }};
+{{- else }}
+
+// The crate that includes this file invokes the macro by this module's
+// path.
+#[allow(unused_imports)]
+pub(crate) use {{ .MacroName }};
+{{- end }}
 {{- end }}
 
 #[allow(dead_code)]
@@ -193,6 +254,45 @@ fn i64_or_default(lookup: &Lookup<'_>, key: &str, default: i64) -> Result<i64, C
         ))),
     }
 }
+{{- if boundsRustInt .Fields }}
+
+/// Refuses a value below min or above max: the range of the field's
+/// scalar, narrowed by the field's Validate<> min and max.
+#[allow(dead_code)]
+fn i64_in_range(
+    key: &str,
+    value: i64,
+    min: Option<i64>,
+    max: Option<i64>,
+) -> Result<i64, ConfigError> {
+    if let Some(min) = min.filter(|min| value < *min) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at least {min}"
+        )));
+    }
+    if let Some(max) = max.filter(|max| value > *max) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at most {max}"
+        )));
+    }
+    Ok(value)
+}
+
+/// Reads an optional field that has no default: 0 when the variable is
+/// unset, and otherwise its value, refused outside min and max.
+#[allow(dead_code)]
+fn optional_i64_in_range(
+    lookup: &Lookup<'_>,
+    key: &str,
+    min: Option<i64>,
+    max: Option<i64>,
+) -> Result<i64, ConfigError> {
+    match lookup(key) {
+        Err(env::VarError::NotPresent) => Ok(0),
+        _ => i64_in_range(key, i64_or_default(lookup, key, 0)?, min, max),
+    }
+}
+{{- end }}
 {{- end }}
 
 {{- if usesRustBool .Fields }}
@@ -226,27 +326,73 @@ fn bool_or_default(lookup: &Lookup<'_>, key: &str, default: bool) -> Result<bool
 #[allow(dead_code)]
 fn require_f64(lookup: &Lookup<'_>, key: &str) -> Result<f64, ConfigError> {
     let value = require_string(lookup, key)?;
-    value.parse::<f64>().map_err(|err| {
-        ConfigError::new(format!(
-            "environment variable {key} must be a valid float: {err}"
-        ))
-    })
+    parse_f64(key, &value)
 }
 
 #[allow(dead_code)]
 fn f64_or_default(lookup: &Lookup<'_>, key: &str, default: f64) -> Result<f64, ConfigError> {
     match lookup(key) {
-        Ok(value) => value.parse::<f64>().map_err(|err| {
-            ConfigError::new(format!(
-                "environment variable {key} must be a valid float: {err}"
-            ))
-        }),
+        Ok(value) => parse_f64(key, &value),
         Err(env::VarError::NotPresent) => Ok(default),
         Err(err) => Err(ConfigError::new(format!(
             "failed reading environment variable {key}: {err}"
         ))),
     }
 }
+
+/// Parses a finite float. NaN and the infinities are refused, as the Go
+/// loader's strconv parse refuses them (D162).
+#[allow(dead_code)]
+fn parse_f64(key: &str, value: &str) -> Result<f64, ConfigError> {
+    match value.parse::<f64>() {
+        Ok(parsed) if parsed.is_finite() => Ok(parsed),
+        Ok(_) => Err(ConfigError::new(format!(
+            "environment variable {key} must be a finite number"
+        ))),
+        Err(err) => Err(ConfigError::new(format!(
+            "environment variable {key} must be a valid float: {err}"
+        ))),
+    }
+}
+{{- if boundsRustFloat .Fields }}
+
+/// Refuses a value below min or above max: the range of the field's
+/// scalar, narrowed by the field's Validate<> min and max.
+#[allow(dead_code)]
+fn f64_in_range(
+    key: &str,
+    value: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<f64, ConfigError> {
+    if let Some(min) = min.filter(|min| value < *min) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at least {min}"
+        )));
+    }
+    if let Some(max) = max.filter(|max| value > *max) {
+        return Err(ConfigError::new(format!(
+            "environment variable {key} must be at most {max}"
+        )));
+    }
+    Ok(value)
+}
+
+/// Reads an optional field that has no default: 0 when the variable is
+/// unset, and otherwise its value, refused outside min and max.
+#[allow(dead_code)]
+fn optional_f64_in_range(
+    lookup: &Lookup<'_>,
+    key: &str,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<f64, ConfigError> {
+    match lookup(key) {
+        Err(env::VarError::NotPresent) => Ok(0.0),
+        _ => f64_in_range(key, f64_or_default(lookup, key, 0.0)?, min, max),
+    }
+}
+{{- end }}
 {{- end }}
 
 {{- if usesRustEnum .Fields }}
@@ -260,6 +406,9 @@ fn require_enum(lookup: &Lookup<'_>, key: &str, allowed: &[&str]) -> Result<Stri
 fn enum_or_default(lookup: &Lookup<'_>, key: &str, allowed: &[&str], default: &str) -> Result<String, ConfigError> {
     match lookup(key) {
         Ok(value) => validate_enum(key, value, allowed),
+        // An optional enum with no default is empty when unset, as the Go
+        // loader leaves it nil: only a set value must be one of allowed.
+        Err(env::VarError::NotPresent) if default.is_empty() => Ok(String::new()),
         Err(env::VarError::NotPresent) => validate_enum(key, default.to_string(), allowed),
         Err(err) => Err(ConfigError::new(format!(
             "failed reading environment variable {key}: {err}"
@@ -295,7 +444,7 @@ fn validate_enum(key: &str, value: String, allowed: &[&str]) -> Result<String, C
 /// name, an underscore and the member's path in upper snake case. Deps
 /// holds it.
 {{- end }}
-#[derive(Debug, Clone)]
+{{ if hasSecret $.Fields }}#[derive(Clone)]{{ else }}#[derive(Debug, Clone)]{{ end }}
 pub struct EnvConfig {
 {{- range $.Fields }}
     pub {{ toRustFieldName .Key }}: {{ rustType . }},
@@ -307,6 +456,27 @@ pub struct EnvConfig {
     pub {{ .Name }}: {{ .Type }},
 {{- end }}
 }
+{{- if hasSecret $.Fields }}
+
+/// Debug writes `[secret]` for each Secret<T> setting, as {{ $.TypeName }}'s
+/// does.
+impl fmt::Debug for EnvConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnvConfig")
+{{- range $.Fields }}
+{{- if .Secret }}
+            .field("{{ toRustFieldName .Key }}", &format_args!("[secret]"))
+{{- else }}
+            .field("{{ toRustFieldName .Key }}", &self.{{ toRustFieldName .Key }})
+{{- end }}
+{{- end }}
+{{- range .Fields }}
+            .field("{{ .Name }}", &self.{{ .Name }})
+{{- end }}
+            .finish()
+    }
+}
+{{- end }}
 
 {{ if $.TypeName -}}
 /// Loads the API's configuration from the environment: the settings through
@@ -412,6 +582,9 @@ fn problems_of(err: stackconfig::StackConfigError) -> Vec<String> {
 /// Reads the identity config field `field`: the JSON the identity runtimes
 /// read alike, which `Config::parse` reads strictly. Unset or empty, it is
 /// the runtime's defaults.
+// A project's clippy.toml may ban reading the environment
+// (disallowed_methods): the loader is where it is read.
+#[allow(clippy::disallowed_methods)]
 fn load_identity(field: &str) -> Result<identity::Config, Vec<String>> {
     match env::var(field) {
         Ok(value) if value.trim().is_empty() => Ok(identity::Config::default()),

@@ -72,6 +72,79 @@ func TestStackDevRefusesAServiceThatIsNoStack(t *testing.T) {
 	require.Contains(t, err.Error(), "shop-api is a API service; the stack commands take a Stack service")
 }
 
+// TestFindStackService verifies default Stack service resolution from the
+// project root (./schemas/services), from a schemas root holding
+// superschematic.toml (./services), and from the Stack service directory
+// itself, and verifies stack commands resolve the stack from a schemas root
+// without a directory argument or --stack flag.
+func TestFindStackService(t *testing.T) {
+	stackDir := demoTree(t)
+	wantDir, err := filepath.EvalSymlinks(stackDir)
+	require.NoError(t, err)
+	servicesRoot := filepath.Dir(wantDir)
+	schemasRoot := filepath.Dir(servicesRoot)
+	projectRoot := filepath.Dir(schemasRoot)
+	require.NoError(t, os.WriteFile(filepath.Join(schemasRoot, "superschematic.toml"), []byte(""), 0o644))
+
+	a := &app{}
+	for _, tc := range []struct {
+		name string
+		dir  string
+	}{
+		{name: "project root", dir: projectRoot},
+		{name: "schemas root", dir: schemasRoot},
+		{name: "stack service dir", dir: wantDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.dir)
+			got, err := findStackService(a, "")
+			require.NoError(t, err)
+			got, err = filepath.EvalSymlinks(got)
+			require.NoError(t, err)
+			require.Equal(t, wantDir, got)
+		})
+	}
+
+	t.Run("schemas root without superschematic.toml", func(t *testing.T) {
+		noTomlStack := demoTree(t)
+		t.Chdir(filepath.Dir(filepath.Dir(noTomlStack)))
+		_, err := findStackService(a, "")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "the working directory is not a Stack service and has no schemas/services")
+	})
+
+	t.Run("schemas root with superschematic.toml and no services dir", func(t *testing.T) {
+		empty := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(empty, "superschematic.toml"), []byte(""), 0o644))
+		t.Chdir(empty)
+		_, err := findStackService(a, "")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "the working directory is not a Stack service and has no services;")
+	})
+
+	t.Run("stack plan and stack dev from schemas root without args", func(t *testing.T) {
+		t.Chdir(schemasRoot)
+
+		buf := new(bytes.Buffer)
+		root := New(Config{}, &stacktest.Extension{})
+		root.SetOut(buf)
+		root.SetErr(buf)
+		root.SetIn(strings.NewReader(""))
+		root.SetArgs([]string{"stack", "plan", "Staging"})
+		require.NoError(t, root.Execute(), buf.String())
+		require.Contains(t, buf.String(), "Plan of Staging")
+
+		buf.Reset()
+		root = New(Config{}, &stacktest.Extension{})
+		root.SetOut(buf)
+		root.SetErr(buf)
+		root.SetArgs([]string{"stack", "dev", "--environment", "Staging", "--out", t.TempDir()})
+		err := root.Execute()
+		require.Error(t, err, buf.String())
+		require.Contains(t, err.Error(), "environment Staging of stack demo-stack is on target fake; stack dev runs an environment on the local target")
+	})
+}
+
 // devStack is a stack over the fixture's shop-api, in the YAML form, whose
 // Dev environment runs on the local target on the ports given.
 func devStack(pgPort, storagePort, apiPort int) map[string]string {

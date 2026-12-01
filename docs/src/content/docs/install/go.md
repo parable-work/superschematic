@@ -262,7 +262,8 @@ shaped: a constant per declared limit (`limit_constants`), a pointer for
 an optional field that must keep a stated `0`, `""` or `false`
 (`optional_zero`), how an env loader reads a number scalar, the ORM's
 relation filter names and default selection, an enum's `Title()` and
-`Action()` from its members' comments (`enum_text_methods`), and a DB
+`Action()` from its members' comments (`enum_text_methods`), a package
+of the schema's enums that has no cgo (`enums_package`), and a DB
 schema's projection capture functions (`[go.projection_capture]`). Every
 key defaults to the output this page describes.
 

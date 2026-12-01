@@ -184,6 +184,16 @@ from the `superscalar` crate (`scalar_rust_registry` names another
 registry), and the Rust validators run the same vectors as the other
 three languages in `internal/generator/parity`.
 
+The naming file's [`[rust]`](/superschematic/reference/naming/#rust) table
+adds two shapes to the types crate, for Rust code that another compiler's
+output shaped: an associated constant per declared limit, such as
+`Order::NOTES_MAX_LENGTH`, with the bounds of operation arguments in
+`src/argument_limits.rs` (`limit_constants`), and `validate()` on each
+struct and union, which checks the rules its fields declare with
+`Validate<>` on the typed value and returns the broken ones by field path
+(`validate_methods`). Both default to `off`, the crate this page
+describes.
+
 ### Repositories
 
 A DB schema's types crate also holds its tables' repositories, in
@@ -637,7 +647,14 @@ calls no other server, awaits nothing that needs a reactor.
 A schema with an `@envVars` class (see
 [Modeling types](/superschematic/guides/modeling-types/)) also gets the
 crate's `config` module, whose `load_config()` reads the class's
-variables from the environment and a `.env` file.
+variables from the environment and a `.env` file. It refuses a number
+outside its range, and a `{:?}` of the config prints `[secret]` for each
+`Secret<T>` field
+([Secrets](/superschematic/guides/modeling-types/#secrets)). A schema
+with no operations gets the same `src/config.rs` and no crate around it.
+With [`rust.env_fragment_macros`](/superschematic/reference/naming/#rustenv_fragment_macros)
+on, the module also exports a macro for each class the config extends or
+composes, such as `config::impl_worker_env!`.
 
 ### The implementation crate
 

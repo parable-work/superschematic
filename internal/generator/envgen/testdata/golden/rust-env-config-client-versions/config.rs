@@ -41,6 +41,9 @@ impl Error for ConfigError {}
 type Lookup<'a> = dyn Fn(&str) -> Result<String, env::VarError> + 'a;
 
 /// LoadConfig loads ShopConfig from process environment.
+// A project's clippy.toml may ban reading the environment
+// (disallowed_methods): the loader is where it is read.
+#[allow(clippy::disallowed_methods)]
 pub fn load_config() -> Result<ShopConfig, ConfigError> {
     dotenvy::dotenv().ok();
     load_config_from(&|key| env::var(key))

@@ -159,6 +159,22 @@ type TypeValidator struct {
 	AllowsUnknownFields bool
 }
 
+// CollectsErrors reports whether validate_<type> can add an error: a
+// @strictJSON type's can, and so can that of a type with a field that has
+// a check. Only then is its errors binding `let mut`: rustc's unused_mut
+// lint warns about a `let mut` that nothing changes.
+func (t TypeValidator) CollectsErrors() bool {
+	if t.Strict {
+		return true
+	}
+	for _, f := range t.Fields {
+		if f.HasChecks(t.Strict) {
+			return true
+		}
+	}
+	return false
+}
+
 // UnionValidator is validate_<union>, prepare_<union> and parse_<union>:
 // a union's value is validated as the member the union picks, as the
 // TypeScript validate<Union> validates it. A union gets one when every
@@ -667,6 +683,8 @@ func digitRuleExprs(d *codegen.DigitRules) []string {
 
 // defaultJSON is the field's @default as JSON text, for a parse to fill in
 // when the key is missing: the literals tsgen and rustgen render, as JSON.
+// A map's `{}` is not one of them: the Rust type's serde default alone
+// fills it, and a parse reports the missing map as every validator does.
 func defaultJSON(f codegen.FieldInfo, enumLookup codegen.EnumLookup, enumSets ...[]codegen.EnumInfo) (string, bool) {
 	if f.Default == nil {
 		return "", false

@@ -897,7 +897,7 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
     {{.TSName}}: obj.{{.TSName}} != null
       ? Object.fromEntries(
           Object.entries(obj.{{.TSName}} as Record<string, unknown>).map(([k, v]) =>
-            [k, v != null ? (parse{{.ScalarInfo.Symbol}}FromLib(v as string) as JSDate) : v]
+            [k, v != null ? (parse{{.ScalarInfo.Symbol}}FromLib(v as string) as JSDate) : {{if .Required}}(v as unknown as JSDate){{else}}null{{end}}]
           )
         )
       : (obj.{{.TSName}} as unknown as Record<string, JSDate>{{if not .Required}} | null{{end}}),

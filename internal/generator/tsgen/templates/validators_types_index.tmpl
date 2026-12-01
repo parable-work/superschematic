@@ -3,3 +3,8 @@
 {{- range .Types}}
 export * from './{{lower .Name}}';
 {{- end}}
+{{- if .UnionModules}}
+{{- range .Unions}}
+export * from './{{lower .Name}}';
+{{- end}}
+{{- end}}

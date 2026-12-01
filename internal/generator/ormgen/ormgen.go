@@ -1823,6 +1823,10 @@ func extractRepository(typeDef *ir.TypeDef, schema *ir.Schema, scalars map[strin
 		field := extractField(fieldDef, schema, scalars, unionNames, shapes)
 		if enumNames[field.IRType] && !field.IsEnum {
 			field.IsEnum = true
+			// An enum the schema imports is an enum to sqlutil's table,
+			// which filters a list of one as a list of text. The field's
+			// filter is the column's, as attachTable checks.
+			field.FilterKind = fieldFilterKind(fieldDef, columnClass(fieldDef, schema, scalars, unionNames, true))
 		}
 		if fieldDef.SearchField {
 			repo.HasSearch = true
@@ -1991,7 +1995,29 @@ func reanchorOrderedMembers(repo *Repository) {
 	}
 }
 
-// extractField extracts column information from an IR FieldDef.
+// columnClass is what a field's column holds, as sqlutil's table classifies
+// it. isEnum says whether the field's type is an enum: one of the schema's
+// own, or one it imports.
+func columnClass(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]scalarLookup, unionNames map[string]bool, isEnum bool) sqlutil.ColumnClass {
+	irType := fieldDef.TypeRef.Name
+	scalar, isScalar := scalars[irType]
+	return sqlutil.ClassifyColumn(fieldDef, schema, sqlutil.ScalarClass{Traits: scalar.traits, SQLType: scalar.sqlType}, isScalar, isEnum, unionNames[irType])
+}
+
+// fieldFilterKind is the kind of a field's filter, from its column's class.
+// As sqlutil's tableOf: deletedAt, deletedBy and an encrypted column keep no
+// filter, and who created a row and who last wrote it are filtered by as any
+// id is (D108).
+func fieldFilterKind(fieldDef *ir.FieldDef, class sqlutil.ColumnClass) sqlutil.FilterKind {
+	if fieldDef.Name == "deletedAt" || fieldDef.Name == "deletedBy" || fieldDef.EncryptedAtRest {
+		return sqlutil.FilterNone
+	}
+	return goFilterKind(class.FilterKind(fieldDef.TypeRef.IsArray))
+}
+
+// extractField extracts column information from an IR FieldDef. It knows
+// the schema's own enums alone: extractRepository completes the field of an
+// enum the schema imports.
 func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]scalarLookup, unionNames map[string]bool, shapes codegen.GoOptionalShapes) Field {
 	irType := fieldDef.TypeRef.Name
 	isArray := fieldDef.TypeRef.IsArray
@@ -2010,7 +2036,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 	// text, which Postgres reads wrongly or refuses and does not write, so
 	// its values cross as time.Duration, which pgx writes as an interval of
 	// microseconds (D53, amended).
-	class := sqlutil.ClassifyColumn(fieldDef, schema, sqlutil.ScalarClass{Traits: scalar.traits, SQLType: scalar.sqlType}, isScalar, isEnum, isUnion)
+	class := columnClass(fieldDef, schema, scalars, unionNames, isEnum)
 	traits := scalar.traits
 	if !isScalar {
 		traits = codegen.GuessScalarTraits(irType)
@@ -2082,12 +2108,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		PreservesExplicitJSONNull: preservesExplicitJSONNull,
 		IsGenericJSONList:         class.AnyJSON && isArray && !isMap,
 	}
-	// As sqlutil's tableOf: deletedAt and deletedBy keep no filter, and
-	// who created a row and who last wrote it are filtered by as any id
-	// is (D108).
-	if fieldDef.Name != "deletedAt" && fieldDef.Name != "deletedBy" && !field.IsEncrypted {
-		field.FilterKind = goFilterKind(class.FilterKind(isArray))
-	}
+	field.FilterKind = fieldFilterKind(fieldDef, class)
 	// Default<T, "now"> (D88): the database fills the column in when a
 	// create leaves it unset, its zero value.
 	field.DefaultsToNow = isRequired && !isArray && !isMap && codegen.IsDefaultNow(irType, fieldDef.Default)

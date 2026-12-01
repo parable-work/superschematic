@@ -15,16 +15,23 @@ var apiCleanKeep = map[string]bool{
 }
 
 // cleanForeignAPIDir clears dir of generated files when it already holds
-// artifacts for a different API server language than targetLang, while keeping
-// node_modules and target. Rebuilding the same language leaves dir untouched.
-func (r run) cleanForeignAPIDir(dir, targetLang string) error {
+// artifacts for any API server or env-loader language not listed in
+// targetLangs, while keeping node_modules and target. Rebuilding with the same
+// language set leaves dir untouched.
+func (r run) cleanForeignAPIDir(dir string, targetLangs ...string) error {
 	present, err := detectAPILanguages(dir)
 	if err != nil {
 		return err
 	}
+	allowed := make(map[string]bool, len(targetLangs))
+	for _, lang := range targetLangs {
+		if lang != "" {
+			allowed[lang] = true
+		}
+	}
 	var foreign []string
 	for _, lang := range present {
-		if lang != targetLang {
+		if !allowed[lang] {
 			foreign = append(foreign, lang)
 		}
 	}

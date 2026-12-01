@@ -133,6 +133,11 @@ type FieldInfo struct {
 	// checks its value as the member its sibling names, and
 	// parse<Type>FromJSON reads it as that member.
 	Variant *VariantInfo
+
+	// Limits are the limits the field declares with Validate<>, at their
+	// effective values: the field's entry of <Type>Limits, written with
+	// typescript.limit_constants = "on" (D160).
+	Limits []codegen.FieldLimit
 }
 
 // VariantInfo is a variant field as validate<Type> and parse<Type>FromJSON
@@ -241,6 +246,10 @@ type ImportedTypeInfo struct {
 	// object type with its validators (a table, a view, an embedded struct
 	// or an input), which a nested field of it is validated with.
 	HasValidators bool
+	// HasLimits reports whether the dependency package writes <Name>Limits
+	// for the type, which the module aliases beside it
+	// (typescript.limit_constants = "on", D160).
+	HasLimits bool
 }
 
 // TypeImport describes a type-only import required by imported aliases.
@@ -330,6 +339,22 @@ type ModuleOutput struct {
 	// when no type composes one.
 	Behaviors       []behaviortypes.Type
 	BehaviorsSource string
+
+	// ArgumentLimits are the limits of the schema's own operation
+	// arguments, one <Stem>ArgumentLimits constant per operation in
+	// types/types.ts, written with typescript.limit_constants = "on"
+	// (D160).
+	ArgumentLimits []OperationArgumentLimits
+
+	// EnumText is whether an enum whose members' comments carry a `title:`
+	// or an `action:` line also gets its <Enum>Text constant in
+	// types/enums.ts (typescript.enum_text_constants = "on", D165).
+	EnumText bool
+
+	// UnionModules is whether each union also gets a module of its own,
+	// validators/types/<union>.ts, which exports its functions from
+	// validators/unions.ts (typescript.union_validator_modules = "on").
+	UnionModules bool
 }
 
 // CompositeDefaultInfo is one generated fresh-value accessor.
@@ -533,6 +558,26 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	}
 	output.Types = convertTypes(objectTypes, output.Scalars, enumLookup, unionNames)
 	output.Types = append(output.Types, convertTypes(inputTypes, output.Scalars, enumLookup, unionNames)...)
+	if opts.Naming.TypeScript.WritesLimitConstants() {
+		setFieldLimits(output.Types[:len(objectTypes)], objectTypes)
+		setFieldLimits(output.Types[len(objectTypes):], inputTypes)
+		output.ArgumentLimits = operationArgumentLimits(codegen.ExtractArgumentLimits(schema))
+		if err := checkLimitNames(output); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Naming.TypeScript.WritesEnumTextConstants() {
+		output.EnumText = true
+		if err := checkEnumTextNames(output); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Naming.TypeScript.WritesUnionValidatorModules() && len(output.Unions) > 0 {
+		output.UnionModules = true
+		if err := checkUnionModuleNames(output); err != nil {
+			return nil, err
+		}
+	}
 	if err := annotateVariantFields(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}

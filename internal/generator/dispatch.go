@@ -2041,12 +2041,13 @@ func (r run) scaffoldRustImplementation(output *rustrestgen.APIOutput, repoRoot 
 	return nil
 }
 
-// generateEnvConfig emits the standalone env-var loader for schemas whose API
-// path does not write it: env-only schemas (no operations). lang is the
-// loader's language, LangGo or LangRust; "" writes the values schema alone
-// (see envLoaderLanguage). Silently does nothing when the schema declares
-// no @envVars type.
-func (r run) generateEnvConfig(lang string) error {
+// generateEnvConfig emits the standalone env-var loaders for schemas whose
+// API path does not write them: env-only schemas (no operations). It writes
+// one loader per language, LangGo or LangRust, side by side with one values
+// schema; no language writes the values schema alone (see
+// envLoaderLanguages). Silently does nothing when the schema declares no
+// @envVars type.
+func (r run) generateEnvConfig(languages ...string) error {
 	deps, err := r.loadDependencySchemas()
 	if err != nil {
 		return err
@@ -2065,39 +2066,48 @@ func (r run) generateEnvConfig(lang string) error {
 	}
 
 	dir := APIDir(r.Options.OutputRoot, r.Config.Name)
-	targetLang := ""
-	switch lang {
-	case LangGo:
-		targetLang = APILanguageGo
-	case LangRust:
-		targetLang = APILanguageRust
+	targetLangs := make([]string, 0, len(languages))
+	for _, lang := range languages {
+		switch lang {
+		case LangGo:
+			targetLangs = append(targetLangs, APILanguageGo)
+		case LangRust:
+			targetLangs = append(targetLangs, APILanguageRust)
+		default:
+			return fmt.Errorf("generator: env config for %s: no env loader is written in %q", r.Config.Name, lang)
+		}
 	}
-	if err := r.cleanForeignAPIDir(dir, targetLang); err != nil {
+	if err := r.cleanForeignAPIDir(dir, targetLangs...); err != nil {
 		return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
 	}
-	switch lang {
-	case LangGo:
-		if output.IndirectModules, err = r.goTypesClosure(r.Schema); err != nil {
-			return err
+	for _, lang := range languages {
+		switch lang {
+		case LangGo:
+			if output.IndirectModules, err = r.goTypesClosure(r.Schema); err != nil {
+				return err
+			}
+			if err = envgen.SetReplacePaths(output, r.Options.Paths, dir); err != nil {
+				return fmt.Errorf("generator: env config replace paths for %s: %w", r.Config.Name, err)
+			}
+			envgen.SetReleasePins(output, r.releasePins())
+			err = envgen.WriteConfigModule(output, dir)
+		case LangRust:
+			err = envgen.WriteRustConfig(output, dir)
 		}
-		if err = envgen.SetReplacePaths(output, r.Options.Paths, dir); err != nil {
-			return fmt.Errorf("generator: env config replace paths for %s: %w", r.Config.Name, err)
+		if err != nil {
+			return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
 		}
-		envgen.SetReleasePins(output, r.releasePins())
-		err = envgen.WriteConfigModule(output, dir)
-	case LangRust:
-		err = envgen.WriteRustConfig(output, dir)
-	default:
-		err = envgen.WriteValuesSchema(output, dir)
 	}
-	if err != nil {
-		return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+	if len(languages) == 0 {
+		if err := envgen.WriteValuesSchema(output, dir); err != nil {
+			return fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+		}
 	}
 
 	r.Done("env-config", dir)
 	// The TypeScript loader lives in the TypeScript types package
 	// (generateTSTypes), so only a run with none of the three has no loader.
-	if lang == "" && !r.Outputs.TypesEnabled(LangTypeScript) {
+	if len(languages) == 0 && !r.Outputs.TypesEnabled(LangTypeScript) {
 		r.Logf("  - env-config: values-schema.json only, no loader; enable outputs.types.go for the Go loader, which imports the Go types, outputs.types.rust for the Rust one, or outputs.types.typescript for the TypeScript one\n")
 	}
 	return nil

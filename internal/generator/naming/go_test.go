@@ -28,11 +28,13 @@ env_number_scalars = "strconv"
 orm_relation_filter_suffix = "Where"
 orm_default_selection = "own"
 enum_text_methods = "on"
+enums_package = "on"
 `), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := defaultGoConfig()
+	want.EnumsPackage = GoOn
 	want.LimitConstants = GoOn
 	want.OptionalZero = GoOptionalKeep
 	want.EnvNumberScalars = GoEnvStrconv
@@ -48,12 +50,43 @@ enum_text_methods = "on"
 	}
 }
 
+// TestTheEnumsPackageKey: go.enums_package is off unless the file turns it
+// on, and the validation package the enums package imports is the scalar
+// library's, under the module the file names.
+func TestTheEnumsPackageKey(t *testing.T) {
+	for file, want := range map[string]bool{
+		"npm_scope = \"@x\"\n":               false,
+		"[go]\nenum_text_methods = \"on\"\n": false,
+		"[go]\nenums_package = \"off\"\n":    false,
+		"[go]\nenums_package = \"on\"\n":     true,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if got := n.Go.WritesEnumsPackage(); got != want {
+			t.Errorf("%q: WritesEnumsPackage() = %t, want %t", file, got, want)
+		}
+	}
+	if got, want := Default().ScalarGoValidationPackage(), Default().ScalarGoModule+"/validation"; got != want {
+		t.Errorf("the default validation package is %q, want %q", got, want)
+	}
+	n, err := Parse([]byte("scalar_go_module = \"example.com/scalars\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := n.ScalarGoValidationPackage(); got != "example.com/scalars/validation" {
+		t.Errorf("the validation package is %q, want example.com/scalars/validation", got)
+	}
+}
+
 // TestParseRefusesAValueTheGoTableDoesNotTake names the key and the values
 // it takes.
 func TestParseRefusesAValueTheGoTableDoesNotTake(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"[go]\nlimit_constants = \"yes\"\n", `go.limit_constants is "yes": use "on" or "off"`},
 		{"[go]\nenum_text_methods = \"yes\"\n", `go.enum_text_methods is "yes": use "on" or "off"`},
+		{"[go]\nenums_package = \"enums\"\n", `go.enums_package is "enums": use "on" or "off"`},
 		{"[go]\noptional_zero = \"pointers\"\n", `go.optional_zero is "pointers": use "omit" or "keep"`},
 		{"[go]\nenv_number_scalars = \"atoi\"\n", `go.env_number_scalars is "atoi": use "parse" or "strconv"`},
 		{"[go]\norm_default_selection = \"none\"\n", `go.orm_default_selection is "none": use "all" or "own"`},

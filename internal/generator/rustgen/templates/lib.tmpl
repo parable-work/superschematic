@@ -19,6 +19,12 @@ pub mod unions;
 {{if .Validators -}}
 pub mod validators;
 {{end -}}
+{{if .HasValidation -}}
+pub mod validation;
+{{end -}}
+{{if .ArgumentLimits -}}
+pub mod argument_limits;
+{{end -}}
 {{if .IdentityDescriptor -}}
 pub mod identity;
 {{end -}}
@@ -49,6 +55,12 @@ pub use types::*;
 {{end -}}
 {{if gt (len .Unions) 0 -}}
 pub use unions::*;
+{{end -}}
+{{if .HasValidation -}}
+pub use validation::{ValidationError, ValidationErrors};
+{{end -}}
+{{if .ArgumentLimits -}}
+pub use argument_limits::*;
 {{end -}}
 {{if .IdentityDescriptor -}}
 pub use identity::*;
