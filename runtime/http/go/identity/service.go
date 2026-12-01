@@ -225,8 +225,11 @@ type Principal struct {
 	SessionID string
 	// APIKeyID is the API key's id (D114), and empty for a session's
 	// principal.
-	APIKeyID  string
-	Transport Transport
+	APIKeyID string
+	// OAuthGrantID is the OAuth grant's id (#695), and empty for a
+	// session's or API key's principal.
+	OAuthGrantID string
+	Transport    Transport
 	// SignedInAt is when the session signed in, its CreatedAt (D200); nil
 	// for an API key's principal, which signs no one in.
 	SignedInAt *time.Time
@@ -559,17 +562,33 @@ func (s *Service) authenticate(r *http.Request) (Principal, Transport, error) {
 			return Principal{}, cred.Transport, crossOrigin(err)
 		}
 	}
-	p, err := s.AuthenticateToken(r.Context(), cred.Token, cred.Transport)
+	var audience *oauthAudience
+	if s.cfg.OAuth.PublicBaseURL != "" || r.Host != "" {
+		audience = &oauthAudience{
+			configured:      s.cfg.OAuth.PublicBaseURL,
+			host:            r.Host,
+			forwardedPrefix: r.Header.Get("X-Forwarded-Prefix"),
+		}
+	}
+	p, err := s.authenticateToken(r.Context(), cred.Token, cred.Transport, audience)
 	return p, cred.Transport, err
 }
 
 // AuthenticateToken resolves a session token to its principal, as
 // Authenticate does once it has read the token from a request. A token
 // that is an API key is resolved as one with the bearer transport, the
-// only one that carries it (D114).
+// only one that carries it (D114), and an OAuth access token (oat_) as
+// one too (#695).
 func (s *Service) AuthenticateToken(ctx context.Context, token string, transport Transport) (Principal, error) {
+	return s.authenticateToken(ctx, token, transport, nil)
+}
+
+func (s *Service) authenticateToken(ctx context.Context, token string, transport Transport, audience *oauthAudience) (Principal, error) {
 	if transport == TransportBearer && isAPIKey(token) {
 		return s.authenticateAPIKey(ctx, token)
+	}
+	if transport == TransportBearer && isOAuthAccessToken(token) {
+		return s.authenticateOAuthToken(ctx, token, audience)
 	}
 	rec, err := s.store.FindSession(ctx, HashToken(token))
 	if errors.Is(err, ErrNotFound) {
@@ -663,6 +682,115 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string) (Princip
 	}, nil
 }
 
+// oauthResourcePath is the protected resource's path under an API's base
+// (RFC 9728 / MCP endpoint).
+const oauthResourcePath = "/api/mcp"
+
+type oauthAudience struct {
+	configured      string
+	host            string
+	forwardedPrefix string
+}
+
+func cleanForwardedPrefix(prefix string) string {
+	p := strings.TrimSpace(prefix)
+	if !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	for i := 1; i < len(p); i++ {
+		if !isURLPathChar(p[i]) {
+			return ""
+		}
+	}
+	return strings.TrimRight(p, "/")
+}
+
+func isURLPathChar(c byte) bool {
+	if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '%', '/', '-':
+		return true
+	}
+	return false
+}
+
+// audienceHolds reports whether a grant's resource matches the request's
+// audience (RFC 8707). With a configured publicBaseUrl, exact equality holds;
+// otherwise Host and X-Forwarded-Prefix are compared ignoring scheme.
+func audienceHolds(resource string, a oauthAudience) bool {
+	if a.configured != "" {
+		return resource == a.configured+oauthResourcePath
+	}
+	expected := "//" + a.host + cleanForwardedPrefix(a.forwardedPrefix) + oauthResourcePath
+	stripped := resource
+	switch {
+	case strings.HasPrefix(stripped, "https:"):
+		stripped = strings.TrimPrefix(stripped, "https:")
+	case strings.HasPrefix(stripped, "http:"):
+		stripped = strings.TrimPrefix(stripped, "http:")
+	}
+	return stripped == expected
+}
+
+// authenticateOAuthToken resolves an OAuth access token (oat_) to its
+// principal (#695). The token must exist, be an access token neither revoked
+// nor expired, belong to a grant neither revoked nor expired (matching
+// audience when given), and belong to a user neither disabled nor pending.
+// The grant's lastUsedAt is written when null or older than the touch
+// interval, and its permissions narrow the user's current roles (NarrowRoles).
+func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audience *oauthAudience) (Principal, error) {
+	if !s.store.HasOAuth() {
+		return Principal{}, unauthenticated(errors.New("the server keeps no OAuth tables"))
+	}
+	rec, err := s.store.FindOAuthToken(ctx, HashToken(token))
+	if errors.Is(err, ErrNotFound) {
+		return Principal{}, unauthenticated(errors.New("no OAuth token has the token"))
+	}
+	if err != nil {
+		return Principal{}, err
+	}
+	now := s.now().UTC()
+	tok, grant, user := rec.Token, rec.Grant, rec.User
+	switch {
+	case tok.Kind != "access":
+		return Principal{}, unauthenticated(errors.New("the token is not an access token"))
+	case tok.RevokedAt != nil:
+		return Principal{}, unauthenticated(errors.New("the access token is revoked"))
+	case !now.Before(tok.ExpiresAt):
+		return Principal{}, unauthenticated(errors.New("the access token is expired"))
+	case audience != nil && !audienceHolds(grant.Resource, *audience):
+		return Principal{}, unauthenticated(errors.New("the access token is another resource's"))
+	case grant.RevokedAt != nil:
+		return Principal{}, unauthenticated(errors.New("the grant is revoked"))
+	case !now.Before(grant.ExpiresAt):
+		return Principal{}, unauthenticated(errors.New("the grant has ended"))
+	case user.Disabled:
+		return Principal{}, unauthenticated(errors.New("the user is disabled"))
+	case user.Pending:
+		return Principal{}, unauthenticated(errors.New("the user waits for approval"))
+	}
+	if interval := s.cfg.TouchInterval(); grant.LastUsedAt == nil || now.Sub(*grant.LastUsedAt) >= interval {
+		if err := s.store.TouchOAuthGrant(ctx, grant.ID, now, now.Add(-interval)); err != nil {
+			return Principal{}, err
+		}
+	}
+	roles, err := s.store.UserRoles(ctx, user.ID)
+	if err != nil {
+		return Principal{}, err
+	}
+	sessionRoles := toSessionRoles(roles)
+	if grant.Permissions != nil {
+		sessionRoles = NarrowRoles(sessionRoles, grant.Permissions)
+	}
+	return Principal{
+		ID: user.ID, Login: user.Login, Name: user.Name,
+		Roles: sessionRoles, Permissions: EffectivePermissions(sessionRoles),
+		OAuthGrantID: grant.ID, Transport: TransportBearer,
+	}, nil
+}
+
 func toSessionRoles(roles []Role) []session.Role {
 	out := make([]session.Role, len(roles))
 	for i, r := range roles {
@@ -671,13 +799,16 @@ func toSessionRoles(roles []Role) []session.Role {
 	return out
 }
 
-// sessionOnly refuses a caller an API key authenticated, with 403
-// forbidden (D114). A key does not act on its own account: it neither
-// makes, lists nor revokes keys, signs out nor changes the password, so a
-// leaked one does none of them.
+// sessionOnly refuses a caller an API key or an OAuth access token
+// authenticated, with 403 forbidden (D114, #695). Neither acts on its own
+// account: they neither make, list nor revoke keys, sign out nor change the
+// password, so a leaked credential does none of them.
 func sessionOnly(p Principal) error {
 	if p.APIKeyID != "" {
 		return forbidden(sessionOnlyMessage, nil)
+	}
+	if p.OAuthGrantID != "" {
+		return forbidden(oauthTokenNotHeldMessage, nil)
 	}
 	return nil
 }

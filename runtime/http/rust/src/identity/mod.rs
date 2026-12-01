@@ -49,6 +49,7 @@
 //!   a set's key routes only when the service turns them on
 //!   ([`Service::with_api_keys`], [`Service::with_api_key_administration`]).
 
+mod cimd;
 mod config;
 mod cookie;
 mod cross_origin;
@@ -56,6 +57,10 @@ mod descriptor;
 mod errors;
 mod handlers;
 mod json;
+mod oauth;
+mod oauth_axum;
+mod oauth_protocol;
+mod oauth_store;
 mod password;
 mod permissions;
 mod scalars;
@@ -65,16 +70,26 @@ mod store;
 mod time;
 mod token;
 
+#[cfg(feature = "http-client")]
+pub use cimd::HttpClientMetadataFetcher;
+pub use cimd::{
+    cache_seconds_of, check_host_addresses, default_metadata_fetcher, is_metadata_document_url,
+    is_private_address, metadata_document_url_problem, read_client_metadata, ClientMetadata,
+    ClientMetadataError, ClientMetadataFetcher, UnavailableClientMetadataFetcher,
+    METADATA_DOCUMENT_DEFAULT_TTL_SECONDS, METADATA_DOCUMENT_MAX_BYTES,
+    METADATA_DOCUMENT_MAX_TTL_SECONDS, METADATA_DOCUMENT_TIMEOUT_MS,
+};
 pub use config::{
-    Config, ConfigError, CookieConfig, PasswordConfig, DEFAULT_API_KEY_MAX_TTL_SECONDS,
-    DEFAULT_SAME_SITE, DEFAULT_SESSION_TTL_SECONDS, DEFAULT_TOUCH_INTERVAL_SECONDS,
-    HOST_COOKIE_NAME, PLAIN_COOKIE_NAME, SECURE_COOKIE_NAME,
+    Config, ConfigError, CookieConfig, OAuthConfig, PasswordConfig,
+    DEFAULT_API_KEY_MAX_TTL_SECONDS, DEFAULT_SAME_SITE, DEFAULT_SESSION_TTL_SECONDS,
+    DEFAULT_TOUCH_INTERVAL_SECONDS, HOST_COOKIE_NAME, PLAIN_COOKIE_NAME, SECURE_COOKIE_NAME,
 };
 pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, CredentialColumns, Descriptor, DescriptorApiKey, DescriptorCredential,
-    DescriptorRole, DescriptorRoleGrant, DescriptorSession, DescriptorUser, RoleColumns,
-    RoleGrantColumns, SessionColumns, UserColumns, DESCRIPTOR_VERSION,
+    DescriptorOAuth, DescriptorRole, DescriptorRoleGrant, DescriptorSession, DescriptorUser,
+    OAuthClientColumns, OAuthCodeColumns, OAuthGrantColumns, OAuthTable, OAuthTokenColumns,
+    RoleColumns, RoleGrantColumns, SessionColumns, UserColumns, DESCRIPTOR_VERSION,
 };
 pub use errors::{
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
@@ -83,12 +98,41 @@ pub use errors::{
 };
 pub use handlers::{
     Cors, CorsLayer, IdentityAuthenticator, Operation, UserAdministration, UserSessions,
-    DEFAULT_USER_ADMINISTRATION_PATH, DEFAULT_USER_SESSIONS_PATH, OPERATIONS, OP_APPROVE_USER,
-    OP_CAPABILITIES, OP_CHANGE_PASSWORD, OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER,
-    OP_DELETE_ROLE, OP_DISABLE_USER, OP_ENABLE_USER, OP_GET_USER, OP_GRANT_ROLE, OP_LIST_API_KEYS,
-    OP_LIST_ROLES, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_LOGOUT, OP_ME, OP_REGISTER,
-    OP_REVOKE_API_KEY, OP_REVOKE_ROLE, OP_REVOKE_USER_API_KEY, OP_SET_USER_PASSWORD,
-    OP_UPDATE_ROLE,
+    DEFAULT_USER_ADMINISTRATION_PATH, DEFAULT_USER_SESSIONS_PATH, OPERATIONS,
+    OP_APPROVE_OAUTH_REQUEST, OP_APPROVE_USER, OP_CAPABILITIES, OP_CHANGE_PASSWORD,
+    OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER, OP_DELETE_ROLE, OP_DENY_OAUTH_REQUEST,
+    OP_DISABLE_USER, OP_ENABLE_USER, OP_GET_OAUTH_REQUEST, OP_GET_USER, OP_GRANT_ROLE,
+    OP_LIST_API_KEYS, OP_LIST_OAUTH_GRANTS, OP_LIST_ROLES, OP_LIST_USERS, OP_LIST_USER_API_KEYS,
+    OP_LIST_USER_OAUTH_GRANTS, OP_LOGIN, OP_LOGOUT, OP_ME, OP_REGISTER, OP_REVOKE_API_KEY,
+    OP_REVOKE_OAUTH_GRANT, OP_REVOKE_ROLE, OP_REVOKE_USER_API_KEY, OP_REVOKE_USER_OAUTH_GRANT,
+    OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
+};
+pub use oauth::{
+    ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, DenyOAuthRequestInput, OAuthAnswer,
+    OAuthClientInfo, OAuthClientsOptions, OAuthDecision, OAuthError, OAuthOptions,
+    OAuthRequestView, OAuthServer, DEFAULT_OAUTH_ACCESS_TOKEN_TTL_SECONDS,
+    DEFAULT_OAUTH_GRANT_MAX_TTL_SECONDS, DEFAULT_OAUTH_REFRESH_TOKEN_TTL_SECONDS,
+    OAUTH_CLIENT_UNUSED_SECONDS, OAUTH_CODE_TTL_SECONDS, OAUTH_REQUEST_TTL_SECONDS,
+};
+pub use oauth_axum::{
+    consent_page, mount_oauth_routes, oauth_base_of, oauth_challenge, OAUTH_AUTHORIZE_RATE_LIMIT,
+    OAUTH_DISCOVERY_RATE_LIMIT, OAUTH_REGISTER_RATE_LIMIT, OAUTH_REVOKE_RATE_LIMIT,
+    OAUTH_TOKEN_RATE_LIMIT,
+};
+pub use oauth_protocol::{
+    audience_holds, authorization_server_metadata, bearer_challenge, code_challenge_of,
+    discovery_paths, is_allowed_redirect, is_code_challenge, is_code_verifier,
+    is_loopback_redirect, origin_of, parse_form_urlencoded, path_of, protected_resource_metadata,
+    public_base_of, redirect_host, redirect_matches, redirect_with, resource_of, scope_names,
+    scopes_of, verify_code_challenge, DiscoveryPaths, OAuthAudience, OAuthMetadataOptions,
+    AUTHORIZATION_SERVER_METADATA_PATH, OAUTH_AUTHORIZE_PATH, OAUTH_CONSENT_PATH,
+    OAUTH_REGISTER_PATH, OAUTH_RESOURCE_PATH, OAUTH_REVOKE_PATH, OAUTH_TOKEN_PATH,
+    OFFLINE_ACCESS_SCOPE, OPENID_CONFIGURATION_PATH, PROTECTED_RESOURCE_METADATA_PATH,
+};
+pub use oauth_store::{
+    NewOAuthRequest, NewOAuthToken, OAuthApproval, OAuthClientKind, OAuthClientRow,
+    OAuthGrantRecord, OAuthStore, OAuthTokenKind, OAuthTokenRecord, RedeemedCode,
+    StoredOAuthClient, StoredOAuthGrant, StoredOAuthRequest, StoredOAuthToken,
 };
 pub use password::{
     check_password, hash_password, hash_password_with_salt, verify_password, Argon2Params,
@@ -120,7 +164,10 @@ pub use store::{
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{
-    api_key_from_bytes, extract_credential, hash_token, is_api_key, is_token, new_api_key,
-    new_token, token_from_bytes, Credential, CredentialOutcome, NoRandomness, Transport,
-    API_KEY_LENGTH, API_KEY_PREFIX, TOKEN_BYTES, TOKEN_LENGTH,
+    api_key_from_bytes, extract_credential, hash_token, is_api_key, is_oauth_access_token,
+    is_oauth_refresh_token, is_token, new_api_key, new_oauth_access_token, new_oauth_refresh_token,
+    new_token, oauth_access_token_from_bytes, oauth_refresh_token_from_bytes, token_from_bytes,
+    Credential, CredentialOutcome, NoRandomness, Transport, API_KEY_LENGTH, API_KEY_PREFIX,
+    OAUTH_ACCESS_TOKEN_PREFIX, OAUTH_REFRESH_TOKEN_PREFIX, OAUTH_TOKEN_LENGTH, TOKEN_BYTES,
+    TOKEN_LENGTH,
 };

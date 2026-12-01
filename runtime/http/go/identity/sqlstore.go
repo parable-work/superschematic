@@ -79,6 +79,13 @@ type names struct {
 	apiKey, apiKeyID, apiKeyUser, apiKeyName, apiKeyTokenHash             string
 	apiKeyPermissions, apiKeyCreatedAt, apiKeyExpiresAt                   string
 	apiKeyLastUsedAt, apiKeyRevokedAt                                     string
+	oauthGrant, oauthGrantID, oauthGrantUser, oauthGrantClient            string
+	oauthGrantPermissions, oauthGrantResource                             string
+	oauthGrantCreatedAt, oauthGrantExpiresAt                              string
+	oauthGrantLastUsedAt, oauthGrantRevokedAt                             string
+	oauthToken, oauthTokenID, oauthTokenGrant, oauthTokenKind             string
+	oauthTokenHash, oauthTokenCreatedAt, oauthTokenExpiresAt              string
+	oauthTokenUsedAt, oauthTokenRevokedAt                                 string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -131,6 +138,17 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.apiKeyTokenHash, s.t.apiKeyPermissions = quote(k.Columns.TokenHash), quote(k.Columns.Permissions)
 		s.t.apiKeyCreatedAt, s.t.apiKeyExpiresAt = quote(k.Columns.CreatedAt), quote(k.Columns.ExpiresAt)
 		s.t.apiKeyLastUsedAt, s.t.apiKeyRevokedAt = quote(k.Columns.LastUsedAt), quote(k.Columns.RevokedAt)
+	}
+	if o := d.OAuth; o != nil {
+		g := o.Grant
+		s.t.oauthGrant, s.t.oauthGrantID, s.t.oauthGrantUser, s.t.oauthGrantClient = quote(g.Table), quote(g.Columns.ID), quote(g.Columns.User), quote(g.Columns.Client)
+		s.t.oauthGrantPermissions, s.t.oauthGrantResource = quote(g.Columns.Permissions), quote(g.Columns.Resource)
+		s.t.oauthGrantCreatedAt, s.t.oauthGrantExpiresAt = quote(g.Columns.CreatedAt), quote(g.Columns.ExpiresAt)
+		s.t.oauthGrantLastUsedAt, s.t.oauthGrantRevokedAt = quote(g.Columns.LastUsedAt), quote(g.Columns.RevokedAt)
+		tok := o.Token
+		s.t.oauthToken, s.t.oauthTokenID, s.t.oauthTokenGrant, s.t.oauthTokenKind = quote(tok.Table), quote(tok.Columns.ID), quote(tok.Columns.Grant), quote(tok.Columns.Kind)
+		s.t.oauthTokenHash, s.t.oauthTokenCreatedAt, s.t.oauthTokenExpiresAt = quote(tok.Columns.TokenHash), quote(tok.Columns.CreatedAt), quote(tok.Columns.ExpiresAt)
+		s.t.oauthTokenUsedAt, s.t.oauthTokenRevokedAt = quote(tok.Columns.UsedAt), quote(tok.Columns.RevokedAt)
 	}
 	return s, nil
 }
@@ -683,7 +701,10 @@ func (s *SQLStore) SetDisabled(ctx context.Context, userID string, disabled bool
 		if err := s.revokeUserSessions(ctx, tx, key, "", at); err != nil {
 			return err
 		}
-		return s.revokeUserAPIKeys(ctx, tx, key, at)
+		if err := s.revokeUserAPIKeys(ctx, tx, key, at); err != nil {
+			return err
+		}
+		return s.revokeUserOAuthGrants(ctx, tx, key, at)
 	})
 }
 
@@ -978,6 +999,106 @@ func (s *SQLStore) revokeUserAPIKeys(ctx context.Context, q querier, key string,
 	if _, err := q.ExecContext(ctx, s.bind("UPDATE "+t.apiKey+" SET "+t.apiKeyRevokedAt+" = ? WHERE "+t.apiKeyUser+" = ? AND "+t.apiKeyRevokedAt+" IS NULL"),
 		s.timeArg(at), key); err != nil {
 		return fmt.Errorf("identity: revoke a user's API keys: %w", err)
+	}
+	return nil
+}
+
+// HasOAuth implements Store.
+func (s *SQLStore) HasOAuth() bool { return s.desc.OAuth != nil }
+
+// FindOAuthToken implements Store.
+func (s *SQLStore) FindOAuthToken(ctx context.Context, tokenHash string) (OAuthTokenRecord, error) {
+	if !s.HasOAuth() {
+		return OAuthTokenRecord{}, ErrNotFound
+	}
+	t := s.t
+	query := "SELECT tok." + t.oauthTokenID + ", tok." + t.oauthTokenGrant + ", tok." + t.oauthTokenKind +
+		", tok." + t.oauthTokenCreatedAt + ", tok." + t.oauthTokenExpiresAt + ", tok." + t.oauthTokenUsedAt + ", tok." + t.oauthTokenRevokedAt +
+		", g." + t.oauthGrantID + ", g." + t.oauthGrantUser + ", g." + t.oauthGrantClient + ", " + s.listRead("g", t.oauthGrantPermissions) +
+		", g." + t.oauthGrantResource + ", g." + t.oauthGrantCreatedAt + ", g." + t.oauthGrantExpiresAt + ", g." + t.oauthGrantLastUsedAt + ", g." + t.oauthGrantRevokedAt +
+		", u." + t.userLogin + ", u." + t.userName + ", c." + t.disabled + ", c." + t.pending +
+		" FROM " + t.oauthToken + " tok JOIN " + t.oauthGrant + " g ON g." + t.oauthGrantID + " = tok." + t.oauthTokenGrant +
+		" JOIN " + t.user + " u ON u." + t.userKey + " = g." + t.oauthGrantUser +
+		" LEFT JOIN " + t.credential + " c ON c." + t.credentialUser + " = g." + t.oauthGrantUser +
+		" WHERE tok." + t.oauthTokenHash + " = ?"
+	var tokID, tokGrant, tokKind string
+	var tokCreated, tokExpires, tokUsed, tokRevoked timeScan
+	var grantID, grantUser, grantClient, grantResource string
+	var grantPermissions sql.NullString
+	var grantCreated, grantExpires, grantLastUsed, grantRevoked timeScan
+	var login, name string
+	var disabled, pending timeScan
+	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(
+		&tokID, &tokGrant, &tokKind, &tokCreated, &tokExpires, &tokUsed, &tokRevoked,
+		&grantID, &grantUser, &grantClient, &grantPermissions, &grantResource, &grantCreated, &grantExpires, &grantLastUsed, &grantRevoked,
+		&login, &name, &disabled, &pending,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OAuthTokenRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return OAuthTokenRecord{}, fmt.Errorf("identity: find an OAuth token: %w", err)
+	}
+	wireGrantID := s.sessionKey.toWire(grantID)
+	wireUserID := s.userKey.toWire(grantUser)
+	grant := OAuthGrant{
+		ID: wireGrantID, UserID: wireUserID, ClientID: s.sessionKey.toWire(grantClient),
+		Resource: grantResource, CreatedAt: grantCreated.t, ExpiresAt: grantExpires.t,
+		LastUsedAt: grantLastUsed.ptr(), RevokedAt: grantRevoked.ptr(),
+	}
+	if grantPermissions.Valid {
+		grant.Permissions = []string{}
+		if grantPermissions.String != "" {
+			if err := json.Unmarshal([]byte(grantPermissions.String), &grant.Permissions); err != nil {
+				return OAuthTokenRecord{}, fmt.Errorf("identity: read OAuth grant %s's permissions: %w", grant.ID, err)
+			}
+			if grant.Permissions == nil {
+				grant.Permissions = []string{}
+			}
+		}
+	}
+	return OAuthTokenRecord{
+		Token: OAuthToken{
+			ID: s.sessionKey.toWire(tokID), GrantID: s.sessionKey.toWire(tokGrant), Kind: tokKind,
+			CreatedAt: tokCreated.t, ExpiresAt: tokExpires.t, UsedAt: tokUsed.ptr(), RevokedAt: tokRevoked.ptr(),
+		},
+		Grant: grant,
+		User:  User{ID: wireUserID, Login: login, Name: name, Disabled: disabled.valid, Pending: pending.valid},
+	}, nil
+}
+
+// TouchOAuthGrant implements Store.
+func (s *SQLStore) TouchOAuthGrant(ctx context.Context, grantID string, at, staleBefore time.Time) error {
+	if !s.HasOAuth() {
+		return ErrNoOAuth
+	}
+	id, ok := s.sessionKey.toDB(grantID)
+	if !ok {
+		return ErrNotFound
+	}
+	t := s.t
+	if _, err := s.db.ExecContext(ctx, s.bind("UPDATE "+t.oauthGrant+" SET "+t.oauthGrantLastUsedAt+" = ? WHERE "+t.oauthGrantID+" = ? AND ("+t.oauthGrantLastUsedAt+" IS NULL OR "+t.oauthGrantLastUsedAt+" < ?)"),
+		s.timeArg(at), id, s.timeArg(staleBefore)); err != nil {
+		return fmt.Errorf("identity: touch an OAuth grant: %w", err)
+	}
+	return nil
+}
+
+// revokeUserOAuthGrants revokes the live OAuth grants and their tokens of the
+// user with the database key key, when the descriptor names the OAuth tables.
+func (s *SQLStore) revokeUserOAuthGrants(ctx context.Context, q querier, key string, at time.Time) error {
+	if !s.HasOAuth() {
+		return nil
+	}
+	t := s.t
+	now := s.timeArg(at)
+	if _, err := q.ExecContext(ctx, s.bind("UPDATE "+t.oauthToken+" SET "+t.oauthTokenRevokedAt+" = ? WHERE "+t.oauthTokenRevokedAt+" IS NULL AND "+t.oauthTokenGrant+" IN (SELECT "+t.oauthGrantID+" FROM "+t.oauthGrant+" WHERE "+t.oauthGrantUser+" = ? AND "+t.oauthGrantRevokedAt+" IS NULL)"),
+		now, key); err != nil {
+		return fmt.Errorf("identity: revoke a user's OAuth tokens: %w", err)
+	}
+	if _, err := q.ExecContext(ctx, s.bind("UPDATE "+t.oauthGrant+" SET "+t.oauthGrantRevokedAt+" = ? WHERE "+t.oauthGrantUser+" = ? AND "+t.oauthGrantRevokedAt+" IS NULL"),
+		now, key); err != nil {
+		return fmt.Errorf("identity: revoke a user's OAuth grants: %w", err)
 	}
 	return nil
 }

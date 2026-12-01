@@ -10,6 +10,7 @@
 //! deletes a role's grants itself, so it does not rely on the cascade.
 
 mod client;
+mod oauth;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -48,6 +49,7 @@ pub struct SqlStore {
     api_key_key: KeyCodec,
     name_is_login: bool,
     t: Names,
+    oauth: Option<oauth::OAuthNames>,
 }
 
 /// The quoted table and column names the statements use.
@@ -296,6 +298,10 @@ impl SqlStore {
             t.api_key_last_used_at = quote(&k.columns.last_used_at);
             t.api_key_revoked_at = quote(&k.columns.revoked_at);
         }
+        let oauth = descriptor
+            .oauth
+            .as_ref()
+            .map(oauth::OAuthNames::from_descriptor);
         Ok(SqlStore {
             dialect: client.dialect(),
             client: Box::new(client),
@@ -309,6 +315,7 @@ impl SqlStore {
             name_is_login: u.columns.name == u.columns.login,
             scalars,
             t,
+            oauth,
             descriptor,
         })
     }
@@ -816,7 +823,8 @@ impl SqlStore {
         )
         .await?;
         self.revoke_user_sessions_in(q, key, None, at).await?;
-        self.revoke_user_api_keys_in(q, key, at).await
+        self.revoke_user_api_keys_in(q, key, at).await?;
+        self.revoke_user_oauth_grants_in(q, key, at).await
     }
 
     async fn update_role_in(
@@ -1498,5 +1506,11 @@ impl Store for SqlStore {
 
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError> {
         self.change_grant(user_id, role_id, None).await
+    }
+
+    fn oauth(&self) -> Option<&dyn super::oauth_store::OAuthStore> {
+        self.oauth
+            .as_ref()
+            .map(|_| self as &dyn super::oauth_store::OAuthStore)
     }
 }

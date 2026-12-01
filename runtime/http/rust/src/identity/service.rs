@@ -14,16 +14,22 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::access::AccessLog;
 use crate::{has_any_permission, ApiError, Principal};
 
 use super::config::{Config, ConfigError};
 use super::cross_origin::{check_cross_origin, request_host};
 use super::errors::{
     api_key_not_held, cross_origin, field_refusal, forbidden, internal, invalid_credentials,
-    invalid_permissions, no_api_keys, not_covered, not_held, pending_approval, session_only,
-    store_error, unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
+    invalid_permissions, no_api_keys, not_covered, not_held, oauth_session_only, pending_approval,
+    session_only, store_error, unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
 };
 use super::json;
+use super::oauth::{
+    ApproveOAuthRequestInput, ConnectedApp, DenyOAuthRequestInput, OAuthDecision, OAuthOptions,
+    OAuthRequestView, OAuthServer,
+};
+use super::oauth_protocol::OAuthAudience;
 use super::password::{
     check_password, dummy_hash, hash_password, verify_password, Argon2Params, Verified,
 };
@@ -36,8 +42,8 @@ use super::store::{
 };
 use super::time::format_rfc3339;
 use super::token::{
-    extract_credential, hash_token, is_api_key, new_api_key, new_token, CredentialOutcome,
-    Transport,
+    extract_credential, hash_token, is_api_key, is_oauth_access_token, new_api_key, new_token,
+    CredentialOutcome, Transport,
 };
 
 /// The administration routes' permissions, under the naming key
@@ -84,6 +90,9 @@ pub struct Service {
     registration: Registration,
     api_keys: bool,
     api_key_administration: bool,
+    oauth: Option<OAuthServer>,
+    oauth_administration: bool,
+    access_log: Option<Arc<dyn AccessLog>>,
 }
 
 /// How `register` admits a user (D81), as the API's `@userSessions({
@@ -148,26 +157,30 @@ pub struct IdentityPrincipal {
     pub id: String,
     pub login: String,
     pub name: String,
-    /// The user's roles, by name. An API key made with permissions holds
-    /// them narrowed to those ([`narrow_roles`]).
+    /// The user's roles, by name. An API key or OAuth grant made with
+    /// permissions holds them narrowed to those ([`narrow_roles`]).
     pub roles: Vec<Role>,
     /// The roles' permissions, without repeats ([`effective_permissions`]).
     pub permissions: Vec<String>,
-    /// The session's id, and empty for an API key's principal.
+    /// The session's id, and empty for an API key's or OAuth token's principal.
     pub session_id: String,
-    /// The API key's id (D114), and empty for a session's principal.
+    /// The API key's id (D114), and empty for a session's or OAuth token's principal.
     pub api_key_id: String,
+    /// The OAuth grant's id (#695), and empty for a session's or API key's principal.
+    pub oauth_grant_id: String,
     pub transport: Transport,
     /// When the session signed in, its `createdAt` in epoch milliseconds
-    /// (D200); `None` for an API key's principal, which signs no one in.
+    /// (D200); `None` for an API key's or OAuth token's principal, which signs
+    /// no one in.
     pub signed_in_at: Option<i64>,
 }
 
 impl IdentityPrincipal {
     /// The router's [`Principal`]: the user's id as its subject, the roles'
     /// permissions, and claims carrying the login, the name, the session
-    /// id, the transport and the roles, and for an API key's principal the
-    /// key's id (`apiKeyId`) beside an empty session id.
+    /// id, the transport and the roles, and for an API key's or OAuth
+    /// token's principal its id (`apiKeyId` or `oauthGrantId`) beside an
+    /// empty session id.
     pub fn to_principal(&self) -> Principal {
         let mut claims = Map::new();
         claims.insert("login".to_owned(), Value::from(self.login.clone()));
@@ -176,6 +189,12 @@ impl IdentityPrincipal {
         if !self.api_key_id.is_empty() {
             claims.insert("apiKeyId".to_owned(), Value::from(self.api_key_id.clone()));
         }
+        if !self.oauth_grant_id.is_empty() {
+            claims.insert(
+                "oauthGrantId".to_owned(),
+                Value::from(self.oauth_grant_id.clone()),
+            );
+        }
         claims.insert("transport".to_owned(), Value::from(self.transport.as_str()));
         let roles: Vec<Value> = self
             .roles
@@ -183,8 +202,8 @@ impl IdentityPrincipal {
             .map(|role| json!({"id": role.id, "name": role.name, "permissions": role.permissions}))
             .collect();
         claims.insert("roles".to_owned(), Value::Array(roles));
-        // A user, and the key it called with, which the access log records
-        // (D114, D156).
+        // A user, and the key or OAuth grant it called with, which the access
+        // log records (D114, D156, #695).
         let mut principal = Principal::new(self.id.clone(), self.permissions.clone())
             .of_kind(crate::auth::PrincipalKind::User);
         principal.claims = claims;
@@ -193,9 +212,14 @@ impl IdentityPrincipal {
                 kind: crate::auth::CredentialKind::ApiKey,
                 id: self.api_key_id.clone(),
             });
+        } else if !self.oauth_grant_id.is_empty() {
+            principal = principal.with_credential(crate::auth::Credential {
+                kind: crate::auth::CredentialKind::OAuth,
+                id: self.oauth_grant_id.clone(),
+            });
         }
         // When the session signed in, which an Approvals requirement's
-        // recent-sign-in proof reads (D200); an API key proves none.
+        // recent-sign-in proof reads (D200); an API key or OAuth grant proves none.
         if let Some(signed_in_at) = self.signed_in_at {
             principal = principal.with_assurance(crate::auth::Assurance {
                 signed_in_at: Some(signed_in_at),
@@ -237,7 +261,8 @@ impl IdentityPrincipal {
             .collect::<Option<Vec<_>>>()?;
         let session_id = text("sessionId")?;
         let api_key_id = text("apiKeyId").unwrap_or_default();
-        if session_id.is_empty() && api_key_id.is_empty() {
+        let oauth_grant_id = text("oauthGrantId").unwrap_or_default();
+        if session_id.is_empty() && api_key_id.is_empty() && oauth_grant_id.is_empty() {
             return None;
         }
         Some(IdentityPrincipal {
@@ -248,6 +273,7 @@ impl IdentityPrincipal {
             permissions: principal.permissions.clone(),
             session_id,
             api_key_id,
+            oauth_grant_id,
             transport,
             signed_in_at: principal
                 .assurance
@@ -586,16 +612,16 @@ fn identity_api_key(key: ApiKey) -> IdentityApiKey {
     }
 }
 
-/// Refuses a caller an API key authenticated, with 403 `forbidden` (D114).
-/// A key does not act on its own account: it neither makes, lists nor
-/// revokes keys, signs out nor changes the password, so a leaked one does
-/// none of them.
+/// Refuses a caller an API key or OAuth token authenticated, with 403
+/// `forbidden` (D114, #695). Neither acts on its own account.
 fn require_session(caller: &IdentityPrincipal) -> Result<(), ApiError> {
-    if caller.api_key_id.is_empty() {
-        Ok(())
-    } else {
-        Err(session_only())
+    if !caller.api_key_id.is_empty() {
+        return Err(session_only());
     }
+    if !caller.oauth_grant_id.is_empty() {
+        return Err(oauth_session_only());
+    }
+    Ok(())
 }
 
 /// When what starts at `now` and lasts `ttl` ends: no later than
@@ -684,6 +710,9 @@ impl Service {
             registration: Registration::default(),
             api_keys: false,
             api_key_administration: false,
+            oauth: None,
+            oauth_administration: false,
+            access_log: None,
         })
     }
 
@@ -748,6 +777,65 @@ impl Service {
     /// ([`Service::with_api_key_administration`]).
     pub fn api_key_administration(&self) -> bool {
         self.api_key_administration
+    }
+
+    /// Turns on the API's OAuth 2.1 authorization server (#695), as
+    /// `@userSessions({ oauth })` declares it.
+    pub fn with_oauth(mut self, options: OAuthOptions) -> Result<Service, ConfigError> {
+        self.oauth = Some(OAuthServer::new(options)?);
+        Ok(self)
+    }
+
+    /// Turns on the administration set's OAuth grant operations (#695), as
+    /// `@userAdministration({ oauth: true })` declares them.
+    #[must_use]
+    pub fn with_oauth_administration(mut self) -> Service {
+        self.oauth_administration = true;
+        self
+    }
+
+    /// Sets the access log where OAuth grant creation and revocation are
+    /// recorded (D156, #695).
+    #[must_use]
+    pub fn with_access_log(mut self, log: Arc<dyn AccessLog>) -> Service {
+        self.access_log = Some(log);
+        self
+    }
+
+    /// The OAuth 2.1 authorization server, when enabled via
+    /// [`Service::with_oauth`].
+    pub fn oauth(&self) -> Option<&OAuthServer> {
+        self.oauth.as_ref()
+    }
+
+    /// Whether the administration set's OAuth grant operations are turned on
+    /// ([`Service::with_oauth_administration`]).
+    pub fn oauth_administration(&self) -> bool {
+        self.oauth_administration
+    }
+
+    /// The access log attached via [`Service::with_access_log`].
+    pub fn access_log(&self) -> Option<&Arc<dyn AccessLog>> {
+        self.access_log.as_ref()
+    }
+
+    pub(crate) fn now_time(&self) -> SystemTime {
+        self.now()
+    }
+
+    pub(crate) fn route_permissions(&self) -> Vec<String> {
+        self.routes
+            .iter()
+            .flat_map(|route| route.permissions.iter().cloned())
+            .collect()
+    }
+
+    pub(crate) fn require_permission(
+        &self,
+        caller: &IdentityPrincipal,
+        name: &str,
+    ) -> Result<(), ApiError> {
+        self.require(caller, name)
     }
 
     /// The service with the clock sessions are created, expired and touched
@@ -1021,10 +1109,22 @@ impl Service {
             check_cross_origin(method, host, headers, &self.config.trusted_origins)
                 .map_err(|_| cross_origin())?;
         }
-        self.authenticate_token(&credential.token, credential.transport)
-            .await
-            .map(Some)
-            .map_err(|err| self.clearing(err, credential.transport))
+        let audience = OAuthAudience {
+            configured: self.config.oauth.public_base_url.clone(),
+            host: String::from_utf8_lossy(host).into_owned(),
+            forwarded_prefix: headers
+                .get("x-forwarded-prefix")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        };
+        self.authenticate_token_with_audience(
+            &credential.token,
+            credential.transport,
+            Some(&audience),
+        )
+        .await
+        .map(Some)
+        .map_err(|err| self.clearing(err, credential.transport))
     }
 
     /// A refusal of a request's credential: a 401 `unauthorized` of the
@@ -1044,15 +1144,31 @@ impl Service {
 
     /// The caller a session token signs in, as `authenticate` resolves one
     /// once it has read the token from a request. A token that is an API
-    /// key is resolved as one with the bearer transport, the only one that
-    /// carries it (D114).
+    /// key or an OAuth access token (`oat_`) is resolved as one with the
+    /// bearer transport, the only one that carries it (D114, #695).
     pub async fn authenticate_token(
         &self,
         token: &str,
         transport: Transport,
     ) -> Result<IdentityPrincipal, ApiError> {
+        self.authenticate_token_with_audience(token, transport, None)
+            .await
+    }
+
+    async fn authenticate_token_with_audience(
+        &self,
+        token: &str,
+        transport: Transport,
+        audience: Option<&OAuthAudience>,
+    ) -> Result<IdentityPrincipal, ApiError> {
         if transport == Transport::Bearer && is_api_key(token.as_bytes()) {
             return self.authenticate_api_key(token).await;
+        }
+        if transport == Transport::Bearer && is_oauth_access_token(token.as_bytes()) {
+            let Some(oauth) = &self.oauth else {
+                return Err(unauthenticated());
+            };
+            return oauth.authenticate(self, token, audience).await;
         }
         let record = match self.store.find_session(&hash_token(token)).await {
             Ok(record) => record,
@@ -1098,6 +1214,7 @@ impl Service {
             permissions,
             session_id: session.id.clone(),
             api_key_id: String::new(),
+            oauth_grant_id: String::new(),
             transport,
             signed_in_at: Some(epoch_millis(session.created_at)),
         })
@@ -1155,6 +1272,7 @@ impl Service {
             permissions,
             session_id: String::new(),
             api_key_id: key.id.clone(),
+            oauth_grant_id: String::new(),
             transport: Transport::Bearer,
             signed_in_at: None,
         })
@@ -1741,5 +1859,88 @@ impl Service {
             .revoke_api_key(user_id, key_id, self.now())
             .await
             .map_err(|err| store_error(err, "API key"))
+    }
+
+    fn oauth_server(&self) -> Result<&OAuthServer, ApiError> {
+        self.oauth
+            .as_ref()
+            .ok_or_else(|| ApiError::not_found("OAuth is not available: this API serves no OAuth"))
+    }
+
+    /// What a pending OAuth request asks for, as the consent page shows it (#695).
+    pub async fn get_oauth_request(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+    ) -> Result<OAuthRequestView, ApiError> {
+        self.oauth_server()?.get_request(self, caller, id).await
+    }
+
+    /// Approves a pending OAuth request (#695).
+    pub async fn approve_oauth_request(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+        input: &ApproveOAuthRequestInput,
+        base: &str,
+    ) -> Result<OAuthDecision, ApiError> {
+        self.oauth_server()?
+            .approve(self, caller, id, input, base)
+            .await
+    }
+
+    /// Denies a pending OAuth request (#695).
+    pub async fn deny_oauth_request(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+        input: &DenyOAuthRequestInput,
+        base: &str,
+    ) -> Result<OAuthDecision, ApiError> {
+        self.oauth_server()?
+            .deny(self, caller, id, input, base)
+            .await
+    }
+
+    /// The caller's live OAuth grants, newest first (#695).
+    pub async fn list_oauth_grants(
+        &self,
+        caller: &IdentityPrincipal,
+    ) -> Result<Vec<ConnectedApp>, ApiError> {
+        self.oauth_server()?.list_grants(self, caller).await
+    }
+
+    /// Revokes one of the caller's OAuth grants (#695).
+    pub async fn revoke_oauth_grant(
+        &self,
+        caller: &IdentityPrincipal,
+        grant_id: &str,
+    ) -> Result<(), ApiError> {
+        self.oauth_server()?
+            .revoke_grant(self, caller, grant_id)
+            .await
+    }
+
+    /// Lists a user's live OAuth grants (`users.read`, #695).
+    pub async fn list_user_oauth_grants(
+        &self,
+        caller: &IdentityPrincipal,
+        user_id: &str,
+    ) -> Result<Vec<ConnectedApp>, ApiError> {
+        self.oauth_server()?
+            .list_user_grants(self, caller, user_id)
+            .await
+    }
+
+    /// Revokes a user's OAuth grant (`users.write`, #695).
+    pub async fn revoke_user_oauth_grant(
+        &self,
+        caller: &IdentityPrincipal,
+        user_id: &str,
+        grant_id: &str,
+    ) -> Result<(), ApiError> {
+        self.oauth_server()?
+            .revoke_user_grant(self, caller, user_id, grant_id)
+            .await
     }
 }

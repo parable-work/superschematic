@@ -22,6 +22,13 @@ pub const API_KEY_PREFIX: &str = "key_";
 /// bytes as [`TOKEN_LENGTH`] characters of base64url without padding.
 pub const API_KEY_LENGTH: usize = API_KEY_PREFIX.len() + TOKEN_LENGTH;
 
+/// What starts an OAuth access token's text (#695).
+pub const OAUTH_ACCESS_TOKEN_PREFIX: &str = "oat_";
+/// What starts an OAuth refresh token's text (#695).
+pub const OAUTH_REFRESH_TOKEN_PREFIX: &str = "ort_";
+/// The length of an OAuth access or refresh token's text.
+pub const OAUTH_TOKEN_LENGTH: usize = OAUTH_ACCESS_TOKEN_PREFIX.len() + TOKEN_LENGTH;
+
 /// How a session travels: the `Authorization` header or the cookie. It is
 /// also the value of a login's `session` member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,6 +97,28 @@ pub fn api_key_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
     format!("{API_KEY_PREFIX}{}", token_from_bytes(bytes))
 }
 
+/// A new OAuth access token (#695): [`OAUTH_ACCESS_TOKEN_PREFIX`], then 32
+/// random bytes in base64url without padding.
+pub fn new_oauth_access_token() -> Result<String, NoRandomness> {
+    random_bytes::<TOKEN_BYTES>().map(|bytes| oauth_access_token_from_bytes(&bytes))
+}
+
+/// The OAuth access token whose random value is `bytes`.
+pub fn oauth_access_token_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
+    format!("{OAUTH_ACCESS_TOKEN_PREFIX}{}", token_from_bytes(bytes))
+}
+
+/// A new OAuth refresh token (#695): [`OAUTH_REFRESH_TOKEN_PREFIX`], then 32
+/// random bytes in base64url without padding.
+pub fn new_oauth_refresh_token() -> Result<String, NoRandomness> {
+    random_bytes::<TOKEN_BYTES>().map(|bytes| oauth_refresh_token_from_bytes(&bytes))
+}
+
+/// The OAuth refresh token whose random value is `bytes`.
+pub fn oauth_refresh_token_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
+    format!("{OAUTH_REFRESH_TOKEN_PREFIX}{}", token_from_bytes(bytes))
+}
+
 /// The hash a session's row keeps of its token, and an API key's row of
 /// its key: the lowercase hexadecimal SHA-256 of the whole text, an API
 /// key's prefix included, a `Crypto.SHA256`.
@@ -115,6 +144,22 @@ pub fn is_token(s: &[u8]) -> bool {
 pub fn is_api_key(s: &[u8]) -> bool {
     s.len() == API_KEY_LENGTH
         && s.strip_prefix(API_KEY_PREFIX.as_bytes())
+            .is_some_and(is_token)
+}
+
+/// Whether `s` has an OAuth access token's shape: [`OAUTH_ACCESS_TOKEN_PREFIX`],
+/// exactly, and 43 characters of base64url.
+pub fn is_oauth_access_token(s: &[u8]) -> bool {
+    s.len() == OAUTH_TOKEN_LENGTH
+        && s.strip_prefix(OAUTH_ACCESS_TOKEN_PREFIX.as_bytes())
+            .is_some_and(is_token)
+}
+
+/// Whether `s` has an OAuth refresh token's shape:
+/// [`OAUTH_REFRESH_TOKEN_PREFIX`], exactly, and 43 characters of base64url.
+pub fn is_oauth_refresh_token(s: &[u8]) -> bool {
+    s.len() == OAUTH_TOKEN_LENGTH
+        && s.strip_prefix(OAUTH_REFRESH_TOKEN_PREFIX.as_bytes())
             .is_some_and(is_token)
 }
 
@@ -187,7 +232,8 @@ pub fn extract_credential(headers: &HeaderMap, cookie_name: &str) -> CredentialO
 }
 
 /// Reads `Bearer <token>`: the scheme in any case, one or more spaces (not
-/// tabs), and a session token or an API key.
+/// tabs), and a session token, an API key, or an OAuth access token.
+/// Refresh tokens (`ort_`) are refused as bearer credentials.
 fn bearer_token(value: &[u8]) -> Option<String> {
     let space = value.iter().position(|c| *c == b' ')?;
     let (scheme, rest) = (&value[..space], &value[space + 1..]);
@@ -196,7 +242,8 @@ fn bearer_token(value: &[u8]) -> Option<String> {
     }
     let start = rest.iter().position(|c| *c != b' ').unwrap_or(rest.len());
     let token = &rest[start..];
-    (is_token(token) || is_api_key(token)).then(|| String::from_utf8_lossy(token).into_owned())
+    (is_token(token) || is_api_key(token) || is_oauth_access_token(token))
+        .then(|| String::from_utf8_lossy(token).into_owned())
 }
 
 /// The value of the first cookie named `name` across the request's `Cookie`

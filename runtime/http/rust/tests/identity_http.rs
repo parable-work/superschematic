@@ -1347,9 +1347,12 @@ async fn handlers() {
         }),
         Some(&UserAdministration::default()),
     );
-    // The API key operations are routed only when turned on (D114).
-    let api_key_ops = OPERATIONS.iter().filter(|op| op.api_keys).count();
-    assert_eq!(every.len(), OPERATIONS.len() - api_key_ops);
+    // The API key and OAuth operations are routed only when turned on (D114, #695).
+    let opt_in_ops = OPERATIONS
+        .iter()
+        .filter(|op| op.api_keys || op.oauth)
+        .count();
+    assert_eq!(every.len(), OPERATIONS.len() - opt_in_ops);
     assert!(
         every.contains(&"PUT /auth/admin/users/{id}/roles/{roleId}".to_owned()),
         "{every:?}"
@@ -2319,6 +2322,7 @@ async fn nothing_was_done(h: &Harness, member: &str, key: &str, token: &str) {
         permissions: Vec::new(),
         session_id: String::new(),
         api_key_id: String::new(),
+        oauth_grant_id: String::new(),
         transport: Transport::Bearer,
         signed_in_at: None,
     };
@@ -2683,7 +2687,12 @@ async fn api_key_routes_are_opt_in() {
         [&OWN_KEY_ROUTES[..], &USER_KEY_ROUTES[..]].concat()
     );
     let every = both.routes::<()>(Some(&sessions), Some(&administration));
-    assert_eq!(every.len(), OPERATIONS.len(), "every set with its API keys");
+    let oauth_ops = OPERATIONS.iter().filter(|op| op.oauth).count();
+    assert_eq!(
+        every.len(),
+        OPERATIONS.len() - oauth_ops,
+        "every set with its API keys"
+    );
     // A set the API does not declare has no route, its keys' included.
     assert_eq!(
         key_routes(&both, None, Some(&administration)),

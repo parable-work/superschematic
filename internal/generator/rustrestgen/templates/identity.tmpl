@@ -32,8 +32,8 @@
 use std::sync::Arc;
 
 use {{ .RuntimeCrateIdent }}::identity::{
-{{- if .Identity.Registration }}
-    Client, Config, ConfigError,{{ if .Identity.Registration.FirstUser }} FirstUser,{{ end }} Registration, Route, Scalars, Service, SqlStore, Store,
+{{- if or .Identity.Registration .Identity.OAuth }}
+    Client, Config, ConfigError,{{ if and .Identity.Registration .Identity.Registration.FirstUser }} FirstUser,{{ end }}{{ if .Identity.OAuth }} OAuthClientsOptions, OAuthOptions,{{ end }}{{ if .Identity.Registration }} Registration,{{ end }} Route, Scalars, Service, SqlStore, Store,
     StoreError,
 {{- else }}
     Client, Config, ConfigError, Route, Scalars, Service, SqlStore, Store, StoreError,
@@ -96,7 +96,28 @@ pub fn store_on_file(
 /// `register` admits users as `registration` says (D81).
 {{- end }}
 pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
-{{- if .Identity.Registration }}
+{{- if and .Identity.Registration .Identity.OAuth }}
+    let service = Service::new(store, config)?
+        .with_permission_prefix(PERMISSION_PREFIX)?
+        .with_routes(routes())
+        .with_registration(registration())?
+        .with_oauth(oauth())?;
+{{- if .Identity.OAuthAdministration }}
+    Ok(service.with_oauth_administration())
+{{- else }}
+    Ok(service)
+{{- end }}
+{{- else if .Identity.OAuth }}
+    let service = Service::new(store, config)?
+        .with_permission_prefix(PERMISSION_PREFIX)?
+        .with_routes(routes())
+        .with_oauth(oauth())?;
+{{- if .Identity.OAuthAdministration }}
+    Ok(service.with_oauth_administration())
+{{- else }}
+    Ok(service)
+{{- end }}
+{{- else if .Identity.Registration }}
     Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
@@ -107,6 +128,29 @@ pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigE
         .with_routes(routes()))
 {{- end }}
 }
+{{- with .Identity.OAuth }}
+
+/// The OAuth 2.1 authorization server's options, as the API's
+/// `@userSessions({ oauth })` declares them (#695).
+pub fn oauth() -> OAuthOptions {
+    OAuthOptions {
+        access_token_ttl_seconds: Some({{ .AccessTokenTTL }}),
+        refresh_token_ttl_seconds: Some({{ .RefreshTokenTTL }}),
+        grant_max_ttl_seconds: Some({{ .GrantMaxTTL }}),
+        clients: OAuthClientsOptions {
+            metadata_documents: {{ .MetadataDocuments }},
+            registration: {{ .Registration }},
+        },
+{{- if .ConsentPath }}
+        consent_path: Some({{ rustString .ConsentPath }}.to_owned()),
+{{- else }}
+        consent_path: None,
+{{- end }}
+        sessions_path: Some({{ rustString .SessionsPath }}.to_owned()),
+        fetch_metadata: None,
+    }
+}
+{{- end }}
 {{- with .Identity.Registration }}
 
 /// How `register` admits users, as the API's `@userSessions` declares it

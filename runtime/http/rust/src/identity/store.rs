@@ -21,6 +21,8 @@ pub enum StoreError {
     NoRoles,
     /// The descriptor names no API key table (D114).
     NoApiKeys,
+    /// The descriptor names no OAuth tables (#695).
+    NoOAuth,
     /// `approve_user` found the user not waiting for approval (D81).
     NotPending,
     /// A login the login scalar does not parse, with the scalar's reason.
@@ -47,6 +49,7 @@ impl fmt::Display for StoreError {
             StoreError::RoleNameTaken => f.write_str("identity: the role name is taken"),
             StoreError::NoRoles => f.write_str("identity: the schema has no roles"),
             StoreError::NoApiKeys => f.write_str("identity: the schema has no API keys"),
+            StoreError::NoOAuth => f.write_str("identity: the schema has no OAuth tables"),
             StoreError::NotPending => f.write_str("identity: the user is not pending"),
             StoreError::InvalidLogin { scalar, reason } => {
                 write!(f, "identity: the login is not a {scalar}: {reason}")
@@ -351,4 +354,10 @@ pub trait Store: Send + Sync + 'static {
     /// Revokes the role from the user; one not held stays revoked. A user
     /// or role that does not exist is [`StoreError::NotFound`].
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError>;
+
+    /// The OAuth 2.1 authorization server store over this database's OAuth
+    /// tables (#695), or `None` when the descriptor names none.
+    fn oauth(&self) -> Option<&dyn super::oauth_store::OAuthStore> {
+        None
+    }
 }

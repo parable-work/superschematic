@@ -28,16 +28,22 @@ use crate::{
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{MatchedPath, OriginalUri, Request, State};
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use bytes::{Bytes, BytesMut};
-use http::Method;
+use http::header::WWW_AUTHENTICATE;
+use http::request::Parts;
+use http::{HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::sync::Arc;
+
+/// Computes the `WWW-Authenticate` header value to attach to a 401 response
+/// from the MCP endpoint (RFC 9728 section 5.1, #695).
+pub type ChallengeFn = Arc<dyn Fn(&Parts) -> Option<String> + Send + Sync>;
 
 /// The key an endpoint signs its confirmations with (D93): at least
 /// [`super::MIN_CONFIRMATION_KEY_BYTES`] bytes, random, the same on every
@@ -121,6 +127,9 @@ pub struct EndpointOptions {
     /// calendar's and the search's, which a generated server passes for a
     /// database that has them.
     pub tools: Vec<Arc<dyn EndpointTool>>,
+    /// The `WWW-Authenticate` header value an unauthenticated 401 response
+    /// carries (RFC 9728 section 5.1, #695).
+    pub challenge: Option<ChallengeFn>,
 }
 
 impl EndpointOptions {
@@ -151,6 +160,13 @@ impl EndpointOptions {
         self.tools.extend(tools);
         self
     }
+
+    /// The options with the 401 `WWW-Authenticate` challenge callback (#695).
+    #[must_use]
+    pub fn with_challenge(mut self, challenge: ChallengeFn) -> Self {
+        self.challenge = Some(challenge);
+        self
+    }
 }
 
 // Debug leaves the key out, and says only whether a store is given.
@@ -172,6 +188,7 @@ impl fmt::Debug for EndpointOptions {
                 "tools",
                 &self.tools.iter().map(|t| t.tool().name).collect::<Vec<_>>(),
             )
+            .field("challenge", &self.challenge.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -188,6 +205,11 @@ impl PartialEq for EndpointOptions {
             (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
             _ => false,
         };
+        let same_challenge = match (&self.challenge, &other.challenge) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
         let same_tools = self.tools.len() == other.tools.len()
             && self
                 .tools
@@ -196,6 +218,7 @@ impl PartialEq for EndpointOptions {
                 .all(|(one, other)| std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)));
         same_store
             && same_gate
+            && same_challenge
             && same_tools
             && self.server_info == other.server_info
             && self.instructions == other.instructions
@@ -383,10 +406,28 @@ impl Mount<'_> {
             server,
         });
         let route = controls.apply(post(answer).get(answer).delete(answer));
-        Ok(Router::new()
-            .route(MCP_PATH, route)
-            .with_state(endpoint)
-            .layer(from_fn(request_ids)))
+        let mut router = Router::new().route(MCP_PATH, route).with_state(endpoint);
+        if let Some(challenge) = options.challenge.clone() {
+            router = router.layer(from_fn(move |request: Request, next: Next| {
+                let challenge = Arc::clone(&challenge);
+                async move {
+                    let (parts, body) = request.into_parts();
+                    let header_value = challenge(&parts);
+                    let mut response = next.run(Request::from_parts(parts, body)).await;
+                    if response.status() == StatusCode::UNAUTHORIZED
+                        && !response.headers().contains_key(WWW_AUTHENTICATE)
+                    {
+                        if let Some(value) =
+                            header_value.and_then(|v| HeaderValue::from_str(&v).ok())
+                        {
+                            response.headers_mut().insert(WWW_AUTHENTICATE, value);
+                        }
+                    }
+                    response
+                }
+            }));
+        }
+        Ok(router.layer(from_fn(request_ids)))
     }
 }
 

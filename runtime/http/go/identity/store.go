@@ -20,6 +20,8 @@ var (
 	ErrNoRoles = errors.New("identity: the schema has no roles")
 	// ErrNoAPIKeys: the descriptor names no API key table (D114).
 	ErrNoAPIKeys = errors.New("identity: the schema has no API keys")
+	// ErrNoOAuth: the descriptor names no OAuth tables (#695).
+	ErrNoOAuth = errors.New("identity: the schema has no OAuth tables")
 	// ErrGrantExists: Bootstrap found a role grant, so someone holds a
 	// role already and the database is past its first administrator.
 	ErrGrantExists = errors.New("identity: a role grant exists")
@@ -110,6 +112,40 @@ type APIKey struct {
 type APIKeyRecord struct {
 	APIKey APIKey
 	User   User
+}
+
+// OAuthGrant is an OAuth grant row (#695).
+type OAuthGrant struct {
+	ID       string
+	UserID   string
+	ClientID string
+	// Permissions are the permissions the grant was made with. Nil means
+	// every permission its user holds; a list, empty included, means the
+	// ones it names.
+	Permissions []string
+	Resource    string
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	LastUsedAt  *time.Time
+	RevokedAt   *time.Time
+}
+
+// OAuthToken is an OAuth access or refresh token row (#695).
+type OAuthToken struct {
+	ID        string
+	GrantID   string
+	Kind      string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+	RevokedAt *time.Time
+}
+
+// OAuthTokenRecord is an OAuth token, its grant, and its user (#695).
+type OAuthTokenRecord struct {
+	Token OAuthToken
+	Grant OAuthGrant
+	User  User
 }
 
 // Role is a role row.
@@ -253,6 +289,17 @@ type Store interface {
 	// is null. A key that does not exist, is another user's or is revoked
 	// already is ErrNotFound.
 	RevokeAPIKey(ctx context.Context, userID, keyID string, at time.Time) error
+
+	// HasOAuth reports whether the descriptor names the OAuth tables (#695).
+	// Without them, FindOAuthToken answers ErrNotFound and TouchOAuthGrant
+	// ErrNoOAuth.
+	HasOAuth() bool
+	// FindOAuthToken returns the OAuth token whose token hash is tokenHash,
+	// its grant, and its user.
+	FindOAuthToken(ctx context.Context, tokenHash string) (OAuthTokenRecord, error)
+	// TouchOAuthGrant sets lastUsedAt to at when it is null or before
+	// staleBefore, so concurrent requests write it once.
+	TouchOAuthGrant(ctx context.Context, grantID string, at, staleBefore time.Time) error
 
 	// HasRoles reports whether the schema has a UserRole table. Without
 	// one, UserRoles answers none and the other role methods ErrNoRoles.

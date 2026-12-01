@@ -770,32 +770,35 @@ func rustSignature(indent, name string, params []string, result, end string) str
 // identity for the user model (D50); postgres, Deps.db's pool, for an API
 // with a database, and identity-postgres beside both, so the identity store
 // runs over the same pool; and http-client for an API that calls another,
-// whose credential may be a Google ID token (D57).
+// whose credential may be a Google ID token (D57), or whose OAuth server
+// fetches Client ID Metadata Documents (#695).
 func (o *APIOutput) RuntimeFeatures() []string {
 	var features []string
 	if o.Identity != nil {
 		features = append(features, "identity")
 	}
-	if o.Deps == nil {
-		return features
-	}
-	// Deps.db's pool is the one the behavior operations run on (D103), so
-	// a crate with them has a database.
-	switch {
-	case o.Deps.Database != "" && o.Deps.SQLite:
-		features = append(features, "sqlite")
-		// The identity store runs on a connection of its own to the file
-		// (D116).
-		if o.Identity != nil {
-			features = append(features, "identity-sqlite")
+	if o.Deps != nil {
+		// Deps.db's pool is the one the behavior operations run on (D103), so
+		// a crate with them has a database.
+		switch {
+		case o.Deps.Database != "" && o.Deps.SQLite:
+			features = append(features, "sqlite")
+			// The identity store runs on a connection of its own to the file
+			// (D116).
+			if o.Identity != nil {
+				features = append(features, "identity-sqlite")
+			}
+		case o.Deps.Database != "":
+			features = append(features, "postgres")
+			if o.Identity != nil {
+				features = append(features, "identity-postgres")
+			}
 		}
-	case o.Deps.Database != "":
-		features = append(features, "postgres")
-		if o.Identity != nil {
-			features = append(features, "identity-postgres")
+		if len(o.Deps.Calls) > 0 {
+			features = append(features, "http-client")
 		}
 	}
-	if len(o.Deps.Calls) > 0 {
+	if o.Identity != nil && o.Identity.OAuth != nil && o.Identity.OAuth.MetadataDocuments && !slices.Contains(features, "http-client") {
 		features = append(features, "http-client")
 	}
 	return features

@@ -311,6 +311,88 @@ func TestDeployOriginOnGCP(t *testing.T) {
 	}
 }
 
+// TestOriginOAuthWellKnownOnGCP checks that an origin API with OAuth enabled
+// (#695) gains URL map routeRules without urlRewrite for path-suffixed and bare
+// /.well-known OAuth/OIDC discovery paths, keeping the well-known path intact
+// and setting X-Forwarded-Prefix to the API's path, while a non-OAuth sibling
+// API on the same origin gets no well-known rules.
+func TestOriginOAuthWellKnownOnGCP(t *testing.T) {
+	s, services := originShop("index.html")
+	for i := range services {
+		if services[i].Name == "shop-api" {
+			services[i].Identity = true
+			services[i].OAuth = true
+		}
+	}
+	env := resolve(t, assemble(t), s, services, "Staging")
+	originAPI := env.Deployable("shop-web").Site.OriginAPI("shop-api")
+	if originAPI == nil || !originAPI.OAuth {
+		t.Fatalf("shop-web OriginAPI(shop-api) = %+v, want OAuth=true", originAPI)
+	}
+	matcher := node(t, env, "shop-web.url-map").Properties["pathMatchers"].([]any)[0].(map[string]any)
+	notFound := `{"errorResponseRules":[{"matchResponseCodes":["404"],"overrideResponseCode":200,"path":"/{site-digest}/index.html"}],"errorService":{"$output":{"resource":"shop-web.backend","name":"id"}}}`
+	apiRule := func(priority int, match string) string {
+		return fmt.Sprintf(`{"headerAction":{"requestHeadersToAdds":[{"headerName":"X-Forwarded-Prefix","headerValue":"/api/shop-api","replace":true}]},"matchRules":[%s],"priority":%d,"routeAction":{"urlRewrite":{"pathPrefixRewrite":"/"}},"service":{"$output":{"resource":"shop-web.api.shop-api.backend","name":"id"}}}`, match, priority)
+	}
+	wkRule := func(priority int, matches string) string {
+		return fmt.Sprintf(`{"headerAction":{"requestHeadersToAdds":[{"headerName":"X-Forwarded-Prefix","headerValue":"/api/shop-api","replace":true}]},"matchRules":[%s],"priority":%d,"service":{"$output":{"resource":"shop-web.api.shop-api.backend","name":"id"}}}`, matches, priority)
+	}
+	files := `{"$output":{"resource":"shop-web.backend","name":"id"}}`
+	wantJSON(t, "OAuth origin route rules", matcher["routeRules"], "["+strings.Join([]string{
+		`{"customErrorResponsePolicy":` + notFound + `,"matchRules":[{"fullPathMatch":"/"}],"priority":1,"routeAction":{"urlRewrite":{"pathPrefixRewrite":"/{site-digest}/index.html"}},"service":` + files + `}`,
+		`{"matchRules":[{"fullPathMatch":"/__superschematic/none"}],"priority":2,"service":{"$output":{"resource":"shop-web.anchor","name":"id"}}}`,
+		apiRule(3, `{"fullPathMatch":"/api/shop-api"}`),
+		apiRule(4, `{"prefixMatch":"/api/shop-api/"}`),
+		wkRule(5, `{"fullPathMatch":"/.well-known/oauth-protected-resource/api/shop-api"},{"prefixMatch":"/.well-known/oauth-protected-resource/api/shop-api/"}`),
+		wkRule(6, `{"fullPathMatch":"/.well-known/oauth-authorization-server/api/shop-api"},{"prefixMatch":"/.well-known/oauth-authorization-server/api/shop-api/"}`),
+		wkRule(7, `{"fullPathMatch":"/.well-known/openid-configuration/api/shop-api"},{"prefixMatch":"/.well-known/openid-configuration/api/shop-api/"}`),
+		wkRule(8, `{"fullPathMatch":"/.well-known/oauth-protected-resource"}`),
+		wkRule(9, `{"fullPathMatch":"/.well-known/oauth-authorization-server"}`),
+		wkRule(10, `{"fullPathMatch":"/.well-known/openid-configuration"}`),
+		`{"customErrorResponsePolicy":` + notFound + `,"matchRules":[{"prefixMatch":"/"}],"priority":11,"routeAction":{"urlRewrite":{"pathPrefixRewrite":"/{site-digest}/"}},"service":` + files + `}`,
+	}, ",")+"]")
+
+	// Verify forwarding through urlMapLoadBalancer preserves well-known paths and sets X-Forwarded-Prefix.
+	var seen []*http.Request
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Clone(r.Context()))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"path":%q,"prefix":%q}`, r.URL.Path, r.Header.Get("X-Forwarded-Prefix"))
+	})
+	lb := &urlMapLoadBalancer{
+		t:       t,
+		urlMap:  node(t, env, "shop-web.url-map"),
+		objects: func(string) ([]byte, bool) { return []byte("fallback"), true },
+		apis:    map[string]http.Handler{"shop-web.api.shop-api.backend": api},
+	}
+	for _, wk := range []string{
+		"/.well-known/oauth-protected-resource/api/shop-api/api/mcp",
+		"/.well-known/oauth-protected-resource/api/shop-api",
+		"/.well-known/oauth-authorization-server/api/shop-api",
+		"/.well-known/openid-configuration/api/shop-api",
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/openid-configuration",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://shop-web.staging.acme.dev"+wk, nil)
+		lb.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", wk, rec.Code)
+		}
+		last := seen[len(seen)-1]
+		if last.URL.Path != wk || last.Header.Get("X-Forwarded-Prefix") != "/api/shop-api" {
+			t.Fatalf("GET %s: backend saw path %q prefix %q", wk, last.URL.Path, last.Header.Get("X-Forwarded-Prefix"))
+		}
+	}
+	// Non-matching well-known path falls through to static site files (not the API).
+	rec := httptest.NewRecorder()
+	lb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://shop-web.staging.acme.dev/.well-known/oauth-protected-resource/api/other", nil))
+	if rec.Body.String() != "fallback" {
+		t.Fatalf("non-matching well-known path reached API: %q", rec.Body.String())
+	}
+}
+
 // identityStandIn stands in for shop-api over the core user model (D50): a
 // cookie login behind the identity runtime's cross-origin check, the
 // standard library's CrossOriginProtection with the config's trusted

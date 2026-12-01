@@ -371,6 +371,9 @@ fn mount(
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, {{ rustString .SchemaName }}, &options))
 {{- if .Identity }}
         .layer(identity_service.cors())
+{{- if .Identity.OAuth }}
+        .merge(identity_service.oauth_router(&options))
+{{- end }}
 {{- end }}
 }
 {{- if .WebhookProviders }}

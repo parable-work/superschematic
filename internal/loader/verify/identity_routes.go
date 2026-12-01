@@ -143,7 +143,7 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 // login, since a person signs in to consent; its lifetimes are positive, an
 // access token's shorter than a refresh token's and a refresh token's no
 // longer than the grant's; it admits a kind of client; and the API's server
-// is a TypeScript one that serves MCP. The Go and Rust servers do not serve
+// is a TypeScript or Rust one that serves MCP. The Go server does not serve
 // the authorization server yet, and an API with no server output of the
 // build's is left alone.
 func checkIdentityOAuth(set *ir.OperationSet, cfg *ir.UserSessionsConfig, in Input, r *Result) {
@@ -177,10 +177,8 @@ func checkIdentityOAuth(set *ir.OperationSet, cfg *ir.UserSessionsConfig, in Inp
 	}
 	switch {
 	case in.GoServer:
-		r.errorf("", "%s: @userSessions oauth: the Go server does not serve an OAuth authorization server yet (#695); serve the API in TypeScript, or drop oauth", set.Name)
-	case in.RustOutput != "":
-		r.errorf("", "%s: @userSessions oauth: the Rust server does not serve an OAuth authorization server yet (#695); serve the API in TypeScript, or drop oauth", set.Name)
-	case in.TypeScriptServer && !in.MCPServer:
+		r.errorf("", "%s: @userSessions oauth: the Go server does not serve an OAuth authorization server yet (#695); serve the API in TypeScript or Rust, or drop oauth", set.Name)
+	case (in.TypeScriptServer || in.RustOutput != "") && !in.MCPServer:
 		r.errorf("", "%s: @userSessions oauth signs clients in to the API's MCP endpoint, which this API does not serve; set outputs.api.mcp: true, or drop oauth", set.Name)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
+	loaderidentity "github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -114,6 +115,108 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	}
 }
 
+// TestWriteRustAPIUserRoutesWithOAuth verifies that a Rust API declaring
+// @userSessions({ oauth }) with MCP wires OAuth options into src/identity.rs,
+// mounts the OAuth protocol routes and the 7 consent/grant operations in
+// src/router.rs, configures the 401 WWW-Authenticate challenge on the MCP
+// endpoint in src/router/mcp.rs, and enables the http-client feature when
+// metadataDocuments is on (#695).
+func TestWriteRustAPIUserRoutesWithOAuth(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, userRoutesAPI))
+	if err != nil {
+		t.Fatalf("load %s: %v", userRoutesAPI, err)
+	}
+	authDB := authDBOf(t, schema)
+	for _, set := range schema.OperationSets {
+		if set.UserSessions != nil {
+			set.UserSessions.OAuth = &ir.IdentityOAuthConfig{
+				AccessTokenTTLSeconds: 900,
+				ConsentPath:           "/connect",
+			}
+		}
+		if set.UserAdministration != nil {
+			set.UserAdministration.OAuth = true
+		}
+	}
+	loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+
+	outDir := t.TempDir()
+	output, err := generateFrom(schema, apiSource{authDB: authDB}, Options{
+		SchemaName: userRoutesAPI,
+		TypesCrate: "schemas-" + userRoutesAPI + "-types",
+		TypesDir:   filepath.Join(outDir, "types"),
+		OutputDir:  filepath.Join(outDir, "api"),
+		MCP:        true,
+		Clock:      nestedArraysClock,
+	})
+	if err != nil {
+		t.Fatalf("generateFrom: %v", err)
+	}
+	if output.Identity == nil || output.Identity.OAuth == nil || !output.Identity.OAuthAdministration {
+		t.Fatalf("identity = %+v", output.Identity)
+	}
+	if output.Identity.OAuth.AccessTokenTTL != 900 || output.Identity.OAuth.ConsentPath != "/connect" || !output.Identity.OAuth.MetadataDocuments {
+		t.Fatalf("oauth = %+v", output.Identity.OAuth)
+	}
+	if got := output.RuntimeFeatures(); !slices.Equal(got, []string{"identity", "http-client"}) {
+		t.Errorf("RuntimeFeatures() = %v, want [identity http-client]", got)
+	}
+	if len(output.IdentityEndpoints) != 31 {
+		t.Errorf("got %d identity endpoints, want 31", len(output.IdentityEndpoints))
+	}
+	crateDir := t.TempDir()
+	if err := WriteAPI(output, crateDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	read := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(crateDir, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+	for file, wants := range map[string][]string{
+		"src/identity.rs": {
+			"OAuthClientsOptions, OAuthOptions",
+			".with_oauth(oauth())?",
+			".with_oauth_administration()",
+			"pub fn oauth() -> OAuthOptions",
+			"access_token_ttl_seconds: Some(900)",
+			`consent_path: Some("/connect".to_owned())`,
+			`sessions_path: Some("auth".to_owned())`,
+		},
+		"src/router.rs": {
+			"identity::OP_GET_OAUTH_REQUEST",
+			"identity::OP_APPROVE_OAUTH_REQUEST",
+			"identity::OP_DENY_OAUTH_REQUEST",
+			"identity::OP_LIST_OAUTH_GRANTS",
+			"identity::OP_REVOKE_OAUTH_GRANT",
+			"identity::OP_LIST_USER_OAUTH_GRANTS",
+			"identity::OP_REVOKE_USER_OAUTH_GRANT",
+			".merge(identity_service.oauth_router(&options))",
+		},
+		"src/router/mcp.rs": {
+			"mcp_options.challenge.is_none()",
+			"identity::oauth_challenge(",
+			"state.implementations.authenticator.service()",
+		},
+	} {
+		content := read(file)
+		for _, want := range wants {
+			if !strings.Contains(content, want) {
+				t.Errorf("%s missing %q", file, want)
+			}
+		}
+	}
+
+	// Turning metadataDocuments off drops http-client when there are no Calls.
+	output.Identity.OAuth.MetadataDocuments = false
+	if got := output.RuntimeFeatures(); !slices.Equal(got, []string{"identity"}) {
+		t.Errorf("RuntimeFeatures() without metadataDocuments = %v, want [identity]", got)
+	}
+}
+
 // TestUserRoutesNeedTheirAuthDB: the user model's routes read the authDb's
 // User table, so a crate generated without it is refused rather than
 // written with routes nothing serves.
@@ -141,20 +244,36 @@ func noRouteSets(schema *ir.Schema) {
 // without them, which still authenticates with the identity runtime.
 func TestUserRoutesAPICrateBuilds(t *testing.T) {
 	for name, build := range map[string]struct {
-		edit func(*ir.Schema)
+		edit func(*ir.Schema, *ir.Schema)
+		opts cargoOptions
 		test string
 	}{
-		"with a project operation": {func(*ir.Schema) {}, userRoutesCrateTest + identityCrateTest},
-		"the route sets alone":     {routesOnly, userRoutesCrateTest + identityCrateTest},
-		"no route sets":            {noRouteSets, identityCrateTest},
+		"with a project operation": {func(*ir.Schema, *ir.Schema) {}, cargoOptions{}, userRoutesCrateTest + identityCrateTest},
+		"the route sets alone":     {func(s, _ *ir.Schema) { routesOnly(s) }, cargoOptions{}, userRoutesCrateTest + identityCrateTest},
+		"no route sets":            {func(s, _ *ir.Schema) { noRouteSets(s) }, cargoOptions{}, identityCrateTest},
+		"with OAuth and MCP": {
+			edit: func(s, authDB *ir.Schema) {
+				for _, set := range s.OperationSets {
+					if set.UserSessions != nil {
+						set.UserSessions.OAuth = &ir.IdentityOAuthConfig{AccessTokenTTLSeconds: 900, ConsentPath: "/connect"}
+					}
+					if set.UserAdministration != nil {
+						set.UserAdministration.OAuth = true
+					}
+				}
+				loaderidentity.ExpandRoutes(s, authDB, ir.DefaultIdentityPermissionPrefix)
+			},
+			opts: cargoOptions{mcp: true},
+			test: userRoutesCrateTest + identityCrateTest + oauthCrateTest,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			schema, err := loader.LoadService(filepath.Join(fixturesDir, userRoutesAPI))
 			if err != nil {
 				t.Fatalf("load %s: %v", userRoutesAPI, err)
 			}
-			build.edit(schema)
-			cargoTestAPICrate(t, userRoutesAPI, schema, "user_routes", build.test)
+			build.edit(schema, authDBOf(t, schema))
+			cargoTestAPICrateWith(t, userRoutesAPI, schema, "user_routes", build.test, build.opts)
 		})
 	}
 }
@@ -177,6 +296,18 @@ const identityCrateTest = `
 fn the_descriptor_is_the_auth_db_s() {
     assert!(API_CRATE::identity::IDENTITY_DESCRIPTOR.contains(r#""loginScalar": "Contact.Email""#));
     assert_eq!(API_CRATE::identity::routes().len(), API_CRATE::operations::ALL.len());
+}
+`
+
+const oauthCrateTest = `
+#[test]
+fn oauth_options_match_schema() {
+    let opts = API_CRATE::identity::oauth();
+    assert_eq!(opts.access_token_ttl_seconds, Some(900));
+    assert_eq!(opts.consent_path.as_deref(), Some("/connect"));
+    assert_eq!(opts.sessions_path.as_deref(), Some("auth"));
+    assert!(opts.clients.metadata_documents);
+    assert!(opts.clients.registration);
 }
 `
 

@@ -76,7 +76,13 @@ func (r *resolver) resolveOrigins() {
 			if !ok {
 				continue // collectMembers reported it
 			}
-			served = append(served, &ir.SiteOriginAPI{Service: ref.Name, Server: server.res.Name, Path: ir.SiteDevAPIPath(ref.Name)})
+			svc := r.services[ref.Name]
+			served = append(served, &ir.SiteOriginAPI{
+				Service: ref.Name,
+				Server:  server.res.Name,
+				Path:    ir.SiteDevAPIPath(ref.Name),
+				OAuth:   svc != nil && svc.OAuth,
+			})
 			if !slices.Contains(server.res.Origins, site.res.Name) {
 				server.res.Origins = append(server.res.Origins, site.res.Name)
 				slices.Sort(server.res.Origins)

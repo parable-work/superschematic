@@ -554,12 +554,14 @@ The four tables, `OAuthClient`, `OAuthGrant`, `OAuthCode` and
 whether or not an API turns `oauth` on: a project built before them has
 four new tables to migrate, an expand step with no hazard.
 
-Not built yet: the stack filling `publicBaseUrl` from the site's origin
-and routing the site's root `/.well-known` paths to the API on the
-Cloudflare and GCP sites, `stack dev` serving them for Claude Code, and
-the Go and Rust servers. Until the site routes them, an API behind a site
-serves discovery on its own origin alone. Claude reaches the server from
-`160.79.104.0/21`, discovery included: no WAF rule may block it.
+The TypeScript and Rust servers implement the full OAuth 2.1 authorization
+server and MCP challenge; the Go identity runtime resolves `oat_` access
+tokens on bearer requests, while the Go OAuth authorization server endpoints
+are not built yet. When a stack puts an OAuth API on a site's origin, stack
+lowering fills `oauth.publicBaseUrl` from the site's origin, and `stack dev`,
+Cloudflare sites, and GCP sites route the site's root `/.well-known` discovery
+paths to the API. Claude reaches the server from `160.79.104.0/21`, discovery
+included: no WAF rule may block it.
 
 ## What it does not do
 

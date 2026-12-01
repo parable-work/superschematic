@@ -163,3 +163,25 @@ func TestGrantEndedByDate(t *testing.T) {
 		}
 	}
 }
+
+func TestCallEntryOAuth(t *testing.T) {
+	p := Principal{
+		Subject:    "u1",
+		Kind:       KindUser,
+		Credential: &Credential{Kind: CredentialOAuth, ID: "grant-1"},
+	}
+	entry, ok := CallEntry(p, "ListNotes", "GET")
+	if !ok {
+		t.Fatal("CallEntry for OAuth credential returned ok=false")
+	}
+	want := LogEntry{
+		Kind:          LogOAuthCall,
+		Principal:     "u1",
+		PrincipalKind: string(KindUser),
+		Credential:    "grant-1",
+		Operation:     "ListNotes",
+	}
+	if entry != want {
+		t.Errorf("CallEntry = %+v, want %+v", entry, want)
+	}
+}

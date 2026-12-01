@@ -79,7 +79,7 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use json::canonical_json;
-pub use mount::{reached, ConfirmationKey, EndpointOptions, Mount};
+pub use mount::{reached, ChallengeFn, ConfirmationKey, EndpointOptions, Mount};
 pub use route::{
     caller_of, check_route_tools, outcome_of, problem_of, tool_request, with_confirmation_argument,
     with_idempotency_argument, ArgumentLocation, RouteTool, ToolArgument, ToolAutonomy,

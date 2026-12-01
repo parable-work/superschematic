@@ -77,11 +77,20 @@ pub(super) fn endpoint(
 {{- end }}
         transport: options.transport,
     };
-{{- if .MCP.Instructions }}
+{{- if or .MCP.Instructions (and .Identity .Identity.OAuth) }}
     let mut mcp_options = options.mcp.clone();
+{{- if .MCP.Instructions }}
     if mcp_options.instructions.is_none() {
         mcp_options.instructions = Some(INSTRUCTIONS.to_string());
     }
+{{- end }}
+{{- if and .Identity .Identity.OAuth }}
+    if mcp_options.challenge.is_none() {
+        mcp_options.challenge = {{ .RuntimeCrateIdent }}::identity::oauth_challenge(
+            Arc::clone(state.implementations.authenticator.service()),
+        );
+    }
+{{- end }}
     match mount.router(&mcp_options) {
 {{- else }}
     match mount.router(&options.mcp) {

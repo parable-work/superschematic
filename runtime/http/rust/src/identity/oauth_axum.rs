@@ -1,0 +1,727 @@
+//! The OAuth 2.1 authorization server's Axum routes (#695), mirroring
+//! `oauth-hono.ts` in the TypeScript runtime:
+//!
+//! - Discovery documents at the origin's root:
+//!   `GET /.well-known/oauth-protected-resource` (and `/{*rest}`),
+//!   `GET /.well-known/oauth-authorization-server` (and `/{*rest}`),
+//!   `GET /.well-known/openid-configuration` (and `/{*rest}`).
+//! - Protocol endpoints: `GET`/`POST /oauth/authorize`, `POST /oauth/token`,
+//!   `POST /oauth/revoke`, and `POST /oauth/register` (when registration is
+//!   enabled).
+//! - Default consent page: `GET /oauth/consent` (when `consent_path` is not
+//!   configured).
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::middleware::from_fn;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use http::header::{
+    ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY,
+    CONTENT_TYPE, LOCATION, PRAGMA, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
+use http::request::Parts;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{json, Value};
+
+use crate::mcp::ChallengeFn;
+use crate::{error_response, request_ids, OperationInfo, RouteControls, RouterOptions};
+
+use super::cross_origin::request_host;
+use super::oauth::{AuthorizeOutcome, OAuthAnswer};
+use super::oauth_protocol::{
+    bearer_challenge, discovery_paths, parse_form_urlencoded, public_base_of, OAUTH_AUTHORIZE_PATH,
+    OAUTH_CONSENT_PATH, OAUTH_REGISTER_PATH, OAUTH_REVOKE_PATH, OAUTH_TOKEN_PATH,
+};
+use super::service::Service;
+
+/// The requests per minute each OAuth protocol endpoint takes from one client.
+pub const OAUTH_AUTHORIZE_RATE_LIMIT: u32 = 30;
+pub const OAUTH_TOKEN_RATE_LIMIT: u32 = 120;
+pub const OAUTH_REGISTER_RATE_LIMIT: u32 = 10;
+pub const OAUTH_REVOKE_RATE_LIMIT: u32 = 60;
+pub const OAUTH_DISCOVERY_RATE_LIMIT: u32 = 120;
+
+/// The most bytes a form or registration body holds (16 KiB).
+const MAX_BODY_BYTES: usize = 16 * 1024;
+const ROUTES_PREFIX: &str = "/api";
+
+#[derive(Clone, Copy)]
+enum DiscoveryKind {
+    ProtectedResource,
+    AuthorizationServer,
+}
+
+/// The API's public base for a request: the config's `public_base_url`, or the
+/// request's own scheme, `Host`, and `X-Forwarded-Prefix`.
+pub fn oauth_base_of(service: &Service, parts: &Parts) -> String {
+    let host_bytes = request_host(parts);
+    let host = String::from_utf8_lossy(&host_bytes);
+    let scheme = request_scheme(parts);
+    let request_url = format!("{scheme}://x/");
+    let forwarded_prefix = parts
+        .headers
+        .get("x-forwarded-prefix")
+        .and_then(|v| v.to_str().ok());
+    public_base_of(
+        &service.config().oauth.public_base_url,
+        &request_url,
+        &host,
+        forwarded_prefix,
+    )
+}
+
+fn request_scheme(parts: &Parts) -> &str {
+    if let Some(scheme) = parts.uri.scheme_str() {
+        if scheme.eq_ignore_ascii_case("https") {
+            return "https";
+        }
+        if scheme.eq_ignore_ascii_case("http") {
+            return "http";
+        }
+    }
+    if let Some(proto) = parts
+        .headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        let first = proto.split(',').next().unwrap_or_default().trim();
+        if first.eq_ignore_ascii_case("https") {
+            return "https";
+        }
+        if first.eq_ignore_ascii_case("http") {
+            return "http";
+        }
+    }
+    "http"
+}
+
+/// The `WWW-Authenticate` callback the MCP endpoint's 401 carries for an API
+/// with an OAuth server (RFC 9728 section 5.1), adding `error="invalid_token"`
+/// when the request sent an `Authorization` header; `None` for a service
+/// without an OAuth server.
+pub fn oauth_challenge(service: Arc<Service>) -> Option<ChallengeFn> {
+    service.oauth()?;
+    Some(Arc::new(move |parts: &Parts| {
+        let base = oauth_base_of(&service, parts);
+        Some(bearer_challenge(
+            &base,
+            parts.headers.contains_key(AUTHORIZATION),
+        ))
+    }))
+}
+
+fn route_info(
+    name: &'static str,
+    method: &'static str,
+    path: &'static str,
+    rate_limit: u32,
+) -> OperationInfo {
+    OperationInfo {
+        namespace: "oauth",
+        name,
+        method,
+        path,
+        requires_auth: false,
+        permissions: &[],
+        require_ownership: false,
+        manual: true,
+        rate_limit: Some(rate_limit),
+        service: None,
+    }
+}
+
+fn controls_for(
+    options: &RouterOptions,
+    name: &'static str,
+    method: &'static str,
+    path: &'static str,
+    rate_limit: u32,
+) -> RouteControls {
+    let info = route_info(name, method, path, rate_limit);
+    RouteControls::under(options.transport).rate_limiter(options.rate_limits.of(&info))
+}
+
+/// Mounts the OAuth 2.1 protocol and discovery routes for `service` on a new
+/// Axum [`Router`], rate-limited through `options.rate_limits` under
+/// `options.transport`. Returns an empty router when `service` has no OAuth
+/// server attached.
+pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Router {
+    let Some(oauth) = service.oauth() else {
+        return Router::new();
+    };
+    let registration_enabled = oauth.registration();
+    let default_consent = oauth.consent_path().is_none();
+
+    let mut router = Router::new();
+    let discovery_routes: [(&'static str, DiscoveryKind); 6] = [
+        (
+            "/.well-known/oauth-protected-resource",
+            DiscoveryKind::ProtectedResource,
+        ),
+        (
+            "/.well-known/oauth-protected-resource/{*rest}",
+            DiscoveryKind::ProtectedResource,
+        ),
+        (
+            "/.well-known/oauth-authorization-server",
+            DiscoveryKind::AuthorizationServer,
+        ),
+        (
+            "/.well-known/oauth-authorization-server/{*rest}",
+            DiscoveryKind::AuthorizationServer,
+        ),
+        (
+            "/.well-known/openid-configuration",
+            DiscoveryKind::AuthorizationServer,
+        ),
+        (
+            "/.well-known/openid-configuration/{*rest}",
+            DiscoveryKind::AuthorizationServer,
+        ),
+    ];
+    for (path, kind) in discovery_routes {
+        let svc = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "discovery",
+            "GET",
+            path,
+            OAUTH_DISCOVERY_RATE_LIMIT,
+        );
+        router = router.route(
+            path,
+            controls.apply(get(move |req: Request| {
+                let svc = Arc::clone(&svc);
+                async move { handle_discovery(svc, kind, req) }
+            })),
+        );
+    }
+
+    {
+        let svc_get = Arc::clone(&service);
+        let svc_post = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "authorize",
+            "GET",
+            OAUTH_AUTHORIZE_PATH,
+            OAUTH_AUTHORIZE_RATE_LIMIT,
+        );
+        router = router.route(
+            OAUTH_AUTHORIZE_PATH,
+            controls.apply(
+                get(move |req: Request| {
+                    let svc = Arc::clone(&svc_get);
+                    async move { handle_authorize(svc, req).await }
+                })
+                .post(move |req: Request| {
+                    let svc = Arc::clone(&svc_post);
+                    async move { handle_authorize(svc, req).await }
+                }),
+            ),
+        );
+    }
+
+    {
+        let svc = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "token",
+            "POST",
+            OAUTH_TOKEN_PATH,
+            OAUTH_TOKEN_RATE_LIMIT,
+        );
+        router = router.route(
+            OAUTH_TOKEN_PATH,
+            controls.apply(post(move |req: Request| {
+                let svc = Arc::clone(&svc);
+                async move { handle_token(svc, req).await }
+            })),
+        );
+    }
+
+    {
+        let svc = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "revoke",
+            "POST",
+            OAUTH_REVOKE_PATH,
+            OAUTH_REVOKE_RATE_LIMIT,
+        );
+        router = router.route(
+            OAUTH_REVOKE_PATH,
+            controls.apply(post(move |req: Request| {
+                let svc = Arc::clone(&svc);
+                async move { handle_revoke(svc, req).await }
+            })),
+        );
+    }
+
+    if registration_enabled {
+        let svc = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "register",
+            "POST",
+            OAUTH_REGISTER_PATH,
+            OAUTH_REGISTER_RATE_LIMIT,
+        );
+        router = router.route(
+            OAUTH_REGISTER_PATH,
+            controls.apply(post(move |req: Request| {
+                let svc = Arc::clone(&svc);
+                async move { handle_register(svc, req).await }
+            })),
+        );
+    }
+
+    if default_consent {
+        let svc = Arc::clone(&service);
+        let controls = controls_for(
+            options,
+            "consent",
+            "GET",
+            OAUTH_CONSENT_PATH,
+            OAUTH_AUTHORIZE_RATE_LIMIT,
+        );
+        router = router.route(
+            OAUTH_CONSENT_PATH,
+            controls.apply(get(move |req: Request| {
+                let svc = Arc::clone(&svc);
+                async move { handle_consent(svc, req) }
+            })),
+        );
+    }
+
+    router.layer(from_fn(request_ids))
+}
+
+impl Service {
+    /// Mounts this service's OAuth 2.1 discovery and protocol routes on a new
+    /// Axum [`Router`] (empty when the service has no OAuth server).
+    pub fn oauth_router(self: &Arc<Self>, options: &RouterOptions) -> Router {
+        mount_oauth_routes(Arc::clone(self), options)
+    }
+}
+
+fn handle_discovery(service: Arc<Service>, kind: DiscoveryKind, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return oauth_error(404, "not_found", "No discovery document is at this path.");
+    };
+    let (parts, _) = request.into_parts();
+    let base = oauth_base_of(&service, &parts);
+    let path = parts.uri.path().trim_end_matches('/');
+    let paths = discovery_paths(&base);
+    let allowed = match kind {
+        DiscoveryKind::ProtectedResource => &paths.protected_resource,
+        DiscoveryKind::AuthorizationServer => &paths.authorization_server,
+    };
+    if !allowed.iter().any(|p| p == path) {
+        return oauth_error(404, "not_found", "No discovery document is at this path.");
+    }
+    let body = match kind {
+        DiscoveryKind::ProtectedResource => oauth.protected_resource_metadata(&service, &base),
+        DiscoveryKind::AuthorizationServer => oauth.authorization_server_metadata(&service, &base),
+    };
+    let bytes = serde_json::to_vec(&body).unwrap_or_default();
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    response
+}
+
+async fn handle_authorize(service: Arc<Service>, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return error_page(404, "not_found", "OAuth is not available.");
+    };
+    let (parts, body) = request.into_parts();
+    let base = oauth_base_of(&service, &parts);
+    let params = if parts.method == Method::POST {
+        match form_of(&parts.headers, body).await {
+            Some(form) => form,
+            None => {
+                return error_page(
+                    400,
+                    "invalid_request",
+                    "The authorization request is not a form.",
+                );
+            }
+        }
+    } else {
+        parse_form_urlencoded(parts.uri.query().unwrap_or_default())
+    };
+    match oauth.authorize(&service, &params, &base).await {
+        Ok(AuthorizeOutcome::Error {
+            status,
+            error,
+            description,
+        }) => error_page(status, &error, &description),
+        Ok(AuthorizeOutcome::Redirect { location }) => {
+            let mut response = StatusCode::FOUND.into_response();
+            if let Ok(value) = HeaderValue::from_str(&location) {
+                response.headers_mut().insert(LOCATION, value);
+            }
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+                .headers_mut()
+                .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            response
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn handle_token(service: Arc<Service>, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return oauth_error(404, "not_found", "OAuth is not available.");
+    };
+    let (parts, body) = request.into_parts();
+    let Some(form) = form_of(&parts.headers, body).await else {
+        return oauth_error(
+            400,
+            "invalid_request",
+            "The token request is an application/x-www-form-urlencoded body of at most 16 KB.",
+        );
+    };
+    match oauth.token(&service, &form).await {
+        Ok(answer) => json_answer(answer),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn handle_revoke(service: Arc<Service>, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return oauth_error(404, "not_found", "OAuth is not available.");
+    };
+    let (parts, body) = request.into_parts();
+    let Some(form) = form_of(&parts.headers, body).await else {
+        return oauth_error(
+            400,
+            "invalid_request",
+            "The revocation request is an application/x-www-form-urlencoded body of at most 16 KB.",
+        );
+    };
+    match oauth.revoke(&service, &form).await {
+        Ok(answer) => json_answer(answer),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn handle_register(service: Arc<Service>, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return oauth_error(404, "not_found", "OAuth is not available.");
+    };
+    let (parts, body) = request.into_parts();
+    if media_type(&parts.headers) != "application/json" {
+        return oauth_error(
+            400,
+            "invalid_client_metadata",
+            "The registration is a JSON body.",
+        );
+    }
+    let Some(text) = read_text(body).await else {
+        return oauth_error(
+            400,
+            "invalid_client_metadata",
+            "The registration is larger than 16 KB.",
+        );
+    };
+    let parsed: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            return oauth_error(
+                400,
+                "invalid_client_metadata",
+                "The registration is not JSON.",
+            );
+        }
+    };
+    match oauth.register(&service, &parsed).await {
+        Ok(answer) => json_answer(answer),
+        Err(err) => error_response(err),
+    }
+}
+
+fn handle_consent(service: Arc<Service>, request: Request) -> Response {
+    let Some(oauth) = service.oauth() else {
+        return error_page(404, "not_found", "OAuth is not available.");
+    };
+    let (parts, _) = request.into_parts();
+    let base = oauth_base_of(&service, &parts);
+    let nonce = random_nonce();
+    let api = format!("{base}{ROUTES_PREFIX}/{}", oauth.sessions_path());
+    html_page(StatusCode::OK, consent_page(&nonce, &api), &nonce)
+}
+
+fn random_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = SystemRandom::new().fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn media_type(headers: &HeaderMap) -> String {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+async fn read_text(body: Body) -> Option<String> {
+    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn form_of(headers: &HeaderMap, body: Body) -> Option<Vec<(String, String)>> {
+    if media_type(headers) != "application/x-www-form-urlencoded" {
+        return None;
+    }
+    let text = read_text(body).await?;
+    Some(parse_form_urlencoded(&text))
+}
+
+fn json_answer(answer: OAuthAnswer) -> Response {
+    let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = match answer.body {
+        None => status.into_response(),
+        Some(value) => {
+            let bytes = serde_json::to_vec(&value).unwrap_or_default();
+            let mut r = (status, bytes).into_response();
+            r.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            r
+        }
+    };
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));
+    response
+}
+
+fn oauth_error(status: u16, error: &str, description: &str) -> Response {
+    json_answer(OAuthAnswer {
+        status,
+        body: Some(json!({
+            "error": error,
+            "error_description": description,
+        })),
+    })
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&#38;"),
+            '<' => out.push_str("&#60;"),
+            '>' => out.push_str("&#62;"),
+            '"' => out.push_str("&#34;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn error_page(status: u16, error: &str, description: &str) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Cannot connect</title></head><body><main><h1>Cannot connect</h1><p>{}</p><p><code>{}</code></p></main></body></html>",
+        escape_html(description),
+        escape_html(error),
+    );
+    html_page(code, body, "")
+}
+
+fn html_page(status: StatusCode, body: String, nonce: &str) -> Response {
+    let sources = if nonce.is_empty() {
+        "'none'".to_owned()
+    } else {
+        format!("'nonce-{nonce}'")
+    };
+    let csp = format!(
+        "default-src 'none'; script-src {sources}; style-src {sources}; connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+    );
+    let mut response = (status, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&csp) {
+        headers.insert(CONTENT_SECURITY_POLICY, value);
+    }
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+const CONSENT_PAGE_TEMPLATE: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect an app</title>
+<style nonce="__NONCE__">
+:root { color-scheme: light dark; --fg: #1d1d1f; --muted: #5f6368; --bg: #fff; --card: #f6f7f9; --line: #d8dbe0; --accent: #2b59c3; --warn: #8a5a00; --warn-bg: #fff4d6; }
+@media (prefers-color-scheme: dark) { :root { --fg: #ececf1; --muted: #a0a4ab; --bg: #16171a; --card: #1f2125; --line: #33363c; --accent: #7aa2ff; --warn: #ffcf70; --warn-bg: #3a2f12; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+main { max-width: 440px; margin: 48px auto; padding: 0 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+p { margin: 0 0 16px; color: var(--muted); }
+label { display: block; margin: 0 0 12px; }
+input[type=text], input[type=password], input[type=email] { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
+ul { list-style: none; padding: 0; margin: 0 0 16px; }
+li label { display: flex; gap: 10px; align-items: baseline; margin: 0 0 6px; }
+code { font-size: 14px; }
+.warn { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; }
+.row { display: flex; gap: 12px; }
+button { flex: 1; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); font: inherit; cursor: pointer; background: var(--bg); color: var(--fg); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.error { color: #c5221f; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<div class="card" id="loading"><p>Loading...</p></div>
+<form class="card" id="login" hidden>
+<h1>Sign in to continue</h1>
+<p>An app asks to connect to your account.</p>
+<label>Login <input type="text" id="login-name" autocomplete="username" required></label>
+<label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
+<p class="error" id="login-error" hidden></p>
+<div class="row"><button class="primary" type="submit">Sign in</button></div>
+</form>
+<form class="card" id="consent" hidden>
+<h1 id="title"></h1>
+<p id="who"></p>
+<p id="where"></p>
+<p class="warn" id="loopback" hidden>Every address this app sends you back to is on your own computer. Connect it only if you started it yourself, such as a command-line tool.</p>
+<p>It may, as you:</p>
+<ul id="permissions"></ul>
+<p id="none" hidden>Nothing beyond what any signed-in user may do.</p>
+<p id="offline" hidden>It keeps this access while you are away, until you disconnect it.</p>
+<p class="error" id="consent-error" hidden></p>
+<div class="row"><button type="button" id="deny">Deny</button><button class="primary" type="submit">Allow</button></div>
+</form>
+<div class="card" id="failed" hidden><h1>Cannot connect</h1><p id="failed-reason"></p></div>
+</main>
+<script nonce="__NONCE__">
+(() => {
+  const config = __CONFIG__;
+  const id = new URLSearchParams(location.search).get('request') || '';
+  const $ = name => document.getElementById(name);
+  const show = name => { for (const part of ['loading', 'login', 'consent', 'failed']) $(part).hidden = part !== name; };
+  const fail = text => { $('failed-reason').textContent = text; show('failed'); };
+  const call = async (method, path, body) => {
+    const response = await fetch(config.api + path, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch {}
+    return { status: response.status, json };
+  };
+  let request = null;
+  const load = async () => {
+    show('loading');
+    const answer = await call('GET', '/oauth/requests/' + encodeURIComponent(id));
+    if (answer.status === 401) { show('login'); $('login-name').focus(); return; }
+    if (answer.status !== 200 || !answer.json || !answer.json.data) {
+      fail(answer.status === 404 ? 'This request has ended or was answered already. Start again from the app.' : 'This request could not be read.');
+      return;
+    }
+    request = answer.json.data;
+    $('title').textContent = request.client.name + ' wants to connect';
+    $('who').textContent = request.client.kind === 'metadataDocument'
+      ? 'Its identity is vouched for by ' + new URL(request.client.id).host + '.'
+      : 'This app registered itself, so its name is its own claim.';
+    $('where').textContent = 'You will be sent back to ' + request.client.redirectHost + '.';
+    $('loopback').hidden = !request.client.loopbackOnly;
+    $('offline').hidden = !request.offlineAccess;
+    const list = $('permissions');
+    list.replaceChildren();
+    for (const permission of request.held) {
+      const item = document.createElement('li');
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = true;
+      box.value = permission;
+      const name = document.createElement('code');
+      name.textContent = permission;
+      label.append(box, name);
+      item.append(label);
+      list.append(item);
+    }
+    $('none').hidden = request.held.length > 0;
+    show('consent');
+  };
+  $('login').addEventListener('submit', async event => {
+    event.preventDefault();
+    const answer = await call('POST', '/login', { login: $('login-name').value, password: $('login-password').value, session: 'cookie' });
+    if (answer.status !== 200) {
+      $('login-error').textContent = answer.status === 429 ? 'Too many attempts; wait a minute.' : 'The login or the password is not right.';
+      $('login-error').hidden = false;
+      return;
+    }
+    await load();
+  });
+  const decide = async verb => {
+    const body = { nonce: request.nonce };
+    if (verb === 'approve') body.permissions = [...$('permissions').querySelectorAll('input:checked')].map(box => box.value);
+    const answer = await call('POST', '/oauth/requests/' + encodeURIComponent(id) + '/' + verb, body);
+    if (answer.status !== 200 || !answer.json || !answer.json.data) {
+      $('consent-error').textContent = 'That did not work. Start again from the app.';
+      $('consent-error').hidden = false;
+      return;
+    }
+    location.assign(answer.json.data.redirectTo);
+  };
+  $('consent').addEventListener('submit', event => { event.preventDefault(); decide('approve'); });
+  $('deny').addEventListener('click', () => decide('deny'));
+  if (id === '') fail('The page was opened without a request. Start again from the app.');
+  else load().catch(() => fail('This request could not be read.'));
+})();
+</script>
+</body>
+</html>
+"##;
+
+/// The runtime's default consent page, with CSP `nonce` and session API URL
+/// `api`.
+pub fn consent_page(nonce: &str, api: &str) -> String {
+    let config = serde_json::to_string(&json!({ "api": api }))
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c");
+    CONSENT_PAGE_TEMPLATE
+        .replace("__NONCE__", nonce)
+        .replace("__CONFIG__", &config)
+}

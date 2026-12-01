@@ -720,6 +720,23 @@ type IdentityInfo struct {
 	// @userSessions declares approval, default roles or a first
 	// administrator; nil otherwise.
 	Registration *ir.UserSessionsConfig
+	// OAuth is the schema's OAuth 2.1 authorization server configuration
+	// (#695), when the API's @userSessions declares oauth; nil otherwise.
+	OAuth *IdentityOAuthInfo
+	// OAuthAdministration reports whether @userAdministration declares oauth: true.
+	OAuthAdministration bool
+}
+
+// IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
+// Cargo.toml need of @userSessions({ oauth }) (#695).
+type IdentityOAuthInfo struct {
+	AccessTokenTTL    int64
+	RefreshTokenTTL   int64
+	GrantMaxTTL       int64
+	MetadataDocuments bool
+	Registration      bool
+	ConsentPath       string
+	SessionsPath      string
 }
 
 // Specs are the ParamSpec statics of every mounted operation's arguments,
@@ -1094,7 +1111,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		output.IdentityEndpoints = append(output.IdentityEndpoints, info)
 	}
 
-	if output.Identity, err = identityOf(opts, output.HasAuth, api.Registration); err != nil {
+	if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration); err != nil {
 		return nil, err
 	}
 	if len(output.IdentityEndpoints) > 0 && output.Identity == nil {
@@ -1190,7 +1207,7 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 // identityOf is the crate's user model wiring (D50): nil unless the authDb
 // has a User table and an operation needs a caller, since otherwise no
 // route reads a session.
-func identityOf(opts Options, hasAuth bool, registration *ir.UserSessionsConfig) (*IdentityInfo, error) {
+func identityOf(schema *ir.Schema, opts Options, hasAuth bool, registration *ir.UserSessionsConfig) (*IdentityInfo, error) {
 	if opts.AuthDB == nil || !hasAuth {
 		return nil, nil
 	}
@@ -1206,14 +1223,28 @@ func identityOf(opts Options, hasAuth bool, registration *ir.UserSessionsConfig)
 		return nil, fmt.Errorf("rustrestgen: the identity descriptor of %s: %w", opts.AuthDB.Name, err)
 	}
 	names := opts.Naming.OrDefault()
-	return &IdentityInfo{
+	info := &IdentityInfo{
 		AuthDB:           opts.AuthDB.Name,
 		Descriptor:       rustutil.RawString(strings.TrimSuffix(string(text), "\n")),
 		PermissionPrefix: names.IdentityPermissionPrefix,
 		ScalarCrate:      names.ScalarRustCrate,
 		ScalarRegistry:   names.ScalarRustRegistryExpr(),
 		Registration:     registration,
-	}, nil
+	}
+	if cfg := apigen.IdentityOAuth(schema); cfg != nil {
+		o := cfg.OAuth
+		info.OAuth = &IdentityOAuthInfo{
+			AccessTokenTTL:    o.AccessTokenTTL(),
+			RefreshTokenTTL:   o.RefreshTokenTTL(),
+			GrantMaxTTL:       o.GrantMaxTTL(),
+			MetadataDocuments: o.MetadataDocuments(),
+			Registration:      o.Registration(),
+			ConsentPath:       o.ConsentPath,
+			SessionsPath:      cfg.UserSessionsPath(),
+		}
+		info.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)
+	}
+	return info, nil
 }
 
 // positive is the value of a directive, or 0 without one or for a value

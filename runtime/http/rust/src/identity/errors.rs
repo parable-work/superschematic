@@ -92,12 +92,19 @@ pub(crate) fn not_covered(permissions: Vec<String>) -> ApiError {
 /// store whose descriptor names no API key table.
 const SESSION_ONLY_MESSAGE: &str =
     "An API key does not act on its own account: sign in with a session";
+const OAUTH_TOKEN_NOT_HELD_MESSAGE: &str =
+    "An API key or an OAuth token does not act on its own account: sign in with a session";
 const API_KEY_NOT_HELD_MESSAGE: &str = "An API key names only permissions its user holds";
 const NO_API_KEYS_MESSAGE: &str =
     "API keys are not available: this database's types hold no API key table";
+const NO_OAUTH_MESSAGE: &str = "OAuth is not available: this database's types hold no OAuth tables";
 
 pub(crate) fn session_only() -> ApiError {
     ApiError::forbidden(SESSION_ONLY_MESSAGE)
+}
+
+pub(crate) fn oauth_session_only() -> ApiError {
+    ApiError::forbidden(OAUTH_TOKEN_NOT_HELD_MESSAGE)
 }
 
 /// An API key naming permissions its user does not hold, listing them.
@@ -108,6 +115,14 @@ pub(crate) fn api_key_not_held(permissions: Vec<String>) -> ApiError {
 
 pub(crate) fn no_api_keys() -> ApiError {
     ApiError::not_found(NO_API_KEYS_MESSAGE)
+}
+
+pub(crate) fn no_oauth() -> ApiError {
+    ApiError::not_found(NO_OAUTH_MESSAGE)
+}
+
+pub(crate) fn conflict(message: &str) -> ApiError {
+    ApiError::conflict(message)
 }
 
 pub(crate) fn cross_origin() -> ApiError {
@@ -146,6 +161,7 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::NotFound => not_found(what),
         StoreError::NoRoles => ApiError::not_found("The schema has no roles"),
         StoreError::NoApiKeys => no_api_keys(),
+        StoreError::NoOAuth => no_oauth(),
         StoreError::RoleNameTaken => ApiError::conflict("The role name is taken"),
         StoreError::LoginTaken => ApiError::conflict("The login is taken"),
         StoreError::NotPending => not_pending(),
