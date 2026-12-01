@@ -14,6 +14,8 @@ export function maskSecretsTicket(value: Ticket): Ticket {
     body: value.body !== undefined ? value.body : null,
     category: value.category !== undefined ? value.category : null,
     priority: value.priority !== undefined ? value.priority : null,
+    derivedHasStale: value.derivedHasStale !== undefined ? value.derivedHasStale : null,
+    derivedHasFailed: value.derivedHasFailed !== undefined ? value.derivedHasFailed : null,
     provenanceInReview: value.provenanceInReview !== undefined ? value.provenanceInReview : null,
     status: value.status,
     statusEnteredAt: value.statusEnteredAt,

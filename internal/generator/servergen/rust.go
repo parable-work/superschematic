@@ -428,8 +428,15 @@ type RustDeriver struct {
 	rustrestgen.DeriverInfo
 
 	// Database is the database whose repositories the deriver pulls and
-	// settles through, the pool Deps.db holds.
+	// settles through, the pool or SQLite file Deps.db holds.
 	Database *RustDatabase
+}
+
+// OnSQLite reports whether the deriver's tables live in a database on a
+// SQLite file (D116, D146): its main.rs then opens the file and dispatches
+// Derived operations through spawn_blocking over SqliteFile.
+func (d *RustDeriver) OnSQLite() bool {
+	return d != nil && d.Database != nil && d.Database.SQLite
 }
 
 // DerivedPermissions are the permissions a deriver of tables holds as a
@@ -1074,8 +1081,8 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 				databases[db] = d
 				switch {
-				case o.Deps.SQLite && (s.Deriver != nil || s.App != nil):
-					return nil, fmt.Errorf("stack %s: %s %s serves %s on %s, whose DB service lists sqlite first; a Rust server, job and worker open a SQLite file, and a deriver and an app do not yet (D116)", in.Stack, s.Kind, in.Server, o.SchemaName, db)
+				case o.Deps.SQLite && s.App != nil:
+					return nil, fmt.Errorf("stack %s: %s %s serves %s on %s, whose DB service lists sqlite first; a Rust server, job, worker and deriver open a SQLite file, and an app does not yet (D116)", in.Stack, s.Kind, in.Server, o.SchemaName, db)
 				case o.Deps.SQLite:
 					d.SQLite = true
 					s.Files = append(s.Files, d)
@@ -1932,14 +1939,15 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
 	uses = append(uses, s.memoryStoreUses(runtime)...)
-	if len(s.Files) > 0 {
-		// A database on a SQLite file (D116), which a job and a worker
-		// open as a server does.
-		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
-	}
 	if s.Deriver != nil {
-		// The repositories' caller and failures (D146).
+		// The repositories' caller and failures (D146), before orm::sqlite
+		// so rustfmt's import order holds.
 		uses = append(uses, "use "+runtime+"::orm;")
+	}
+	if len(s.Files) > 0 {
+		// A database on a SQLite file (D116), which a job, a worker and a
+		// deriver open as a server does.
+		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
 	if len(s.Databases) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
@@ -2158,6 +2166,8 @@ func WriteRust(s *RustServer, dir string) error {
 		main = "worker_sqlite.rs.tmpl"
 	case s.Worker != nil:
 		main = "worker.rs.tmpl"
+	case s.Deriver != nil && s.Deriver.OnSQLite():
+		main = "table_deriver_sqlite.rs.tmpl"
 	case s.Deriver != nil:
 		main = "table_deriver.rs.tmpl"
 	case s.App != nil:

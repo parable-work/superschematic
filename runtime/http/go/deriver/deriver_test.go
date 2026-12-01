@@ -400,3 +400,253 @@ func TestMethodTypesAnItem(t *testing.T) {
 		t.Errorf("no method = %+v", got)
 	}
 }
+
+// TestRunBacksOffSkippedItems: a vetoed item backs off exponentially per
+// (table, id, field) up to RetryMax without calling Answer while its wait
+// lasts, while unblocked items on the same table still settle immediately.
+func TestRunBacksOffSkippedItems(t *testing.T) {
+	var mu sync.Mutex
+	held := map[string]bool{"t1": true}
+	items := []Item{
+		{ID: "t1", Field: "category", SourceHash: "h1", Attempt: 1},
+		{ID: "t2", Field: "category", SourceHash: "h2", Attempt: 1},
+	}
+	settled := map[string]bool{}
+	var pulls int
+	var answerTimes []time.Time
+	tab := Table{
+		Name: "Ticket",
+		Stale: func(_ context.Context, _ int, _ *string) (Page, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			pulls++
+			var open []Item
+			for _, it := range items {
+				if !settled[it.ID] {
+					open = append(open, it)
+				}
+			}
+			return Page{Items: open}, nil
+		},
+		Settle: func(_ context.Context, batch []Settlement) (SettleResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			var res SettleResult
+			for _, s := range batch {
+				if held[s.ID] {
+					res.Skipped = append(res.Skipped, Skipped{ID: s.ID, Field: s.Field, Reason: "vetoed"})
+				} else {
+					settled[s.ID] = true
+					res.Settled++
+				}
+			}
+			return res, nil
+		},
+	}
+	opts := Options{
+		Tables:   []Table{tab},
+		Idle:     10 * time.Millisecond,
+		RetryMin: 40 * time.Millisecond,
+		RetryMax: 80 * time.Millisecond,
+		Answer: func(_ context.Context, _ string, item Item) (Answer, error) {
+			if item.ID == "t1" {
+				mu.Lock()
+				answerTimes = append(answerTimes, time.Now())
+				mu.Unlock()
+			}
+			return value(item.ID), nil
+		},
+	}
+	if err := run(t, opts, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(answerTimes) >= 4
+	}); err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !settled["t2"] {
+		t.Fatal("t2 did not settle while t1 was vetoed")
+	}
+	if pulls <= len(answerTimes) {
+		t.Errorf("expected pulls (%d) > answers (%d) because t1 was skipped during backoff", pulls, len(answerTimes))
+	}
+	// Backoff sequence: 40ms, 80ms, 80ms (capped at RetryMax).
+	gap1 := answerTimes[1].Sub(answerTimes[0])
+	gap2 := answerTimes[2].Sub(answerTimes[1])
+	gap3 := answerTimes[3].Sub(answerTimes[2])
+	if gap1 < 30*time.Millisecond {
+		t.Errorf("first backoff gap = %v, want >= 30ms (RetryMin=40ms)", gap1)
+	}
+	if gap2 < 65*time.Millisecond {
+		t.Errorf("second backoff gap = %v, want >= 65ms (2*RetryMin=80ms)", gap2)
+	}
+	if gap3 < 65*time.Millisecond || gap3 > 200*time.Millisecond {
+		t.Errorf("third backoff gap = %v, want ~80ms capped at RetryMax", gap3)
+	}
+}
+
+// TestRunClearsSkipBackoffOnHashMoveSettleAndAbsence: a huge RetryMin proves
+// that a changed sourceHash, a settled item reappearing, or an item absent
+// from a complete staleDerivations pass clears backoff immediately.
+func TestRunClearsSkipBackoffOnHashMoveSettleAndAbsence(t *testing.T) {
+	var mu sync.Mutex
+	var open []Item
+	held := map[string]bool{}
+	answered := map[string]int{}
+	settled := map[string]int{}
+	var pulls int
+
+	tab := Table{
+		Name: "Ticket",
+		Stale: func(_ context.Context, _ int, _ *string) (Page, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			pulls++
+			return Page{Items: append([]Item(nil), open...)}, nil
+		},
+		Settle: func(_ context.Context, batch []Settlement) (SettleResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			var res SettleResult
+			for _, s := range batch {
+				if held[s.ID] {
+					res.Skipped = append(res.Skipped, Skipped{ID: s.ID, Field: s.Field, Reason: "vetoed"})
+				} else {
+					settled[s.ID]++
+					res.Settled++
+					var kept []Item
+					for _, it := range open {
+						if it.ID != s.ID || it.Field != s.Field {
+							kept = append(kept, it)
+						}
+					}
+					open = kept
+				}
+			}
+			return res, nil
+		},
+	}
+
+	// Start with t1 and t2 vetoed and backed off for an hour.
+	open = []Item{
+		{ID: "t1", Field: "category", SourceHash: "h1", Attempt: 1},
+		{ID: "t2", Field: "category", SourceHash: "h2", Attempt: 1},
+	}
+	held["t1"] = true
+	held["t2"] = true
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- Run(ctx, Options{
+			Tables:   []Table{tab},
+			Idle:     10 * time.Millisecond,
+			RetryMin: time.Hour,
+			RetryMax: time.Hour,
+			Answer: func(_ context.Context, _ string, item Item) (Answer, error) {
+				mu.Lock()
+				answered[item.ID]++
+				mu.Unlock()
+				return value(item.SourceHash), nil
+			},
+		})
+	}()
+
+	waitFor := func(cond func() bool, desc string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			mu.Lock()
+			ok := cond()
+			mu.Unlock()
+			if ok {
+				return
+			}
+			select {
+			case err := <-doneCh:
+				t.Fatalf("Run exited early (%s): %v", desc, err)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", desc)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+
+	// 1. Both t1 and t2 are answered once and backed off for 1 hour.
+	waitFor(func() bool { return answered["t1"] == 1 && answered["t2"] == 1 }, "initial skips")
+	mu.Lock()
+	pullsBefore := pulls
+	mu.Unlock()
+	waitFor(func() bool { return pulls >= pullsBefore+2 }, "idle pulls while backed off")
+	mu.Lock()
+	if answered["t1"] != 1 || answered["t2"] != 1 {
+		t.Fatalf("backed-off items answered during 1h wait: %v", answered)
+	}
+	// 2. Changing t1's sourceHash clears its backoff immediately (even during 1h wait).
+	held["t1"] = false
+	open[0].SourceHash = "h1-moved"
+	mu.Unlock()
+	waitFor(func() bool { return settled["t1"] == 1 }, "t1 settles after sourceHash change")
+
+	// 3. Clearing on settle: if t1 reappears with the same hash, it settles
+	// immediately because its backoff entry was cleared when it settled.
+	mu.Lock()
+	open = append(open, Item{ID: "t1", Field: "category", SourceHash: "h1-moved", Attempt: 1})
+	mu.Unlock()
+	waitFor(func() bool { return settled["t1"] == 2 }, "t1 settles again after prior settle cleared backoff")
+
+	// 4. Clearing on absence from a complete staleDerivations pass: remove t2
+	// for a full pass, then restore it with the SAME sourceHash h2. It must
+	// be answered immediately despite the 1h RetryMin.
+	mu.Lock()
+	open = nil
+	pullsBefore = pulls
+	mu.Unlock()
+	waitFor(func() bool { return pulls >= pullsBefore+2 }, "complete pass without t2")
+	mu.Lock()
+	held["t2"] = false
+	open = []Item{{ID: "t2", Field: "category", SourceHash: "h2", Attempt: 1}}
+	mu.Unlock()
+	waitFor(func() bool { return settled["t2"] == 1 }, "t2 settles immediately after absence cleared backoff")
+
+	cancel()
+	if err := <-doneCh; err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
+// TestDeriveDoesNotPruneSkipBackoffOnMidPageError verifies that an error
+// mid-pagination preserves skip backoff entries for items on unseen pages.
+func TestDeriveDoesNotPruneSkipBackoffOnMidPageError(t *testing.T) {
+	next := "1"
+	tab := Table{
+		Name: "Ticket",
+		Stale: func(_ context.Context, _ int, cursor *string) (Page, error) {
+			if cursor == nil {
+				return Page{Items: []Item{{ID: "t1", Field: "category", SourceHash: "h1", Attempt: 1}}, Next: &next}, nil
+			}
+			return Page{}, errors.New("page 2 failed")
+		},
+		Settle: func(_ context.Context, _ []Settlement) (SettleResult, error) {
+			t.Fatal("Settle must not be called for backed-off items")
+			return SettleResult{}, nil
+		},
+	}
+	backedOff := map[itemKey]itemBackoff{
+		{table: "Ticket", id: "t1", field: "category"}: {sourceHash: "h1", backoff: time.Hour, retryAt: time.Now().Add(time.Hour)},
+		{table: "Ticket", id: "t2", field: "category"}: {sourceHash: "h2", backoff: time.Hour, retryAt: time.Now().Add(time.Hour)},
+	}
+	_, err := derive(context.Background(), func(context.Context, string, Item) (Answer, error) {
+		t.Fatal("Answer must not be called for backed-off items")
+		return Answer{}, nil
+	}, tab, 1, 1, backedOff, time.Second, 30*time.Second, nil)
+	if err == nil {
+		t.Fatal("expected page 2 error")
+	}
+	if _, ok := backedOff[itemKey{table: "Ticket", id: "t2", field: "category"}]; !ok {
+		t.Fatal("mid-pagination error pruned t2's backoff entry")
+	}
+}

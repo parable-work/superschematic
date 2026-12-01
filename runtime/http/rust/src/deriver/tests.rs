@@ -316,3 +316,255 @@ async fn a_pass_that_settles_nothing_waits_before_it_pulls_again() {
         "a pass that settled nothing pulled again before its idle wait"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_vetoed_item_backs_off_exponentially_up_to_retry_max_while_other_items_settle() {
+    let t = tables(&[("Ticket", &["t1", "t2"])]);
+    let vetoed_t1 = Arc::clone(&t);
+    let call = move |table: String, operation: &'static str, params: Value| {
+        if operation == "settleDerivations" {
+            let mut guard = vetoed_t1.lock().unwrap();
+            let tab = guard.get_mut(&table).unwrap();
+            let items = params["items"].as_array().unwrap().clone();
+            tab.settles.push(items.clone());
+            let (mut settled, mut skipped) = (0, Vec::new());
+            for s in items {
+                let id = s["id"].as_str().unwrap().to_owned();
+                if id == "t1" {
+                    skipped.push(json!({ "id": id, "field": s["field"], "reason": "vetoed" }));
+                } else {
+                    tab.values.insert(id, s["value"].clone());
+                    settled += 1;
+                }
+            }
+            return std::future::ready(Ok(
+                json!({ "settled": settled, "failed": 0, "skipped": skipped }),
+            ));
+        }
+        std::future::ready(super::tests::call(&vetoed_t1, &table, operation, &params))
+    };
+
+    let t1_times: Arc<Mutex<Vec<Instant>>> = Arc::new(Mutex::new(Vec::new()));
+    let times_clone = Arc::clone(&t1_times);
+    let answer = move |_: String, item: DerivationItem| {
+        let times_clone = Arc::clone(&times_clone);
+        async move {
+            if item.id == "t1" {
+                times_clone.lock().unwrap().push(Instant::now());
+            }
+            DerivationAnswer::value(item.id)
+        }
+    };
+    let options = DeriverOptions {
+        idle: Duration::from_millis(100),
+        retry_min: Duration::from_secs(1),
+        retry_max: Duration::from_secs(4),
+        ..DeriverOptions::default()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(run_deriver(
+        vec!["Ticket".into()],
+        call,
+        answer,
+        options,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    for _ in 0..10_000 {
+        if t1_times.lock().unwrap().len() >= 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = stop.send(());
+    running.await.unwrap().unwrap();
+
+    assert_eq!(settled(&t, "Ticket"), 1);
+    let times = t1_times.lock().unwrap();
+    assert!(times.len() >= 5, "times = {:?}", *times);
+    // Backoff sequence: 1s, 2s, 4s, 4s (capped at retry_max = 4s).
+    let gaps: Vec<Duration> = times
+        .windows(2)
+        .map(|w| w[1].duration_since(w[0]))
+        .collect();
+    assert!(gaps[0] >= Duration::from_secs(1), "gap 0: {:?}", gaps[0]);
+    assert!(gaps[1] >= Duration::from_secs(2), "gap 1: {:?}", gaps[1]);
+    assert!(gaps[2] >= Duration::from_secs(4), "gap 2: {:?}", gaps[2]);
+    assert!(
+        gaps[3] >= Duration::from_secs(4) && gaps[3] < Duration::from_secs(5),
+        "gap 3: {:?}",
+        gaps[3]
+    );
+    assert!(
+        t.lock().unwrap()["Ticket"].pulls.len() > times.len(),
+        "expected pulls without answering backed-off t1"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn skip_backoff_clears_on_hash_change_settle_and_absence() {
+    let t = tables(&[("Ticket", &["t1", "t2"])]);
+    let held: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(
+        ["t1".to_owned(), "t2".to_owned()].into_iter().collect(),
+    ));
+    let t_call = Arc::clone(&t);
+    let held_call = Arc::clone(&held);
+    let call = move |table: String, operation: &'static str, params: Value| {
+        if operation == "settleDerivations" {
+            let mut guard = t_call.lock().unwrap();
+            let tab = guard.get_mut(&table).unwrap();
+            let held = held_call.lock().unwrap();
+            let items = params["items"].as_array().unwrap().clone();
+            tab.settles.push(items.clone());
+            let (mut settled, mut skipped) = (0, Vec::new());
+            for s in items {
+                let id = s["id"].as_str().unwrap().to_owned();
+                if held.contains(&id) {
+                    skipped.push(json!({ "id": id, "field": s["field"], "reason": "vetoed" }));
+                } else {
+                    tab.values.insert(id, s["value"].clone());
+                    settled += 1;
+                }
+            }
+            return std::future::ready(Ok(
+                json!({ "settled": settled, "failed": 0, "skipped": skipped }),
+            ));
+        }
+        std::future::ready(super::tests::call(&t_call, &table, operation, &params))
+    };
+
+    let answered: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let ans_clone = Arc::clone(&answered);
+    let answer = move |_: String, item: DerivationItem| {
+        let ans_clone = Arc::clone(&ans_clone);
+        async move {
+            *ans_clone
+                .lock()
+                .unwrap()
+                .entry(item.id.clone())
+                .or_insert(0) += 1;
+            DerivationAnswer::value(item.source_hash)
+        }
+    };
+    let options = DeriverOptions {
+        idle: Duration::from_millis(50),
+        retry_min: Duration::from_secs(3600),
+        retry_max: Duration::from_secs(3600),
+        ..DeriverOptions::default()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(run_deriver(
+        vec!["Ticket".into()],
+        call,
+        answer,
+        options,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+
+    async fn wait_for(cond: impl Fn() -> bool) {
+        for _ in 0..10_000 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("condition was not met");
+    }
+
+    // 1. Both t1 and t2 are answered once and backed off for 1 hour.
+    wait_for(|| {
+        let a = answered.lock().unwrap();
+        a.get("t1") == Some(&1) && a.get("t2") == Some(&1)
+    })
+    .await;
+    let pulls_before = t.lock().unwrap()["Ticket"].pulls.len();
+    wait_for(|| t.lock().unwrap()["Ticket"].pulls.len() >= pulls_before + 2).await;
+    {
+        let a = answered.lock().unwrap();
+        assert_eq!(a.get("t1"), Some(&1));
+        assert_eq!(a.get("t2"), Some(&1));
+    }
+
+    // 2. Changing t1's source_hash clears its backoff immediately.
+    held.lock().unwrap().remove("t1");
+    t.lock().unwrap().get_mut("Ticket").unwrap().items[0].source_hash = "h-t1-v2".into();
+    wait_for(|| t.lock().unwrap()["Ticket"].values.contains_key("t1")).await;
+    assert_eq!(answered.lock().unwrap().get("t1"), Some(&2));
+    assert_eq!(answered.lock().unwrap().get("t2"), Some(&1));
+
+    // 3. Settling cleared t1's entry: making t1 stale again with the same hash
+    // answers it immediately.
+    t.lock()
+        .unwrap()
+        .get_mut("Ticket")
+        .unwrap()
+        .values
+        .remove("t1");
+    wait_for(|| t.lock().unwrap()["Ticket"].values.contains_key("t1")).await;
+    assert_eq!(answered.lock().unwrap().get("t1"), Some(&3));
+
+    // 4. Removing t2 from staleDerivations for a complete pass prunes its
+    // backoff: restoring t2 with the same source_hash answers it immediately.
+    let saved_t2 = t.lock().unwrap().get_mut("Ticket").unwrap().items.remove(1);
+    let pulls_before = t.lock().unwrap()["Ticket"].pulls.len();
+    wait_for(|| t.lock().unwrap()["Ticket"].pulls.len() >= pulls_before + 2).await;
+    held.lock().unwrap().remove("t2");
+    t.lock()
+        .unwrap()
+        .get_mut("Ticket")
+        .unwrap()
+        .items
+        .push(saved_t2);
+    wait_for(|| t.lock().unwrap()["Ticket"].values.contains_key("t2")).await;
+    assert_eq!(answered.lock().unwrap().get("t2"), Some(&2));
+
+    let _ = stop.send(());
+    running.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn mid_pagination_error_does_not_prune_skip_backoff() {
+    let call = |_table: String, _op: &'static str, params: Value| {
+        if params.get("cursor").is_none() {
+            std::future::ready(Ok(json!({
+                "items": [{
+                    "id": "t1", "field": "category", "sourceHash": "h-t1",
+                    "attempt": 1, "instruction": "i", "model": "m",
+                    "inputs": {}, "output": {}
+                }],
+                "next": "1"
+            })))
+        } else {
+            std::future::ready(Err(orm::Error::Busy("page 2 failed".into())))
+        }
+    };
+    let answer = Arc::new(|_: String, _: DerivationItem| async move {
+        panic!("answer must not be called for backed-off items");
+    });
+    let options = DeriverOptions::default().normalized();
+    let far = Instant::now() + Duration::from_secs(3600);
+    let mut backed_off: HashMap<(String, String), ItemBackoff> = HashMap::from([
+        (
+            ("t1".into(), "category".into()),
+            ItemBackoff {
+                source_hash: "h-t1".into(),
+                backoff: Duration::from_secs(3600),
+                retry_at: far,
+            },
+        ),
+        (
+            ("t2".into(), "category".into()),
+            ItemBackoff {
+                source_hash: "h-t2".into(),
+                backoff: Duration::from_secs(3600),
+                retry_at: far,
+            },
+        ),
+    ]);
+    let (_, err) = derive("Ticket", &call, &answer, &options, &mut backed_off).await;
+    assert!(err.is_some());
+    assert!(backed_off.contains_key(&("t2".into(), "category".into())));
+}

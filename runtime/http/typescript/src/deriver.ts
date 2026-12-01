@@ -19,10 +19,13 @@ throws settles as a failure, so Derived counts the attempt, and so does an
 answer of no shape a settle takes (no value and no failure, a confidence
 outside 0 to 1): the loop holds each answer to the settle's parameters
 before it sends the page, so one bad answer costs its item an attempt and
-never refuses the page. When a pass settles and fails nothing it waits
-idleMs and pulls again: a table has no commit to wake it, and an item the
-core skips without counting an attempt (another behavior's guard holds
-it) would otherwise be pulled and answered back to back.
+never refuses the page. When a pass settles and fails nothing it waits idleMs and pulls again: a
+table has no commit to wake it. An item a settle skips (for instance, vetoed
+by another behavior's guard without counting an attempt) backs off in memory
+per (table, id, field) from retryMinMs doubling to retryMaxMs while its
+sourceHash is unchanged, skipping answer until its wait passes, and clears
+when its sourceHash moves, it settles or fails, or it leaves
+staleDerivations.
 
 A pull or a settle that fails for a reason time cures (the database is
 down, a table its migration has not made yet, a command the core refuses
@@ -165,6 +168,9 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
   signal.addEventListener('abort', aborted);
   // Each table that failed, with its wait and when it is tried again.
   const waiting = new Map<string, { backoff: number; retryAt: number }>();
+  // Each skipped item, keyed by (table, id, field), backed off while its
+  // sourceHash is unchanged.
+  const backedOff = new Map<string, ItemBackoff>();
   try {
     while (!signal.aborted) {
       let progressed = false;
@@ -177,7 +183,7 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
           continue;
         }
         try {
-          progressed = (await derive(options, name, table, batchSize, concurrency, signal)) || progressed;
+          progressed = (await derive(options, name, table, batchSize, concurrency, backedOff, retryMinMs, retryMaxMs, signal)) || progressed;
           waiting.delete(name);
         } catch (error) {
           if (signal.aborted) {
@@ -213,12 +219,36 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
   }
 }
 
+interface ItemBackoff {
+  readonly table: string;
+  readonly sourceHash: string;
+  readonly backoff: number;
+  readonly retryAt: number;
+}
+
+function itemKey(table: string, id: string, field: string): string {
+  return JSON.stringify([table, id, field]);
+}
+
 // derive pages one table's stale fields, answers and settles each page,
 // and says whether a settle wrote a value or counted an attempt: a pass
-// that only met items the core skips made no progress.
-async function derive(options: DeriverOptions, name: string, table: DerivedTable, batchSize: number, concurrency: number, signal: AbortSignal): Promise<boolean> {
+// that only met items the core skips made no progress. Items backed off
+// after a prior skip with an unchanged sourceHash are held back until
+// their wait passes.
+async function derive(
+  options: DeriverOptions,
+  name: string,
+  table: DerivedTable,
+  batchSize: number,
+  concurrency: number,
+  backedOff: Map<string, ItemBackoff>,
+  retryMinMs: number,
+  retryMaxMs: number,
+  signal: AbortSignal,
+): Promise<boolean> {
   let cursor: string | null = null;
   let progressed = false;
+  const seen = new Set<string>();
   do {
     const params: { limit: number; cursor?: string } = { limit: batchSize };
     if (cursor !== null) {
@@ -230,14 +260,51 @@ async function derive(options: DeriverOptions, name: string, table: DerivedTable
     if (items.length === 0) {
       continue;
     }
-    const answers = await answerAll(options, name, items, concurrency, signal);
+    const now = Date.now();
+    const due: DerivationItem[] = [];
+    for (const item of items) {
+      const key = itemKey(name, item.id, item.field);
+      seen.add(key);
+      const held = backedOff.get(key);
+      if (held !== undefined) {
+        if (held.sourceHash !== item.sourceHash) {
+          backedOff.delete(key);
+        } else if (now < held.retryAt) {
+          continue;
+        }
+      }
+      due.push(item);
+    }
+    if (due.length === 0) {
+      continue;
+    }
+    const answers = await answerAll(options, name, due, concurrency, signal);
     if (signal.aborted) {
       return progressed;
     }
-    const result = await table.settleDerivations({ items: items.map((item, i) => settlementOf(item, answers[i])) });
+    const result = await table.settleDerivations({ items: due.map((item, i) => settlementOf(item, answers[i])) });
+    const skipped = new Set(result.skipped.map(entry => itemKey(name, entry.id, entry.field)));
+    const settledAt = Date.now();
+    for (const item of due) {
+      const key = itemKey(name, item.id, item.field);
+      if (skipped.has(key)) {
+        const prev = backedOff.get(key);
+        const backoff = prev !== undefined && prev.sourceHash === item.sourceHash ? Math.min(prev.backoff * 2, retryMaxMs) : retryMinMs;
+        backedOff.set(key, { table: name, sourceHash: item.sourceHash, backoff, retryAt: settledAt + backoff });
+      } else {
+        backedOff.delete(key);
+      }
+    }
     progressed = progressed || result.settled > 0 || result.failed > 0;
     options.onSettled?.(name, result);
   } while (cursor !== null && !signal.aborted);
+  if (cursor === null && !signal.aborted) {
+    for (const [key, entry] of backedOff) {
+      if (entry.table === name && !seen.has(key)) {
+        backedOff.delete(key);
+      }
+    }
+  }
   return progressed;
 }
 

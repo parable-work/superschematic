@@ -66,6 +66,8 @@ export interface ArticleRow {
   title: string;
   body: string;
   summary: string | null;
+  derivedHasStale: boolean | null;
+  derivedHasFailed: boolean | null;
   _version: number;
 }
 
@@ -90,6 +92,8 @@ export interface ArticleFilter {
   title?: StringFilter<string>;
   body?: StringFilter<string>;
   summary?: StringFilter<string> & NullFilter;
+  derivedHasStale?: BoolFilter & NullFilter;
+  derivedHasFailed?: BoolFilter & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
   allOf?: readonly ArticleFilter[];
@@ -98,7 +102,7 @@ export interface ArticleFilter {
 }
 
 /** The members findOne and findMany order rows of Article by. */
-export type ArticleOrderField = "id" | "title" | "body" | "summary" | "_version";
+export type ArticleOrderField = "id" | "title" | "body" | "summary" | "derivedHasStale" | "derivedHasFailed" | "_version";
 
 /** The members findPage orders rows of Article by (D60, amended); ties break by id. */
 export type ArticleSortField = "id" | "title" | "body" | "summary";
@@ -198,15 +202,17 @@ export const articleTable: TableDefinition = {
     { name: "title", column: "title", field: "title", qualified: "article.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "body", column: "body", field: "body", qualified: "article.body", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "summary", column: "summary", field: "summary", qualified: "article.summary", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "derivedHasStale", column: "derived_has_stale", field: "derivedHasStale", qualified: "article.derived_has_stale", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "derivedHasFailed", column: "derived_has_failed", field: "derivedHasFailed", qualified: "article.derived_has_failed", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "_version", column: "_version", field: "_version", qualified: "article._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"title\", \"body\", \"summary\", \"_version\"",
-    qualifiedColumns: "\"article\".\"id\", \"article\".\"title\", \"article\".\"body\", \"article\".\"summary\", \"article\".\"_version\"",
+    columns: "\"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\"",
+    qualifiedColumns: "\"article\".\"id\", \"article\".\"title\", \"article\".\"body\", \"article\".\"summary\", \"article\".\"derived_has_stale\", \"article\".\"derived_has_failed\", \"article\".\"_version\"",
     selectColumn: "\"article\".\"%s\"",
-    getOne: "SELECT \"id\", \"title\", \"body\", \"summary\", \"_version\" FROM article WHERE id = $1",
+    getOne: "SELECT \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\" FROM article WHERE id = $1",
     getOneFields: "SELECT %s FROM article WHERE id = $1",
-    getMany: "SELECT \"id\", \"title\", \"body\", \"summary\", \"_version\" FROM article WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\" FROM article WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -224,18 +230,18 @@ export const articleTable: TableDefinition = {
     insert: "INSERT INTO article (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO article (%s) VALUES %s RETURNING %s",
     update: "UPDATE article SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"title\", \"body\", \"summary\", \"_version\"",
+    returning: " RETURNING \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\"",
     updateMany: "UPDATE article SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"body\", \"summary\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM article WHERE id = $1",
     deleteMany: "DELETE FROM article%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = article.id", rows: "SELECT \"id\", \"title\", \"body\", \"summary\", \"_version\" FROM article WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = article.id", rows: "SELECT \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\" FROM article WHERE (id) IN (%s)" },
   },
 };
 
@@ -253,6 +259,8 @@ export interface TicketRow {
   body: string | null;
   category: T.Category | null;
   priority: string | null;
+  derivedHasStale: boolean | null;
+  derivedHasFailed: boolean | null;
   provenanceInReview: boolean | null;
   status: 'new' | 'triage' | 'assigned';
   statusEnteredAt: T.TemporalDateTime | null;
@@ -283,6 +291,8 @@ export interface TicketFilter {
   body?: StringFilter<string> & NullFilter;
   category?: StringFilter<T.Category> & NullFilter;
   priority?: StringFilter<string> & NullFilter;
+  derivedHasStale?: BoolFilter & NullFilter;
+  derivedHasFailed?: BoolFilter & NullFilter;
   provenanceInReview?: BoolFilter & NullFilter;
   status?: StringFilter<'new' | 'triage' | 'assigned'>;
   statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -294,7 +304,7 @@ export interface TicketFilter {
 }
 
 /** The members findOne and findMany order rows of Ticket by. */
-export type TicketOrderField = "id" | "subject" | "body" | "category" | "priority" | "provenanceInReview" | "status" | "statusEnteredAt" | "_version";
+export type TicketOrderField = "id" | "subject" | "body" | "category" | "priority" | "derivedHasStale" | "derivedHasFailed" | "provenanceInReview" | "status" | "statusEnteredAt" | "_version";
 
 /** The members findPage orders rows of Ticket by (D60, amended); ties break by id. */
 export type TicketSortField = "id" | "subject" | "body" | "priority" | "status" | "statusEnteredAt";
@@ -432,18 +442,20 @@ export const ticketTable: TableDefinition = {
     { name: "body", column: "body", field: "body", qualified: "ticket.body", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "category", column: "category", field: "category", qualified: "ticket.category", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "priority", column: "priority", field: "priority", qualified: "ticket.priority", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "derivedHasStale", column: "derived_has_stale", field: "derivedHasStale", qualified: "ticket.derived_has_stale", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "derivedHasFailed", column: "derived_has_failed", field: "derivedHasFailed", qualified: "ticket.derived_has_failed", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "provenanceInReview", column: "provenance_in_review", field: "provenanceInReview", qualified: "ticket.provenance_in_review", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "status", column: "status", field: "status", qualified: "ticket.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "ticket.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "_version", column: "_version", field: "_version", qualified: "ticket._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
-    qualifiedColumns: "\"ticket\".\"id\", \"ticket\".\"subject\", \"ticket\".\"body\", \"ticket\".\"category\", \"ticket\".\"priority\", \"ticket\".\"provenance_in_review\", \"ticket\".\"status\", \"ticket\".\"status_entered_at\", \"ticket\".\"_version\"",
+    columns: "\"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"ticket\".\"id\", \"ticket\".\"subject\", \"ticket\".\"body\", \"ticket\".\"category\", \"ticket\".\"priority\", \"ticket\".\"derived_has_stale\", \"ticket\".\"derived_has_failed\", \"ticket\".\"provenance_in_review\", \"ticket\".\"status\", \"ticket\".\"status_entered_at\", \"ticket\".\"_version\"",
     selectColumn: "\"ticket\".\"%s\"",
-    getOne: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id = $1",
+    getOne: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id = $1",
     getOneFields: "SELECT %s FROM ticket WHERE id = $1",
-    getMany: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -461,18 +473,18 @@ export const ticketTable: TableDefinition = {
     insert: "INSERT INTO ticket (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO ticket (%s) VALUES %s RETURNING %s",
     update: "UPDATE ticket SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
+    returning: " RETURNING \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
     updateMany: "UPDATE ticket SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },
 };
 
@@ -523,7 +535,20 @@ export const fixtureDerivedProvenanceDbRules: RulesLayout = {
           "id": "Derived",
           "behavior": "Derived",
           "member": "derived",
-          "fields": [],
+          "fields": [
+            {
+              "name": "hasStale",
+              "field": "derivedHasStale",
+              "column": "derived_has_stale",
+              "type": "boolean"
+            },
+            {
+              "name": "hasFailed",
+              "field": "derivedHasFailed",
+              "column": "derived_has_failed",
+              "type": "boolean"
+            }
+          ],
           "operations": [
             {
               "name": "staleDerivations",
@@ -713,7 +738,20 @@ export const fixtureDerivedProvenanceDbRules: RulesLayout = {
           "id": "Derived",
           "behavior": "Derived",
           "member": "derived",
-          "fields": [],
+          "fields": [
+            {
+              "name": "hasStale",
+              "field": "derivedHasStale",
+              "column": "derived_has_stale",
+              "type": "boolean"
+            },
+            {
+              "name": "hasFailed",
+              "field": "derivedHasFailed",
+              "column": "derived_has_failed",
+              "type": "boolean"
+            }
+          ],
           "operations": [
             {
               "name": "staleDerivations",

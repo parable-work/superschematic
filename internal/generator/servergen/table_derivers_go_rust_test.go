@@ -278,3 +278,123 @@ func TestGoRustTableDeriverEntrypointsCompile(t *testing.T) {
 		}
 	})
 }
+
+// TestGoRustTableDeriverOnSQLite verifies Go and Rust table derivers over a
+// sqlite-first database (#597): both generate clean SQLite entrypoints (no
+// Postgres pool imports), Go derivers vet cleanly, and Rust derivers pass
+// cargo clippy --locked --workspace -- -D warnings and rustfmt --check.
+func TestGoRustTableDeriverOnSQLite(t *testing.T) {
+	enabled := map[string]any{"enabled": true}
+	configureSQLite := func(f *fixture) {
+		f.configs[tableDeriverDB].Outputs = map[string]any{
+			"types": map[string]any{"go": enabled, "rust": enabled},
+			"sql":   map[string]any{"dialects": []any{"sqlite", "postgres"}},
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	repoRoot := t.TempDir()
+	f := loadTablesDeriverFixture(t)
+	configureSQLite(&f)
+	f.build(t, repoRoot, tablesDeriverPaths(repoRoot), tablesDeriverOrder...)
+	out := filepath.Join(repoRoot, "schemas", "dist")
+
+	goMain := read(filepath.Join(servergen.ServerDir(out, tablesDeriverStack, goTableDeriver), servergen.MainFile))
+	for _, want := range []string{
+		`OpenSQLite`,
+		`deriver.TableOf("Ticket", fixtureDerivedProvenanceDb.GetTicketRepository().Derived().StaleDerivations, fixtureDerivedProvenanceDb.GetTicketRepository().Derived().SettleDerivations)`,
+		`deriver.Run(ctx, deriver.Options{`,
+	} {
+		if !strings.Contains(goMain, want) {
+			t.Errorf("Go SQLite deriver main.go missing %s:\n%s", want, goMain)
+		}
+	}
+	if strings.Contains(goMain, "pgxpool") {
+		t.Errorf("Go SQLite deriver main.go should not import pgxpool:\n%s", goMain)
+	}
+
+	rsMain := read(filepath.Join(servergen.ServerDir(out, tablesDeriverStack, rsTableDeriver), filepath.FromSlash(servergen.RustMainFile)))
+	for _, want := range []string{
+		"use superschematic_http_runtime::orm;\nuse superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};",
+		"database_types::orm::sqlite::Repositories;",
+		"open_file(",
+		"tokio::task::spawn_blocking(move || {",
+		`"staleDerivations" => database.read(run),`,
+		`_ => database.write(run),`,
+		`.ticket()?`,
+		`.table_operation("derived", operation, &params)`,
+		`deriver::run_deriver(`,
+	} {
+		if !strings.Contains(rsMain, want) {
+			t.Errorf("Rust SQLite deriver main.rs missing %s:\n%s", want, rsMain)
+		}
+	}
+	for _, unwanted := range []string{"postgres::", "Pool", "Article"} {
+		if strings.Contains(rsMain, unwanted) {
+			t.Errorf("Rust SQLite deriver main.rs contains unwanted %s:\n%s", unwanted, rsMain)
+		}
+	}
+	rsAll := read(filepath.Join(servergen.ServerDir(out, tablesDeriverStack, rsTableDeriverAll), filepath.FromSlash(servergen.RustMainFile)))
+	for _, want := range []string{`"Article"`, `.article()?`, `"Ticket"`, `.ticket()?`} {
+		if !strings.Contains(rsAll, want) {
+			t.Errorf("Rust SQLite FillAll main.rs missing %s:\n%s", want, rsAll)
+		}
+	}
+	rsManifest := read(filepath.Join(servergen.ServerDir(out, tablesDeriverStack, rsTableDeriver), servergen.RustManifestFile))
+	if !strings.Contains(rsManifest, `"sqlite"`) || strings.Contains(rsManifest, `"postgres"`) {
+		t.Errorf("Rust SQLite deriver Cargo.toml features unexpected:\n%s", rsManifest)
+	}
+
+	if testing.Short() {
+		return
+	}
+	paths := testpaths.Local(t)
+	compileRoot, err := filepath.EvalSymlinks(testpaths.TempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := loadTablesDeriverFixture(t)
+	configureSQLite(&cf)
+	cf.build(t, compileRoot, paths, tablesDeriverOrder...)
+	compileOut := filepath.Join(compileRoot, "schemas", "dist")
+
+	t.Run("go", func(t *testing.T) {
+		for _, dir := range []string{
+			servergen.ServerDir(compileOut, tablesDeriverStack, goTableDeriver),
+			servergen.ServerDir(compileOut, tablesDeriverStack, goTableDeriverAll),
+			naming.Default().GoImplementationDir(compileRoot, goDerivedAPI),
+		} {
+			for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}} {
+				cmd := exec.Command("go", args...)
+				cmd.Dir = dir
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("go %s in %s: %v\n%s", strings.Join(args, " "), dir, err, output)
+				}
+			}
+		}
+	})
+
+	t.Run("rust", func(t *testing.T) {
+		cargo, err := exec.LookPath("cargo")
+		if err != nil {
+			t.Skip("cargo not available; skipping the Rust SQLite build")
+		}
+		target := rustTargetDir(t)
+		cargoCommand(t, cargo, compileOut, target, "clippy", "--locked", "--workspace", "--quiet", "--", "-D", "warnings")
+		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+			for _, name := range []string{rsTableDeriver, rsTableDeriverAll} {
+				source := filepath.Join(servergen.ServerDir(compileOut, tablesDeriverStack, name), filepath.FromSlash(servergen.RustMainFile))
+				if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
+					t.Errorf("rustfmt lays out %s otherwise: %v\n%s", source, err, diff)
+				}
+			}
+		}
+	})
+}

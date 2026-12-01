@@ -471,9 +471,19 @@ func (r *ArticleRepository) upsertInputs(ctx context.Context, inputs []*ArticleC
 	rows := make([]*types.Article, 0, len(inputs))
 	for _, input := range inputs {
 		row := input.row()
-		_, err := rules.PrepareCreate(ctx, host, "Article", r.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: r.createKey(row)})
+		owned, err := rules.PrepareCreate(ctx, host, "Article", r.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: r.createKey(row)})
 		if err != nil {
 			return nil, err
+		}
+		if value, ok := owned["Derived"]["hasStale"]; ok {
+			if err := json.Unmarshal(value, &row.DerivedHasStale); err != nil {
+				return nil, fmt.Errorf("upsert Article: the core's Derived.hasStale %s: %w", value, err)
+			}
+		}
+		if value, ok := owned["Derived"]["hasFailed"]; ok {
+			if err := json.Unmarshal(value, &row.DerivedHasFailed); err != nil {
+				return nil, fmt.Errorf("upsert Article: the core's Derived.hasFailed %s: %w", value, err)
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -482,20 +492,24 @@ func (r *ArticleRepository) upsertInputs(ctx context.Context, inputs []*ArticleC
 
 // Allowed fields for Article (for validation and ordering)
 var ArticleAllowedFields = map[string]bool{
-	"id":       true,
-	"title":    true,
-	"body":     true,
-	"summary":  true,
-	"_version": true,
+	"id":                 true,
+	"title":              true,
+	"body":               true,
+	"summary":            true,
+	"derived_has_stale":  true,
+	"derived_has_failed": true,
+	"_version":           true,
 }
 
 // Quoted field names for Article (for SQL generation)
 var ArticleQuotedFields = map[string]string{
-	"id":       `id`,
-	"title":    `title`,
-	"body":     `body`,
-	"summary":  `summary`,
-	"_version": `_version`,
+	"id":                 `id`,
+	"title":              `title`,
+	"body":               `body`,
+	"summary":            `summary`,
+	"derived_has_stale":  `derived_has_stale`,
+	"derived_has_failed": `derived_has_failed`,
+	"_version":           `_version`,
 }
 
 // articleSortColumns are the columns of Article's sort fields, by
@@ -585,6 +599,12 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if opts.Fields.Summary {
 			fieldStrings = append(fieldStrings, "summary")
 		}
+		if opts.Fields.DerivedHasStale {
+			fieldStrings = append(fieldStrings, "derived_has_stale")
+		}
+		if opts.Fields.DerivedHasFailed {
+			fieldStrings = append(fieldStrings, "derived_has_failed")
+		}
 		if opts.Fields.Version {
 			fieldStrings = append(fieldStrings, "_version")
 		}
@@ -596,7 +616,7 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		query = fmt.Sprintf(`SELECT %s FROM article WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "body", "summary", "_version" FROM article WHERE id = $1`
+		query = `SELECT "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version" FROM article WHERE id = $1`
 	}
 
 	// Execute query
@@ -612,6 +632,8 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempSummary sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -621,6 +643,8 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		// Track whether special fields were selected so we can post-process after Scan.
 
 		var selectedSummary bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -634,6 +658,12 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			case "summary":
 				scanDest[i] = &tempSummary
 				selectedSummary = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -648,6 +678,14 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 
 			if selectedSummary && tempSummary.Valid {
 				result.Summary = tempSummary.String
+			}
+			if selectedDerivedHasStale && tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 			if jsonFieldDecodeErr != nil {
 				return nil, jsonFieldDecodeErr
@@ -666,6 +704,10 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 
 			&tempSummary,
 
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
+
 			&result.Version,
 		)
 
@@ -674,6 +716,14 @@ func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 
 			if tempSummary.Valid {
 				result.Summary = tempSummary.String
+			}
+			if tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 		}
 	}
@@ -732,7 +782,7 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "title", "body", "summary", "_version" FROM article WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version" FROM article WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -755,6 +805,8 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 		// Create temporary variables for nullable fields that need pointer scanning
 
 		var tempSummary sql.NullString
+		var tempDerivedHasStale *bool
+		var tempDerivedHasFailed *bool
 
 		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -769,6 +821,10 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 			&tempSummary,
 
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
+
 			&entity.Version,
 		)
 		if err != nil {
@@ -779,6 +835,12 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		if tempSummary.Valid {
 			entity.Summary = tempSummary.String
+		}
+		if tempDerivedHasStale != nil {
+			entity.DerivedHasStale = tempDerivedHasStale
+		}
+		if tempDerivedHasFailed != nil {
+			entity.DerivedHasFailed = tempDerivedHasFailed
 		}
 
 		// Set relationship IDs from scanned FK values
@@ -817,6 +879,12 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 		if opts.Fields.Summary {
 			fieldStrings = append(fieldStrings, "summary")
 		}
+		if opts.Fields.DerivedHasStale {
+			fieldStrings = append(fieldStrings, "derived_has_stale")
+		}
+		if opts.Fields.DerivedHasFailed {
+			fieldStrings = append(fieldStrings, "derived_has_failed")
+		}
 		if opts.Fields.Version {
 			fieldStrings = append(fieldStrings, "_version")
 		}
@@ -827,7 +895,7 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 		selectFields = buildSelectFieldsTyped(fieldStrings, "article")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "body", "summary", "_version"`
+		selectFields = `"id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version"`
 		if opts == nil {
 			opts = &ArticleFindOptions{}
 		}
@@ -856,6 +924,8 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempSummary sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -865,6 +935,8 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 		// Track whether special fields were selected so we can post-process after Scan.
 
 		var selectedSummary bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -878,6 +950,12 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 			case "summary":
 				scanDest[i] = &tempSummary
 				selectedSummary = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -892,6 +970,14 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 
 			if selectedSummary && tempSummary.Valid {
 				result.Summary = tempSummary.String
+			}
+			if selectedDerivedHasStale && tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 			if jsonFieldDecodeErr != nil {
 				return nil, jsonFieldDecodeErr
@@ -911,6 +997,10 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 
 			&tempSummary,
 
+			&tempDerivedHasStale,
+
+			&tempDerivedHasFailed,
+
 			&result.Version,
 		)
 
@@ -919,6 +1009,14 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 
 			if tempSummary.Valid {
 				result.Summary = tempSummary.String
+			}
+			if tempDerivedHasStale != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasStale = tempDerivedHasStale
+			}
+			if tempDerivedHasFailed != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.DerivedHasFailed = tempDerivedHasFailed
 			}
 		}
 	}
@@ -1033,6 +1131,12 @@ func articleFieldStrings(fields ArticleFields) []string {
 	if fields.Summary {
 		fieldStrings = append(fieldStrings, "summary")
 	}
+	if fields.DerivedHasStale {
+		fieldStrings = append(fieldStrings, "derived_has_stale")
+	}
+	if fields.DerivedHasFailed {
+		fieldStrings = append(fieldStrings, "derived_has_failed")
+	}
 	if fields.Version {
 		fieldStrings = append(fieldStrings, "_version")
 	}
@@ -1064,12 +1168,16 @@ func (r *ArticleRepository) findRows(ctx context.Context, method, query string, 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
 		var tempSummary sql.NullString
+		var tempDerivedHasStale *bool
+		var tempDerivedHasFailed *bool
 
 		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
 
 		// Track whether special fields were selected so we can post-process after Scan.
 
 		var selectedSummary bool
+		var selectedDerivedHasStale bool
+		var selectedDerivedHasFailed bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -1083,6 +1191,12 @@ func (r *ArticleRepository) findRows(ctx context.Context, method, query string, 
 			case "summary":
 				scanDest[i] = &tempSummary
 				selectedSummary = true
+			case "derived_has_stale":
+				scanDest[i] = &tempDerivedHasStale
+				selectedDerivedHasStale = true
+			case "derived_has_failed":
+				scanDest[i] = &tempDerivedHasFailed
+				selectedDerivedHasFailed = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -1099,6 +1213,14 @@ func (r *ArticleRepository) findRows(ctx context.Context, method, query string, 
 
 		if selectedSummary && tempSummary.Valid {
 			result.Summary = tempSummary.String
+		}
+		if selectedDerivedHasStale && tempDerivedHasStale != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.DerivedHasStale = tempDerivedHasStale
+		}
+		if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.DerivedHasFailed = tempDerivedHasFailed
 		}
 		if jsonFieldDecodeErr != nil {
 			return nil, jsonFieldDecodeErr
@@ -1268,7 +1390,7 @@ var articleUniqueKeys = map[ArticleUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	ArticleUniqueById: {`(id)`, `id = article.id`, `SELECT "id", "title", "body", "summary", "_version" FROM article WHERE (id) IN (%s)`, ``, []string{`id`}},
+	ArticleUniqueById: {`(id)`, `id = article.id`, `SELECT "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version" FROM article WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // articleKeyOf is the text of row's values of the unique key on, as
@@ -1297,6 +1419,8 @@ func (r *ArticleRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ar
 	// Create temporary variables for nullable fields that need pointer scanning
 
 	var tempSummary sql.NullString
+	var tempDerivedHasStale *bool
+	var tempDerivedHasFailed *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -1311,6 +1435,10 @@ func (r *ArticleRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ar
 
 		&tempSummary,
 
+		&tempDerivedHasStale,
+
+		&tempDerivedHasFailed,
+
 		&result.Version,
 	}
 	if inserted != nil {
@@ -1324,6 +1452,14 @@ func (r *ArticleRepository) scanReturned(row pgx.Row, inserted *bool) (*types.Ar
 
 	if tempSummary.Valid {
 		result.Summary = tempSummary.String
+	}
+	if tempDerivedHasStale != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.DerivedHasStale = tempDerivedHasStale
+	}
+	if tempDerivedHasFailed != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.DerivedHasFailed = tempDerivedHasFailed
 	}
 
 	// Set relationship IDs from scanned FK values
@@ -1371,6 +1507,26 @@ func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article,
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			values = append(values, input.Summary)
+		}
+	}
+	// Optional field: derivedHasStale - only add if set
+	{
+		if input.DerivedHasStale != nil {
+			fields = append(fields, `derived_has_stale`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.DerivedHasStale)
+		}
+	}
+	// Optional field: derivedHasFailed - only add if set
+	{
+		if input.DerivedHasFailed != nil {
+			fields = append(fields, `derived_has_failed`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.DerivedHasFailed)
 		}
 	}
 
@@ -1422,7 +1578,7 @@ func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article,
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "body", "summary", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -1539,6 +1695,26 @@ func (r *ArticleRepository) upsertBatches(ctx context.Context, inputs []*types.A
 				}
 				row = append(row, cell)
 			}
+			// Optional field: derivedHasStale
+			{
+				cell := batchInsertCell{column: `derived_has_stale`}
+				if input.DerivedHasStale != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.DerivedHasStale
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
+			// Optional field: derivedHasFailed
+			{
+				cell := batchInsertCell{column: `derived_has_failed`}
+				if input.DerivedHasFailed != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.DerivedHasFailed
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 
 			// Relationship foreign key columns, matching CreateOne
 			rows = append(rows, row)
@@ -1553,7 +1729,7 @@ func (r *ArticleRepository) upsertBatches(ctx context.Context, inputs []*types.A
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "body", "summary", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO article (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,

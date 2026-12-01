@@ -301,11 +301,13 @@ var ErrPageKey = errors.New("orm: the page key names no row of its sort")
 
 // ArticleFields specifies which Article fields to select
 type ArticleFields struct {
-	Id      bool
-	Title   bool
-	Body    bool
-	Summary bool
-	Version bool
+	Id               bool
+	Title            bool
+	Body             bool
+	Summary          bool
+	DerivedHasStale  bool
+	DerivedHasFailed bool
+	Version          bool
 }
 
 // ToStringSlice converts ArticleFields to []string for internal use.
@@ -324,6 +326,12 @@ func (f ArticleFields) ToStringSlice() []string {
 	if f.Summary {
 		fields = append(fields, "summary")
 	}
+	if f.DerivedHasStale {
+		fields = append(fields, "derived_has_stale")
+	}
+	if f.DerivedHasFailed {
+		fields = append(fields, "derived_has_failed")
+	}
 	if f.Version {
 		fields = append(fields, "_version")
 	}
@@ -341,11 +349,13 @@ func (f ArticleFields) IsZero() bool {
 // All returns a ArticleFields with all fields selected
 func (ArticleFields) All() ArticleFields {
 	return ArticleFields{
-		Id:      true,
-		Title:   true,
-		Body:    true,
-		Summary: true,
-		Version: true,
+		Id:               true,
+		Title:            true,
+		Body:             true,
+		Summary:          true,
+		DerivedHasStale:  true,
+		DerivedHasFailed: true,
+		Version:          true,
 	}
 }
 
@@ -359,11 +369,13 @@ func (ArticleFields) Minimal() ArticleFields {
 // WithoutAudit returns all non-audit fields
 func (ArticleFields) WithoutAudit() ArticleFields {
 	return ArticleFields{
-		Id:      true,
-		Title:   true,
-		Body:    true,
-		Summary: true,
-		Version: true,
+		Id:               true,
+		Title:            true,
+		Body:             true,
+		Summary:          true,
+		DerivedHasStale:  true,
+		DerivedHasFailed: true,
+		Version:          true,
 	}
 }
 
@@ -371,11 +383,13 @@ func (ArticleFields) WithoutAudit() ArticleFields {
 type ArticleOrderByField string
 
 const (
-	ArticleOrderById      ArticleOrderByField = "id"
-	ArticleOrderByTitle   ArticleOrderByField = "title"
-	ArticleOrderByBody    ArticleOrderByField = "body"
-	ArticleOrderBySummary ArticleOrderByField = "summary"
-	ArticleOrderByVersion ArticleOrderByField = "_version"
+	ArticleOrderById               ArticleOrderByField = "id"
+	ArticleOrderByTitle            ArticleOrderByField = "title"
+	ArticleOrderByBody             ArticleOrderByField = "body"
+	ArticleOrderBySummary          ArticleOrderByField = "summary"
+	ArticleOrderByDerivedHasStale  ArticleOrderByField = "derived_has_stale"
+	ArticleOrderByDerivedHasFailed ArticleOrderByField = "derived_has_failed"
+	ArticleOrderByVersion          ArticleOrderByField = "_version"
 )
 
 // ArticleOrderBy specifies ordering for Article queries
@@ -503,6 +517,8 @@ type TicketFields struct {
 	Body               bool
 	Category           bool
 	Priority           bool
+	DerivedHasStale    bool
+	DerivedHasFailed   bool
 	ProvenanceInReview bool
 	Status             bool
 	StatusEnteredAt    bool
@@ -527,6 +543,12 @@ func (f TicketFields) ToStringSlice() []string {
 	}
 	if f.Priority {
 		fields = append(fields, "priority")
+	}
+	if f.DerivedHasStale {
+		fields = append(fields, "derived_has_stale")
+	}
+	if f.DerivedHasFailed {
+		fields = append(fields, "derived_has_failed")
 	}
 	if f.ProvenanceInReview {
 		fields = append(fields, "provenance_in_review")
@@ -559,6 +581,8 @@ func (TicketFields) All() TicketFields {
 		Body:               true,
 		Category:           true,
 		Priority:           true,
+		DerivedHasStale:    true,
+		DerivedHasFailed:   true,
 		ProvenanceInReview: true,
 		Status:             true,
 		StatusEnteredAt:    true,
@@ -581,6 +605,8 @@ func (TicketFields) WithoutAudit() TicketFields {
 		Body:               true,
 		Category:           true,
 		Priority:           true,
+		DerivedHasStale:    true,
+		DerivedHasFailed:   true,
 		ProvenanceInReview: true,
 		Status:             true,
 		StatusEnteredAt:    true,
@@ -597,6 +623,8 @@ const (
 	TicketOrderByBody               TicketOrderByField = "body"
 	TicketOrderByCategory           TicketOrderByField = "category"
 	TicketOrderByPriority           TicketOrderByField = "priority"
+	TicketOrderByDerivedHasStale    TicketOrderByField = "derived_has_stale"
+	TicketOrderByDerivedHasFailed   TicketOrderByField = "derived_has_failed"
 	TicketOrderByProvenanceInReview TicketOrderByField = "provenance_in_review"
 	TicketOrderByStatus             TicketOrderByField = "status"
 	TicketOrderByStatusEnteredAt    TicketOrderByField = "status_entered_at"
@@ -729,11 +757,13 @@ type TicketPage struct {
 
 // ArticleFilter provides filtering for Article queries
 type ArticleFilter struct {
-	Id      *UUIDFilter
-	Title   *StringFilter
-	Body    *StringFilter
-	Summary *StringFilter
-	Version *Int64Filter
+	Id               *UUIDFilter
+	Title            *StringFilter
+	Body             *StringFilter
+	Summary          *StringFilter
+	DerivedHasStale  *BoolFilter
+	DerivedHasFailed *BoolFilter
+	Version          *Int64Filter
 	// AllOf keeps the rows every one of its filters finds, beside the
 	// filter's other conditions (D99): each filter's conditions are ANDed
 	// with them, so two AnyOf groups, each in a filter of its own, must
@@ -986,6 +1016,80 @@ func (f *ArticleFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			}
 		}
 	}
+	if f.DerivedHasStale != nil {
+		if f.DerivedHasStale.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_stale = $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasStale.Eq)
+		}
+		if f.DerivedHasStale.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_stale IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasStale.Ne)
+		}
+		if len(f.DerivedHasStale.In) > 0 {
+			placeholders := make([]string, len(f.DerivedHasStale.In))
+			for i, value := range f.DerivedHasStale.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_stale IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.DerivedHasStale.NotIn) > 0 {
+			placeholders := make([]string, len(f.DerivedHasStale.NotIn))
+			for i, value := range f.DerivedHasStale.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(article.derived_has_stale IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.DerivedHasStale.IsNull != nil {
+			if *f.DerivedHasStale.IsNull {
+				conditions = append(conditions, `article.derived_has_stale IS NULL`)
+			} else {
+				conditions = append(conditions, `article.derived_has_stale IS NOT NULL`)
+			}
+		}
+	}
+	if f.DerivedHasFailed != nil {
+		if f.DerivedHasFailed.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_failed = $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasFailed.Eq)
+		}
+		if f.DerivedHasFailed.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_failed IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasFailed.Ne)
+		}
+		if len(f.DerivedHasFailed.In) > 0 {
+			placeholders := make([]string, len(f.DerivedHasFailed.In))
+			for i, value := range f.DerivedHasFailed.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`article.derived_has_failed IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.DerivedHasFailed.NotIn) > 0 {
+			placeholders := make([]string, len(f.DerivedHasFailed.NotIn))
+			for i, value := range f.DerivedHasFailed.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(article.derived_has_failed IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.DerivedHasFailed.IsNull != nil {
+			if *f.DerivedHasFailed.IsNull {
+				conditions = append(conditions, `article.derived_has_failed IS NULL`)
+			} else {
+				conditions = append(conditions, `article.derived_has_failed IS NOT NULL`)
+			}
+		}
+	}
 	if f.Version != nil {
 		if f.Version.Eq != nil {
 			paramNum++
@@ -1094,6 +1198,8 @@ type TicketFilter struct {
 	Body               *StringFilter
 	Category           *StringFilter
 	Priority           *StringFilter
+	DerivedHasStale    *BoolFilter
+	DerivedHasFailed   *BoolFilter
 	ProvenanceInReview *BoolFilter
 	Status             *StringFilter
 	StatusEnteredAt    *DateTimeFilter
@@ -1410,6 +1516,80 @@ func (f *TicketFilter) conditions(args *[]interface{}, paramOffset int) []string
 				conditions = append(conditions, `ticket.priority IS NULL`)
 			} else {
 				conditions = append(conditions, `ticket.priority IS NOT NULL`)
+			}
+		}
+	}
+	if f.DerivedHasStale != nil {
+		if f.DerivedHasStale.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_stale = $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasStale.Eq)
+		}
+		if f.DerivedHasStale.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_stale IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasStale.Ne)
+		}
+		if len(f.DerivedHasStale.In) > 0 {
+			placeholders := make([]string, len(f.DerivedHasStale.In))
+			for i, value := range f.DerivedHasStale.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_stale IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.DerivedHasStale.NotIn) > 0 {
+			placeholders := make([]string, len(f.DerivedHasStale.NotIn))
+			for i, value := range f.DerivedHasStale.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(ticket.derived_has_stale IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.DerivedHasStale.IsNull != nil {
+			if *f.DerivedHasStale.IsNull {
+				conditions = append(conditions, `ticket.derived_has_stale IS NULL`)
+			} else {
+				conditions = append(conditions, `ticket.derived_has_stale IS NOT NULL`)
+			}
+		}
+	}
+	if f.DerivedHasFailed != nil {
+		if f.DerivedHasFailed.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_failed = $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasFailed.Eq)
+		}
+		if f.DerivedHasFailed.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_failed IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.DerivedHasFailed.Ne)
+		}
+		if len(f.DerivedHasFailed.In) > 0 {
+			placeholders := make([]string, len(f.DerivedHasFailed.In))
+			for i, value := range f.DerivedHasFailed.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`ticket.derived_has_failed IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.DerivedHasFailed.NotIn) > 0 {
+			placeholders := make([]string, len(f.DerivedHasFailed.NotIn))
+			for i, value := range f.DerivedHasFailed.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(ticket.derived_has_failed IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.DerivedHasFailed.IsNull != nil {
+			if *f.DerivedHasFailed.IsNull {
+				conditions = append(conditions, `ticket.derived_has_failed IS NULL`)
+			} else {
+				conditions = append(conditions, `ticket.derived_has_failed IS NOT NULL`)
 			}
 		}
 	}

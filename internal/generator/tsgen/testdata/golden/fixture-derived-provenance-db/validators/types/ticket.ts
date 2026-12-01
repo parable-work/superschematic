@@ -53,6 +53,10 @@ export function validateTicket(value: Ticket | null | undefined): ValidationResu
 
   expectString(errors, "priority", value.priority);
 
+  expectBoolean(errors, "derivedHasStale", value.derivedHasStale);
+
+  expectBoolean(errors, "derivedHasFailed", value.derivedHasFailed);
+
   expectBoolean(errors, "provenanceInReview", value.provenanceInReview);
 
   if (value.status === null || value.status === undefined) {
@@ -92,6 +96,8 @@ const TicketKnownFields = new Set<string>([
   'body',
   'category',
   'priority',
+  'derivedHasStale',
+  'derivedHasFailed',
   'provenanceInReview',
   'status',
   'statusEnteredAt',

@@ -21,6 +21,10 @@ export interface Article {
   title: string;
   body: string;
   summary?: string | null;
+  /** Whether any derived field is stale with attempts left. staleDerivations reads it by index. */
+  derivedHasStale?: boolean | null;
+  /** Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index. */
+  derivedHasFailed?: boolean | null;
   _version: number;
 }
 
@@ -70,6 +74,10 @@ export interface Ticket {
   body?: string | null;
   category?: Category | null;
   priority?: string | null;
+  /** Whether any derived field is stale with attempts left. staleDerivations reads it by index. */
+  derivedHasStale?: boolean | null;
+  /** Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index. */
+  derivedHasFailed?: boolean | null;
   /** Whether any recorded field is proposed. A list filters on it. */
   provenanceInReview?: boolean | null;
   /** The state the instance is in. */

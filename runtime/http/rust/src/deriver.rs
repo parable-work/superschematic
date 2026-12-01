@@ -22,9 +22,12 @@
 //! the loop holds each answer to the settle's parameters before it sends
 //! the page, so one bad answer costs its item an attempt and never refuses
 //! the page. When a pass settles and fails nothing it waits `idle` and
-//! pulls again: a table has no commit to wake it, and an item the core
-//! skips without counting an attempt (another behavior's guard holds it)
-//! would otherwise be pulled and answered back to back.
+//! pulls again: a table has no commit to wake it. An item a settle skips
+//! (for instance, vetoed by another behavior's guard without counting an
+//! attempt) backs off in memory per `(table, id, field)` from `retry_min`
+//! doubling to `retry_max` while its `source_hash` is unchanged, skipping
+//! `answer` until its wait passes, and clears when its `source_hash` moves,
+//! it settles or fails, or it leaves `staleDerivations`.
 //!
 //! A pull or a settle that fails for a reason time cures (the database is
 //! down, a table its migration has not made yet, a command the core refuses
@@ -46,7 +49,7 @@
 //!     DeriverOptions::default(), shutdown).await?;
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -316,6 +319,9 @@ where
     let mut shutdown = pin!(shutdown);
     // Each table that failed, with its wait and when it is tried again.
     let mut waiting: HashMap<String, (Duration, Instant)> = HashMap::new();
+    // Each skipped item per table, keyed by (id, field), backed off while its
+    // source_hash is unchanged.
+    let mut backed_off: HashMap<String, HashMap<(String, String), ItemBackoff>> = HashMap::new();
     loop {
         let mut progressed = false;
         for table in &tables {
@@ -323,7 +329,8 @@ where
             if held.is_some_and(|(_, at)| at > Instant::now()) {
                 continue;
             }
-            let pass = derive(table, &call, &answer, &options);
+            let table_backoff = backed_off.entry(table.clone()).or_default();
+            let pass = derive(table, &call, &answer, &options, table_backoff);
             let (did, failed) = tokio::select! {
                 derived = pass => derived,
                 () = &mut shutdown => return Ok(()),
@@ -368,15 +375,89 @@ where
     }
 }
 
+/// The skip backoff state of one `(id, field)` in a table.
+struct ItemBackoff {
+    source_hash: String,
+    backoff: Duration,
+    retry_at: Instant,
+}
+
+/// Filters a page's items to those not currently backed off, recording every
+/// item seen on the page and clearing entries whose `source_hash` moved.
+fn due_items(
+    items: Vec<DerivationItem>,
+    seen: &mut HashSet<(String, String)>,
+    backed_off: &mut HashMap<(String, String), ItemBackoff>,
+    now: Instant,
+) -> Vec<DerivationItem> {
+    let mut due = Vec::with_capacity(items.len());
+    for item in items {
+        let key = (item.id.clone(), item.field.clone());
+        seen.insert(key.clone());
+        if let Some(held) = backed_off.get(&key) {
+            if held.source_hash != item.source_hash {
+                backed_off.remove(&key);
+            } else if now < held.retry_at {
+                continue;
+            }
+        }
+        due.push(item);
+    }
+    due
+}
+
+/// Updates skip backoff entries from a `settleDerivations` result: skipped
+/// items double their wait up to `retry_max` while `source_hash` is unchanged;
+/// settled or failed items clear their entries.
+fn record_skip_backoff(
+    due: &[DerivationItem],
+    result: &Value,
+    options: &DeriverOptions,
+    backed_off: &mut HashMap<(String, String), ItemBackoff>,
+    now: Instant,
+) {
+    let mut skipped_keys: HashSet<(&str, &str)> = HashSet::new();
+    if let Some(entries) = result["skipped"].as_array() {
+        for entry in entries {
+            if let (Some(id), Some(field)) = (entry["id"].as_str(), entry["field"].as_str()) {
+                skipped_keys.insert((id, field));
+            }
+        }
+    }
+    for item in due {
+        let key = (item.id.clone(), item.field.clone());
+        if skipped_keys.contains(&(item.id.as_str(), item.field.as_str())) {
+            let backoff = match backed_off.get(&key) {
+                Some(prev) if prev.source_hash == item.source_hash => {
+                    (prev.backoff * 2).min(options.retry_max)
+                }
+                _ => options.retry_min,
+            };
+            backed_off.insert(
+                key,
+                ItemBackoff {
+                    source_hash: item.source_hash.clone(),
+                    backoff,
+                    retry_at: now + backoff,
+                },
+            );
+        } else {
+            backed_off.remove(&key);
+        }
+    }
+}
+
 /// Pages one table's stale fields, answers and settles each page, and says
 /// whether a settle wrote a value or counted an attempt, with the failure
 /// that stopped it: a pass that only met items the core skips made no
-/// progress.
+/// progress. Items backed off after a prior skip with an unchanged
+/// `source_hash` are held back until their wait passes.
 async fn derive<C, CF, A, AF>(
     table: &str,
     call: &C,
     answer: &Arc<A>,
     options: &DeriverOptions,
+    backed_off: &mut HashMap<(String, String), ItemBackoff>,
 ) -> (bool, Option<orm::Error>)
 where
     C: Fn(String, &'static str, Value) -> CF + Send + Sync + 'static,
@@ -386,6 +467,7 @@ where
 {
     let mut cursor: Option<String> = None;
     let mut progressed = false;
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     loop {
         let mut params = json!({ "limit": options.batch_size });
         if let Some(cursor) = &cursor {
@@ -404,9 +486,10 @@ where
             }
         };
         cursor = page["next"].as_str().map(str::to_owned);
-        if !items.is_empty() {
-            let answers = answer_all(table, &items, answer, options.concurrency).await;
-            let settlements: Vec<Value> = items
+        let due = due_items(items, &mut seen, backed_off, Instant::now());
+        if !due.is_empty() {
+            let answers = answer_all(table, &due, answer, options.concurrency).await;
+            let settlements: Vec<Value> = due
                 .iter()
                 .zip(&answers)
                 .map(|(item, answer)| answer.settlement(item))
@@ -416,6 +499,7 @@ where
                 Ok(result) => result,
                 Err(error) => return (progressed, Some(error)),
             };
+            record_skip_backoff(&due, &result, options, backed_off, Instant::now());
             let settled = result["settled"].as_i64().unwrap_or(0);
             let failed = result["failed"].as_i64().unwrap_or(0);
             let skipped = result["skipped"].as_array().map_or(0, Vec::len);
@@ -425,6 +509,7 @@ where
             }
         }
         if cursor.is_none() {
+            backed_off.retain(|key, _| seen.contains(key));
             return (progressed, None);
         }
     }

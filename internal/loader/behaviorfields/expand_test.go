@@ -216,3 +216,45 @@ func TestExpandChangeQueues(t *testing.T) {
 		t.Errorf("Expand of a table with two key fields = %v", err)
 	}
 }
+
+// Derived adds indexed boolean columns derivedHasStale and derivedHasFailed
+// on the table itself so staleDerivations and failedDerivations read by
+// Holding rather than scanning the table, and a second Expand pass keeps
+// them without duplicating the indexes (#597).
+func TestExpandDerivedOwnedIndexes(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema := ir.NewSchema("support", ir.SchemaKindDB)
+	schema.Types["Ticket"] = &ir.TypeDef{
+		Name: "Ticket",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{{
+			Name:       "Derived",
+			Implements: true,
+			Config:     json.RawMessage(`{"permission":"tickets.derive","fields":{"summary":{"from":["body"],"instruction":"Summarize.","model":"simple"}}}`),
+		}},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Key: true, Required: true},
+			{Name: "body", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "summary", TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	if _, err := Expand(schema, reg); err != nil {
+		t.Fatal(err)
+	}
+	ticket := schema.Types["Ticket"]
+	var got []string
+	for _, idx := range ticket.Indexes {
+		if idx.Origin == ir.OriginBehavior {
+			got = append(got, strings.Join(idx.Keys, ","))
+		}
+	}
+	if want := "derivedHasStale,derivedHasFailed"; strings.Join(got, ",") != want {
+		t.Fatalf("behavior indexes = %v, want [%s]", got, want)
+	}
+	if _, err := Expand(schema, reg); err != nil {
+		t.Fatal(err)
+	}
+	if len(ticket.Indexes) != 2 {
+		t.Fatalf("second Expand left %d indexes, want 2: %+v", len(ticket.Indexes), ticket.Indexes)
+	}
+}

@@ -183,9 +183,8 @@ func TestTableDeriversOfTheStack(t *testing.T) {
 }
 
 // TestTableDeriverRefusals: the build refuses a deriver of a table that
-// implements no Derived and a deriver of tables whose database lists
-// sqlite first, which has no TypeScript repositories, and builds a Rust
-// API's deriver of tables.
+// implements no Derived and a deriver whose database generates no
+// TypeScript types, and builds a Rust API's deriver of tables.
 func TestTableDeriverRefusals(t *testing.T) {
 	build := func(f fixture, services ...string) error {
 		repoRoot := t.TempDir()
@@ -217,11 +216,104 @@ func TestTableDeriverRefusals(t *testing.T) {
 	}
 
 	f = loadTableDeriverFixture(t)
-	sqliteFirst := *f.configs[tableDeriverDB]
-	sqliteFirst.Outputs = map[string]any{"types": map[string]any{"go": enabled, "typescript": enabled}, "sql": map[string]any{"dialects": []any{"sqlite", "postgres"}}}
-	f.configs[tableDeriverDB] = &sqliteFirst
-	if err := build(f, tableDeriverOrder...); err == nil || !strings.Contains(err.Error(), "fills the Derived fields of") || !strings.Contains(err.Error(), "through the repositories fixture-derived-provenance-db's TypeScript types export for Postgres (D146)") {
-		t.Errorf("build = %v, want a deriver of tables over a sqlite-first database refused", err)
+	noTSTypes := *f.configs[tableDeriverDB]
+	noTSTypes.Outputs = map[string]any{"types": map[string]any{"go": enabled}, "sql": map[string]any{"dialects": []any{"sqlite", "postgres"}}}
+	f.configs[tableDeriverDB] = &noTSTypes
+	if err := build(f, tableDeriverOrder...); err == nil || !strings.Contains(err.Error(), "TypeScript types") {
+		t.Errorf("build = %v, want a deriver whose database exports no TypeScript types refused", err)
+	}
+}
+
+// TestTypeScriptTableDeriverOnSQLite: a TypeScript deriver over a
+// sqlite-first database opens the SQLite file through openSqlite, wires
+// ./orm/sqlite Derived repositories without importing pg, and type-checks
+// cleanly in full mode (#597).
+func TestTypeScriptTableDeriverOnSQLite(t *testing.T) {
+	enabled := map[string]any{"enabled": true}
+	configure := func(f *fixture) {
+		sqliteFirst := *f.configs[tableDeriverDB]
+		sqliteFirst.Outputs = map[string]any{
+			"types": map[string]any{"go": enabled, "typescript": enabled},
+			"sql":   map[string]any{"dialects": []any{"sqlite", "postgres"}},
+		}
+		f.configs[tableDeriverDB] = &sqliteFirst
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	repoRoot := t.TempDir()
+	f := loadTableDeriverFixture(t)
+	configure(&f)
+	f.build(t, repoRoot, tsBehaviorsFakePaths(repoRoot), tableDeriverOrder...)
+	out := filepath.Join(repoRoot, "schemas", "dist")
+	dir := servergen.ServerDir(out, tableDeriverStack, tableDeriver)
+	main := read(filepath.Join(dir, servergen.TypeScriptMainFile))
+	for _, want := range []string{
+		"import { openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';",
+		"import { runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';",
+		"import { createOrm as createFixtureDerivedProvenanceDbOrm } from '@schemas/fixture-derived-provenance-db-types/orm/sqlite';",
+		"const fixtureDerivedProvenanceDbDatabase = openDatabase('fixture-derived-provenance-db',",
+		"createFixtureDerivedProvenanceDbOrm(fixtureDerivedProvenanceDbDatabase).withBehaviorCaller({",
+		"Ticket: deriving.ticket.derived,",
+		"function openDatabase(service: string, field: string, db: DatabaseConnection): SqliteDatabase {",
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("SQLite deriver main.ts missing %s:\n%s", want, main)
+		}
+	}
+	for _, unwanted := range []string{"connectPostgres", "from 'pg'", "async function connect(", "openEngine", "@superschematic/engine"} {
+		if strings.Contains(main, unwanted) {
+			t.Errorf("SQLite deriver main.ts contains unwanted %s:\n%s", unwanted, main)
+		}
+	}
+	pkg := read(filepath.Join(dir, servergen.TypeScriptPackageFile))
+	if !strings.Contains(pkg, `"@superschematic/rules": "*"`) {
+		t.Errorf("SQLite deriver package.json does not depend on @superschematic/rules:\n%s", pkg)
+	}
+	if strings.Contains(pkg, `"pg"`) || strings.Contains(pkg, `"@types/pg"`) {
+		t.Errorf("SQLite deriver package.json should not depend on pg:\n%s", pkg)
+	}
+
+	if testing.Short() {
+		return
+	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	paths := testpaths.Local(t)
+	installTypeScriptRuntime(t, bun, paths)
+	testpaths.BuildRulesPackage(t, bun, paths)
+	compileRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := loadTableDeriverFixture(t)
+	configure(&cf)
+	cf.build(t, compileRoot, paths, tableDeriverOrder...)
+	compileOut := filepath.Join(compileRoot, "schemas", "dist")
+	install := exec.Command(bun, "install")
+	install.Dir = compileOut
+	if output, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
+	}
+	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
+	for _, checked := range []string{
+		servergen.ServerDir(compileOut, tableDeriverStack, tableDeriver),
+		servergen.ServerDir(compileOut, tableDeriverStack, tableDeriverAll),
+		naming.Default().TypeScriptImplementationDir(compileRoot, tableDeriverAPI),
+	} {
+		check := exec.Command(tsc, "--noEmit", "-p", "tsconfig.json")
+		check.Dir = checked
+		if output, err := check.CombinedOutput(); err != nil {
+			t.Fatalf("tsc in %s: %v\n%s", checked, err, output)
+		}
 	}
 }
 

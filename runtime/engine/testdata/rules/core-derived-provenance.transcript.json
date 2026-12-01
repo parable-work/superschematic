@@ -350,7 +350,12 @@
                 "subject": "Card declined",
                 "body": "Refused at checkout."
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -408,7 +413,12 @@
                 "subject": "Login",
                 "body": "Locked out."
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -747,7 +757,12 @@
                     "category": "billing",
                     "summary": "A card is refused."
                   },
-                  "owned": {}
+                  "owned": {
+                    "Derived": {
+                      "hasStale": false,
+                      "hasFailed": false
+                    }
+                  }
                 }
               }
             ]
@@ -1159,7 +1174,12 @@
                 "subject": "Card declined",
                 "body": "Refused at checkout."
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -1216,7 +1236,12 @@
                 "body": "Refused twice.",
                 "category": "other"
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -1352,7 +1377,12 @@
                 "body": "Refused twice.",
                 "category": "other"
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -1420,7 +1450,12 @@
                 "body": "Refused twice.",
                 "category": "other"
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -1492,7 +1527,12 @@
                 "body": "Refused twice.",
                 "category": "other"
               },
-              "owned": {}
+              "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                }
+              }
             },
             "subRows": {
               "Derived": {
@@ -2008,6 +2048,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Workflow": {
                   "status": "new",
                   "enteredAt": 1772323200000
@@ -2100,6 +2144,10 @@
                     "body": "Refused at checkout."
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": true,
+                      "hasFailed": false
+                    },
                     "Workflow": {
                       "status": "new",
                       "enteredAt": 1772323200000
@@ -2166,6 +2214,10 @@
                     "body": "Refused at checkout."
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": true,
+                      "hasFailed": false
+                    },
                     "Workflow": {
                       "status": "new",
                       "enteredAt": 1772323200000
@@ -2227,6 +2279,10 @@
                     "body": "Refused at checkout."
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": true,
+                      "hasFailed": true
+                    },
                     "Workflow": {
                       "status": "new",
                       "enteredAt": 1772323200000
@@ -2378,6 +2434,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": true
+                },
                 "Workflow": {
                   "status": "new",
                   "enteredAt": 1772323200000
@@ -2534,6 +2594,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Workflow": {
                   "status": "new",
                   "enteredAt": 1772323200000
@@ -3593,6 +3657,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Workflow": {
                   "status": "new",
                   "enteredAt": 1772323200000
@@ -3696,6 +3764,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Workflow": {
                   "status": "new",
                   "enteredAt": 1772323200000
@@ -3754,6 +3826,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Workflow": {
                   "status": "closed",
                   "enteredAt": 1772323260000
@@ -4292,6 +4368,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -4473,6 +4553,10 @@
                     "priority": "high"
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": false,
+                      "hasFailed": false
+                    },
                     "Provenance": {
                       "inReview": true
                     },
@@ -4517,6 +4601,10 @@
                 "priority": "low"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -4637,6 +4725,10 @@
                 "priority": "low"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -5207,6 +5299,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -5319,6 +5415,10 @@
                     "priority": "high"
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": false,
+                      "hasFailed": false
+                    },
                     "Provenance": {
                       "inReview": true
                     },
@@ -5383,6 +5483,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": true
                 },
@@ -5509,6 +5613,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": true
                 },
@@ -5643,6 +5751,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": true
                 },
@@ -5777,6 +5889,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": true
                 },
@@ -5914,6 +6030,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": true
                 },
@@ -6045,6 +6165,10 @@
                 "priority": "low"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -6170,6 +6294,10 @@
                 "priority": "low"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -7153,6 +7281,10 @@
                 "body": "Refused at checkout."
               },
               "owned": {
+                "Derived": {
+                  "hasStale": true,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -7265,6 +7397,10 @@
                     "priority": "high"
                   },
                   "owned": {
+                    "Derived": {
+                      "hasStale": false,
+                      "hasFailed": false
+                    },
                     "Provenance": {
                       "inReview": true
                     },
@@ -7321,6 +7457,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },
@@ -7445,6 +7585,10 @@
                 "priority": "high"
               },
               "owned": {
+                "Derived": {
+                  "hasStale": false,
+                  "hasFailed": false
+                },
                 "Provenance": {
                   "inReview": false
                 },

@@ -61,7 +61,20 @@ pub const RULES_LAYOUT: &str = r#"{
           "id": "Derived",
           "behavior": "Derived",
           "member": "derived",
-          "fields": [],
+          "fields": [
+            {
+              "name": "hasStale",
+              "field": "derivedHasStale",
+              "column": "derived_has_stale",
+              "type": "boolean"
+            },
+            {
+              "name": "hasFailed",
+              "field": "derivedHasFailed",
+              "column": "derived_has_failed",
+              "type": "boolean"
+            }
+          ],
           "operations": [
             {
               "name": "staleDerivations",
@@ -251,7 +264,20 @@ pub const RULES_LAYOUT: &str = r#"{
           "id": "Derived",
           "behavior": "Derived",
           "member": "derived",
-          "fields": [],
+          "fields": [
+            {
+              "name": "hasStale",
+              "field": "derivedHasStale",
+              "column": "derived_has_stale",
+              "type": "boolean"
+            },
+            {
+              "name": "hasFailed",
+              "field": "derivedHasFailed",
+              "column": "derived_has_failed",
+              "type": "boolean"
+            }
+          ],
           "operations": [
             {
               "name": "staleDerivations",

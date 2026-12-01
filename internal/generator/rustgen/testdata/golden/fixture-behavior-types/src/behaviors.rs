@@ -245,6 +245,12 @@ pub struct RequestDerived {
     pub fields: RequestDerivedFields,
     /// The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order. One of "category", "summary".
     pub stale: Vec<String>,
+    /// Whether any derived field is stale with attempts left. staleDerivations reads it by index.
+    #[serde(rename = "hasStale")]
+    pub has_stale: bool,
+    /// Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.
+    #[serde(rename = "hasFailed")]
+    pub has_failed: bool,
 }
 
 /// RequestDerivedFields types RequestDerived.fields.

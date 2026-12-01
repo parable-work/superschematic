@@ -59,11 +59,22 @@ func TestDerivedFixtureLoads(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := owned(ticket), []string{"provenanceInReview:boolean", "status:string", "statusEnteredAt:Temporal.DateTime"}; !slices.Equal(got, want) {
+	if got, want := owned(ticket), []string{"derivedHasStale:boolean", "derivedHasFailed:boolean", "provenanceInReview:boolean", "status:string", "statusEnteredAt:Temporal.DateTime"}; !slices.Equal(got, want) {
 		t.Errorf("Ticket's owned fields = %v, want %v", got, want)
 	}
-	if got := owned(article); len(got) != 0 {
-		t.Errorf("Article's owned fields = %v, want none", got)
+	if got, want := owned(article), []string{"derivedHasStale:boolean", "derivedHasFailed:boolean"}; !slices.Equal(got, want) {
+		t.Errorf("Article's owned fields = %v, want %v", got, want)
+	}
+	for _, td := range []*ir.TypeDef{ticket, article} {
+		var keys []string
+		for _, idx := range td.Indexes {
+			if idx.Origin == ir.OriginBehavior {
+				keys = append(keys, strings.Join(idx.Keys, ","))
+			}
+		}
+		if want := []string{"derivedHasStale", "derivedHasFailed"}; !slices.Equal(keys, want) {
+			t.Errorf("%s's behavior indexes = %v, want %v", td.Name, keys, want)
+		}
 	}
 	for _, sub := range []string{"TicketDerivedDerivations", "TicketProvenanceRecords", "ArticleDerivedDerivations"} {
 		td := db.Types[sub]

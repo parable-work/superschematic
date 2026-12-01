@@ -197,6 +197,10 @@ type RequestDerived struct {
 	Fields RequestDerivedFields `json:"fields"`
 	// The derived fields whose inputs, instruction, model or type moved since their last value, or that rederive asked for, and that no write overrode, in the config's order. One of "category", "summary".
 	Stale []string `json:"stale"`
+	// Whether any derived field is stale with attempts left. staleDerivations reads it by index.
+	HasStale bool `json:"hasStale"`
+	// Whether any derived field is out of attempts and not overridden. failedDerivations reads it by index.
+	HasFailed bool `json:"hasFailed"`
 }
 
 // RequestDerivedFields types RequestDerived.fields.
