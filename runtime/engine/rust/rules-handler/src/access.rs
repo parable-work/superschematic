@@ -84,7 +84,7 @@ pub struct Question<'a> {
 
 impl Question<'_> {
     /// The question as the engine passes it to a policy: `{ principal,
-    /// action, namespace, schema, operation? }`.
+    /// action, namespace, schema?, behavior?, operation? }`.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert(
@@ -93,13 +93,11 @@ impl Question<'_> {
         );
         out.insert("action".into(), Value::from(self.action.as_str()));
         out.insert("namespace".into(), Value::from(NAMESPACE));
-        match self.behavior {
-            Some(behavior) => {
-                out.insert("behavior".into(), Value::from(behavior));
-            }
-            None => {
-                out.insert("schema".into(), Value::from(self.schema));
-            }
+        if !self.schema.is_empty() || self.behavior.is_none() {
+            out.insert("schema".into(), Value::from(self.schema));
+        }
+        if let Some(behavior) = self.behavior {
+            out.insert("behavior".into(), Value::from(behavior));
         }
         if let Some(operation) = self.operation {
             out.insert("operation".into(), Value::from(operation));
@@ -111,14 +109,14 @@ impl Question<'_> {
     /// words: `<subject> may not <action> <schema> in namespace default`,
     /// or `call <operation> (<action>) on <schema>` for an operation.
     pub fn refusal(&self) -> Refusal {
-        let what = match (self.behavior, self.operation) {
-            (Some(behavior), operation) => format!(
+        let what = match (self.schema.is_empty(), self.behavior, self.operation) {
+            (true, Some(behavior), operation) => format!(
                 "call {} ({}) of behavior {behavior}",
                 operation.unwrap_or_default(),
                 self.action.as_str()
             ),
-            (None, None) => format!("{} {}", self.action.as_str(), self.schema),
-            (None, Some(operation)) => format!(
+            (_, _, None) => format!("{} {}", self.action.as_str(), self.schema),
+            (_, _, Some(operation)) => format!(
                 "call {operation} ({}) on {}",
                 self.action.as_str(),
                 self.schema
@@ -162,7 +160,7 @@ impl Placeholder {
 
     fn value<'q>(self, question: &'q Question<'_>) -> Option<&'q str> {
         match self {
-            Placeholder::Schema => Some(question.schema),
+            Placeholder::Schema => (!question.schema.is_empty()).then_some(question.schema),
             Placeholder::Action => Some(question.action.as_str()),
             Placeholder::Namespace => Some(NAMESPACE),
             Placeholder::Operation => question.operation,
@@ -274,11 +272,13 @@ impl Rule {
         };
         let caller = question.caller;
         // A question about an operation of the namespace (D77's primitive
-        // 3) matches only a rule that names its behavior, as the engine's
-        // does, and one that names no schema; any other matches a rule that
-        // names none, or says false.
-        let behavior = match question.behavior {
-            Some(behavior) => {
+        // 3, empty schema) matches only a rule that names its behavior and
+        // no schema. A question about a behavior's operation on a schema
+        // matches schema rules without a behavior filter (or behavior: false)
+        // and rules that explicitly name both that schema and behavior, while
+        // never matching namespace-only rules (schema omitted, behavior set).
+        let behavior = match (question.schema.is_empty(), question.behavior) {
+            (true, Some(behavior)) => {
                 self.schema.is_none()
                     && match &self.behavior {
                         Some(Named::Any(any)) => *any,
@@ -286,7 +286,17 @@ impl Rule {
                         None => false,
                     }
             }
-            None => {
+            (false, Some(behavior)) => {
+                named(&self.schema, Some(question.schema))
+                    && match &self.behavior {
+                        None | Some(Named::Any(false)) => true,
+                        Some(Named::Any(true)) => self.schema.is_some(),
+                        Some(Named::Names(names)) => {
+                            self.schema.is_some() && names.iter().any(|name| name == behavior)
+                        }
+                    }
+            }
+            (_, None) => {
                 named(&self.schema, Some(question.schema))
                     && matches!(&self.behavior, None | Some(Named::Any(false)))
             }
@@ -352,13 +362,13 @@ impl Policy {
             // An operation of the namespace that reads keeps the types the
             // caller may read, so anyone may call it; one that writes needs
             // <behavior>.<operation>, as the engine's permission policy.
-            Policy::Permission => match question.behavior {
-                Some(_) if question.action == Action::Read => true,
-                Some(behavior) => {
+            Policy::Permission => match (question.schema.is_empty(), question.behavior) {
+                (true, Some(_)) if question.action == Action::Read => true,
+                (true, Some(behavior)) => {
                     let required = format!("{behavior}.{}", question.operation.unwrap_or_default());
                     matcher.matches(&question.caller.permissions, &[required])
                 }
-                None => {
+                _ => {
                     let required = format!("{}.{}", question.schema, question.action.as_str());
                     matcher.matches(&question.caller.permissions, &[required])
                 }
@@ -633,16 +643,42 @@ impl Handler<'_> {
         schema: &str,
         operation: Option<&str>,
     ) -> Result<(), Refusal> {
+        self.ask_behavior_on_schema(caller, action, schema, None, operation)
+    }
+
+    /// Asks the policy about a behavior's operation on a schema, refusing
+    /// with `forbidden`.
+    pub(crate) fn ask_behavior_on_schema(
+        &self,
+        caller: &Caller,
+        action: Action,
+        schema: &str,
+        behavior: Option<&str>,
+        operation: Option<&str>,
+    ) -> Result<(), Refusal> {
         self.policy().require(
             &Question {
                 caller,
                 action,
                 schema,
                 operation,
-                behavior: None,
+                behavior,
             },
             self.core().matcher(),
         )
+    }
+
+    /// Whether the policy allows a caller a behavior operation on a schema.
+    pub fn allows_behavior_operation(
+        &self,
+        caller: &Caller,
+        action: Action,
+        schema: &str,
+        behavior: Option<&str>,
+        operation: Option<&str>,
+    ) -> bool {
+        self.ask_behavior_on_schema(caller, action, schema, behavior, operation)
+            .is_ok()
     }
 
     /// Asks the policy about an operation of the namespace as a whole (D77's
@@ -726,9 +762,12 @@ impl Handler<'_> {
         else {
             return Ok(());
         };
-        let declared = model
-            .use_of(use_id)
-            .and_then(|used| self.declarations().get(&used.spec.behavior))
+        let Some(used) = model.use_of(use_id) else {
+            return Ok(());
+        };
+        let declared = self
+            .declarations()
+            .get(&used.spec.behavior)
             .and_then(|declared| {
                 declared
                     .operations
@@ -745,7 +784,13 @@ impl Handler<'_> {
         } else {
             Action::Read
         };
-        self.ask(caller, asked, &model.name, Some(operation))
+        self.ask_behavior_on_schema(
+            caller,
+            asked,
+            &model.name,
+            Some(&used.spec.behavior),
+            Some(operation),
+        )
     }
 }
 
@@ -854,5 +899,88 @@ mod tests {
             refusal.message,
             "bob may not call transition (write) on Order in namespace default"
         );
+    }
+
+    #[test]
+    fn schema_behavior_operation_questions_match_schema_rules_not_namespace_rules() {
+        let policy = Policy::from_json(&json!({"rules": [
+            {"behavior": "Comments", "allow": true},
+            {"action": "read", "schema": "Ticket", "operation": "listMessages", "allow": false},
+            {"action": "read", "schema": "Secret", "behavior": "Comments", "operation": "listMessages", "allow": false},
+            {"action": "read", "allow": true}
+        ]}))
+        .expect("it reads");
+        let bob = Caller::new("bob", Vec::<String>::new());
+
+        let q = |schema: &'static str,
+                 behavior: Option<&'static str>,
+                 operation: Option<&'static str>| Question {
+            caller: &bob,
+            action: Action::Read,
+            schema,
+            operation,
+            behavior,
+        };
+
+        // Namespace-level Comments read matches rule 0 (behavior: Comments, no schema).
+        assert!(policy.allows(&q("", Some("Comments"), Some("inbox")), &DottedPermissions));
+        // Ticket read (no operation) still allowed by rule 3.
+        assert!(policy.allows(&q("Ticket", None, None), &DottedPermissions));
+        // Ticket Comments.listMessages must NOT match rule 0 (namespace-only) and IS refused by rule 1.
+        assert!(!policy.allows(
+            &q("Ticket", Some("Comments"), Some("listMessages")),
+            &DottedPermissions
+        ));
+        // Secret Comments.listMessages matches rule 2 (explicit schema + behavior).
+        assert!(!policy.allows(
+            &q("Secret", Some("Comments"), Some("listMessages")),
+            &DottedPermissions
+        ));
+        // Secret OtherBehavior.listMessages skips rule 2 and falls through to rule 3.
+        assert!(policy.allows(
+            &q("Secret", Some("Other"), Some("listMessages")),
+            &DottedPermissions
+        ));
+        // Note Comments.listMessages falls through to rule 3.
+        assert!(policy.allows(
+            &q("Note", Some("Comments"), Some("listMessages")),
+            &DottedPermissions
+        ));
+
+        // Refusal message for a schema-level behavior operation keeps the schema form.
+        assert_eq!(
+            q("Ticket", Some("Comments"), Some("listMessages"))
+                .refusal()
+                .message,
+            "bob may not call listMessages (read) on Ticket in namespace default"
+        );
+        // Refusal message for a namespace operation keeps the behavior form.
+        assert_eq!(
+            q("", Some("Comments"), Some("inbox")).refusal().message,
+            "bob may not call inbox (read) of behavior Comments in namespace default"
+        );
+
+        // Policy::Permission checks <schema>.<action> when schema is present, even when behavior is set.
+        let ticket_reader = Caller::new("reader", ["Ticket.read"]);
+        assert!(Policy::Permission.allows(
+            &Question {
+                caller: &ticket_reader,
+                action: Action::Read,
+                schema: "Ticket",
+                operation: Some("listMessages"),
+                behavior: Some("Comments"),
+            },
+            &DottedPermissions
+        ));
+        assert!(!Policy::Permission.allows(
+            &Question {
+                caller: &ticket_reader,
+                action: Action::Read,
+                schema: "Note",
+                operation: Some("listMessages"),
+                behavior: Some("Comments"),
+            },
+            &DottedPermissions
+        ));
     }
 }

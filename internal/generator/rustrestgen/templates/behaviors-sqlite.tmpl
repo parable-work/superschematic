@@ -156,7 +156,7 @@ impl From<orm::Error> for Failure {
 /// refusal of status 500 or of no error status, any other failure of the
 /// database, and a result that does not read are logged and answered as the
 /// server's internal error, as the Go and TypeScript servers answer them.
-pub(crate) async fn run_operation<K, P, R>(
+pub async fn run_operation<K, P, R>(
     behaviors: &Behaviors,
     ctx: &RequestContext,
     type_name: &str,

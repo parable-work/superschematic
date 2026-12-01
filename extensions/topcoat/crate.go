@@ -80,6 +80,10 @@ type crate struct {
 	// pages, nil unless the pages are on and the API authenticates with the
 	// identity runtime (identity_pages.go).
 	IdentityPages *identityPagesModel
+	// Conversations are Comments behavior thread pages/sections, triage
+	// conversation cards, and D157 inbound/outbound message timelines
+	// (conversations.go).
+	Conversations *conversationsModel
 	// Money reports that a display component shows an amount by its
 	// currency, or a form reads one as a decimal (money.go). ScalarCrate is the scalar crate, which gives each
 	// currency's minor units, and ScalarPath its directory from the
@@ -554,7 +558,7 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 	}
 	if site != nil {
 		title := humanize(strings.ReplaceAll(service, "-", " "))
-		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), c.Logf); err != nil {
+		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), hasCommentsEndpoints(api), c.Logf); err != nil {
 			return nil, err
 		}
 	}
@@ -565,10 +569,13 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 }
 
 // consoleModules sets the models of the console's own pages, the identity
-// runtime's, and money, each from what newCrate built before.
+// runtime's, conversations, and money, each from what newCrate built before.
 func (c *crate) consoleModules(ctx registry.GenerateContext, api *registry.RustAPI, cfg Config, schemas schemaSet) error {
 	var err error
 	if c.IdentityPages, err = identityPagesOf(ctx, api, cfg, c); err != nil {
+		return err
+	}
+	if c.Conversations, err = conversationsOf(api, schemas, c); err != nil {
 		return err
 	}
 	if c.Money, err = moneyOf(ctx, schemas, c); err != nil {
@@ -583,6 +590,30 @@ func (c *crate) consoleModules(ctx registry.GenerateContext, api *registry.RustA
 		c.ScalarPath = filepath.ToSlash(rel)
 	}
 	return nil
+}
+
+// HasConversations reports whether the crate emits conversations.rs.
+func (c *crate) HasConversations() bool {
+	return c.Conversations != nil && !c.Conversations.Empty()
+}
+
+// HasConversationPages reports whether conversations.rs mounts standalone or
+// nested conversation routes (Comments behavior threads).
+func (c *crate) HasConversationPages() bool {
+	return c.Conversations != nil && c.Conversations.HasPages()
+}
+
+// PagesUseConversations reports whether pages.rs calls components in conversations.rs.
+func (c *crate) PagesUseConversations() bool {
+	if c.Pages == nil || !c.HasConversations() {
+		return false
+	}
+	for _, r := range c.Pages.Resources {
+		if r.TriageCardFn != "" || r.TimelineFn != "" || len(r.Threads) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // WritesMoney reports whether views.rs writes money_text: a display
@@ -975,6 +1006,9 @@ func (c *crate) write(dir string) error {
 	if c.IdentityPages != nil {
 		files = append(files, struct{ template, path string }{"identity_pages.tmpl", filepath.Join("src", "identity_pages.rs")})
 	}
+	if c.HasConversations() {
+		files = append(files, struct{ template, path string }{"conversations.tmpl", filepath.Join("src", "conversations.rs")})
+	}
 	tmpl, err := parseTemplates()
 	if err != nil {
 		return err
@@ -983,7 +1017,7 @@ func (c *crate) write(dir string) error {
 	// arg_forms.rs among them, which argument forms were once written to,
 	// and the engine console's modules, which a crate wrote for a
 	// database's engine types (D58) before a DB type was a table (D103).
-	for _, stale := range []string{"records.rs", "wire.rs", "choices.rs", "forms.rs", "arg_forms.rs", "procedures.rs", "views.rs", "references.rs", "pages.rs", "engine.rs", "engine_pages.rs", "engine_panels.rs", "identity_pages.rs"} {
+	for _, stale := range []string{"records.rs", "wire.rs", "choices.rs", "forms.rs", "arg_forms.rs", "procedures.rs", "views.rs", "references.rs", "pages.rs", "engine.rs", "engine_pages.rs", "engine_panels.rs", "identity_pages.rs", "conversations.rs"} {
 		if err := os.Remove(filepath.Join(dir, "src", stale)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

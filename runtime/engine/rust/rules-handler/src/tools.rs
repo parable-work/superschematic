@@ -391,7 +391,13 @@ impl Handler<'_> {
                 } else {
                     Action::Read
                 };
-                if !self.may(context, action, name, Some(&operation.name)) {
+                if !self.allows_behavior_operation(
+                    &context.caller,
+                    action,
+                    name,
+                    Some(behavior),
+                    Some(&operation.name),
+                ) {
                     continue;
                 }
                 let shared = declared_ops

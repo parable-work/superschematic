@@ -1278,7 +1278,27 @@ impl<'a> Handler<'a> {
             },
         )
         .with_request(context.request.clone());
-        let readable = |schema: &str| self.allows(&context.caller, AccessAction::Read, schema);
+        let schema_read_op = self.namespace_schema_read_operation(behavior);
+        let readable = |schema: &str| {
+            self.allows(&context.caller, AccessAction::Read, schema)
+                && schema_read_op.is_none_or(|read_op| {
+                    self.allows_behavior_operation(
+                        &context.caller,
+                        AccessAction::Read,
+                        schema,
+                        Some(behavior),
+                        Some(read_op),
+                    )
+                })
+                && (schema_read_op == Some(operation)
+                    || self.allows_behavior_operation(
+                        &context.caller,
+                        AccessAction::Read,
+                        schema,
+                        Some(behavior),
+                        Some(operation),
+                    ))
+        };
         let bridge = Bridge {
             core: self.core,
             specs: &live.specs,
@@ -1308,6 +1328,31 @@ impl<'a> Handler<'a> {
                 }
             },
         )
+    }
+
+    /// The per-schema read operation that exposes a behavior's rows to
+    /// cross-schema namespace operations (D77): `Comments`' `listMessages`, or
+    /// for another behavior, its declared non-namespace read-only operation.
+    fn namespace_schema_read_operation(&self, behavior: &str) -> Option<&str> {
+        if behavior == "Comments" {
+            return Some("listMessages");
+        }
+        if let Some(declared) = self.core.declaration(behavior) {
+            if let Some(op) = declared
+                .operations
+                .iter()
+                .find(|op| !op.writes && !op.namespace)
+            {
+                return Some(op.name.as_str());
+            }
+        }
+        self.declarations.get(behavior).and_then(|declared| {
+            declared
+                .operations
+                .iter()
+                .find(|op| !op.writes)
+                .map(|op| op.name.as_str())
+        })
     }
 
     /// Runs a caller's signal through the core, which holds it to its

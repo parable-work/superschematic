@@ -106,9 +106,11 @@ type pagesModel struct {
 	// whose route has one: the operation it is for, and the options
 	// operations its references call (D61); Controlled each page, and
 	// each live list's shard, that meets one, with their places in
-	// Controls.
-	Controls   []routeControls
-	Controlled []controlledPage
+	// Controls. NeedsControlsPub exposes place and Meets as pub(crate) when
+	// conversations.rs carries route controls too.
+	Controls         []routeControls
+	Controlled       []controlledPage
+	NeedsControlsPub bool
 	// Trails are the steps of the trail a reference names, an item's by
 	// what its route's value refers to when its title does not name it
 	// (D44, amended).
@@ -338,6 +340,18 @@ type pageResource struct {
 	// item's own page, each a String from the route's values.
 	BackExpr string
 	ItemExpr string
+	// Threads are Comments behavior conversation threads attached to this
+	// resource's item page (conversations.go).
+	Threads []*commentsThread
+	// TriageCardFn is the conversations.rs component rendering a held-message
+	// conversation card on this triage detail page, empty otherwise.
+	TriageCardFn string
+	// TimelineFn is the conversations.rs component rendering this resource's
+	// rows as a D157 inbound/outbound conversation timeline, empty otherwise.
+	TimelineFn string
+	// InlineCompose reports whether a D157 conversation timeline renders an
+	// inline reply/send form backed by r.Create directly below its messages.
+	InlineCompose bool
 }
 
 // NeedsHref reports whether pages.rs writes <ident>_href.
@@ -540,8 +554,9 @@ func siteOf(c *crate, schemas schemaSet, inProcess []declared) *pageSite {
 
 // pagesOf builds the pages of the site's resources, under cfg's prefix,
 // from the crate's records, views and forms. It logs each operation left
-// out, and is nil when no resource has a page.
-func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, live bool, logf func(format string, args ...any)) (*pagesModel, error) {
+// out, and is nil when neither a resource nor a Comments behavior thread
+// has a page.
+func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, live, hasComments bool, logf func(format string, args ...any)) (*pagesModel, error) {
 	forms, roots, out := site.forms, site.roots, site.out
 	m := &pagesModel{
 		Prefix:  prefix,
@@ -607,7 +622,7 @@ func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, 
 			}
 		}
 	}
-	if len(m.Resources) == 0 {
+	if len(m.Resources) == 0 && !hasComments {
 		logf("  - topcoat: no pages: no operation a page calls describes a resource\n")
 		return nil, nil
 	}
@@ -1732,10 +1747,11 @@ func (c *crate) ConsoleHooks() bool {
 }
 
 // Shared is the visibility pages.rs gives a helper it shares with the
-// console's own pages: `pub ` when they are on, so identity_pages.rs calls
-// it, else none, which keeps it private.
+// console's own pages: `pub ` when identity or conversation pages are on,
+// so identity_pages.rs and conversations.rs can call it, else none, which
+// keeps it private.
 func (c *crate) Shared() string {
-	if c.ConsoleHooks() {
+	if c.ConsoleHooks() || c.HasConversationPages() {
 		return "pub "
 	}
 	return ""

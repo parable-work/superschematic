@@ -496,6 +496,231 @@ fn the_inbox_is_the_notifiers_and_no_operation_of_the_core() {
     );
 }
 
+struct TestNamespaceComments;
+
+impl superschematic_rules::Behavior for TestNamespaceComments {
+    type Config = Value;
+
+    fn declaration(&self) -> superschematic_rules::Declaration {
+        superschematic_rules::Declaration::new("Comments")
+            .sub_table(superschematic_rules::TableDecl::new(
+                "messages",
+                "id",
+                ["id", "body"],
+            ))
+            .beside_operation("post")
+            .operation("listMessages", false)
+            .namespace_operation("inbox", false)
+            .namespace_operation("searchMessages", false)
+            .namespace_operation("claimDeliveries", true)
+    }
+
+    fn parse_config(
+        &self,
+        config: &Value,
+        _target: &superschematic_rules::ConfigTarget<'_>,
+    ) -> Result<Value, superschematic_rules::ConfigError> {
+        Ok(config.clone())
+    }
+
+    fn operation(
+        &self,
+        cx: &superschematic_rules::Cx<'_, Value>,
+        name: &str,
+        params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        match name {
+            "post" => {
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("m1")
+                    .to_owned();
+                let body = params
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let mut values = serde_json::Map::new();
+                values.insert("body".into(), Value::String(body));
+                cx.insert_row("messages", &id, values)?;
+                Ok(json!({"id": id}))
+            }
+            "listMessages" => {
+                let rows = cx.sub_rows("messages")?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|row| json!({"id": row.key, "body": row.values.get("body")}))
+                    .collect();
+                Ok(json!({"items": items}))
+            }
+            other => Err(cx.defect(format!("unknown operation {other}"))),
+        }
+    }
+
+    fn namespace(
+        &self,
+        cx: &superschematic_rules::NamespaceCx<'_>,
+        name: &str,
+        _params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        let mut items = Vec::new();
+        for (spec, used) in cx.uses()? {
+            let page = cx.read_rows(&spec.name, &serde_json::Map::new(), &[], None)?;
+            for row in &page.rows {
+                for msg in cx.sub_rows(&spec.name, &row.key, used.id(), "messages")? {
+                    items.push(json!({
+                        "schema": spec.name,
+                        "instanceId": row.key,
+                        "messageId": msg.key,
+                        "body": msg.values.get("body"),
+                    }));
+                }
+            }
+        }
+        match name {
+            "inbox" | "searchMessages" => Ok(json!({"items": items})),
+            "claimDeliveries" => Ok(json!({"claimed": items})),
+            other => Err(cx.defect(format!("unknown namespace operation {other}"))),
+        }
+    }
+}
+
+#[test]
+fn http_namespace_operations_respect_per_operation_list_messages_refusal() {
+    let mut core = superschematic_rules::Core::new();
+    core.push(TestNamespaceComments);
+    let decl_text = json!({
+        "name": "Comments",
+        "tables": [{"name": "messages", "key": "id", "fields": [{"name": "body", "type": "string"}]}],
+        "operations": [
+            {"name": "post", "writes": true},
+            {"name": "listMessages", "writes": false}
+        ]
+    })
+    .to_string();
+    let declarations = superschematic_rules_handler::Declarations::from_files([decl_text.as_str()])
+        .expect("declarations");
+    let store = superschematic_rules_dev::SqliteStore::memory(&declarations).expect("sqlite store");
+    let policy = Policy::from_json(&json!({"rules": [
+        {"subject": "admin", "allow": true},
+        {"subject": "admin", "behavior": true, "allow": true},
+        {"behavior": "Comments", "allow": true},
+        {"action": "read", "schema": "Ticket", "operation": "listMessages", "allow": false},
+        {"action": "read", "allow": true}
+    ]}))
+    .expect("policy");
+    let mut dev = Dev::over(core, declarations, store)
+        .with_clock(|| 1_700_000_000_000)
+        .with_policy(policy);
+
+    let admin = Caller::new("admin", Vec::<String>::new());
+    let reader = Caller::new("reader", Vec::<String>::new());
+
+    for schema in ["Ticket", "Note"] {
+        let doc = json!({
+            "name": schema,
+            "fields": [{"name": "title", "typeRef": {"name": "string"}}],
+            "behaviors": [{"name": "Comments"}]
+        });
+        assert_eq!(
+            call(
+                &mut dev,
+                Some(&admin),
+                "POST",
+                "/schemas",
+                Some((JSON, doc))
+            )
+            .status,
+            200
+        );
+        assert_eq!(
+            call(
+                &mut dev,
+                Some(&admin),
+                "POST",
+                &format!("/schemas/{schema}/publish"),
+                None
+            )
+            .status,
+            200
+        );
+        let id = format!("{}1", schema.to_lowercase());
+        assert_eq!(
+            call(
+                &mut dev,
+                Some(&admin),
+                "POST",
+                &format!("/schemas/{schema}/instances"),
+                Some((JSON, json!({"id": id, "data": {"title": schema}}))),
+            )
+            .status,
+            201
+        );
+        assert_eq!(
+            call(
+                &mut dev,
+                Some(&admin),
+                "POST",
+                &format!("/schemas/{schema}/instances/{id}/operations/post"),
+                Some((
+                    JSON,
+                    json!({"id": "m1", "body": format!("msg on {schema}")})
+                )),
+            )
+            .status,
+            200
+        );
+    }
+
+    // Reader can GET Ticket, but Ticket's messages are hidden from inbox, searchMessages, claimDeliveries.
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&reader),
+            "GET",
+            "/schemas/Ticket/instances/ticket1",
+            None
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call(
+            &mut dev,
+            Some(&reader),
+            "POST",
+            "/schemas/Ticket/instances/ticket1/operations/listMessages",
+            Some((JSON, json!({}))),
+        )
+        .status,
+        403
+    );
+
+    for (op, field) in [
+        ("inbox", "items"),
+        ("searchMessages", "items"),
+        ("claimDeliveries", "claimed"),
+    ] {
+        let resp = call(
+            &mut dev,
+            Some(&reader),
+            "POST",
+            &format!("/behaviors/Comments/operations/{op}"),
+            Some((JSON, json!({}))),
+        );
+        assert_eq!(resp.status, 200, "{op}: {:?}", resp.json());
+        let body = resp.json();
+        let schemas: Vec<&str> = body["data"][field]
+            .as_array()
+            .unwrap_or_else(|| panic!("{op}: {body}"))
+            .iter()
+            .filter_map(|item| item["schema"].as_str())
+            .collect();
+        assert_eq!(schemas, vec!["Note"], "{op}: {body}");
+    }
+}
+
 // ids_of is a member of each item of a page (`items`) or of the event
 // queue's (`events`).
 fn ids_of(response: &HttpResponse, member: &str) -> Vec<String> {

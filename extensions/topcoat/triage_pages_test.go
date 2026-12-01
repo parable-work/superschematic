@@ -554,6 +554,10 @@ async fn a_held_message_shows_its_sender_its_channel_its_body_and_its_files_and_
     assert_eq!(item.status, StatusCode::OK, "{}", item.html);
     for want in [
         "<h1>+15550100041</h1>".to_owned(),
+        r#"class="ss-section ss-conversation ss-triage-message" data-kind="triage""#.to_owned(),
+        r#"class="ss-message ss-message-inbound" data-direction="inbound""#.to_owned(),
+        r#"class="ss-direction-badge" data-direction="inbound""#.to_owned(),
+        r#"class="ss-channel-badge" data-channel="sms""#.to_owned(),
         r#"<div data-field="fromAddress"><dt>From</dt><dd>+15550100041</dd></div>"#.to_owned(),
         r#"<div data-field="channel"><dt>Channel</dt><dd>sms</dd></div>"#.to_owned(),
         r#"<div data-field="body"><dt>Body</dt><dd>Gate fixed</dd></div>"#.to_owned(),

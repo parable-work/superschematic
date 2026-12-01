@@ -1,0 +1,182 @@
+name: fixture-conversations-api
+kind: API
+imports:
+  - package: "@schemas/fixture-comments-db"
+    types: [Ticket]
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+  Temporal.DateTime:
+    name: Temporal.DateTime
+    languagePrimitive: string
+types:
+  TicketView:
+    name: TicketView
+    role: APIView
+    display:
+      noun: Ticket
+      plural: Tickets
+      titleField: title
+      summaryFields: [title]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: title
+        typeRef: { name: string }
+        required: true
+  ConversationView:
+    name: ConversationView
+    role: APIView
+    display:
+      noun: Conversation
+      plural: Conversations
+      titleField: title
+      summaryFields: [title, channelKind, address]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: title
+        typeRef: { name: string }
+        required: true
+      - name: channelKind
+        typeRef: { name: string }
+        required: true
+      - name: address
+        typeRef: { name: string }
+        required: true
+  MessageAttachmentView:
+    name: MessageAttachmentView
+    role: APIView
+    fields:
+      - name: name
+        typeRef: { name: string }
+        required: true
+      - name: mediaType
+        typeRef: { name: string }
+        required: true
+  ConversationMessageView:
+    name: ConversationMessageView
+    role: APIView
+    display:
+      noun: Message
+      plural: Messages
+      createLabel: Send message
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: direction
+        typeRef: { name: string }
+        required: true
+      - name: via
+        typeRef: { name: string }
+        required: true
+      - name: fromAddress
+        typeRef: { name: string }
+        required: true
+      - name: author
+        typeRef: { name: string }
+      - name: forSubject
+        typeRef: { name: string }
+      - name: party
+        typeRef: { name: string }
+      - name: subject
+        typeRef: { name: string }
+      - name: body
+        typeRef: { name: string }
+        required: true
+      - name: at
+        typeRef: { name: Temporal.DateTime }
+        required: true
+      - name: trust
+        typeRef: { name: string }
+      - name: state
+        typeRef: { name: string }
+      - name: inReplyTo
+        typeRef: { name: string }
+      - name: attachments
+        typeRef: { name: MessageAttachmentView, isArray: true }
+  SendMessageInput:
+    name: SendMessageInput
+    role: APIInput
+    fields:
+      - name: body
+        typeRef: { name: string }
+        required: true
+      - name: via
+        typeRef: { name: string }
+operationSets:
+  - name: Tickets
+    operations:
+      - name: listTickets
+        typeRef: { name: TicketView, isArray: true }
+        required: true
+        auth: true
+        permissions: ["tickets.read"]
+        httpMethod: GET
+        restPath: tickets
+      - name: getTicket
+        typeRef: { name: TicketView }
+        required: true
+        auth: true
+        permissions: ["tickets.read"]
+        httpMethod: GET
+        restPath: tickets/{id}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+  - name: TicketComments
+    behaviorOperations:
+      type: Ticket
+    auth: true
+    permissions: ["tickets.comments"]
+    operations: []
+  - name: Conversations
+    operations:
+      - name: listConversations
+        typeRef: { name: ConversationView, isArray: true }
+        required: true
+        auth: true
+        permissions: ["conversations.read"]
+        httpMethod: GET
+        restPath: conversations
+      - name: getConversation
+        typeRef: { name: ConversationView }
+        required: true
+        auth: true
+        permissions: ["conversations.read"]
+        httpMethod: GET
+        restPath: conversations/{id}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      - name: listConversationMessages
+        typeRef: { name: ConversationMessageView, isArray: true }
+        required: true
+        auth: true
+        permissions: ["conversations.read"]
+        httpMethod: GET
+        restPath: conversations/{id}/messages
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      - name: sendConversationMessage
+        typeRef: { name: ConversationMessageView }
+        required: true
+        auth: true
+        permissions: ["messages.send"]
+        httpMethod: POST
+        restPath: conversations/{id}/messages
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+          - name: input
+            typeRef: { name: SendMessageInput }
+            required: true

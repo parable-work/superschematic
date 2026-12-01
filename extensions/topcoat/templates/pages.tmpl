@@ -66,13 +66,22 @@ use crate::api::runtime::RateLimits;
 use crate::api::types;
 {{- end }}
 use crate::choices::Choices;
+{{- if .PagesUseConversations }}
+use crate::conversations;
+{{- end }}
 use crate::forms::{ {{- .Pages.Imports "forms" -}} };
+{{- if .Pages.Resources }}
 use crate::operations;
+{{- end }}
+{{- if .Pages.Imports "records" }}
 use crate::records::{ {{- .Pages.Imports "records" -}} };
+{{- end }}
 {{- if .Pages.Uses "references" }}
 use crate::references;
 {{- end }}
+{{- if .Pages.Imports "views" }}
 use crate::views::{ {{- .Pages.Imports "views" -}} };
+{{- end }}
 {{- if .Pages.Uses "routeValue" }}
 use serde::de::DeserializeOwned;
 {{- end }}
@@ -194,6 +203,7 @@ impl Settings {
         self.resource_choices.push((resource, choices));
         self
     }
+{{- if .Pages.Resources }}
 
     /// The choices of one resource's pages: the app's, then the resource's
     /// own, which win.
@@ -203,6 +213,7 @@ impl Settings {
             .filter(|(at, _)| at == resource)
             .fold(self.choices.clone(), |all, (_, own)| all.and(own))
     }
+{{- end }}
 
     /// The settings the app put in its context, or the defaults.
     {{ .Shared }}fn of(cx: &Cx) -> Self {
@@ -231,12 +242,14 @@ impl Settings {
         Some(format!("{url}{join}next={}", encode(next)))
     }
 }
+{{- if .Pages.Resources }}
 
 /// The choices the app's `Settings` give the forms and display components
 /// of one resource's pages, `resource` its path below the prefix.
 fn choices_of(cx: &Cx, resource: &str) -> Choices {
     try_context::<Settings>(cx).map(|settings| settings.choices_of(resource)).unwrap_or_default()
 }
+{{- end }}
 
 /// The current page's path and query, which a sign-in link comes back to.
 {{ .Shared }}fn current(cx: &Cx) -> String {
@@ -798,12 +811,23 @@ async fn console_links(cx: &Cx) -> Vec<NavLink> {
 {{- end }}
     links
 }
+{{- end }}
+{{- if or .ConsoleHooks .HasConversationPages }}
 
 /// The trail of a page of the console's own at `path`, after the index:
 /// each step's label and link, the last the page itself. None for a page
 /// that is not theirs, whose trail the resources' tree gives.
 async fn console_trail(cx: &Cx, path: &str) -> Option<Vec<(String, Option<String>)>> {
+{{- if and .IdentityPages .HasConversationPages }}
+    if let Some(steps) = crate::identity_pages::trail(cx, path).await {
+        return Some(steps);
+    }
+    crate::conversations::trail(cx, path).await
+{{- else if .IdentityPages }}
     crate::identity_pages::trail(cx, path).await
+{{- else }}
+    crate::conversations::trail(cx, path).await
+{{- end }}
 }
 {{- end }}
 
@@ -1019,7 +1043,7 @@ async fn page_trail(cx: &Cx) -> Vec<(String, Option<String>, bool)> {
 {{- else }}
     let crumbs = trail(&path, &title);
 {{- end }}
-{{- if .ConsoleHooks }}
+{{- if or .ConsoleHooks .HasConversationPages }}
     let crumbs: Vec<(String, Option<String>, bool)> =
         crumbs.into_iter().map(|crumb| (crumb.label, crumb.href, crumb.current)).collect();
     // A page of the console's own names its steps after the index.
@@ -1380,12 +1404,23 @@ async fn {{ $r.Ident }}_list(cx: &Cx{{ declareAfter $r.ColParams "String" }}{{ i
 {{- with $r.Create }}
     let creates = operations::can_{{ .Snake }}(cx).await.is_ok();
     let new_href = format!("{}/new", {{ $r.Ident }}_href({{ pass $r.ColParams "&" }}).unwrap_or_default());
+{{- if $r.InlineCompose }}
+    let compose_form = creates.then(|| {{ .NewFormOwned }});
+{{- if .ChoicesFn }}
+    let compose_choices = match &compose_form {
+        Some(form) => {{ .ChoicesExpr $r.Name "form" }},
+        None => choices_of(cx, {{ rustString $r.Name }}),
+    };
+{{- else }}
+    let compose_choices = choices_of(cx, {{ rustString $r.Name }});
+{{- end }}
+{{- end }}
 {{- end }}
     Ok(view! {
         <h1>{{ rustString $r.Plural }}</h1>
 {{- if $r.Create }}
         if creates {
-            <p class="ss-actions"><a class="ss-new" href=(new_href)>{{ rustString $r.CreateLabel }}</a></p>
+            <p class="ss-actions"><a class="ss-new" href=(new_href{{ if $r.InlineCompose }}.clone(){{ end }})>{{ rustString $r.CreateLabel }}</a></p>
         }
 {{- end }}
 {{- if $r.Filters }}
@@ -1482,6 +1517,14 @@ async fn {{ $r.Ident }}_list(cx: &Cx{{ declareAfter $r.ColParams "String" }}{{ i
 {{- else if .Paged }}
         pager(base: base, first: first_page, prev: {{ if $r.Prev }}prev_page{{ else }}None{{ end }}, next: next_page, sizes: sizes, hidden: hidden)
 {{- end }}
+{{- if $r.InlineCompose }}
+        if let Some(form) = compose_form {
+            <form method="post" action=(new_href) class="ss-form ss-conversation-compose">
+                {{ $r.Create.FormComponent }}(form: form, errors: FormErrors::default(), choices: compose_choices)
+                <button type="submit">{{ rustString $r.SubmitLabel }}</button>
+            </form>
+        }
+{{- end }}
     })
 }
 
@@ -1501,7 +1544,11 @@ async fn {{ $r.Ident }}_rows(cx: &Cx{{ if $r.Linked }}{{ declareAfter $r.ColPara
         if rows.is_empty() {
             <p class="ss-empty">{{ rustString (printf "There are no %s." $r.PluralLower) }}</p>
         } else {
+{{- if $r.TimelineFn }}
+            conversations::{{ $r.TimelineFn }}(rows: rows, choices: choices{{ if $r.Linked }}, hrefs: hrefs{{ end }})
+{{- else }}
             {{ $r.RowTable }}(rows: rows, choices: choices{{ if $r.Linked }}, hrefs: hrefs{{ end }}{{ if $r.SortColumns }}, sorted: sorted{{ end }})
+{{- end }}
         }
     })
 }
@@ -1526,11 +1573,22 @@ async fn {{ .Ident }}_section(cx: &Cx, {{ declare .ColParams "String" }}) -> top
 {{- end }}
 {{- with .Create }}
     let creates = operations::can_{{ .Snake }}(cx).await.is_ok();
+{{- if $r.InlineCompose }}
+    let compose_form = creates.then(|| {{ .NewFormOwned }});
+{{- if .ChoicesFn }}
+    let compose_choices = match &compose_form {
+        Some(form) => {{ .ChoicesExpr $r.Name "form" }},
+        None => choices_of(cx, {{ rustString $r.Name }}),
+    };
+{{- else }}
+    let compose_choices = choices_of(cx, {{ rustString $r.Name }});
+{{- end }}
+{{- end }}
 {{- end }}
     let href = {{ .Ident }}_href({{ pass .ColParams "&" }}).unwrap_or_default();
     Ok(view! {
         if {{ if .List }}listed.is_some(){{ end }}{{ if and .List .Create }} || {{ end }}{{ if .Create }}creates{{ end }} {
-            <section class="ss-section" data-resource={{ rustString .Words }}>
+            <section class="ss-section{{ if .TimelineFn }} ss-conversation{{ end }}" data-resource={{ rustString .Words }}>
 {{- if .List }}
                 <h2><a href=(href.clone())>{{ rustString .Plural }}</a></h2>
 {{- else }}
@@ -1550,6 +1608,14 @@ async fn {{ .Ident }}_section(cx: &Cx, {{ declare .ColParams "String" }}) -> top
 {{- if .List.Paged }}
                 pager(base: href.clone(), first: None, prev: None, next: next_page)
 {{- end }}
+{{- end }}
+{{- if .InlineCompose }}
+                if let Some(form) = compose_form {
+                    <form method="post" action=(format!("{href}/new")) class="ss-form ss-conversation-compose">
+                        {{ .Create.FormComponent }}(form: form, errors: FormErrors::default(), choices: compose_choices)
+                        <button type="submit">{{ rustString .SubmitLabel }}</button>
+                    </form>
+                }
 {{- end }}
             </section>
         }
@@ -1613,6 +1679,9 @@ async fn {{ $r.Ident }}_item(
             Err(refusal) => refused(refusal: refusal, next: href),
             Ok((heading, record)) => {
                 <h1>(heading)</h1>
+{{- if $r.TriageCardFn }}
+                conversations::{{ $r.TriageCardFn }}(record: record.clone())
+{{- end }}
                 {{ $r.DetailView }}(record: record, choices: {{ if $r.DetailLabels }}labels{{ else }}choices.clone(){{ end }})
 {{- if or $r.Update $r.Delete }}
                 if {{ if and $r.Update $r.Delete }}edits || deletes{{ else if $r.Update }}edits{{ else }}deletes{{ end }} {
@@ -1640,6 +1709,9 @@ async fn {{ $r.Ident }}_item(
 {{- end }}
 {{- range $r.Sections }}
                 {{ .Ident }}_section({{ cloned .ColParams }})
+{{- end }}
+{{- range $r.Threads }}
+                conversations::{{ .Ident }}_section({{ cloned .Params }})
 {{- end }}
             },
         }
@@ -1867,9 +1939,9 @@ pub(crate) fn route_controls(router: RouterBuilder{{ if .Pages.ControlsUse "rate
 
 /// The place in `PageControls` of the controls of each operation a page
 /// calls whose route has one, by the operation's name.
-mod place {
+{{ if .Pages.NeedsControlsPub }}pub(crate) {{ end }}mod place {
 {{- range $i, $c := .Pages.Controls }}
-    pub(super) const {{ $c.Place }}: usize = {{ $i }};
+    pub({{ if $.Pages.NeedsControlsPub }}crate{{ else }}super{{ end }}) const {{ $c.Place }}: usize = {{ $i }};
 {{- end }}
 }
 
@@ -1880,9 +1952,9 @@ mod place {
 /// page and what it meets are declared together{{ if .Pages.ControlledShards }}; a live list's shard's is
 /// its layer's (`route_controls`){{ end }}.
 #[derive(Clone, Copy)]
-struct Meets {
-    own: Option<usize>,
-    called: &'static [usize],
+{{ if .Pages.NeedsControlsPub }}pub(crate) {{ end }}struct Meets {
+    {{ if .Pages.NeedsControlsPub }}pub(crate) {{ end }}own: Option<usize>,
+    {{ if .Pages.NeedsControlsPub }}pub(crate) {{ end }}called: &'static [usize],
 }
 {{- if .Pages.ControlledShards }}
 

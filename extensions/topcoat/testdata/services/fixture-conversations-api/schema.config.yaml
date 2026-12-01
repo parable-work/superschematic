@@ -1,0 +1,9 @@
+# Combined Conversation UI fixture:
+# - Tickets CRUD + @behaviorOperations(Ticket) (Comments from fixture-comments-db)
+# - D157 Conversations + ConversationMessages (inbound/outbound timeline + inline composer)
+name: fixture-conversations-api
+kind: API
+dependencies:
+  - name: fixture-comments-db
+    kind: DB
+outputs: {}

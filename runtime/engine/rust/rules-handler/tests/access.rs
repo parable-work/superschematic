@@ -228,3 +228,427 @@ fn the_permission_shorthand_asks_for_the_types_action() {
     let mut open = Host::new();
     open.publish(task());
 }
+
+struct NamespaceComments;
+
+impl superschematic_rules::Behavior for NamespaceComments {
+    type Config = Value;
+
+    fn declaration(&self) -> superschematic_rules::Declaration {
+        superschematic_rules::Declaration::new("Comments")
+            .sub_table(superschematic_rules::TableDecl::new(
+                "messages",
+                "id",
+                ["id", "body"],
+            ))
+            .beside_operation("post")
+            .operation("listMessages", false)
+            .namespace_operation("inbox", false)
+            .namespace_operation("searchMessages", false)
+            .namespace_operation("claimDeliveries", true)
+    }
+
+    fn parse_config(
+        &self,
+        config: &Value,
+        _target: &superschematic_rules::ConfigTarget<'_>,
+    ) -> Result<Value, superschematic_rules::ConfigError> {
+        Ok(config.clone())
+    }
+
+    fn operation(
+        &self,
+        cx: &superschematic_rules::Cx<'_, Value>,
+        name: &str,
+        params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        match name {
+            "post" => {
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("m1")
+                    .to_owned();
+                let body = params
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let mut values = Map::new();
+                values.insert("body".into(), Value::String(body));
+                cx.insert_row("messages", &id, values)?;
+                Ok(json!({"id": id}))
+            }
+            "listMessages" => {
+                let rows = cx.sub_rows("messages")?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|row| json!({"id": row.key, "body": row.values.get("body")}))
+                    .collect();
+                Ok(json!({"items": items}))
+            }
+            other => Err(cx.defect(format!("unknown operation {other}"))),
+        }
+    }
+
+    fn namespace(
+        &self,
+        cx: &superschematic_rules::NamespaceCx<'_>,
+        name: &str,
+        params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut items = Vec::new();
+        for (spec, used) in cx.uses()? {
+            let page = cx.read_rows(&spec.name, &Map::new(), &[], None)?;
+            for row in &page.rows {
+                for msg in cx.sub_rows(&spec.name, &row.key, used.id(), "messages")? {
+                    let body = msg
+                        .values
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if name == "searchMessages" && !body.contains(query) {
+                        continue;
+                    }
+                    items.push(json!({
+                        "schema": spec.name,
+                        "instanceId": row.key,
+                        "messageId": msg.key,
+                        "body": body,
+                    }));
+                }
+            }
+        }
+        match name {
+            "inbox" | "searchMessages" => Ok(json!({"items": items})),
+            "claimDeliveries" => Ok(json!({"claimed": items})),
+            other => Err(cx.defect(format!("unknown namespace operation {other}"))),
+        }
+    }
+}
+
+struct CustomNotes;
+
+impl superschematic_rules::Behavior for CustomNotes {
+    type Config = Value;
+
+    fn declaration(&self) -> superschematic_rules::Declaration {
+        superschematic_rules::Declaration::new("Notes")
+            .operation("readNotes", false)
+            .namespace_operation("searchAll", false)
+    }
+
+    fn parse_config(
+        &self,
+        config: &Value,
+        _target: &superschematic_rules::ConfigTarget<'_>,
+    ) -> Result<Value, superschematic_rules::ConfigError> {
+        Ok(config.clone())
+    }
+
+    fn operation(
+        &self,
+        _cx: &superschematic_rules::Cx<'_, Value>,
+        _name: &str,
+        _params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        Ok(json!({"items": []}))
+    }
+
+    fn namespace(
+        &self,
+        cx: &superschematic_rules::NamespaceCx<'_>,
+        _name: &str,
+        _params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        let schemas: Vec<&str> = cx.composing()?.iter().map(|s| s.name.as_str()).collect();
+        Ok(json!({"schemas": schemas}))
+    }
+}
+
+fn comments_namespace_host(policy: Value) -> Guarded {
+    let mut core = Core::new();
+    core.push(NamespaceComments);
+    core.push(CustomNotes);
+    let comments_decl = json!({
+        "name": "Comments",
+        "tables": [{"name": "messages", "key": "id", "fields": [{"name": "body", "type": "string"}]}],
+        "operations": [
+            {"name": "post", "writes": true},
+            {"name": "listMessages", "writes": false}
+        ]
+    })
+    .to_string();
+    let notes_decl = json!({
+        "name": "Notes",
+        "operations": [
+            {"name": "readNotes", "writes": false}
+        ]
+    })
+    .to_string();
+    let declarations =
+        Declarations::from_files([comments_decl.as_str(), notes_decl.as_str()]).expect("decl");
+    Guarded {
+        core,
+        declarations,
+        policy: Policy::from_json(&policy).expect("policy reads"),
+        store: MemoryStore::new(),
+        n: 0,
+    }
+}
+
+fn seed_ticket_and_note(host: &mut Guarded, admin: &Caller) {
+    for schema in ["Ticket", "Note"] {
+        let doc = json!({
+            "name": schema,
+            "fields": [{"name": "title", "typeRef": {"name": "string"}}],
+            "behaviors": [{"name": "Comments"}, {"name": "Notes"}]
+        });
+        host.as_(admin, &Request::Define { document: doc })
+            .expect("define");
+        host.as_(
+            admin,
+            &Request::Publish {
+                type_name: schema.into(),
+                discard: false,
+            },
+        )
+        .expect("publish");
+        let id = format!("{}1", schema.to_lowercase());
+        host.as_(
+            admin,
+            &Request::Create {
+                type_name: schema.into(),
+                data: object(json!({"id": id, "title": format!("{schema} item")})),
+                params: Map::new(),
+            },
+        )
+        .expect("create");
+        host.as_(
+            admin,
+            &Request::Operation {
+                type_name: schema.into(),
+                id,
+                use_id: "Comments".into(),
+                operation: "post".into(),
+                params: json!({"id": "m1", "body": format!("hello from {schema}")}),
+                preconditions: Map::new(),
+            },
+        )
+        .expect("post");
+    }
+}
+
+fn schemas_in(value: &Value, key: &str) -> Vec<String> {
+    value[key]
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|item| item["schema"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn refusing_list_messages_hides_schema_from_comments_namespace_operations() {
+    let policy = json!({"rules": [
+        {"subject": "admin", "allow": true},
+        {"subject": "admin", "behavior": true, "allow": true},
+        {"behavior": "Comments", "allow": true},
+        {"behavior": "Notes", "allow": true},
+        {"action": "read", "schema": "Ticket", "operation": "listMessages", "allow": false},
+        {"action": "read", "schema": "Ticket", "operation": "readNotes", "allow": false},
+        {"action": "read", "allow": true}
+    ]});
+    let mut host = comments_namespace_host(policy);
+    let admin = Caller::new("admin", Vec::<String>::new());
+    let reader = Caller::new("reader", Vec::<String>::new());
+    seed_ticket_and_note(&mut host, &admin);
+
+    // Reader can still read Ticket rows themselves.
+    let ticket = host
+        .as_(
+            &reader,
+            &Request::Get {
+                type_name: "Ticket".into(),
+                id: "ticket1".into(),
+            },
+        )
+        .expect("reader can read Ticket row");
+    assert_eq!(ticket["title"], "Ticket item");
+
+    // Direct listMessages on Ticket is refused, while Note is allowed.
+    assert_eq!(
+        host.as_(
+            &reader,
+            &Request::Operation {
+                type_name: "Ticket".into(),
+                id: "ticket1".into(),
+                use_id: "Comments".into(),
+                operation: "listMessages".into(),
+                params: json!({}),
+                preconditions: Map::new(),
+            },
+        )
+        .unwrap_err()
+        .code,
+        Code::Forbidden
+    );
+    assert_eq!(
+        host.as_(
+            &reader,
+            &Request::Operation {
+                type_name: "Note".into(),
+                id: "note1".into(),
+                use_id: "Comments".into(),
+                operation: "listMessages".into(),
+                params: json!({}),
+                preconditions: Map::new(),
+            },
+        )
+        .expect("Note listMessages")["items"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    // Ticket is hidden from inbox, searchMessages, and claimDeliveries; Note stays visible.
+    let inbox = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "inbox".into(),
+                params: json!({}),
+            },
+        )
+        .expect("inbox");
+    assert_eq!(schemas_in(&inbox, "items"), vec!["Note"]);
+
+    let search = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "searchMessages".into(),
+                params: json!({"query": "hello"}),
+            },
+        )
+        .expect("searchMessages");
+    assert_eq!(schemas_in(&search, "items"), vec!["Note"]);
+
+    let claimed = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "claimDeliveries".into(),
+                params: json!({}),
+            },
+        )
+        .expect("claimDeliveries");
+    assert_eq!(schemas_in(&claimed, "claimed"), vec!["Note"]);
+
+    // Generic non-Comments behavior also checks its declared per-schema read op (readNotes).
+    let notes = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Notes".into(),
+                operation: "searchAll".into(),
+                params: json!({}),
+            },
+        )
+        .expect("Notes.searchAll");
+    assert_eq!(notes["schemas"], json!(["Note"]));
+
+    // Admin with no refusal still sees both Note and Ticket.
+    let admin_inbox = host
+        .as_(
+            &admin,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "inbox".into(),
+                params: json!({}),
+            },
+        )
+        .expect("admin inbox");
+    assert_eq!(schemas_in(&admin_inbox, "items"), vec!["Note", "Ticket"]);
+}
+
+#[test]
+fn allowing_read_without_list_messages_refusal_keeps_schema_visible_and_per_namespace_op_refusal_works(
+) {
+    let policy = json!({"rules": [
+        {"subject": "admin", "allow": true},
+        {"subject": "admin", "behavior": true, "allow": true},
+        {"behavior": "Comments", "allow": true},
+        {"action": "read", "schema": "Ticket", "behavior": "Comments", "operation": "searchMessages", "allow": false},
+        {"action": "read", "allow": true}
+    ]});
+    let mut host = comments_namespace_host(policy);
+    let admin = Caller::new("admin", Vec::<String>::new());
+    let reader = Caller::new("reader", Vec::<String>::new());
+    seed_ticket_and_note(&mut host, &admin);
+
+    // No refusal on listMessages or inbox: both Note and Ticket appear in inbox.
+    let inbox = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "inbox".into(),
+                params: json!({}),
+            },
+        )
+        .expect("inbox");
+    assert_eq!(schemas_in(&inbox, "items"), vec!["Note", "Ticket"]);
+
+    // searchMessages is refused on Ticket: only Note appears in searchMessages.
+    let search = host
+        .as_(
+            &reader,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "searchMessages".into(),
+                params: json!({"query": "hello"}),
+            },
+        )
+        .expect("searchMessages");
+    assert_eq!(schemas_in(&search, "items"), vec!["Note"]);
+}
+
+#[test]
+fn permission_policy_filters_namespace_operations_by_schema_read_permission() {
+    let mut host = comments_namespace_host(json!("permission"));
+    let admin = Caller::new("admin", ["Ticket", "Note", "Comments.claimDeliveries"]);
+    seed_ticket_and_note(&mut host, &admin);
+
+    let note_only = Caller::new("note-only", ["Note.read", "Comments.claimDeliveries"]);
+    let inbox = host
+        .as_(
+            &note_only,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "inbox".into(),
+                params: json!({}),
+            },
+        )
+        .expect("inbox");
+    assert_eq!(schemas_in(&inbox, "items"), vec!["Note"]);
+
+    let claimed = host
+        .as_(
+            &note_only,
+            &Request::NamespaceOperation {
+                behavior: "Comments".into(),
+                operation: "claimDeliveries".into(),
+                params: json!({}),
+            },
+        )
+        .expect("claimDeliveries");
+    assert_eq!(schemas_in(&claimed, "claimed"), vec!["Note"]);
+}

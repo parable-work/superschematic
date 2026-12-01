@@ -62,11 +62,12 @@ func (Extension) Register(r *registry.Registry) error {
 		return err
 	}
 	return r.RegisterGenerator(registry.GeneratorSpec{
-		Name:         "topcoat",
-		Extension:    "topcoat",
-		Kinds:        []string{"API"},
-		OutputKey:    OutputKey,
-		OutputSchema: OutputSchema,
+		Name:                  "topcoat",
+		Extension:             "topcoat",
+		Kinds:                 []string{"API"},
+		OutputKey:             OutputKey,
+		OutputSchema:          OutputSchema,
+		RendersFieldBehaviors: true,
 		Dirs: func(c registry.GenerateContext) []string {
 			return []string{Dir(c.Options.OutputRoot, c.Config.Name)}
 		},

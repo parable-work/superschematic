@@ -1416,7 +1416,7 @@ fn caller(ctx: &RequestContext) -> Caller {
 /// error status, a failure of the database, the pool's included, and a
 /// result that does not read are logged and answered as the server's
 /// internal error, as the Go and TypeScript servers answer them.
-pub(crate) async fn run_operation<K, P, R>(
+pub async fn run_operation<K, P, R>(
     behaviors: &Behaviors,
     ctx: &RequestContext,
     type_name: &str,

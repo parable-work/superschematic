@@ -102,6 +102,9 @@ pub mod views;
 {{- if .IdentityPages }}
 pub mod identity_pages;
 {{- end }}
+{{- if .HasConversations }}
+pub mod conversations;
+{{- end }}
 
 /// The service's API crate: its `Implementations`, `Args` structs and
 /// `types`.
