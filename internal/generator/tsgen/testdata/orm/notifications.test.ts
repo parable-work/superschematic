@@ -443,4 +443,27 @@ describe.skipIf(!available)('notifications', () => {
     expect((await w.notifier.resolveSender('email', 'dana@example.test')).length).toBe(1);
     expect(JSON.stringify(w.relay.mail)).not.toContain(RELAY_TOKEN);
   });
+
+  test("a route's relation recipient reaches the assignee by either its field name or its key member", async () => {
+    w = await world();
+    const sys = w.orm.asSystem();
+    // The schema's seeded route names Ticket.assignee by its field name (#808).
+    const seeded = (await sys.noticeRoute.findMany({ name: { eq: 'Assigned tickets reach their assignee' } })).rows;
+    expect(seeded.length).toBe(1);
+    expect(seeded[0]!.recipients).toEqual([{ path: 'assignee' }]);
+    await sys.ticket.updateOne(w.ticket, { assigneeId: w.ben });
+    await w.orm.transaction(tx => w.notifier.raise(tx, { table: 'Ticket', key: w.ticket, kind: 'ticket.assigned' }));
+    await drain(w.queue);
+    expect((await noticesOf(w, w.ben)).filter(n => n.eventKind === 'ticket.assigned').length).toBe(1);
+    expect(await noticesOf(w, w.ann)).toEqual([]);
+    expect(await noticesOf(w, w.cal)).toEqual([]);
+    expect(w.relay.sms.map(m => m.to)).toEqual([PHONE.ben]);
+    // Naming the same relation by its key member ("assigneeId") reaches the same person.
+    await sys.noticeRoute.updateOne(seeded[0]!.id, { enabled: false });
+    await sys.noticeRoute.createOne({ name: 'Assigned tickets by key', eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'assigneeId' }] });
+    await w.orm.transaction(tx => w.notifier.raise(tx, { table: 'Ticket', key: w.ticket, kind: 'ticket.assigned', id: crypto.randomUUID() }));
+    await drain(w.queue);
+    expect((await noticesOf(w, w.ben)).filter(n => n.eventKind === 'ticket.assigned').length).toBe(2);
+    expect(w.relay.sms.map(m => m.to)).toEqual([PHONE.ben, PHONE.ben]);
+  });
 });

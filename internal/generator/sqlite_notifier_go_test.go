@@ -75,6 +75,7 @@ func TestGoNotifierOnSQLite(t *testing.T) {
 			"an urgent event reaches two recipients, skips one who cannot read the record, and escalates to a second channel when not acknowledged",
 			"a reply of ack acknowledges the notice and stops its escalation, and a reply of done changes the record as its sender",
 			"the dispatch queue's worker claims its messages over the database and drains them",
+			"a route's relation recipient reaches the assignee by either its field name or its key member",
 		},
 	})
 }

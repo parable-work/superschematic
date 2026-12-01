@@ -28,6 +28,7 @@ var notificationsRustCases = []string{
 	"a delivery's statuses move it on and a cleared reference is recorded on its holder",
 	"password reset sends a code through the email adapter and the code sets the password",
 	"an approval is asked of the principals who hold its permission, and approve and deny by reply decide it within the channel's trust",
+	"a route's relation recipient reaches the assignee by either its field name or its key member",
 }
 
 // TestRustNotificationsEndToEnd builds fixture-notifications-db's Rust

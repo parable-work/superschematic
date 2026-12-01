@@ -84,6 +84,11 @@ pub use replies::{approval_replies, ReplyAction, ReplyContext};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use routes::NotifierRoutes;
 
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
 use crate::auth::covers;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -447,10 +452,164 @@ pub fn narrowed_permissions(held: &[String], cap: Option<&[String]>) -> Vec<Stri
     out
 }
 
+/// A to-one relation a recipient path steps through or ends at (#808).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PathRelation {
+    /// The relation field name on the schema (`assignee`, `project`).
+    pub field: String,
+    /// The foreign-key member on the row (`assigneeId`, `projectId`).
+    pub column: String,
+    /// The target table type name.
+    pub target: String,
+}
+
+/// A table's key and to-one relations as recipient path resolution reads them (#808).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct PathTable {
+    pub key: String,
+    #[serde(default)]
+    pub relations: Vec<PathRelation>,
+}
+
+/// Splits a recipient path on `.`, refusing an empty path or empty segment.
+pub(crate) fn split_recipient_path(path: &str) -> Option<Vec<&str>> {
+    if path.is_empty() {
+        return None;
+    }
+    let steps: Vec<&str> = path.split('.').collect();
+    if steps.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(steps)
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::Null | Value::Array(_) | Value::Object(_) => return None,
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn extract_key(value: Option<&Value>, target_key: &str) -> Option<String> {
+    match value? {
+        Value::Null | Value::Array(_) => None,
+        Value::Object(map) => scalar_text(map.get(target_key)?),
+        other => scalar_text(other),
+    }
+}
+
+fn relation_key_of(
+    row: &Map<String, Value>,
+    relation: &PathRelation,
+    target_key: &str,
+) -> Option<String> {
+    extract_key(row.get(&relation.column), target_key)
+        .or_else(|| extract_key(row.get(&relation.field), target_key))
+}
+
+/// Advances one middle step of a recipient path through a to-one relation.
+pub(crate) fn step_path_relation<F>(
+    table: &PathTable,
+    row: &Map<String, Value>,
+    step: &str,
+    target_key_of: F,
+) -> Option<(String, String)>
+where
+    F: Fn(&str) -> String,
+{
+    let relation = table.relations.iter().find(|r| r.field == step)?;
+    let target_key = target_key_of(&relation.target);
+    let key = relation_key_of(row, relation, &target_key)?;
+    Some((relation.target.clone(), key))
+}
+
+/// Reads recipient ids at the final step of a recipient path: an own field
+/// or a to-one relation named by either its field name (`assignee`) or its
+/// key member (`assigneeId`).
+pub(crate) fn read_path_recipients<F>(
+    table: &PathTable,
+    row: &Map<String, Value>,
+    step: &str,
+    target_key_of: F,
+) -> Vec<String>
+where
+    F: Fn(&str) -> String,
+{
+    if let Some(relation) = table
+        .relations
+        .iter()
+        .find(|r| r.field == step || r.column == step)
+    {
+        let target_key = target_key_of(&relation.target);
+        return relation_key_of(row, relation, &target_key)
+            .into_iter()
+            .collect();
+    }
+    match row.get(step) {
+        None | Some(Value::Null) | Some(Value::Object(_)) => Vec::new(),
+        Some(Value::Array(items)) => items.iter().filter_map(scalar_text).collect(),
+        Some(other) => scalar_text(other).into_iter().collect(),
+    }
+}
+
+/// Resolves `path` over in-memory tables and rows (#808): each middle step
+/// follows a to-one relation by its field name, and the last step reads an
+/// own scalar/list field or a to-one relation named by either its field
+/// name (`assignee`) or its key member (`assigneeId`). Shared with
+/// TypeScript's `resolveRecipientPath` and Go's `ResolveRecipientPath`
+/// through `notify_parity.json`.
+pub fn resolve_recipient_path(
+    tables: &BTreeMap<String, PathTable>,
+    rows: &BTreeMap<String, BTreeMap<String, Map<String, Value>>>,
+    table: &str,
+    key: &str,
+    path: &str,
+) -> Vec<String> {
+    let Some(steps) = split_recipient_path(path) else {
+        return Vec::new();
+    };
+    let Some(mut def) = tables.get(table) else {
+        return Vec::new();
+    };
+    let Some(mut row) = rows.get(table).and_then(|t| t.get(key)) else {
+        return Vec::new();
+    };
+    let target_key_of = |target: &str| {
+        tables
+            .get(target)
+            .map(|t| t.key.as_str())
+            .filter(|k| !k.is_empty())
+            .unwrap_or("id")
+            .to_owned()
+    };
+    for (i, step) in steps.iter().enumerate() {
+        if i == steps.len() - 1 {
+            return read_path_recipients(def, row, step, target_key_of);
+        }
+        let Some((next_table, next_key)) = step_path_relation(def, row, step, target_key_of) else {
+            return Vec::new();
+        };
+        let Some(next_def) = tables.get(&next_table) else {
+            return Vec::new();
+        };
+        let Some(next_row) = rows.get(&next_table).and_then(|t| t.get(&next_key)) else {
+            return Vec::new();
+        };
+        def = next_def;
+        row = next_row;
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     fn strings(value: &Value) -> Vec<String> {
         value
@@ -590,6 +749,26 @@ mod tests {
                 case["want"].as_str().unwrap(),
                 "id {case}"
             );
+        }
+        assert_path_vectors(&vectors["paths"]);
+    }
+
+    fn assert_path_vectors(paths: &Value) {
+        let tables: BTreeMap<String, PathTable> =
+            serde_json::from_value(paths["tables"].clone()).unwrap();
+        let rows: BTreeMap<String, BTreeMap<String, Map<String, Value>>> =
+            serde_json::from_value(paths["rows"].clone()).unwrap();
+        let path_cases = paths["cases"].as_array().unwrap();
+        assert!(!path_cases.is_empty(), "paths section is empty");
+        for case in path_cases {
+            let got = resolve_recipient_path(
+                &tables,
+                &rows,
+                case["table"].as_str().unwrap(),
+                case["key"].as_str().unwrap(),
+                case["path"].as_str().unwrap(),
+            );
+            assert_eq!(got, strings(&case["want"]), "path {case}");
         }
     }
 

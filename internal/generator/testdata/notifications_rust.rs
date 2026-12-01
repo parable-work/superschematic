@@ -1045,4 +1045,65 @@ async fn notifications() {
         assert_eq!(text(&state(&second).await, "state"), "denied");
         w.drop_schema().await;
     }
+
+    {
+        case("a route's relation recipient reaches the assignee by either its field name or its key member");
+        let w = world(Options::default()).await;
+        // The schema's seeded route names Ticket.assignee by its field name (#808).
+        let seeded = w
+            .rows("NoticeRoute", json!({ "name": { "eq": "Assigned tickets reach their assignee" } }), None)
+            .await;
+        assert_eq!(seeded.len(), 1, "{seeded:?}");
+        let seeded_id = text(&seeded[0], "id");
+        let (ticket, ben) = (w.ticket.clone(), w.ben.clone());
+        w.tx(async |r| {
+            r.table("Ticket")?
+                .update_one(&json!(ticket), &values(json!({ "assigneeId": ben })), &WriteOptions::default())
+                .await
+        })
+        .await
+        .unwrap();
+        w.raise("ticket.assigned", None).await.unwrap();
+        w.drain().await;
+        let first_ben = w.notices_of(&w.ben).await;
+        assert_eq!(first_ben.len(), 1, "{first_ben:?}");
+        assert!(w.notices_of(&w.ann).await.is_empty());
+        assert!(w.notices_of(&w.cal).await.is_empty());
+        assert_eq!(Relays::to(&w.relays.sms()), [PHONE_BEN]);
+        // Naming the same relation by its key member ("assigneeId") reaches the same person.
+        let seeded_id_for_update = seeded_id.clone();
+        w.tx(async |r| {
+            r.table("NoticeRoute")?
+                .update_one(&json!(seeded_id_for_update), &values(json!({ "enabled": false })), &WriteOptions::default())
+                .await?;
+            r.table("NoticeRoute")?
+                .create_one(&values(json!({
+                    "name": "Assigned tickets by key",
+                    "eventKind": "ticket.assigned",
+                    "subjectTable": "Ticket",
+                    "recipients": [{ "path": "assigneeId" }],
+                })))
+                .await
+        })
+        .await
+        .unwrap();
+        w.raise("ticket.assigned", Some("2f8b6c4e-1b2a-4c3d-9e8f-123456789abc".to_owned()))
+            .await
+            .unwrap();
+        w.drain().await;
+        let ben_notices = w.notices_of(&w.ben).await;
+        assert_eq!(ben_notices.len(), 2, "{ben_notices:?}");
+        let sms = Relays::to(&w.relays.sms());
+        assert_eq!(sms, [PHONE_BEN, PHONE_BEN]);
+        answer(
+            "relation",
+            json!({
+                "sms": sms,
+                "ben": ben_notices.len(),
+                "ann": w.notices_of(&w.ann).await.len(),
+                "cal": w.notices_of(&w.cal).await.len(),
+            }),
+        );
+        w.drop_schema().await;
+    }
 }

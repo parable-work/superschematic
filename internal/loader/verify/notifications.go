@@ -1,8 +1,11 @@
 package verify
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -85,6 +88,106 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 	}
 	if len(missing) > 0 {
 		r.errorf(first.Owner, "%s uses the notifier (D153), and declares no %s: routing and sending an event write each; declare an empty class for each", schema.Name, strings.Join(missing, ", "))
+	}
+	if routes := parts[ir.NotifierRoutes]; routes != nil && routes.SeedRows != nil {
+		checkNotificationRouteSeeds(schema, in, routes, r)
+	}
+}
+
+// checkNotificationRouteSeeds holds every @seedRows row on a
+// @notifier("routes") table to the database's declared event kinds,
+// tables, and subject paths (#808):
+//   - eventKind must be "*" or a declared event kind of schema
+//     (registry.Registry.EventKinds);
+//   - subjectTable, when non-empty, must name a declared table of schema;
+//   - each { path } recipient (and escalation step recipient) must resolve
+//     on the subject table through walkSubjectPath, allowing a to-one
+//     relation's field name or <relation>Id key member on the last step.
+func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef, r *Result) {
+	declared := in.registry().EventKinds(schema)
+	allKinds := map[string]bool{}
+	tablesByKind := map[string][]string{}
+	var kindList []string
+	for _, entry := range declared {
+		if !allKinds[entry.Kind] {
+			allKinds[entry.Kind] = true
+			kindList = append(kindList, entry.Kind)
+		}
+		if entry.Table != "" && !slices.Contains(tablesByKind[entry.Kind], entry.Table) {
+			tablesByKind[entry.Kind] = append(tablesByKind[entry.Kind], entry.Table)
+		}
+	}
+	db := &tableDatabase{name: schema.Name, schema: schema}
+	dbOK := db.model() == nil
+
+	for i, row := range routes.SeedRows.Rows {
+		owner := fmt.Sprintf("%s: @seedRows row %d", routes.Name, i)
+		eventKind := ""
+		if raw, given := row["eventKind"]; given && raw != nil {
+			if s, ok := raw.(string); ok {
+				eventKind = s
+				if s != "*" && !allKinds[s] {
+					listed := "the database declares none"
+					if len(kindList) > 0 {
+						listed = strings.Join(kindList, ", ")
+					}
+					r.errorf(routes.Owner, "%s: eventKind %q is no declared event kind of %s; name \"*\" or a declared event kind (%s)", owner, s, schema.Name, listed)
+				}
+			}
+		}
+
+		var subjectModel *sqlutil.TableModel
+		var subjectSource *ir.TypeDef
+		if raw, given := row["subjectTable"]; given && raw != nil {
+			if subject, ok := raw.(string); ok && subject != "" {
+				subjectSource = schema.Types[subject]
+				if subjectSource == nil || subjectSource.Role != ir.RoleDBTable || subjectSource.Queue != nil || subjectSource.Projection != nil || subjectSource.JsonField {
+					r.errorf(routes.Owner, "%s: subjectTable %q is no table of %s", owner, subject, schema.Name)
+					subjectSource = nil
+				} else if dbOK {
+					subjectModel = db.tables[subject]
+				}
+			}
+		} else if eventKind != "" && eventKind != "*" && len(tablesByKind[eventKind]) == 1 {
+			inferred := tablesByKind[eventKind][0]
+			if dbOK {
+				subjectModel = db.tables[inferred]
+			}
+			subjectSource = schema.Types[inferred]
+		}
+
+		checkSpecs := func(where string, raw any) {
+			list, ok := raw.([]any)
+			if !ok {
+				return
+			}
+			for _, item := range list {
+				spec, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				rawPath, hasPath := spec["path"]
+				if !hasPath {
+					continue
+				}
+				path, ok := rawPath.(string)
+				if !ok || strings.TrimSpace(path) == "" {
+					r.errorf(routes.Owner, "%s: %s names an empty recipient path", owner, where)
+					continue
+				}
+				if subjectModel != nil && subjectSource != nil {
+					walkSubjectPath(routes.Owner, owner, where, db, subjectModel, subjectSource, path, subjectPathMode{allowRelationField: true}, r)
+				}
+			}
+		}
+		checkSpecs("recipients", row["recipients"])
+		if steps, ok := row["escalation"].([]any); ok {
+			for _, stepItem := range steps {
+				if step, ok := stepItem.(map[string]any); ok {
+					checkSpecs("escalation", step["recipients"])
+				}
+			}
+		}
 	}
 }
 

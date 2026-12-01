@@ -1,5 +1,5 @@
 {
-  "comment": "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
+  "comment": "The notifier's pure parts (D153, D191, #808): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id); paths is a route's recipient path resolved over tables and rows (resolveRecipientPath, Go's ResolveRecipientPath, Rust's resolve_recipient_path). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
   "addresses": [
     {
       "kind": "email",
@@ -690,5 +690,392 @@
       "id": "not an id",
       "want": "not an id"
     }
-  ]
+  ],
+  "paths": {
+    "tables": {
+      "Account": {
+        "key": "id"
+      },
+      "Team": {
+        "key": "code",
+        "relations": [
+          {
+            "field": "lead",
+            "column": "leadId",
+            "target": "Account"
+          }
+        ]
+      },
+      "Project": {
+        "key": "id",
+        "relations": [
+          {
+            "field": "lead",
+            "column": "leadId",
+            "target": "Account"
+          },
+          {
+            "field": "team",
+            "column": "teamId",
+            "target": "Team"
+          }
+        ]
+      },
+      "Issue": {
+        "key": "id",
+        "relations": [
+          {
+            "field": "assignee",
+            "column": "assigneeId",
+            "target": "Account"
+          },
+          {
+            "field": "reviewer",
+            "column": "reviewerId",
+            "target": "Account"
+          },
+          {
+            "field": "project",
+            "column": "projectId",
+            "target": "Project"
+          }
+        ]
+      }
+    },
+    "rows": {
+      "Account": {
+        "u-ann": {
+          "id": "u-ann"
+        },
+        "u-ben": {
+          "id": "u-ben"
+        },
+        "u-cal": {
+          "id": "u-cal"
+        }
+      },
+      "Team": {
+        "t-core": {
+          "code": "t-core",
+          "leadId": "u-cal"
+        },
+        "t-go": {
+          "code": "t-go",
+          "lead": {
+            "id": "u-cal"
+          }
+        }
+      },
+      "Project": {
+        "p-1": {
+          "id": "p-1",
+          "owner": "u-ann",
+          "watchers": [
+            "u-ben",
+            "u-cal"
+          ],
+          "leadId": "u-ben",
+          "teamId": "t-core"
+        },
+        "p-go": {
+          "id": "p-go",
+          "owner": "u-ann",
+          "watchers": [
+            "u-ben",
+            "u-cal"
+          ],
+          "lead": {
+            "id": "u-ben"
+          },
+          "team": {
+            "code": "t-go"
+          }
+        },
+        "p-empty": {
+          "id": "p-empty",
+          "owner": null,
+          "watchers": [],
+          "leadId": null,
+          "lead": {},
+          "team": {}
+        }
+      },
+      "Issue": {
+        "i-1": {
+          "id": "i-1",
+          "owner": "u-ann",
+          "watchers": [
+            "u-ben",
+            "u-cal"
+          ],
+          "assigneeId": "u-ben",
+          "reviewerId": null,
+          "projectId": "p-1"
+        },
+        "i-go": {
+          "id": "i-go",
+          "owner": "u-ann",
+          "watchers": [
+            "u-ben",
+            "u-cal"
+          ],
+          "assignee": {
+            "id": "u-ben"
+          },
+          "reviewer": null,
+          "project": {
+            "id": "p-go"
+          }
+        },
+        "i-empty": {
+          "id": "i-empty",
+          "owner": null,
+          "watchers": null,
+          "assignee": {},
+          "reviewerId": null,
+          "project": {}
+        }
+      }
+    },
+    "cases": [
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "owner",
+        "want": [
+          "u-ann"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "watchers",
+        "want": [
+          "u-ben",
+          "u-cal"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "assignee",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "assigneeId",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "assignee",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "assigneeId",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.owner",
+        "want": [
+          "u-ann"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.watchers",
+        "want": [
+          "u-ben",
+          "u-cal"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.lead",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.leadId",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "project.lead",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "project.leadId",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.lead.id",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "project.lead.id",
+        "want": [
+          "u-ben"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.team.lead",
+        "want": [
+          "u-cal"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "project.team.leadId",
+        "want": [
+          "u-cal"
+        ]
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "reviewer",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "reviewerId",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "reviewer",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-go",
+        "path": "reviewerId",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-empty",
+        "path": "owner",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-empty",
+        "path": "watchers",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-empty",
+        "path": "assignee",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-empty",
+        "path": "assigneeId",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-empty",
+        "path": "project.lead",
+        "want": []
+      },
+      {
+        "table": "Project",
+        "key": "p-empty",
+        "path": "lead",
+        "want": []
+      },
+      {
+        "table": "Project",
+        "key": "p-empty",
+        "path": "leadId",
+        "want": []
+      },
+      {
+        "table": "Project",
+        "key": "p-empty",
+        "path": "watchers",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "missing",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "project.missing",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "missing.lead",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "projectId.lead",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "i-1",
+        "path": "",
+        "want": []
+      },
+      {
+        "table": "Issue",
+        "key": "missing",
+        "path": "owner",
+        "want": []
+      }
+    ]
+  }
 }

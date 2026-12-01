@@ -61,6 +61,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -349,4 +350,161 @@ func coversAny(held []string, need string) bool {
 		}
 	}
 	return false
+}
+
+// splitRecipientPath splits path on ".", refusing an empty path or empty
+// segment.
+func splitRecipientPath(path string) ([]string, bool) {
+	if path == "" {
+		return nil, false
+	}
+	steps := strings.Split(path, ".")
+	for _, s := range steps {
+		if s == "" {
+			return nil, false
+		}
+	}
+	return steps, true
+}
+
+func extractKey(v any, targetKey string) string {
+	switch value := v.(type) {
+	case nil, []any, []string:
+		return ""
+	case map[string]any:
+		inner := value[targetKey]
+		switch inner.(type) {
+		case nil, map[string]any, []any, []string:
+			return ""
+		}
+		return textOf(inner)
+	default:
+		return textOf(value)
+	}
+}
+
+func targetKeyOf(tables map[string]notifications.Table, target string) string {
+	if t, ok := tables[target]; ok && t.Key != "" {
+		return t.Key
+	}
+	return "id"
+}
+
+func relationKeyOf(record map[string]any, field string, rel notifications.Relation, targetKey string) string {
+	if id := extractKey(record[field+"Id"], targetKey); id != "" {
+		return id
+	}
+	if rel.Member != "" {
+		if id := extractKey(record[rel.Member], targetKey); id != "" {
+			return id
+		}
+	}
+	if rel.Member != field {
+		if id := extractKey(record[field], targetKey); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func relationForLastStep(table notifications.Table, step string) (string, notifications.Relation, bool) {
+	if rel, ok := table.Relations[step]; ok {
+		return step, rel, true
+	}
+	if base, ok := strings.CutSuffix(step, "Id"); ok {
+		if rel, ok := table.Relations[base]; ok {
+			return base, rel, true
+		}
+	}
+	return "", notifications.Relation{}, false
+}
+
+func stepPathRelation(tables map[string]notifications.Table, typeName string, record map[string]any, step string) (string, string, bool) {
+	table, ok := tables[typeName]
+	if !ok {
+		return "", "", false
+	}
+	rel, ok := table.Relations[step]
+	if !ok {
+		return "", "", false
+	}
+	key := relationKeyOf(record, step, rel, targetKeyOf(tables, rel.Target))
+	if key == "" {
+		return "", "", false
+	}
+	return rel.Target, key, true
+}
+
+func readPathRecipients(tables map[string]notifications.Table, typeName string, record map[string]any, step string) []string {
+	if table, ok := tables[typeName]; ok {
+		if field, rel, found := relationForLastStep(table, step); found {
+			key := relationKeyOf(record, field, rel, targetKeyOf(tables, rel.Target))
+			if key == "" {
+				return []string{}
+			}
+			return []string{key}
+		}
+	}
+	switch value := record[step].(type) {
+	case nil, map[string]any:
+		return []string{}
+	case []string:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			switch item.(type) {
+			case nil, map[string]any, []any, []string:
+				continue
+			}
+			if s := textOf(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		if s := textOf(value); s != "" {
+			return []string{s}
+		}
+		return []string{}
+	}
+}
+
+// ResolveRecipientPath resolves path over in-memory tables and rows (#808):
+// each middle step follows a to-one relation by its field name, and the
+// last step reads an own scalar or id-list field or a to-one relation
+// named by either its field name (assignee) or its key member (assigneeId).
+// Shared with TypeScript's resolveRecipientPath and Rust's
+// resolve_recipient_path through notify_parity.json.
+func ResolveRecipientPath(tables map[string]notifications.Table, rows map[string]map[string]map[string]any, table, key, path string) []string {
+	steps, ok := splitRecipientPath(path)
+	if !ok {
+		return []string{}
+	}
+	typeName := table
+	record := rows[typeName][key]
+	if record == nil {
+		return []string{}
+	}
+	for i, step := range steps {
+		if i == len(steps)-1 {
+			return readPathRecipients(tables, typeName, record, step)
+		}
+		nextType, nextKey, found := stepPathRelation(tables, typeName, record, step)
+		if !found {
+			return []string{}
+		}
+		typeName = nextType
+		record = rows[typeName][nextKey]
+		if record == nil {
+			return []string{}
+		}
+	}
+	return []string{}
 }

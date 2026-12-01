@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { NotifierError, createNotifier, normaliseAddress, quietDelaySeconds, sameId } from './notify.js';
+import { createLogger } from './logger.js';
+import { NotifierError, createNotifier, normaliseAddress, quietDelaySeconds, sameId, type NoticeRow, type RecipientSpec } from './notify.js';
 
 // The notifier's pure parts (D153). Its routing, deliveries and replies run
 // against Postgres in TestNotificationsEndToEnd (internal/generator/tsgen).
@@ -50,5 +51,186 @@ describe('createNotifier', () => {
   });
   test('its errors are NotifierErrors', () => {
     expect(new NotifierError('x').name).toBe('NotifierError');
+  });
+});
+
+interface MockTableConfig {
+  readonly def: Record<string, unknown>;
+  readonly rows: Record<string, unknown>[];
+}
+
+function matchesFilter(row: Record<string, unknown>, filter: Record<string, unknown> | undefined): boolean {
+  if (!filter) return true;
+  for (const [field, cond] of Object.entries(filter)) {
+    const value = row[field];
+    if (cond && typeof cond === 'object') {
+      const c = cond as Record<string, unknown>;
+      if ('eq' in c && value !== c.eq) return false;
+      if ('in' in c && !(c.in as unknown[]).includes(value)) return false;
+      if ('isNull' in c && (value === null || value === undefined) !== c.isNull) return false;
+    }
+  }
+  return true;
+}
+
+function mockRepo(cfg: MockTableConfig) {
+  let seq = 0;
+  return {
+    def: cfg.def,
+    async findOne(filter?: Record<string, unknown>) {
+      return cfg.rows.find(r => matchesFilter(r, filter)) ?? null;
+    },
+    async findMany(filter?: Record<string, unknown>) {
+      const rows = cfg.rows.filter(r => matchesFilter(r, filter));
+      return { rows, total: rows.length };
+    },
+    async createOne(input: Record<string, unknown>) {
+      const row = { id: `row-${++seq}`, ...input };
+      cfg.rows.push(row);
+      return row;
+    },
+    async updateOne(id: unknown, patch: Record<string, unknown>) {
+      const row = cfg.rows.find(r => r.id === id);
+      if (row) Object.assign(row, patch);
+      return row ?? null;
+    },
+    async updateMany() {
+      return 0;
+    },
+    async deleteOne() {},
+    async deleteMany() {
+      return 0;
+    },
+  };
+}
+
+function mockRoutingOrm(routes: Record<string, unknown>[], tickets: Record<string, unknown>[], projects: Record<string, unknown>[] = []) {
+  const notices: Record<string, unknown>[] = [];
+  const deliveries: Record<string, unknown>[] = [];
+  const accounts: Record<string, unknown>[] = [{ id: 'u-ann' }, { id: 'u-ben' }, { id: 'u-cal' }];
+  const orm: Record<string, unknown> = {
+    account: mockRepo({ def: { name: 'Account', key: 'id' }, rows: accounts }),
+    project: mockRepo({
+      def: {
+        name: 'Project',
+        key: 'id',
+        relations: [{ field: 'lead', column: 'leadId', target: 'account', probe: '' }],
+      },
+      rows: projects,
+    }),
+    ticket: mockRepo({
+      def: {
+        name: 'Ticket',
+        key: 'id',
+        events: [{ kind: 'ticket.assigned', urgency: 'normal', title: 'title' }],
+        relations: [
+          { field: 'assignee', column: 'assigneeId', target: 'account', probe: '' },
+          { field: 'project', column: 'projectId', target: 'project', probe: '' },
+        ],
+      },
+      rows: tickets,
+    }),
+    notice: mockRepo({ def: { name: 'Notice', key: 'id', notifier: 'inbox' }, rows: notices }),
+    delivery: mockRepo({ def: { name: 'Delivery', key: 'id', notifier: 'deliveries' }, rows: deliveries }),
+    noticeRoute: mockRepo({ def: { name: 'NoticeRoute', key: 'id', notifier: 'routes' }, rows: routes }),
+  };
+  orm.asSystem = () => orm;
+  orm.as = () => orm;
+  orm.transaction = async (fn: (tx: unknown) => Promise<unknown>) => fn(orm);
+  return { orm, notices: notices as unknown as NoticeRow[] };
+}
+
+describe('recipient path parity and zero-recipient warnings', () => {
+  test('a to-one relation resolves alike by field name and by key member, single-hop and multi-hop', async () => {
+    const routes = [
+      { id: 'r-1', name: 'By field', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'assignee' }] satisfies RecipientSpec[] },
+      { id: 'r-2', name: 'By key', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'assigneeId' }] satisfies RecipientSpec[] },
+      { id: 'r-3', name: 'Multi-hop field', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'project.lead' }] satisfies RecipientSpec[] },
+      { id: 'r-4', name: 'Multi-hop key', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'project.leadId' }] satisfies RecipientSpec[] },
+    ];
+    const tickets = [{ id: 't-1', title: 'Fix valve', assigneeId: 'u-ben', projectId: 'p-1' }];
+    const projects = [{ id: 'p-1', leadId: 'u-cal' }];
+    const { orm, notices } = mockRoutingOrm(routes, tickets, projects);
+    const warnings: Record<string, unknown>[] = [];
+    const log = createLogger({}, { level: 'warn', write: line => warnings.push(JSON.parse(line) as Record<string, unknown>) });
+    const notifier = createNotifier({ orm, dispatch: {} as never, log });
+
+    await notifier.handle({
+      step: 'route',
+      event: { id: 'ev-1', table: 'Ticket', key: 't-1', kind: 'ticket.assigned', payload: {}, at: 0 },
+    });
+
+    expect(notices.map(n => n.recipient).sort()).toEqual(['u-ben', 'u-cal']);
+    expect(warnings).toEqual([]);
+  });
+
+  test('a matched route resolving zero recipients logs a structured warning and completes cleanly', async () => {
+    const routes = [
+      { id: 'r-missing', name: 'Broken route', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'nonexistent' }] satisfies RecipientSpec[] },
+      { id: 'r-null', name: 'Unassigned route', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ path: 'assignee' }] satisfies RecipientSpec[] },
+    ];
+    const tickets = [{ id: 't-1', title: 'Fix valve', assigneeId: null, projectId: null }];
+    const { orm, notices } = mockRoutingOrm(routes, tickets);
+    const warnings: Record<string, unknown>[] = [];
+    const log = createLogger({}, { level: 'warn', write: line => warnings.push(JSON.parse(line) as Record<string, unknown>) });
+    const notifier = createNotifier({ orm, dispatch: {} as never, log });
+
+    await expect(
+      notifier.handle({
+        step: 'route',
+        event: { id: 'ev-2', table: 'Ticket', key: 't-1', kind: 'ticket.assigned', payload: {}, at: 0 },
+      })
+    ).resolves.toBeUndefined();
+
+    expect(notices).toEqual([]);
+    expect(warnings.length).toBe(2);
+    expect(warnings[0]).toMatchObject({
+      level: 'warn',
+      msg: 'route resolved no recipients',
+      route: 'Broken route',
+      routeId: 'r-missing',
+      eventKind: 'ticket.assigned',
+      subjectTable: 'Ticket',
+      paths: ['nonexistent'],
+    });
+    expect(warnings[1]).toMatchObject({
+      level: 'warn',
+      msg: 'route resolved no recipients',
+      route: 'Unassigned route',
+      routeId: 'r-null',
+      eventKind: 'ticket.assigned',
+      subjectTable: 'Ticket',
+      paths: ['assignee'],
+    });
+  });
+
+  test('a route that only dispatches an agent does not emit a zero-recipient warning', async () => {
+    const routes = [
+      { id: 'r-agent', name: 'Triage agent', enabled: true, eventKind: 'ticket.assigned', subjectTable: 'Ticket', recipients: [{ agent: 'triage' }] satisfies RecipientSpec[] },
+    ];
+    const tickets = [{ id: 't-1', title: 'Fix valve', assigneeId: null }];
+    const { orm, notices } = mockRoutingOrm(routes, tickets);
+    const warnings: Record<string, unknown>[] = [];
+    const requested: string[] = [];
+    const log = createLogger({}, { level: 'warn', write: line => warnings.push(JSON.parse(line) as Record<string, unknown>) });
+    const notifier = createNotifier({
+      orm,
+      dispatch: {} as never,
+      log,
+      agents: {
+        async request(_tx, input) {
+          requested.push(input.agent);
+        },
+      },
+    });
+
+    await notifier.handle({
+      step: 'route',
+      event: { id: 'ev-3', table: 'Ticket', key: 't-1', kind: 'ticket.assigned', payload: {}, at: 0 },
+    });
+
+    expect(requested).toEqual(['triage']);
+    expect(notices).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 });

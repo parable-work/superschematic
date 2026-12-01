@@ -475,6 +475,137 @@ export function looksLikeCode(text: string): boolean {
   return /^[0-9A-Za-z]{4,12}$/u.test(text.trim());
 }
 
+/** A to-one relation a recipient path steps through or ends at (#808). */
+export interface PathRelation {
+  /** The relation field name on the schema (assignee, project). */
+  readonly field: string;
+  /** The foreign-key member on the row (assigneeId, projectId). */
+  readonly column: string;
+  /** The target table identifier (type name in pure tables, ORM member on a live ORM). */
+  readonly target: string;
+}
+
+/** A table's key and to-one relations as recipient path resolution reads them (#808). */
+export interface PathTable {
+  readonly key: string;
+  readonly relations?: readonly PathRelation[];
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Extracts a single scalar key from a raw FK value or nested relation object. */
+function extractKey(value: unknown, targetKey: string): { readonly raw: unknown; readonly text: string } | null {
+  if (value === null || value === undefined || Array.isArray(value)) return null;
+  if (isPlainRecord(value)) {
+    const inner = value[targetKey];
+    if (inner === null || inner === undefined || typeof inner === 'object') return null;
+    const text = String(inner);
+    return text === '' ? null : { raw: inner, text };
+  }
+  const text = String(value);
+  return text === '' ? null : { raw: value, text };
+}
+
+/** Reads a to-one relation's target key from either its FK column or its relation field. */
+function relationKeyOf(row: Readonly<Record<string, unknown>>, relation: PathRelation, targetKey: string): { readonly raw: unknown; readonly text: string } | null {
+  return extractKey(row[relation.column], targetKey) ?? extractKey(row[relation.field], targetKey);
+}
+
+/** Advances one middle step of a recipient path through a to-one relation. */
+function stepPathRelation(
+  def: PathTable,
+  row: Readonly<Record<string, unknown>>,
+  step: string,
+  targetKeyOf: (target: string) => string
+): { readonly target: string; readonly key: { readonly raw: unknown; readonly text: string } } | null {
+  const relation = def.relations?.find(r => r.field === step);
+  if (!relation) return null;
+  const key = relationKeyOf(row, relation, targetKeyOf(relation.target));
+  return key ? { target: relation.target, key } : null;
+}
+
+/** Reads recipient ids at the final step of a recipient path: an own field or a to-one relation by field name or key member. */
+function readPathRecipients(
+  def: PathTable,
+  row: Readonly<Record<string, unknown>>,
+  step: string,
+  targetKeyOf: (target: string) => string
+): string[] {
+  const relation = def.relations?.find(r => r.field === step || r.column === step);
+  if (relation) {
+    const key = relationKeyOf(row, relation, targetKeyOf(relation.target));
+    return key ? [key.text] : [];
+  }
+  const value = row[step];
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) {
+    const out: string[] = [];
+    for (const item of value) {
+      if (item === null || item === undefined || typeof item === 'object') continue;
+      const text = String(item);
+      if (text !== '') out.push(text);
+    }
+    return out;
+  }
+  if (typeof value === 'object') return [];
+  const text = String(value);
+  return text === '' ? [] : [text];
+}
+
+/** Splits a recipient path into steps; returns null for an empty path or empty segment. */
+function splitRecipientPath(path: string): string[] | null {
+  if (path === '') return null;
+  const steps = path.split('.');
+  return steps.some(s => s === '') ? null : steps;
+}
+
+/**
+ * Resolves a recipient path over in-memory tables and rows (#808): each
+ * middle step follows a to-one relation by its field name, and the last
+ * step reads an own scalar/list field or a to-one relation named by either
+ * its field name (assignee) or its key member (assigneeId). Shared with
+ * Go's ResolveRecipientPath and Rust's resolve_recipient_path through
+ * notify_parity.json.
+ */
+export function resolveRecipientPath(
+  tables: Readonly<Record<string, PathTable>>,
+  rows: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, unknown>>>>>>,
+  table: string,
+  key: string,
+  path: string
+): string[] {
+  const steps = splitRecipientPath(path);
+  if (!steps) return [];
+  let def = tables[table];
+  let row = rows[table]?.[key];
+  if (!def || !row) return [];
+  const targetKeyOf = (target: string): string => tables[target]?.key ?? 'id';
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (i === steps.length - 1) return readPathRecipients(def, row, step, targetKeyOf);
+    const next = stepPathRelation(def, row, step, targetKeyOf);
+    if (!next) return [];
+    def = tables[next.target];
+    row = rows[next.target]?.[next.key.text];
+    if (!def || !row) return [];
+  }
+  return [];
+}
+
+function pathSpecsOf(specs: readonly RecipientSpec[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const spec of specs) {
+    if ('path' in spec && !seen.has(spec.path)) {
+      seen.add(spec.path);
+      out.push(spec.path);
+    }
+  }
+  return out;
+}
+
 /** Creates the notifier over options.orm (D153). */
 export function createNotifier(options: NotifierOptions): Notifier {
   const orm = options.orm;
@@ -642,26 +773,28 @@ export function createNotifier(options: NotifierOptions): Notifier {
     }
   };
 
-  /** The principals a path of the record names: each step a to-one relation, the last a field of ids. */
+  /** The principals a path of the record names: each middle step a to-one relation, the last an own field of ids or a to-one relation by field name or key member (#808). */
   const followPath = async (tx: any, event: RaisedEvent, path: string): Promise<string[]> => {
     if (event.table === undefined || event.key === undefined) return [];
+    const steps = splitRecipientPath(path);
+    if (!steps) return [];
     const db = sys(tx);
-    let def = definitionOf(event.table)!;
-    let row = await repo(db, tableMember(db, def.name)).findOne({ [def.key]: { eq: event.key } });
-    const steps = path.split('.');
-    for (const [i, step] of steps.entries()) {
+    let def = definitionOf(event.table);
+    if (!def) return [];
+    const startMember = tableMember(db, def.name);
+    if (!startMember) return [];
+    let row = await repo(db, startMember).findOne({ [def.key]: { eq: event.key } });
+    const targetKeyOf = (target: string): string => (db[target] as RepositoryShape | undefined)?.def.key ?? 'id';
+    for (let i = 0; i < steps.length; i++) {
       if (!row) return [];
-      if (i === steps.length - 1) {
-        const value = row[step];
-        if (value === null || value === undefined) return [];
-        return (Array.isArray(value) ? value : [value]).map(v => String(v));
-      }
-      const relation = def.relations?.find(r => r.field === step);
-      if (!relation) return [];
-      const target = db[relation.target] as RepositoryShape;
+      const step = steps[i]!;
+      if (i === steps.length - 1) return readPathRecipients(def, row, step, targetKeyOf);
+      const next = stepPathRelation(def, row, step, targetKeyOf);
+      if (!next) return [];
+      const target = db[next.target] as RepositoryShape | undefined;
+      if (!target) return [];
       def = target.def;
-      const id = row[relation.column];
-      row = id === null || id === undefined ? null : await target.findOne({ [def.key]: { eq: id } });
+      row = await target.findOne({ [def.key]: { eq: next.key.raw } });
     }
     return [];
   };
@@ -870,8 +1003,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
           if (!match) continue;
         }
         const urgency = ((row.urgency as Urgency | null) ?? event.urgency ?? declared?.urgency ?? 'normal') as Urgency;
+        const specs = (row.recipients as RecipientSpec[]) ?? [];
         // A route that names an agent starts its run about the record (D158).
-        for (const spec of (row.recipients as RecipientSpec[]) ?? []) {
+        let agentsRequested = 0;
+        for (const spec of specs) {
           if (!('agent' in spec)) continue;
           if (!options.agents) {
             log.warn('a route names an agent, and the notifier has no agent dispatcher', { route: String(row.id), agent: spec.agent });
@@ -886,8 +1021,20 @@ export function createNotifier(options: NotifierOptions): Notifier {
             requestedBy: { kind: 'route', subject: String(row.id) },
             ...(spec.task ? { input: { task: spec.task } } : {}),
           });
+          agentsRequested++;
         }
-        const recipients = await recipientsOf(tx, event, (row.recipients as RecipientSpec[]) ?? []);
+        const recipients = await recipientsOf(tx, event, specs);
+        if (recipients.length === 0 && agentsRequested === 0) {
+          const routeName = typeof row.name === 'string' && row.name !== '' ? row.name : String(row.id);
+          const paths = pathSpecsOf(specs);
+          log.warn('route resolved no recipients', {
+            route: routeName,
+            routeId: String(row.id),
+            eventKind: event.kind,
+            ...(event.table !== undefined ? { subjectTable: event.table } : {}),
+            ...(paths.length > 0 ? { paths } : {}),
+          });
+        }
         await notifyAll(tx, recipients, event, title, urgency, String(row.id));
         const escalation = (row.escalation as EscalationStep[] | null) ?? [];
         if (urgency === 'urgent' && escalation.length > 0 && recipients.length > 0) {

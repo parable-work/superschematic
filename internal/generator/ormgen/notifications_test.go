@@ -38,6 +38,9 @@ func TestWriteORMGoldenNotifications(t *testing.T) {
 	if events := defs.Tables["Ticket"].Events; len(events) != 4 || events[1].Kind != "ticket.overdue" || events[1].Urgency != "urgent" {
 		t.Errorf("Ticket's events: %+v", events)
 	}
+	if rel := defs.Tables["Ticket"].Relations["assignee"]; rel.Target != "Account" || rel.Member != "assignee" {
+		t.Errorf("Ticket's assignee relation: %+v", rel)
+	}
 	// The database lists sqlite (#618): each column says how a SQLite
 	// column holds it.
 	inbox := defs.Parts["inbox"].Columns

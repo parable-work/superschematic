@@ -897,4 +897,39 @@ func TestNotifications(t *testing.T) {
 			t.Fatalf("the second approval is %s", got)
 		}
 	})
+
+	t.Run("a route's relation recipient reaches the assignee by either its field name or its key member", func(t *testing.T) {
+		w := newWorld(t, options{})
+		seededName := "Assigned tickets reach their assignee"
+		seeded, _ := must2(w.db.GetNoticeRouteRepository().FindMany(system, &orm.NoticeRouteFilter{Name: &orm.StringFilter{Eq: &seededName}}, &orm.NoticeRouteFindOptions{Fields: orm.NoticeRouteFields{}.All(), Limit: 10}))
+		if len(seeded) != 1 {
+			t.Fatalf("seeded assignee routes: %d", len(seeded))
+		}
+		must(w.db.GetTicketRepository().UpdateOne(system, w.id(w.ticket), &orm.TicketUpdate{AssigneeID: ptr(w.id(w.ben))}))
+		must(w.raise(notify.RaiseInput{Table: "Ticket", Key: w.ticket, Kind: "ticket.assigned"}))
+		w.drain()
+		if got := len(w.notices(w.ben)); got != 1 {
+			t.Fatalf("ben's notices from seeded assignee route: %+v", w.notices(w.ben))
+		}
+		if got := w.notices(w.ann); len(got) != 0 {
+			t.Fatalf("ann's notices: %+v", got)
+		}
+		if got := w.notices(w.cal); len(got) != 0 {
+			t.Fatalf("cal's notices: %+v", got)
+		}
+		if got := to(w.relays.smsSent()); !slices.Equal(got, []string{phoneBen}) {
+			t.Fatalf("sms to %v", got)
+		}
+		// Naming the same relation by its key member ("assigneeId") reaches the same person.
+		must(w.db.GetNoticeRouteRepository().UpdateOne(system, *seeded[0].Id, &orm.NoticeRouteUpdate{Enabled: ptr(false)}))
+		w.exec(`INSERT INTO notice_route (name, event_kind, subject_table, recipients) VALUES ($1, $2, $3, $4::jsonb)`, "Assigned tickets by key", "ticket.assigned", "Ticket", `[{"path":"assigneeId"}]`)
+		must(w.raise(notify.RaiseInput{Table: "Ticket", Key: w.ticket, Kind: "ticket.assigned", ID: uuid.NewString()}))
+		w.drain()
+		if got := len(w.notices(w.ben)); got != 2 {
+			t.Fatalf("ben's notices after assigneeId route: %+v", w.notices(w.ben))
+		}
+		if got := to(w.relays.smsSent()); !slices.Equal(got, []string{phoneBen, phoneBen}) {
+			t.Fatalf("sms to %v", got)
+		}
+	})
 }

@@ -1,4 +1,4 @@
-import { AutoGenerate, User, UserRole, audience, channelIdentities, event, key, notifier, queue, references, seedRows, unique } from "@superschematic/db";
+import { AutoGenerate, Relation, User, UserRole, audience, channelIdentities, event, key, notifier, queue, references, seedRows, unique } from "@superschematic/db";
 import { Nullable } from "@superschematic/schema";
 import { Contact, Identity, Temporal } from "superscalar";
 
@@ -58,6 +58,8 @@ export abstract class Notice {}
 @notifier("preferences")
 export abstract class NoticePreference {}
 
+// Assigned tickets reach their assignee through the to-one relation (#808).
+@seedRows<NoticeRoute>([{ eventKind: "ticket.assigned", name: "Assigned tickets reach their assignee", recipients: [{ path: "assignee" }], subjectTable: "Ticket" }], { key: ["name"] })
 @notifier("routes")
 export abstract class NoticeRoute {}
 
@@ -104,6 +106,8 @@ export abstract class Ticket {
   status: string;
 
   owner: Identity.UUID;
+
+  assignee: Nullable<Relation<Account, { onDelete: "SET NULL" }>>;
 
   watchers: Nullable<Identity.UUID[]>;
 

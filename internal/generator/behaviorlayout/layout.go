@@ -77,7 +77,6 @@ package behaviorlayout
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -602,10 +601,7 @@ func OwnedColumn(use ir.BehaviorRef, declared string, value bool) string {
 // use anchored on the type (Timers: timers; acme.Rating: acmeRating). The
 // loader, the operations' expansion and the ORM generators call it.
 func UseMember(use ir.BehaviorRef) string {
-	if use.FieldAnchored() {
-		return use.Field
-	}
-	return codegen.ToCamelCase(StorageKey(use.Name))
+	return registry.BehaviorUseMember(use)
 }
 
 // SubTableTypeName is the name of the type the loader adds for the
@@ -666,13 +662,11 @@ const (
 	DeadlinePayloadField = "payload"
 )
 
-var notLowerAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)
-
 // StorageKey is a behavior's name as a type anchor's columns begin with
 // it: lowercased, each run of other characters one underscore (Workflow:
 // workflow; acme.Rating: acme_rating).
 func StorageKey(behavior string) string {
-	return strings.Trim(notLowerAlphanumeric.ReplaceAllString(strings.ToLower(behavior), "_"), "_")
+	return registry.BehaviorStorageKey(behavior)
 }
 
 // Of is the layout document of schema, a DB schema: [TableOf] of each

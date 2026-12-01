@@ -44,6 +44,7 @@ var notificationsCases = []string{
 	"a subscription's brief is dated from its wall start, which reads as its text",
 	"a delivery's statuses move it on and a cleared reference is recorded on its holder",
 	"password reset sends a code through the email adapter and the code sets the password",
+	"a route's relation recipient reaches the assignee by either its field name or its key member",
 }
 
 // notificationsSQLiteCheck is what tsc checks the package against on

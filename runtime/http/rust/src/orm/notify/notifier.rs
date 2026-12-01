@@ -25,7 +25,8 @@ use super::super::{
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
     code_hash, default_address_kind, looks_like_code, narrowed_permissions, normalise_address,
-    quiet_delay_at, read_reply, reference_in_text, reply_allows, same_id, CODE_ATTEMPTS,
+    quiet_delay_at, read_path_recipients, read_reply, reference_in_text, reply_allows, same_id,
+    split_recipient_path, step_path_relation, PathRelation, PathTable, CODE_ATTEMPTS,
     CODE_TTL_SECONDS, DEFAULT_DELIVERY_RETENTION_DAYS, DEFAULT_DELIVERY_TIMEOUT_SECONDS, DIGEST,
     HEALTH_TTL_MS, INAPP, NORMAL, RECORD, ROLE_SUBJECT, UNDO_VERB, URGENT,
 };
@@ -1270,8 +1271,32 @@ impl Notifier {
         Ok(found.is_some())
     }
 
-    /// The principals a path of the record names: each step a to-one
-    /// relation, the last a field of ids.
+    fn path_table_of(def: &super::super::Table) -> PathTable {
+        let relations = def
+            .relations
+            .iter()
+            .map(|r| {
+                let column = def
+                    .columns
+                    .iter()
+                    .find(|c| c.relation.is_some() && c.field == r.field)
+                    .map_or_else(|| format!("{}Id", r.field), |c| c.name.clone());
+                PathRelation {
+                    field: r.field.clone(),
+                    column,
+                    target: r.target.clone(),
+                }
+            })
+            .collect();
+        PathTable {
+            key: def.key.clone(),
+            relations,
+        }
+    }
+
+    /// The principals a path of the record names: each middle step a to-one
+    /// relation, the last an own field of ids or a to-one relation named by
+    /// either its field name or its key member (#808).
     async fn follow_path<C: PgClient>(
         &self,
         client: Db<'_, C>,
@@ -1281,37 +1306,40 @@ impl Notifier {
         let (Some(table), Some(key)) = (&event.table, &event.key) else {
             return Ok(Vec::new());
         };
+        let Some(steps) = split_recipient_path(path) else {
+            return Ok(Vec::new());
+        };
         let Some(mut def) = self.definition_of(Some(table)) else {
             return Ok(Vec::new());
         };
         let mut row = self.row_of(client, &def.name, key).await?;
-        let steps: Vec<&str> = path.split('.').collect();
+        let target_key_of = |target: &str| {
+            self.definition_of(Some(target))
+                .map_or_else(|| "id".to_owned(), |t| t.key.clone())
+        };
         for (i, step) in steps.iter().enumerate() {
             let Some(current) = row.take() else {
                 return Ok(Vec::new());
             };
+            let table_meta = Self::path_table_of(def);
             if i == steps.len() - 1 {
-                return Ok(match current.get(*step) {
-                    None | Some(Value::Null) => Vec::new(),
-                    Some(Value::Array(items)) => items
-                        .iter()
-                        .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-                        .collect(),
-                    Some(Value::String(s)) => vec![s.clone()],
-                    Some(other) => vec![other.to_string()],
-                });
+                return Ok(read_path_recipients(
+                    &table_meta,
+                    &current,
+                    step,
+                    target_key_of,
+                ));
             }
-            let Some(relation) = def.relations.iter().find(|r| r.field == *step) else {
+            let Some((next_table, next_key)) =
+                step_path_relation(&table_meta, &current, step, target_key_of)
+            else {
                 return Ok(Vec::new());
             };
-            let Some(target) = self.definition_of(Some(&relation.target)) else {
+            let Some(target) = self.definition_of(Some(&next_table)) else {
                 return Ok(Vec::new());
             };
             def = target;
-            row = match current.get(&format!("{step}Id")) {
-                Some(Value::String(id)) => self.row_of(client, &def.name, id).await?,
-                _ => None,
-            };
+            row = self.row_of(client, &def.name, &next_key).await?;
         }
         Ok(Vec::new())
     }
@@ -1817,34 +1845,13 @@ impl Notifier {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        // A route that names an agent starts its run about the record
-        // (D158): a request on the dispatcher's queue, in the routing
-        // transaction.
-        for spec in &specs {
-            let Some(agent) = spec.get("agent").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(requests) = &self.inner.agents else {
-                tracing::warn!(route = %route_id, agent = %agent, "a route names an agent, and the notifier has no agent dispatcher");
-                continue;
-            };
-            let mut request = obj(json!({
-                "step": "start",
-                "trigger": "route",
-                "agent": agent,
-                "subjectTable": event.table,
-                "subjectKey": event.key,
-                "event": { "id": event.id, "kind": event.kind, "payload": event.payload },
-                "requestedBy": { "kind": "route", "subject": route_id },
-            }));
-            if let Some(task) = spec.get("task").and_then(Value::as_str) {
-                request.insert("input".to_owned(), json!({ "task": task }));
-            }
-            client
-                .enqueue(requests, &Value::Object(request), Duration::ZERO)
-                .await?;
-        }
+        let agents_requested = self
+            .request_route_agents(client, event, &route_id, &specs)
+            .await?;
         let recipients = self.recipients_of(client, event, &specs).await?;
+        if recipients.is_empty() && agents_requested == 0 {
+            warn_no_recipients(row, &route_id, event, &specs);
+        }
         for recipient in &recipients {
             if !self
                 .reads(
@@ -1894,6 +1901,44 @@ impl Notifier {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Enqueues agent runs for any `{ "agent": ... }` recipient specs on a route
+    /// (D158) and returns how many were dispatched.
+    async fn request_route_agents<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        event: &RaisedEvent,
+        route_id: &str,
+        specs: &[Value],
+    ) -> Result<usize> {
+        let mut requested = 0usize;
+        for spec in specs {
+            let Some(agent) = spec.get("agent").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(requests) = &self.inner.agents else {
+                tracing::warn!(route = %route_id, agent = %agent, "a route names an agent, and the notifier has no agent dispatcher");
+                continue;
+            };
+            let mut request = obj(json!({
+                "step": "start",
+                "trigger": "route",
+                "agent": agent,
+                "subjectTable": event.table,
+                "subjectKey": event.key,
+                "event": { "id": event.id, "kind": event.kind, "payload": event.payload },
+                "requestedBy": { "kind": "route", "subject": route_id },
+            }));
+            if let Some(task) = spec.get("task").and_then(Value::as_str) {
+                request.insert("input".to_owned(), json!({ "task": task }));
+            }
+            client
+                .enqueue(requests, &Value::Object(request), Duration::ZERO)
+                .await?;
+            requested += 1;
+        }
+        Ok(requested)
     }
 
     fn recipient_of_notice(notice: &Values) -> RecipientRef {
@@ -4101,5 +4146,527 @@ impl PasswordReset {
             )
             .await?;
         Ok(true)
+    }
+}
+
+fn warn_no_recipients(row: &Values, route_id: &str, event: &RaisedEvent, specs: &[Value]) {
+    let route_name = text(row, "name")
+        .filter(|name| !name.is_empty())
+        .unwrap_or(route_id);
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    for spec in specs {
+        if let Some(path) = spec.get("path").and_then(Value::as_str) {
+            if seen.insert(path) {
+                paths.push(path);
+            }
+        }
+    }
+    let paths_joined = paths.join(", ");
+    tracing::warn!(
+        route = %route_name,
+        route_id = %route_id,
+        event_kind = %event.kind,
+        subject_table = event.table.as_deref().unwrap_or(""),
+        paths = %paths_joined,
+        "route resolved no recipients"
+    );
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Id, Level, Metadata, Subscriber};
+
+    use super::super::super::sqlite;
+    use super::*;
+
+    struct TempFile(PathBuf);
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(format!("{}-wal", self.0.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", self.0.display()));
+        }
+    }
+
+    #[derive(Default)]
+    struct FieldRecorder(BTreeMap<String, String>);
+
+    impl Visit for FieldRecorder {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_owned(), value.to_owned());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct WarnCapture {
+        events: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+    }
+
+    impl Subscriber for WarnCapture {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            *metadata.level() <= Level::WARN
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            if *event.metadata().level() == Level::WARN {
+                let mut recorder = FieldRecorder::default();
+                event.record(&mut recorder);
+                self.events.lock().unwrap().push(recorder.0);
+            }
+        }
+
+        fn enter(&self, _span: &Id) {}
+
+        fn exit(&self, _span: &Id) {}
+    }
+
+    const SQLITE_TEST_DEF: &str = r#"{
+  "dialect": "sqlite",
+  "clauses": {
+    "eq": "%s = ?%d", "ne": "%s IS DISTINCT FROM ?%d", "gt": "%s > ?%d", "gte": "%s >= ?%d",
+    "lt": "%s < ?%d", "lte": "%s <= ?%d", "ilike": "%s LIKE ?%d ESCAPE '\\'", "in": "%s IN (%s)",
+    "noneOf": "(%s IN (%s)) IS NOT TRUE", "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+    "search": "%s LIKE ?%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+    "set": "%s = ?%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "?%d",
+    "default": "", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+    "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+    "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL"
+  },
+  "defaultLimit": 100,
+  "tables": [
+    {
+      "name": "Account",
+      "table": "account",
+      "key": "id",
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "account.id", "key": true, "required": true, "filter": ["eq", "in"]}
+      ],
+      "statements": {
+        "columns": "\"id\"",
+        "qualifiedColumns": "account.id",
+        "getOne": "SELECT \"id\" FROM account WHERE id = ?1",
+        "findOne": "SELECT %s FROM account%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM account%s%s%s",
+        "count": "SELECT COUNT(*) FROM account%s",
+        "insert": "INSERT INTO account (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE account SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\"",
+        "updateMany": "UPDATE account SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM account WHERE id = ?1"
+      }
+    },
+    {
+      "name": "Project",
+      "table": "project",
+      "key": "id",
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "project.id", "key": true, "required": true, "filter": ["eq", "in"]},
+        {"name": "leadId", "column": "lead_id", "field": "lead", "qualified": "project.lead_id", "relation": "Account", "filter": ["eq", "isNull"]}
+      ],
+      "relations": [
+        {"field": "lead", "target": "Account", "probe": ""}
+      ],
+      "statements": {
+        "columns": "\"id\", \"lead_id\"",
+        "qualifiedColumns": "project.id, project.lead_id",
+        "getOne": "SELECT \"id\", \"lead_id\" FROM project WHERE id = ?1",
+        "findOne": "SELECT %s FROM project%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM project%s%s%s",
+        "count": "SELECT COUNT(*) FROM project%s",
+        "insert": "INSERT INTO project (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE project SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\", \"lead_id\"",
+        "updateMany": "UPDATE project SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM project WHERE id = ?1"
+      }
+    },
+    {
+      "name": "Ticket",
+      "table": "ticket",
+      "key": "id",
+      "events": [
+        {"kind": "ticket.assigned", "title": "title", "urgency": "normal"}
+      ],
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "ticket.id", "key": true, "required": true, "filter": ["eq", "in"]},
+        {"name": "title", "column": "title", "field": "title", "qualified": "ticket.title", "required": true, "filter": ["eq"]},
+        {"name": "assigneeId", "column": "assignee_id", "field": "assignee", "qualified": "ticket.assignee_id", "relation": "Account", "filter": ["eq", "isNull"]},
+        {"name": "projectId", "column": "project_id", "field": "project", "qualified": "ticket.project_id", "relation": "Project", "filter": ["eq", "isNull"]}
+      ],
+      "relations": [
+        {"field": "assignee", "target": "Account", "probe": ""},
+        {"field": "project", "target": "Project", "probe": ""}
+      ],
+      "statements": {
+        "columns": "\"id\", \"title\", \"assignee_id\", \"project_id\"",
+        "qualifiedColumns": "ticket.id, ticket.title, ticket.assignee_id, ticket.project_id",
+        "getOne": "SELECT \"id\", \"title\", \"assignee_id\", \"project_id\" FROM ticket WHERE id = ?1",
+        "findOne": "SELECT %s FROM ticket%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM ticket%s%s%s",
+        "count": "SELECT COUNT(*) FROM ticket%s",
+        "insert": "INSERT INTO ticket (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE ticket SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\", \"title\", \"assignee_id\", \"project_id\"",
+        "updateMany": "UPDATE ticket SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM ticket WHERE id = ?1"
+      }
+    },
+    {
+      "name": "Notice",
+      "table": "notice",
+      "key": "id",
+      "notifier": "inbox",
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "notice.id", "key": true, "auto": true, "required": true, "filter": ["eq", "in"]},
+        {"name": "recipient", "column": "recipient", "field": "recipient", "qualified": "notice.recipient", "required": true, "filter": ["eq", "in"]},
+        {"name": "recipientKind", "column": "recipient_kind", "field": "recipientKind", "qualified": "notice.recipient_kind", "required": true, "filter": ["eq"]},
+        {"name": "reference", "column": "reference", "field": "reference", "qualified": "notice.reference", "required": true, "filter": ["eq"], "sortable": true},
+        {"name": "eventId", "column": "event_id", "field": "eventId", "qualified": "notice.event_id", "required": true, "filter": ["eq"]},
+        {"name": "eventKind", "column": "event_kind", "field": "eventKind", "qualified": "notice.event_kind", "required": true, "filter": ["eq"]},
+        {"name": "urgency", "column": "urgency", "field": "urgency", "qualified": "notice.urgency", "required": true, "filter": ["eq"]},
+        {"name": "subjectTable", "column": "subject_table", "field": "subjectTable", "qualified": "notice.subject_table", "filter": ["eq"]},
+        {"name": "subjectKey", "column": "subject_key", "field": "subjectKey", "qualified": "notice.subject_key", "filter": ["eq"]},
+        {"name": "title", "column": "title", "field": "title", "qualified": "notice.title", "required": true, "filter": ["eq"]},
+        {"name": "payload", "column": "payload", "field": "payload", "qualified": "notice.payload", "json": true},
+        {"name": "route", "column": "route", "field": "route", "qualified": "notice.route", "filter": ["eq"]},
+        {"name": "state", "column": "state", "field": "state", "qualified": "notice.state", "required": true, "filter": ["eq", "in"]}
+      ],
+      "statements": {
+        "columns": "\"id\", \"recipient\", \"recipient_kind\", \"reference\", \"event_id\", \"event_kind\", \"urgency\", \"subject_table\", \"subject_key\", \"title\", \"payload\", \"route\", \"state\"",
+        "qualifiedColumns": "notice.id, notice.recipient, notice.recipient_kind, notice.reference, notice.event_id, notice.event_kind, notice.urgency, notice.subject_table, notice.subject_key, notice.title, notice.payload, notice.route, notice.state",
+        "getOne": "SELECT \"id\", \"recipient\", \"recipient_kind\", \"reference\", \"event_id\", \"event_kind\", \"urgency\", \"subject_table\", \"subject_key\", \"title\", \"payload\", \"route\", \"state\" FROM notice WHERE id = ?1",
+        "findOne": "SELECT %s FROM notice%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM notice%s%s%s",
+        "count": "SELECT COUNT(*) FROM notice%s",
+        "insert": "INSERT INTO notice (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE notice SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\", \"recipient\", \"recipient_kind\", \"reference\", \"event_id\", \"event_kind\", \"urgency\", \"subject_table\", \"subject_key\", \"title\", \"payload\", \"route\", \"state\"",
+        "updateMany": "UPDATE notice SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM notice WHERE id = ?1"
+      }
+    },
+    {
+      "name": "Delivery",
+      "table": "delivery",
+      "key": "id",
+      "notifier": "deliveries",
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "delivery.id", "key": true, "auto": true, "required": true, "filter": ["eq"]}
+      ],
+      "statements": {
+        "columns": "\"id\"",
+        "qualifiedColumns": "delivery.id",
+        "getOne": "SELECT \"id\" FROM delivery WHERE id = ?1",
+        "findOne": "SELECT %s FROM delivery%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM delivery%s%s%s",
+        "count": "SELECT COUNT(*) FROM delivery%s",
+        "insert": "INSERT INTO delivery (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE delivery SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\"",
+        "updateMany": "UPDATE delivery SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM delivery WHERE id = ?1"
+      }
+    },
+    {
+      "name": "NoticeRoute",
+      "table": "notice_route",
+      "key": "id",
+      "notifier": "routes",
+      "columns": [
+        {"name": "id", "column": "id", "field": "id", "qualified": "notice_route.id", "key": true, "required": true, "filter": ["eq"]},
+        {"name": "name", "column": "name", "field": "name", "qualified": "notice_route.name", "required": true, "filter": ["eq"]},
+        {"name": "eventKind", "column": "event_kind", "field": "eventKind", "qualified": "notice_route.event_kind", "required": true, "filter": ["eq", "in"]},
+        {"name": "subjectTable", "column": "subject_table", "field": "subjectTable", "qualified": "notice_route.subject_table", "filter": ["eq"]},
+        {"name": "filter", "column": "filter", "field": "filter", "qualified": "notice_route.filter", "json": true},
+        {"name": "recipients", "column": "recipients", "field": "recipients", "qualified": "notice_route.recipients", "json": true, "required": true},
+        {"name": "urgency", "column": "urgency", "field": "urgency", "qualified": "notice_route.urgency", "filter": ["eq"]},
+        {"name": "escalation", "column": "escalation", "field": "escalation", "qualified": "notice_route.escalation", "json": true},
+        {"name": "enabled", "column": "enabled", "field": "enabled", "qualified": "notice_route.enabled", "boolean": true, "required": true, "filter": ["eq"]}
+      ],
+      "statements": {
+        "columns": "\"id\", \"name\", \"event_kind\", \"subject_table\", \"filter\", \"recipients\", \"urgency\", \"escalation\", \"enabled\"",
+        "qualifiedColumns": "notice_route.id, notice_route.name, notice_route.event_kind, notice_route.subject_table, notice_route.filter, notice_route.recipients, notice_route.urgency, notice_route.escalation, notice_route.enabled",
+        "getOne": "SELECT \"id\", \"name\", \"event_kind\", \"subject_table\", \"filter\", \"recipients\", \"urgency\", \"escalation\", \"enabled\" FROM notice_route WHERE id = ?1",
+        "findOne": "SELECT %s FROM notice_route%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM notice_route%s%s%s",
+        "count": "SELECT COUNT(*) FROM notice_route%s",
+        "insert": "INSERT INTO notice_route (%s) VALUES (%s) RETURNING %s",
+        "update": "UPDATE notice_route SET %s WHERE id = ?%d",
+        "returning": " RETURNING \"id\", \"name\", \"event_kind\", \"subject_table\", \"filter\", \"recipients\", \"urgency\", \"escalation\", \"enabled\"",
+        "updateMany": "UPDATE notice_route SET %s%s",
+        "updatedAt": "",
+        "updatedBy": "",
+        "delete": "DELETE FROM notice_route WHERE id = ?1"
+      }
+    }
+  ]
+}"#;
+
+    const SQLITE_TEST_DDL: &str = "
+        CREATE TABLE account (id TEXT PRIMARY KEY);
+        CREATE TABLE project (id TEXT PRIMARY KEY, lead_id TEXT);
+        CREATE TABLE ticket (id TEXT PRIMARY KEY, title TEXT NOT NULL, assignee_id TEXT, project_id TEXT);
+        CREATE TABLE notice (
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+            recipient TEXT NOT NULL,
+            recipient_kind TEXT NOT NULL DEFAULT 'user',
+            reference INTEGER NOT NULL,
+            event_id TEXT NOT NULL,
+            event_kind TEXT NOT NULL,
+            urgency TEXT NOT NULL,
+            subject_table TEXT,
+            subject_key TEXT,
+            title TEXT NOT NULL,
+            payload TEXT,
+            route TEXT,
+            state TEXT NOT NULL DEFAULT 'unread'
+        );
+        CREATE TABLE delivery (id TEXT PRIMARY KEY);
+        CREATE TABLE notice_route (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            event_kind TEXT NOT NULL,
+            subject_table TEXT,
+            filter TEXT,
+            recipients TEXT NOT NULL,
+            urgency TEXT,
+            escalation TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1
+        );
+    ";
+
+    const TEST_DISPATCH_QUEUE: &str = r#"{
+      "name": "NoticeWork",
+      "database": "test",
+      "table": "notice_work_queue",
+      "retries": 5,
+      "backoffSeconds": 30,
+      "maxBackoffSeconds": 3600,
+      "leaseSeconds": 60,
+      "retainSeconds": 604800,
+      "fields": [{"name": "step", "column": "step"}],
+      "statements": {
+        "insert": "INSERT INTO notice_work_queue",
+        "dueIn": "now()",
+        "expire": "UPDATE notice_work_queue SET state = 'dead'",
+        "claim": "SELECT 1",
+        "complete": "UPDATE notice_work_queue SET state = 'done'",
+        "fail": "UPDATE notice_work_queue SET state = 'ready'",
+        "extend": "UPDATE notice_work_queue SET state = 'claimed'",
+        "release": "UPDATE notice_work_queue SET state = 'ready'",
+        "prune": "DELETE FROM notice_work_queue",
+        "slot": "SELECT true",
+        "nextDue": "SELECT NULL"
+      },
+      "sqliteStatements": {
+        "insert": "INSERT INTO notice_work_queue",
+        "dueIn": "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        "expire": "UPDATE notice_work_queue SET state = 'dead'",
+        "claim": "SELECT 1",
+        "complete": "UPDATE notice_work_queue SET state = 'done'",
+        "fail": "UPDATE notice_work_queue SET state = 'ready'",
+        "extend": "UPDATE notice_work_queue SET state = 'claimed'",
+        "release": "UPDATE notice_work_queue SET state = 'ready'",
+        "prune": "DELETE FROM notice_work_queue",
+        "due": "SELECT 1"
+      }
+    }"#;
+
+    fn test_definition() -> std::result::Result<&'static Definition, Error> {
+        static DEF: OnceLock<Definition> = OnceLock::new();
+        Ok(DEF.get_or_init(|| Definition::parse(SQLITE_TEST_DEF).expect("parse test definition")))
+    }
+
+    fn open_test_notifier() -> (TempFile, Store, Notifier) {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "notify_path_test_{}_{}.sqlite",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        {
+            let conn = sqlite::rusqlite::Connection::open(&path).expect("open sqlite file");
+            conn.execute_batch(SQLITE_TEST_DDL).expect("apply ddl");
+        }
+        let db = Arc::new(sqlite::Database::open(&path).expect("open sqlite database"));
+        let store = Store::Sqlite(sqlite::Tables::new(db, test_definition));
+        let dispatch = QueueDefinition::parse(TEST_DISPATCH_QUEUE).expect("dispatch queue");
+        let notifier = Notifier::new(store.clone(), dispatch).expect("new notifier");
+        (TempFile(path), store, notifier)
+    }
+
+    #[test]
+    fn route_resolves_relation_by_field_name_and_key_member() {
+        let (_guard, store, notifier) = open_test_notifier();
+        let capture = WarnCapture::default();
+        let events = capture.events.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(capture, || {
+            rt.block_on(async {
+                let mut client = store.client().await.unwrap();
+                let tx = client.transaction().await.unwrap();
+                let sys = tx.db().repositories(test_definition().unwrap()).unwrap();
+                sys.table("Account").unwrap().create_one(&obj(json!({ "id": "u-ben" }))).await.unwrap();
+                sys.table("Account").unwrap().create_one(&obj(json!({ "id": "u-cal" }))).await.unwrap();
+                sys.table("Project").unwrap().create_one(&obj(json!({ "id": "p-1", "leadId": "u-cal" }))).await.unwrap();
+                sys.table("Ticket").unwrap().create_one(&obj(json!({ "id": "t-1", "title": "Fix valve", "assigneeId": "u-ben", "projectId": "p-1" }))).await.unwrap();
+                for (id, name, path) in [
+                    ("r-1", "By field", "assignee"),
+                    ("r-2", "By key", "assigneeId"),
+                    ("r-3", "Multi-hop field", "project.lead"),
+                    ("r-4", "Multi-hop key", "project.leadId"),
+                ] {
+                    sys.table("NoticeRoute").unwrap().create_one(&obj(json!({
+                        "id": id,
+                        "name": name,
+                        "eventKind": "ticket.assigned",
+                        "subjectTable": "Ticket",
+                        "recipients": [{ "path": path }],
+                        "enabled": true,
+                    }))).await.unwrap();
+                }
+                tx.commit().await.unwrap();
+
+                let mut work = NoticeWork::step("route");
+                work.event = Some(json!({
+                    "id": "ev-1",
+                    "table": "Ticket",
+                    "key": "t-1",
+                    "kind": "ticket.assigned",
+                    "payload": {},
+                    "at": 0,
+                }));
+                notifier.handle(work).await.unwrap();
+
+                let mut ben = notifier.inbox(&RecipientRef::user("u-ben"), &[], None).await.unwrap();
+                let mut cal = notifier.inbox(&RecipientRef::user("u-cal"), &[], None).await.unwrap();
+                assert_eq!(ben.len(), 1);
+                assert_eq!(cal.len(), 1);
+                assert_eq!(ben.pop().unwrap()["title"], json!("Fix valve"));
+                assert_eq!(cal.pop().unwrap()["title"], json!("Fix valve"));
+            });
+        });
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "unexpected warnings: {:?}",
+            events.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn route_zero_recipients_logs_warning_and_completes() {
+        let (_guard, store, notifier) = open_test_notifier();
+        let capture = WarnCapture::default();
+        let events = capture.events.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(capture, || {
+            rt.block_on(async {
+                let mut client = store.client().await.unwrap();
+                let tx = client.transaction().await.unwrap();
+                let sys = tx.db().repositories(test_definition().unwrap()).unwrap();
+                sys.table("Ticket").unwrap().create_one(&obj(json!({ "id": "t-1", "title": "Fix valve", "assigneeId": null, "projectId": null }))).await.unwrap();
+                sys.table("NoticeRoute").unwrap().create_one(&obj(json!({
+                    "id": "r-missing",
+                    "name": "Broken route",
+                    "eventKind": "ticket.assigned",
+                    "subjectTable": "Ticket",
+                    "recipients": [{ "path": "nonexistent" }],
+                    "enabled": true,
+                }))).await.unwrap();
+                sys.table("NoticeRoute").unwrap().create_one(&obj(json!({
+                    "id": "r-null",
+                    "name": "Unassigned route",
+                    "eventKind": "ticket.assigned",
+                    "subjectTable": "Ticket",
+                    "recipients": [{ "path": "assignee" }],
+                    "enabled": true,
+                }))).await.unwrap();
+                tx.commit().await.unwrap();
+
+                let mut work = NoticeWork::step("route");
+                work.event = Some(json!({
+                    "id": "ev-2",
+                    "table": "Ticket",
+                    "key": "t-1",
+                    "kind": "ticket.assigned",
+                    "payload": {},
+                    "at": 0,
+                }));
+                notifier.handle(work).await.unwrap();
+
+                let client = store.client().await.unwrap();
+                let notices = client
+                    .db()
+                    .repositories(test_definition().unwrap())
+                    .unwrap()
+                    .table("Notice")
+                    .unwrap()
+                    .find_many(None, &many(10))
+                    .await
+                    .unwrap();
+                assert!(notices.rows.is_empty());
+            });
+        });
+        let captured = events.lock().unwrap();
+        assert_eq!(captured.len(), 2, "captured warnings: {captured:?}");
+        assert_eq!(
+            captured[0].get("message").map(String::as_str),
+            Some("route resolved no recipients")
+        );
+        assert_eq!(
+            captured[0].get("route").map(String::as_str),
+            Some("Broken route")
+        );
+        assert_eq!(
+            captured[0].get("paths").map(String::as_str),
+            Some("nonexistent")
+        );
+        assert_eq!(
+            captured[1].get("message").map(String::as_str),
+            Some("route resolved no recipients")
+        );
+        assert_eq!(
+            captured[1].get("route").map(String::as_str),
+            Some("Unassigned route")
+        );
+        assert_eq!(
+            captured[1].get("paths").map(String::as_str),
+            Some("assignee")
+        );
     }
 }

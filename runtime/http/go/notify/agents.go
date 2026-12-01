@@ -64,9 +64,11 @@ func (n *Notifier) lapsed(ctx context.Context, h notifications.Host, identity Ch
 }
 
 // requestAgents puts the run request of each { agent } recipient of a
-// route on the dispatcher's queue in h (D158).
-func (n *Notifier) requestAgents(ctx context.Context, h notifications.Host, event raisedEvent, route string, specs []recipientSpec) error {
+// route on the dispatcher's queue in h (D158), returning how many requests
+// were queued.
+func (n *Notifier) requestAgents(ctx context.Context, h notifications.Host, event raisedEvent, route string, specs []recipientSpec) (int, error) {
 	agents := n.agentsOf()
+	requested := 0
 	for _, spec := range specs {
 		if spec.Agent == nil {
 			continue
@@ -85,8 +87,9 @@ func (n *Notifier) requestAgents(ctx context.Context, h notifications.Host, even
 			Payload:      event.Payload,
 			Route:        route,
 		}); err != nil {
-			return err
+			return requested, err
 		}
+		requested++
 	}
-	return nil
+	return requested, nil
 }

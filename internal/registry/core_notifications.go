@@ -3,9 +3,12 @@ package registry
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -135,4 +138,102 @@ func notificationsFeature() RuntimeFeature {
 			return false
 		},
 	}
+}
+
+var notLowerAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)
+
+// BehaviorStorageKey is a behavior's name as a type anchor's columns begin
+// with it: lowercased, each run of other characters one underscore
+// (Workflow: workflow; acme.Rating: acme_rating).
+func BehaviorStorageKey(behavior string) string {
+	return strings.Trim(notLowerAlphanumeric.ReplaceAllString(strings.ToLower(behavior), "_"), "_")
+}
+
+// BehaviorUseMember is the name a behavior use's operations and events sit
+// under (D103, D104): its anchor field for a field use, or the behavior's
+// storage key in camel case for a use anchored on the type (Recurrence:
+// recurrence; Comments: comments; acme.Rating: acmeRating).
+func BehaviorUseMember(use ir.BehaviorRef) string {
+	if use.FieldAnchored() {
+		return use.Field
+	}
+	return codegen.ToCamelCase(BehaviorStorageKey(use.Name))
+}
+
+// DeclaredEventKind is an event kind a DB schema declares (D153, D104,
+// #808): an @event on a table, a behavior use's <member>.<kind> (both its
+// declaration's events and table events its config turns on, UseEvents),
+// reference.cleared on a @references table (D154), or channel.down on a
+// schema that uses the notifier. Table is the type name of the table that
+// raises it, or empty for an event of no record (channel.down).
+type DeclaredEventKind struct {
+	Kind  string
+	Table string
+}
+
+// EventKinds returns the event kinds schema declares, sorted by kind then
+// table, each (kind, table) once (#808). It unifies @event declarations
+// (ir.Schema.EventTables) and each table's behavior uses' <member>.<kind>
+// (UseEvents), plus reference.cleared on @references tables and
+// channel.down when the schema uses the notifier.
+func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
+	if schema == nil {
+		return nil
+	}
+	seen := map[DeclaredEventKind]bool{}
+	var out []DeclaredEventKind
+	add := func(kind, table string) {
+		if kind == "" {
+			return
+		}
+		entry := DeclaredEventKind{Kind: kind, Table: table}
+		if seen[entry] {
+			return
+		}
+		seen[entry] = true
+		out = append(out, entry)
+	}
+	for _, td := range schema.EventTables() {
+		for _, event := range td.Events {
+			if event != nil {
+				add(event.Kind, td.Name)
+			}
+		}
+	}
+	names := make([]string, 0, len(schema.Types))
+	for name := range schema.Types {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		td := schema.Types[name]
+		if td == nil || td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil || td.JsonField {
+			continue
+		}
+		if r != nil {
+			for _, use := range td.TableBehaviors() {
+				behavior, ok := r.Behavior(use.Name)
+				if !ok {
+					continue
+				}
+				member := BehaviorUseMember(use)
+				for _, event := range UseEvents(behavior, use.Config) {
+					add(member+"."+event.Kind, td.Name)
+				}
+			}
+		}
+		if td.RowReferences != nil {
+			add("reference.cleared", td.Name)
+		}
+	}
+	if schema.UsesNotifications() {
+		add("channel.down", "")
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Table < out[j].Table
+	})
+	return out
 }

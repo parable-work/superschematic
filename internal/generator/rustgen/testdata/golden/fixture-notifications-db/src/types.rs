@@ -288,6 +288,7 @@ fn default_notice_route_enabled() -> bool {
     true
 }
 
+/// Assigned tickets reach their assignee through the to-one relation (#808).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoticeRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -643,6 +644,8 @@ pub struct Ticket {
     pub title: String,
     pub status: String,
     pub owner: IdentityUUID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Account>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watchers: Option<Vec<IdentityUUID>>,
     #[serde(default, rename = "dueAt", skip_serializing_if = "Option::is_none")]

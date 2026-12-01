@@ -163,6 +163,24 @@ func (v *tableView) column(field string) *sqlutil.ColumnModel {
 	return nil
 }
 
+// subjectColumn finds the column field names on v: an own field, a to-one
+// relation's key member (<field>Id), and when allowRelationField is true,
+// a to-one relation's field name itself (#808).
+func (v *tableView) subjectColumn(field string, allowRelationField bool) *sqlutil.ColumnModel {
+	if c := v.column(field); c != nil {
+		return c
+	}
+	if allowRelationField {
+		for i := range v.model.Columns {
+			c := &v.model.Columns[i]
+			if c.Relation != "" && c.Field == field {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
 // viewOf holds a type an operation names to a table of the database: one
 // of the API's own types, @source of a table, or of a projection with a
 // key. what says which view it is, for the message: "result" or "body".
@@ -565,6 +583,15 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 	return sets
 }
 
+// subjectPathMode configures walkSubjectPath for row rules (which allow
+// to-many hops and name relation columns by <field>Id) and notifier route
+// recipient paths (which step through to-one relations and allow either
+// <field> or <field>Id on the last step, #808).
+type subjectPathMode struct {
+	allowToMany        bool
+	allowRelationField bool
+}
+
 // checkRowRulePath holds a row rule's path (D108, D156) to the tables:
 // unit.contract.parties.party steps from the row through its to-one
 // relation unit, that row's to-one relation contract, and that row's
@@ -579,10 +606,21 @@ func checkRowRulePath(owner, kind string, db *tableDatabase, result *tableView, 
 		r.errorf("", "%s: by names the path %s, and a create's row rule sets each member it names to the caller, which a path through other tables cannot; hold the create to the parent's rule, or write it by hand", owner, path)
 		return
 	}
+	walkSubjectPath("", owner, "by", db, result.model, result.source, path, subjectPathMode{allowToMany: true}, r)
+}
+
+// walkSubjectPath walks a dot-separated subject path from startModel through
+// declared relations and checks that its final step names a member holding a
+// subject (D108, D156, #808).
+func walkSubjectPath(file, owner, label string, db *tableDatabase, startModel *sqlutil.TableModel, startSource *ir.TypeDef, path string, mode subjectPathMode, r *Result) {
+	if path == "" {
+		r.errorf(file, "%s: %s names an empty path", owner, label)
+		return
+	}
 	steps := strings.Split(path, ".")
 	last := steps[len(steps)-1]
-	at := result.model
-	source := result.source
+	at := startModel
+	source := startSource
 	for _, step := range steps[:len(steps)-1] {
 		next := ""
 		for _, rel := range at.ToOne {
@@ -590,42 +628,50 @@ func checkRowRulePath(owner, kind string, db *tableDatabase, result *tableView, 
 				next = rel.Target
 			}
 		}
-		for _, rel := range at.ToMany {
-			if next == "" && rel.Name == step {
-				next = rel.Source
+		if mode.allowToMany {
+			for _, rel := range at.ToMany {
+				if next == "" && rel.Name == step {
+					next = rel.Source
+				}
 			}
 		}
 		var known []string
 		for _, rel := range at.ToOne {
 			known = append(known, rel.Field)
 		}
-		for _, rel := range at.ToMany {
-			known = append(known, rel.Name)
+		if mode.allowToMany {
+			for _, rel := range at.ToMany {
+				known = append(known, rel.Name)
+			}
 		}
 		listed := "it has none"
 		if len(known) > 0 {
 			listed = strings.Join(known, ", ")
 		}
 		if next == "" {
-			r.errorf("", "%s: by names the path %s, whose step %s is no relation of %s; a path steps through the to-one and one-to-many relations each table declares (%s)", owner, path, step, at.Type, listed)
+			if mode.allowToMany {
+				r.errorf(file, "%s: %s names the path %s, whose step %s is no relation of %s; a path steps through the to-one and one-to-many relations each table declares (%s)", owner, label, path, step, at.Type, listed)
+			} else {
+				r.errorf(file, "%s: %s names the path %s, whose step %s is no to-one relation of %s; a path steps through the to-one relations each table declares (%s)", owner, label, path, step, at.Type, listed)
+			}
 			return
 		}
 		model := db.tables[next]
 		if model == nil {
-			r.errorf("", "%s: by names the path %s, whose step %s reaches %s, which is no table of %s", owner, path, step, next, db.name)
+			r.errorf(file, "%s: %s names the path %s, whose step %s reaches %s, which is no table of %s", owner, label, path, step, next, db.name)
 			return
 		}
 		at, source = model, db.schema.Types[next]
 	}
 	view := &tableView{source: source, model: at}
-	c := view.column(last)
+	c := view.subjectColumn(last, mode.allowRelationField)
 	switch {
 	case c == nil:
-		r.errorf("", "%s: by names the path %s, which ends at %s, no member of %s; a path ends at a member that holds a subject", owner, path, last, at.Type)
+		r.errorf(file, "%s: %s names the path %s, which ends at %s, no member of %s; a path ends at a member that holds a subject", owner, label, path, last, at.Type)
 	case c.Audit != "" && c.Audit != sqlutil.AuditCreatedBy:
-		r.errorf("", "%s: by names the path %s, which ends at %s, a stamp of a write that says nothing of who the row is for", owner, path, last)
+		r.errorf(file, "%s: %s names the path %s, which ends at %s, a stamp of a write that says nothing of who the row is for", owner, label, path, last)
 	case source == nil || !subjectMember(source, c):
-		r.errorf("", "%s: by names the path %s, which ends at %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy", owner, path, last)
+		r.errorf(file, "%s: %s names the path %s, which ends at %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy", owner, label, path, last)
 	}
 }
 

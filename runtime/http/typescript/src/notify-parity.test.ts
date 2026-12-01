@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { codeHash, looksLikeCode, narrowedPermissions, normaliseAddress, quietDelaySeconds, readReply, replyAllows, sameId, wallMinutes } from './notify';
+import { codeHash, looksLikeCode, narrowedPermissions, normaliseAddress, quietDelaySeconds, readReply, replyAllows, resolveRecipientPath, sameId, wallMinutes, type PathTable } from './notify';
 import { referenceInText } from './reply-interpreter';
 
 /*
@@ -113,6 +113,92 @@ const codes = ['123456', ' 123456 ', 'a1b2', 'A1B2', ''];
 
 const ids = ['0f8b6c4e-1b2a-4c3d-9e8f-123456789abc', '0F8B6C4E-1B2A-4C3D-9E8F-123456789ABC', 'SMS', 'not an id'];
 
+// Recipient path resolution (#808): own scalar id, own id list, to-one relation
+// named by field name or key member, multi-hop relation paths, custom target
+// key, and null/missing paths, across both FK-column (TS/Rust) and nested-object
+// (Go) row shapes.
+const pathTables: Record<string, PathTable> = {
+  Account: { key: 'id' },
+  Team: {
+    key: 'code',
+    relations: [{ field: 'lead', column: 'leadId', target: 'Account' }],
+  },
+  Project: {
+    key: 'id',
+    relations: [
+      { field: 'lead', column: 'leadId', target: 'Account' },
+      { field: 'team', column: 'teamId', target: 'Team' },
+    ],
+  },
+  Issue: {
+    key: 'id',
+    relations: [
+      { field: 'assignee', column: 'assigneeId', target: 'Account' },
+      { field: 'reviewer', column: 'reviewerId', target: 'Account' },
+      { field: 'project', column: 'projectId', target: 'Project' },
+    ],
+  },
+};
+
+const pathRows: Record<string, Record<string, Record<string, unknown>>> = {
+  Account: {
+    'u-ann': { id: 'u-ann' },
+    'u-ben': { id: 'u-ben' },
+    'u-cal': { id: 'u-cal' },
+  },
+  Team: {
+    't-core': { code: 't-core', leadId: 'u-cal' },
+    't-go': { code: 't-go', lead: { id: 'u-cal' } },
+  },
+  Project: {
+    'p-1': { id: 'p-1', owner: 'u-ann', watchers: ['u-ben', 'u-cal'], leadId: 'u-ben', teamId: 't-core' },
+    'p-go': { id: 'p-go', owner: 'u-ann', watchers: ['u-ben', 'u-cal'], lead: { id: 'u-ben' }, team: { code: 't-go' } },
+    'p-empty': { id: 'p-empty', owner: null, watchers: [], leadId: null, lead: {}, team: {} },
+  },
+  Issue: {
+    'i-1': { id: 'i-1', owner: 'u-ann', watchers: ['u-ben', 'u-cal'], assigneeId: 'u-ben', reviewerId: null, projectId: 'p-1' },
+    'i-go': { id: 'i-go', owner: 'u-ann', watchers: ['u-ben', 'u-cal'], assignee: { id: 'u-ben' }, reviewer: null, project: { id: 'p-go' } },
+    'i-empty': { id: 'i-empty', owner: null, watchers: null, assignee: {}, reviewerId: null, project: {} },
+  },
+};
+
+const pathCases: { table: string; key: string; path: string }[] = [
+  { table: 'Issue', key: 'i-1', path: 'owner' },
+  { table: 'Issue', key: 'i-1', path: 'watchers' },
+  { table: 'Issue', key: 'i-1', path: 'assignee' },
+  { table: 'Issue', key: 'i-1', path: 'assigneeId' },
+  { table: 'Issue', key: 'i-go', path: 'assignee' },
+  { table: 'Issue', key: 'i-go', path: 'assigneeId' },
+  { table: 'Issue', key: 'i-1', path: 'project.owner' },
+  { table: 'Issue', key: 'i-1', path: 'project.watchers' },
+  { table: 'Issue', key: 'i-1', path: 'project.lead' },
+  { table: 'Issue', key: 'i-1', path: 'project.leadId' },
+  { table: 'Issue', key: 'i-go', path: 'project.lead' },
+  { table: 'Issue', key: 'i-go', path: 'project.leadId' },
+  { table: 'Issue', key: 'i-1', path: 'project.lead.id' },
+  { table: 'Issue', key: 'i-go', path: 'project.lead.id' },
+  { table: 'Issue', key: 'i-1', path: 'project.team.lead' },
+  { table: 'Issue', key: 'i-go', path: 'project.team.leadId' },
+  { table: 'Issue', key: 'i-1', path: 'reviewer' },
+  { table: 'Issue', key: 'i-1', path: 'reviewerId' },
+  { table: 'Issue', key: 'i-go', path: 'reviewer' },
+  { table: 'Issue', key: 'i-go', path: 'reviewerId' },
+  { table: 'Issue', key: 'i-empty', path: 'owner' },
+  { table: 'Issue', key: 'i-empty', path: 'watchers' },
+  { table: 'Issue', key: 'i-empty', path: 'assignee' },
+  { table: 'Issue', key: 'i-empty', path: 'assigneeId' },
+  { table: 'Issue', key: 'i-empty', path: 'project.lead' },
+  { table: 'Project', key: 'p-empty', path: 'lead' },
+  { table: 'Project', key: 'p-empty', path: 'leadId' },
+  { table: 'Project', key: 'p-empty', path: 'watchers' },
+  { table: 'Issue', key: 'i-1', path: 'missing' },
+  { table: 'Issue', key: 'i-1', path: 'project.missing' },
+  { table: 'Issue', key: 'i-1', path: 'missing.lead' },
+  { table: 'Issue', key: 'i-1', path: 'projectId.lead' },
+  { table: 'Issue', key: 'i-1', path: '' },
+  { table: 'Issue', key: 'missing', path: 'owner' },
+];
+
 function hhmmss(at: Date, zone: string): string {
   const minutes = wallMinutes(at, zone);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -122,7 +208,7 @@ function hhmmss(at: Date, zone: string): string {
 function vectors() {
   return {
     comment:
-      "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
+      "The notifier's pure parts (D153, D191, #808): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id); paths is a route's recipient path resolved over tables and rows (resolveRecipientPath, Go's ResolveRecipientPath, Rust's resolve_recipient_path). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
     addresses: addresses.map(([kind, address]) => ({ kind, address, want: normaliseAddress(kind, address) })),
     replies: replies.map(text => {
       const read = readReply(text);
@@ -134,6 +220,11 @@ function vectors() {
     trust: trust.map(tc => ({ ...tc, allows: replyAllows(tc.held, tc.cap, tc.need), narrowed: narrowedPermissions(tc.held, tc.cap) })),
     codeHashes: codes.map(code => ({ code, want: codeHash(code) })),
     sameIds: ids.map(id => ({ id, want: sameId(id) })),
+    paths: {
+      tables: pathTables,
+      rows: pathRows,
+      cases: pathCases.map(tc => ({ ...tc, want: resolveRecipientPath(pathTables, pathRows, tc.table, tc.key, tc.path) })),
+    },
   };
 }
 

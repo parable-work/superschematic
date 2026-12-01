@@ -575,10 +575,18 @@ func (n *Notifier) reads(ctx context.Context, h notifications.Host, recipient Re
 	return err == nil && found
 }
 
-// followPath is the principals a path of the record names: each step a
-// to-one relation, the last a field of ids.
+// followPath is the principals a path of the record names: each middle
+// step a to-one relation, the last an own field of ids or a to-one
+// relation by either its field name or its key member (#808).
 func (n *Notifier) followPath(ctx context.Context, h notifications.Host, event raisedEvent, path string) ([]string, error) {
 	if event.Table == "" || event.Key == "" {
+		return nil, nil
+	}
+	steps, ok := splitRecipientPath(path)
+	if !ok {
+		return nil, nil
+	}
+	if _, ok := n.defs.Tables[event.Table]; !ok {
 		return nil, nil
 	}
 	sys := n.system(ctx)
@@ -587,39 +595,35 @@ func (n *Notifier) followPath(ctx context.Context, h notifications.Host, event r
 	if err != nil || !found {
 		return nil, err
 	}
-	steps := strings.Split(path, ".")
 	for i, step := range steps {
 		if i == len(steps)-1 {
-			switch value := record[step].(type) {
-			case nil:
-				return nil, nil
-			case []any:
-				out := make([]string, 0, len(value))
-				for _, v := range value {
-					out = append(out, textOf(v))
-				}
-				return out, nil
-			default:
-				return []string{textOf(value)}, nil
-			}
+			return readPathRecipients(n.defs.Tables, typeName, record, step), nil
 		}
-		relation, ok := n.defs.Tables[typeName].Relations[step]
+		nextType, nextKey, ok := stepPathRelation(n.defs.Tables, typeName, record, step)
 		if !ok {
 			return nil, nil
 		}
-		key := textOf(record[relation.Member])
-		if object, ok := record[relation.Member].(map[string]any); ok {
-			key = textOf(object[n.defs.Tables[relation.Target].Key])
-		}
-		if key == "" {
+		if _, ok := n.defs.Tables[nextType]; !ok {
 			return nil, nil
 		}
-		typeName = relation.Target
-		if record, found, err = h.Record(sys, typeName, key); err != nil || !found {
+		typeName = nextType
+		if record, found, err = h.Record(sys, typeName, nextKey); err != nil || !found {
 			return nil, err
 		}
 	}
 	return nil, nil
+}
+
+func pathSpecsOf(specs []recipientSpec) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, spec := range specs {
+		if spec.Path != nil && !seen[*spec.Path] {
+			seen[*spec.Path] = true
+			out = append(out, *spec.Path)
+		}
+	}
+	return out
 }
 
 // RoleSubject is the prefix of a subject that names a role's holders: a
@@ -1144,12 +1148,31 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 			// A route that names an agent starts its run about the record
 			// (D158), a request on the dispatcher's queue in this
 			// transaction.
-			if err := n.requestAgents(ctx, h, event, r.str("id"), specs); err != nil {
+			agentsRequested, err := n.requestAgents(ctx, h, event, r.str("id"), specs)
+			if err != nil {
 				return err
 			}
 			recipients, err := n.recipientsOf(ctx, h, event, specs)
 			if err != nil {
 				return err
+			}
+			if len(recipients) == 0 && agentsRequested == 0 {
+				routeName := r.str("name")
+				if routeName == "" {
+					routeName = r.str("id")
+				}
+				fields := []zap.Field{
+					zap.String("route", routeName),
+					zap.String("routeId", r.str("id")),
+					zap.String("eventKind", event.Kind),
+				}
+				if event.Table != "" {
+					fields = append(fields, zap.String("subjectTable", event.Table))
+				}
+				if paths := pathSpecsOf(specs); len(paths) > 0 {
+					fields = append(fields, zap.Strings("paths", paths))
+				}
+				n.log.Warn("route resolved no recipients", fields...)
 			}
 			if err := n.notifyAll(ctx, h, recipients, event, &title, urgency, r.str("id")); err != nil {
 				return err

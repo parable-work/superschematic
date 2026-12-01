@@ -18,6 +18,12 @@
       "key": "{\"eventKind\":\"*\",\"principal\":null,\"urgency\":\"*\"}",
       "origin": "NoticePreference",
       "table": "notice_preference"
+    },
+    {
+      "insert": "INSERT INTO \"notice_route\" (\"name\", \"event_kind\", \"subject_table\", \"recipients\")\nSELECT 'Assigned tickets reach their assignee', 'ticket.assigned', 'Ticket', '[{\"path\":\"assignee\"}]'\nWHERE NOT EXISTS (SELECT 1 FROM \"notice_route\" WHERE \"name\" = 'Assigned tickets reach their assignee')\nON CONFLICT DO NOTHING",
+      "key": "{\"name\":\"Assigned tickets reach their assignee\"}",
+      "origin": "NoticeRoute",
+      "table": "notice_route"
     }
   ],
   "service": "fixture-notifications-db",
@@ -1744,6 +1750,12 @@
           "type": "TEXT"
         },
         {
+          "name": "assignee_id",
+          "nullable": true,
+          "origin": "Ticket.assignee",
+          "type": "TEXT"
+        },
+        {
           "element": "TEXT",
           "holds": "list",
           "name": "watchers",
@@ -1790,6 +1802,19 @@
           "name": "effective_agents",
           "origin": "Ticket.effectiveAgents",
           "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "assignee_id"
+          ],
+          "name": "fk_ticket_assignee_id",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "account"
         }
       ],
       "kind": "entity",

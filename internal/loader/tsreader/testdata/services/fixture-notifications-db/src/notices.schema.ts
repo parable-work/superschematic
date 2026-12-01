@@ -2,6 +2,7 @@ import { Contact, Identity, Temporal } from "superscalar";
 import { Nullable } from "@superschematic/schema";
 import {
   AutoGenerate,
+  Relation,
   User,
   UserRole,
   audience,
@@ -58,6 +59,8 @@ export abstract class Ticket {
 
   owner: Identity.UUID;
 
+  assignee: Nullable<Relation<Account, { onDelete: "SET NULL" }>>;
+
   watchers: Nullable<Identity.UUID[]>;
 
   dueAt: Nullable<Temporal.DateTime>;
@@ -93,6 +96,11 @@ export abstract class Notice {}
 @notifier("deliveries")
 export abstract class Delivery {}
 
+// Assigned tickets reach their assignee through the to-one relation (#808).
+@seedRows<NoticeRoute>(
+  [{ name: "Assigned tickets reach their assignee", eventKind: "ticket.assigned", subjectTable: "Ticket", recipients: [{ path: "assignee" }] }],
+  { key: ["name"] }
+)
 @notifier("routes")
 export abstract class NoticeRoute {}
 

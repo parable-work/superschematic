@@ -112,7 +112,7 @@ func TestNotificationsRefusals(t *testing.T) {
 			"mark the class @queue() too",
 		},
 		"no routes": {
-			"@notifier(\"routes\")\nexport abstract class NoticeRoute {}", "",
+			"@seedRows<NoticeRoute>(\n  [{ name: \"Assigned tickets reach their assignee\", eventKind: \"ticket.assigned\", subjectTable: \"Ticket\", recipients: [{ path: \"assignee\" }] }],\n  { key: [\"name\"] }\n)\n@notifier(\"routes\")\nexport abstract class NoticeRoute {}", "",
 			`declares no @notifier("routes")`,
 		},
 		"a kind of one word": {

@@ -83,6 +83,9 @@ pub struct AccountFilter {
     /// The rows some Session row's user points at, or those none does.
     #[serde(rename = "referencedBySessionUser", skip_serializing_if = "Option::is_none")]
     pub referenced_by_session_user: Option<orm::ReferencedBy>,
+    /// The rows some Ticket row's assignee points at, or those none does.
+    #[serde(rename = "referencedByTicketAssignee", skip_serializing_if = "Option::is_none")]
+    pub referenced_by_ticket_assignee: Option<orm::ReferencedBy>,
     /// The rows some UserApiKey row's user points at, or those none does.
     #[serde(rename = "referencedByUserApiKeyUser", skip_serializing_if = "Option::is_none")]
     pub referenced_by_user_api_key_user: Option<orm::ReferencedBy>,
@@ -996,6 +999,8 @@ pub struct NoticePreferenceFilter {
 }
 
 /// A row of `NoticeRoute`.
+///
+/// Assigned tickets reach their assignee through the to-one relation (#808).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoticeRouteRow {
     pub id: IdentityUUID,
@@ -2151,6 +2156,8 @@ pub struct TicketRow {
     pub title: String,
     pub status: String,
     pub owner: IdentityUUID,
+    #[serde(default, rename = "assigneeId")]
+    pub assignee_id: Option<IdentityUUID>,
     #[serde(default)]
     pub watchers: Option<Vec<IdentityUUID>>,
     #[serde(default, rename = "dueAt")]
@@ -2180,6 +2187,8 @@ pub struct TicketCreate {
     pub title: String,
     pub status: String,
     pub owner: IdentityUUID,
+    #[serde(rename = "assigneeId", skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<IdentityUUID>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watchers: Option<Vec<IdentityUUID>>,
     #[serde(rename = "dueAt", skip_serializing_if = "Option::is_none")]
@@ -2210,6 +2219,9 @@ pub struct TicketUpdate {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<IdentityUUID>,
+    /// `Some(None)` sets the column NULL.
+    #[serde(rename = "assigneeId", skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<Option<IdentityUUID>>,
     /// `Some(None)` sets the column NULL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watchers: Option<Option<Vec<IdentityUUID>>>,
@@ -2245,6 +2257,8 @@ pub struct TicketFilter {
     pub status: Option<orm::Text<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<orm::Equals<IdentityUUID>>,
+    #[serde(rename = "assigneeId", skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<orm::Equals<IdentityUUID>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watchers: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "dueAt", skip_serializing_if = "Option::is_none")]
@@ -2259,6 +2273,9 @@ pub struct TicketFilter {
     pub effective_audience: Option<orm::List<IdentityUUID>>,
     #[serde(rename = "effectiveAgents", skip_serializing_if = "Option::is_none")]
     pub effective_agents: Option<orm::Text<String>>,
+    /// The rows whose assignee is among the Account rows the filter finds (D90).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Box<AccountFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<TicketFilter>,
@@ -2678,6 +2695,10 @@ pub const POSTGRES: &str = r#"{
           "probe": "SELECT 1 FROM \"session\" WHERE \"session\".user_id = account.id"
         },
         {
+          "filter": "referencedByTicketAssignee",
+          "probe": "SELECT 1 FROM ticket WHERE ticket.assignee_id = account.id"
+        },
+        {
           "filter": "referencedByUserApiKeyUser",
           "probe": "SELECT 1 FROM user_api_key WHERE user_api_key.user_id = account.id"
         },
@@ -2705,6 +2726,11 @@ pub const POSTGRES: &str = r#"{
           "name": "sessions",
           "target": "Session",
           "column": "userId"
+        },
+        {
+          "name": "tickets",
+          "target": "Ticket",
+          "column": "assigneeId"
         },
         {
           "name": "userApiKeys",
@@ -6546,6 +6572,21 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "assigneeId",
+          "column": "assignee_id",
+          "field": "assignee",
+          "qualified": "ticket.assignee_id",
+          "uuid": true,
+          "relation": "Account",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "watchers",
           "column": "watchers",
           "field": "watchers",
@@ -6660,9 +6701,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
-        "qualifiedColumns": "\"ticket\".\"id\", \"ticket\".\"title\", \"ticket\".\"status\", \"ticket\".\"owner\", \"ticket\".\"watchers\", \"ticket\".\"due_at\", \"ticket\".\"audience\", \"ticket\".\"audience_named\", \"ticket\".\"agent_access\", \"ticket\".\"effective_audience\", \"ticket\".\"effective_agents\"",
-        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE id = $1",
+        "columns": "\"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
+        "qualifiedColumns": "\"ticket\".\"id\", \"ticket\".\"title\", \"ticket\".\"status\", \"ticket\".\"owner\", \"ticket\".\"assignee_id\", \"ticket\".\"watchers\", \"ticket\".\"due_at\", \"ticket\".\"audience\", \"ticket\".\"audience_named\", \"ticket\".\"agent_access\", \"ticket\".\"effective_audience\", \"ticket\".\"effective_agents\"",
+        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -6681,11 +6722,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO ticket (%s) VALUES %s RETURNING %s",
         "update": "UPDATE ticket SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
+        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
         "updateMany": "UPDATE ticket SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM ticket WHERE id = $1",
@@ -6696,9 +6737,16 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = ticket.id",
-          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE (id) IN (%s)"
         }
       },
+      "relations": [
+        {
+          "field": "assignee",
+          "target": "Account",
+          "probe": "ticket.assignee_id IN (SELECT account.id FROM account%s)"
+        }
+      ],
       "audience": {
         "effective": "ticket.effective_audience",
         "agents": "ticket.effective_agents"
@@ -7817,6 +7865,10 @@ pub const SQLITE: &str = r#"{
           "probe": "SELECT 1 FROM \"session\" WHERE \"session\".user_id = account.id"
         },
         {
+          "filter": "referencedByTicketAssignee",
+          "probe": "SELECT 1 FROM ticket WHERE ticket.assignee_id = account.id"
+        },
+        {
           "filter": "referencedByUserApiKeyUser",
           "probe": "SELECT 1 FROM user_api_key WHERE user_api_key.user_id = account.id"
         },
@@ -7844,6 +7896,11 @@ pub const SQLITE: &str = r#"{
           "name": "sessions",
           "target": "Session",
           "column": "userId"
+        },
+        {
+          "name": "tickets",
+          "target": "Ticket",
+          "column": "assigneeId"
         },
         {
           "name": "userApiKeys",
@@ -11685,6 +11742,21 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "assigneeId",
+          "column": "assignee_id",
+          "field": "assignee",
+          "qualified": "ticket.assignee_id",
+          "uuid": true,
+          "relation": "Account",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "watchers",
           "column": "watchers",
           "field": "watchers",
@@ -11799,9 +11871,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
-        "qualifiedColumns": "\"ticket\".\"id\", \"ticket\".\"title\", \"ticket\".\"status\", \"ticket\".\"owner\", \"ticket\".\"watchers\", \"ticket\".\"due_at\", \"ticket\".\"audience\", \"ticket\".\"audience_named\", \"ticket\".\"agent_access\", \"ticket\".\"effective_audience\", \"ticket\".\"effective_agents\"",
-        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE id = ?1",
+        "columns": "\"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
+        "qualifiedColumns": "\"ticket\".\"id\", \"ticket\".\"title\", \"ticket\".\"status\", \"ticket\".\"owner\", \"ticket\".\"assignee_id\", \"ticket\".\"watchers\", \"ticket\".\"due_at\", \"ticket\".\"audience\", \"ticket\".\"audience_named\", \"ticket\".\"agent_access\", \"ticket\".\"effective_audience\", \"ticket\".\"effective_agents\"",
+        "getOne": "SELECT \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -11820,11 +11892,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO ticket (%s) VALUES %s RETURNING %s",
         "update": "UPDATE ticket SET %s WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
+        "returning": " RETURNING \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
         "updateMany": "UPDATE ticket SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
+        "upsert": "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM ticket WHERE id = ?1",
@@ -11835,9 +11907,16 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = ticket.id",
-          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"title\", \"status\", \"owner\", \"assignee_id\", \"watchers\", \"due_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM ticket WHERE (id) IN (VALUES %s)"
         }
       },
+      "relations": [
+        {
+          "field": "assignee",
+          "target": "Account",
+          "probe": "ticket.assignee_id IN (SELECT account.id FROM account%s)"
+        }
+      ],
       "audience": {
         "effective": "ticket.effective_audience",
         "agents": "ticket.effective_agents"

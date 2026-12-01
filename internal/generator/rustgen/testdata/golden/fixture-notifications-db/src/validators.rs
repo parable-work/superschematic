@@ -2306,7 +2306,7 @@ pub fn parse_subscription(value: Value, unknown_fields: rt::UnknownFields) -> Re
 }
 
 /// The fields `Ticket` declares, by their wire names.
-pub const TICKET_FIELDS: &[&str] = &["id", "title", "status", "owner", "watchers", "dueAt", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents"];
+pub const TICKET_FIELDS: &[&str] = &["id", "title", "status", "owner", "assignee", "watchers", "dueAt", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents"];
 
 /// Validates a JSON value as `Ticket`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -2338,6 +2338,12 @@ pub fn validate_ticket(value: &Value) -> ValidationErrors {
     {
         let field = value.get("owner");
         errors.set_result("owner", scalars::validate_identity_uuid_required(field));
+    }
+    {
+        let field = value.get("assignee");
+        if let Some(nested) = field {
+            rt::check_nested(&mut errors, "assignee".to_owned(), nested, validate_account);
+        }
     }
     {
         let field = value.get("watchers");
