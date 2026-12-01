@@ -29,9 +29,12 @@ type crate struct {
 	APICrateIdent string
 	APIDepPath    string
 	// ExtTrait and SetupMethod name the RouterBuilder extension trait and
-	// its method: RouterBuilderShopOrdersExt, shop_orders.
+	// its method: RouterBuilderShopOrdersExt, shop_orders. APIPrefix is
+	// the default mount prefix the setup uses (/api unless apiPrefix sets
+	// another).
 	ExtTrait    string
 	SetupMethod string
+	APIPrefix   string
 	// HasAuth reports whether an operation needs a caller: the app then
 	// hands the setup a PageAuthenticator.
 	HasAuth bool
@@ -454,6 +457,7 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 		APIDepPath:    filepath.ToSlash(rel),
 		ExtTrait:      "RouterBuilder" + pascal + "Ext",
 		SetupMethod:   registry.RustIdentifier(service, "service"),
+		APIPrefix:     cfg.MountPrefix(),
 		HasAuth:       api.HasAuth,
 		Identity:      api.Identity != nil,
 		noCalls:       map[*ir.FieldDef]string{},
@@ -741,6 +745,7 @@ func (c *crate) formUses() map[string]bool {
 	for _, f := range c.Forms {
 		uses["choosable"] = uses["choosable"] || f.Choosable
 		uses["picks"] = uses["picks"] || f.Picks
+		uses["pickPost"] = uses["pickPost"] || f.Picks
 		uses["pickRows"] = uses["pickRows"] || f.Picks && f.Struct.Rows
 	}
 	for _, st := range c.FormStructs {
@@ -775,6 +780,7 @@ func (c *crate) formUses() map[string]bool {
 	for _, f := range c.ArgForms {
 		uses["args"], uses["choosable"] = true, uses["choosable"] || f.Choosable
 		uses["picks"] = uses["picks"] || f.Picks
+		uses["pickPost"] = uses["pickPost"] || f.Picks && !f.IsGet()
 		uses["pickRows"] = uses["pickRows"] || f.Picks && f.Input != nil && f.Input.Struct.Picks && f.Input.Struct.Rows
 		uses["query"] = uses["query"] || f.IsGet()
 		uses["argsInput"] = uses["argsInput"] || f.Input != nil

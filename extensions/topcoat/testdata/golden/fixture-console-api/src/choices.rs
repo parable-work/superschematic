@@ -41,18 +41,27 @@ pub struct Choice {
 
 /// A search picker's pick (D61, amended): the control refers to an item of
 /// a target whose options operation searches, so it is a search box over a
-/// select of the items the box's text finds.
+/// select of the items the box's text finds, with cursor paging through
+/// matches when the options operation pages.
 #[record]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     /// The text sent, the box's value.
     pub text: String,
-    /// The items the text finds, its first page, or the first page of all
-    /// of them for an empty text, and the value held among them, each by
-    /// its label.
+    /// The items the text finds on the current page (the first page when
+    /// `cursor` is absent), or of all of them for an empty text, and the
+    /// value held among them, each by its label.
     pub options: Vec<PickOption>,
-    /// More items match than the page holds.
+    /// More items match after this page (`next.is_some()`).
     pub more: bool,
+    /// The cursor of the current page; `None` on the first page.
+    pub cursor: Option<String>,
+    /// The cursor of the next page, when more items match.
+    pub next: Option<String>,
+    /// Cursors of previous pages after the first, oldest first, mirroring
+    /// the list pager's history: popping gives the previous page's cursor
+    /// (`None` for the first page).
+    pub back: Vec<String>,
     /// Why the text found nothing: the search argument's refusal, as its
     /// route words it, or a render's searches past their cap.
     pub refused: Option<String>,

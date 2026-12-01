@@ -247,6 +247,72 @@ func TestTheNamingFileListsServices(t *testing.T) {
 	}
 }
 
+// TestAPIPrefixConfiguresDefaultMount checks outputs.topcoat.apiPrefix and
+// [extension.topcoat] api_prefix: a valid custom prefix changes the default
+// mount path passed by <service>(...) while leaving /api when unset, and
+// invalid or overlapping prefixes are refused.
+func TestAPIPrefixConfiguresDefaultMount(t *testing.T) {
+	outputs := rustOutputs()
+	outputs["topcoat"] = map[string]any{"enabled": true, "apiPrefix": "/api/shop"}
+	root := testpaths.TempDir(t)
+	if _, err := buildService(t, "fixture-api", root, outputs); err != nil {
+		t.Fatalf("build with apiPrefix: %v", err)
+	}
+	lib, err := os.ReadFile(filepath.Join(topcoat.Dir(root, "fixture-api"), "src", "lib.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lib), `set_up(self, implementations, Arc::new(page_authenticator), Some("/api/shop"))`) {
+		t.Errorf("lib.rs does not mount at configured apiPrefix /api/shop:\n%s", lib)
+	}
+
+	for _, bad := range []map[string]any{
+		{"enabled": true, "apiPrefix": "api/shop"},
+		{"enabled": true, "apiPrefix": "/api/shop/"},
+		{"enabled": true, "apiPrefix": "/_superschematic/shop"},
+		{"enabled": true, "apiPrefix": "/console", "pages": map[string]any{"enabled": true}},
+	} {
+		out := rustOutputs()
+		out["topcoat"] = bad
+		if _, err := buildService(t, "fixture-api", testpaths.TempDir(t), out); err == nil {
+			t.Errorf("outputs.topcoat %v: built, want it refused", bad)
+		}
+	}
+
+	names, err := registry.ParseNaming([]byte("[extension.topcoat]\nservices = [\"fixture-api\"]\napi_prefix = \"/api/from-table\"\n"), "superschematic.toml")
+	if err != nil {
+		t.Fatalf("ParseNaming: %v", err)
+	}
+	noSection := rustOutputs()
+	delete(noSection, "topcoat")
+	root2 := testpaths.TempDir(t)
+	if _, err := buildWithNaming(t, names, "fixture-api", root2, noSection, nil); err != nil {
+		t.Fatalf("build with table api_prefix: %v", err)
+	}
+	lib2, err := os.ReadFile(filepath.Join(topcoat.Dir(root2, "fixture-api"), "src", "lib.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lib2), `set_up(self, implementations, Arc::new(page_authenticator), Some("/api/from-table"))`) {
+		t.Errorf("lib.rs does not mount at table api_prefix /api/from-table:\n%s", lib2)
+	}
+
+	for table, want := range map[string]string{
+		"services = [\"a\", \"b\"]\napi_prefix = \"/api/shared\"":                    "give each service its own",
+		"services = [\"a\", \"b\"]\napi_prefix = { a = \"/api/x\", b = \"/api/x\" }": "share",
+		"services = [\"a\"]\napi_prefix = \"/_superschematic/a\"":                    "/_superschematic",
+		"services = [\"a\"]\napi_prefix = \"/admin\"\npages_prefix = \"/admin\"":     "overlaps",
+	} {
+		n, err := registry.ParseNaming([]byte("[extension.topcoat]\n"+table+"\n"), "superschematic.toml")
+		if err != nil {
+			t.Fatalf("ParseNaming %s: %v", table, err)
+		}
+		if _, err := registry.Assemble(n, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("[extension.topcoat] %s: %v, want %q", table, err, want)
+		}
+	}
+}
+
 func skipped(result *registry.Result, reason string) bool {
 	for _, skip := range result.Skipped {
 		if strings.Contains(skip, reason) {

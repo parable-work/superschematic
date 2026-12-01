@@ -86,23 +86,28 @@ func (Extension) Register(r *registry.Registry) error {
 // reads: a project builds the same configs with the core binary and with
 // this one. They are the services one Topcoat app hosts (D61, amended): a
 // listed service's reference whose options operation is a listed API
-// dependency's calls that dependency's crate in-process. PagesPrefixes
-// turns on the pages of the listed services it names, each under its
-// prefix, as outputs.topcoat.pages would, and PagesLive their live lists,
-// as outputs.topcoat.pages.live would. PagesIdentity is
+// dependency's calls that dependency's crate in-process. APIPrefixes sets
+// the default JSON API mount prefix of the listed services it names, as
+// outputs.topcoat.apiPrefix would. PagesPrefixes turns on the pages of
+// the listed services it names, each under its prefix, as
+// outputs.topcoat.pages would, and PagesLive their live lists, as
+// outputs.topcoat.pages.live would. PagesIdentity is
 // outputs.topcoat.pages.identity of those pages, nil when the table leaves
 // it out, which is on.
 type Table struct {
 	Services      []string
+	APIPrefixes   map[string]string
 	PagesPrefixes map[string]string
 	PagesLive     bool
 	PagesIdentity *IdentityPagesConfig
 }
 
 // decodeTable decodes the [extension.topcoat] table, refusing a key it
-// does not declare. pages_prefix is a path, the prefix of the one service
-// the table lists, or a table of the listed services whose pages are on,
-// each with its prefix: `pages_prefix = { "shop-orders" = "/console" }`.
+// does not declare. api_prefix is a path or a table of each listed
+// service's default JSON API mount prefix. pages_prefix is a path, the
+// prefix of the one service the table lists, or a table of the listed
+// services whose pages are on, each with its prefix:
+// `pages_prefix = { "shop-orders" = "/console" }`.
 // Two services' pages never share a prefix, nor is one's under another's:
 // an app that links both crates would register a page twice, which
 // Topcoat's router refuses, or put one console's layout around the
@@ -112,6 +117,7 @@ type Table struct {
 // sign_up = true } turns on.
 func decodeTable(table map[string]any) (Table, error) {
 	var out Table
+	var apiPrefix any
 	var prefix any
 	// pagesKey is the first, in order, of the keys that set the pages
 	// pages_prefix turns on, which a table without pages_prefix refuses.
@@ -135,6 +141,8 @@ func decodeTable(table map[string]any) (Table, error) {
 				}
 				out.Services = append(out.Services, name)
 			}
+		case "api_prefix":
+			apiPrefix = value
 		case "pages_prefix":
 			prefix = value
 		case "pages_live":
@@ -154,8 +162,15 @@ func decodeTable(table map[string]any) (Table, error) {
 			out.PagesIdentity = identity
 			setsPages(key)
 		default:
-			return out, fmt.Errorf("[extension.topcoat]: unknown key %q (the table takes services, pages_prefix, pages_live and pages_identity)", key)
+			return out, fmt.Errorf("[extension.topcoat]: unknown key %q (the table takes services, api_prefix, pages_prefix, pages_live and pages_identity)", key)
 		}
+	}
+	if apiPrefix != nil {
+		prefixes, err := apiPrefixes(apiPrefix, out.Services)
+		if err != nil {
+			return out, err
+		}
+		out.APIPrefixes = prefixes
 	}
 	if prefix == nil {
 		switch pagesKey {
@@ -168,8 +183,61 @@ func decodeTable(table map[string]any) (Table, error) {
 		return out, nil
 	}
 	prefixes, err := pagesPrefixes(prefix, out.Services)
+	if err != nil {
+		return out, err
+	}
+	for _, service := range slices.Sorted(maps.Keys(prefixes)) {
+		pagePrefix := prefixes[service]
+		for _, apiService := range slices.Sorted(maps.Keys(out.APIPrefixes)) {
+			mount := out.APIPrefixes[apiService]
+			if under(pagePrefix, mount) || under(mount, pagePrefix) {
+				return out, fmt.Errorf("[extension.topcoat]: %s's pages_prefix %q overlaps %s's api_prefix %q", service, pagePrefix, apiService, mount)
+			}
+		}
+	}
 	out.PagesPrefixes = prefixes
-	return out, err
+	return out, nil
+}
+
+// apiPrefixes is the default JSON API mount prefix of each listed service
+// api_prefix configures.
+func apiPrefixes(value any, services []string) (map[string]string, error) {
+	prefixes := map[string]string{}
+	switch value := value.(type) {
+	case string:
+		if err := CheckAPIPrefix(value); err != nil {
+			return nil, fmt.Errorf("[extension.topcoat] api_prefix: %w", err)
+		}
+		if len(services) > 1 {
+			return nil, fmt.Errorf("[extension.topcoat] api_prefix %q would mount the JSON APIs of %d services at one path; give each service its own: api_prefix = { %q = %q, ... }",
+				value, len(services), services[0], value)
+		}
+		for _, service := range services {
+			prefixes[service] = value
+		}
+	case map[string]any:
+		for _, service := range slices.Sorted(maps.Keys(value)) {
+			if !slices.Contains(services, service) {
+				return nil, fmt.Errorf("[extension.topcoat] api_prefix names %q, which services does not list", service)
+			}
+			prefix, ok := value[service].(string)
+			if !ok {
+				return nil, fmt.Errorf("[extension.topcoat] api_prefix.%s must be a path, got %T", service, value[service])
+			}
+			if err := CheckAPIPrefix(prefix); err != nil {
+				return nil, fmt.Errorf("[extension.topcoat] api_prefix.%s: %w", service, err)
+			}
+			for _, other := range slices.Sorted(maps.Keys(prefixes)) {
+				if prefixes[other] == prefix {
+					return nil, fmt.Errorf("[extension.topcoat] api_prefix: %s and %s share %q; give each a distinct path", other, service, prefix)
+				}
+			}
+			prefixes[service] = prefix
+		}
+	default:
+		return nil, fmt.Errorf("[extension.topcoat] api_prefix must be a path or a table of each service's path, got %T", value)
+	}
+	return prefixes, nil
 }
 
 // identityTable decodes pages_identity: true or false, or a table whose
@@ -241,12 +309,40 @@ func under(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
+// DefaultAPIPrefix is where the JSON API is mounted when the config names
+// no apiPrefix.
+const DefaultAPIPrefix = "/api"
+
+// CheckAPIPrefix refuses a JSON API mount prefix that cannot be served
+// under Topcoat: one that does not start with a slash or ends with one,
+// holds a parameter or invalid segment, or is under /_superschematic.
+func CheckAPIPrefix(prefix string) error {
+	switch {
+	case !strings.HasPrefix(prefix, "/"):
+		return fmt.Errorf("the API prefix %q must start with /", prefix)
+	case strings.HasSuffix(prefix, "/"):
+		return fmt.Errorf("the API prefix %q must not end with /", prefix)
+	case strings.ContainsAny(prefix, "{}"):
+		return fmt.Errorf("the API prefix %q must hold no parameter", prefix)
+	}
+	if under(prefix, "/_superschematic") {
+		return fmt.Errorf("the API prefix %q is under /_superschematic, which the crate serves itself", prefix)
+	}
+	for _, segment := range strings.Split(prefix[1:], "/") {
+		if !pageWord(segment) {
+			return fmt.Errorf("the API prefix %q holds %q, which is no path segment (letters, digits and -._~)", prefix, segment)
+		}
+	}
+	return nil
+}
+
 // OutputSchema is the JSON Schema of outputs.topcoat.
 var OutputSchema = json.RawMessage(`{
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "enabled": {"type": "boolean"},
+    "apiPrefix": {"type": "string", "description": "The path the JSON API is mounted under by default (default /api): it starts with /, ends without one, and is not under /_superschematic."},
     "records": {"type": "boolean", "description": "Mirror each type an in-process call returns as a Topcoat record (default true)."},
     "forms": {"type": "boolean", "description": "A form per input type an in-process call takes, and per in-process call with arguments a form submits (default true)."},
     "procedures": {"type": "boolean", "description": "A procedure per operation the browser calls, its arguments and result records (default true; needs records)."},
@@ -281,6 +377,8 @@ var OutputSchema = json.RawMessage(`{
 // Config is the decoded outputs.topcoat.
 type Config struct {
 	Enabled bool `json:"enabled"`
+	// APIPrefix is the default JSON API mount prefix; empty uses /api.
+	APIPrefix string `json:"apiPrefix,omitempty"`
 	// Records, Forms, Procedures and Views are nil when the section leaves
 	// them out, which is on.
 	Records    *bool `json:"records,omitempty"`
@@ -289,6 +387,14 @@ type Config struct {
 	Views      *bool `json:"views,omitempty"`
 	// Pages are off when the section leaves them out.
 	Pages *PagesConfig `json:"pages,omitempty"`
+}
+
+// MountPrefix is the default path the crate's setup mounts the JSON API under.
+func (c Config) MountPrefix() string {
+	if c.APIPrefix != "" {
+		return c.APIPrefix
+	}
+	return DefaultAPIPrefix
 }
 
 // WritesRecords reports whether the crate mirrors the operations' result
@@ -340,10 +446,14 @@ func (c Config) PagesPrefix() string {
 	return DefaultPagesPrefix
 }
 
-// checkPages refuses pages without what they are built on, the records,
-// the forms and the display components, and a prefix they cannot be
-// served under.
-func (c Config) checkPages() error {
+// check validates outputs.topcoat: apiPrefix syntax, pages dependencies
+// and prefix, and non-overlap between apiPrefix and pages.prefix.
+func (c Config) check() error {
+	if c.APIPrefix != "" {
+		if err := CheckAPIPrefix(c.APIPrefix); err != nil {
+			return fmt.Errorf("outputs.topcoat.apiPrefix: %w", err)
+		}
+	}
 	if !c.WritesPages() {
 		return nil
 	}
@@ -352,6 +462,9 @@ func (c Config) checkPages() error {
 	}
 	if err := CheckPagesPrefix(c.PagesPrefix()); err != nil {
 		return fmt.Errorf("outputs.topcoat.pages.prefix: %w", err)
+	}
+	if under(c.PagesPrefix(), c.MountPrefix()) || under(c.MountPrefix(), c.PagesPrefix()) {
+		return fmt.Errorf("outputs.topcoat.pages.prefix %q overlaps outputs.topcoat.apiPrefix %q", c.PagesPrefix(), c.MountPrefix())
 	}
 	return nil
 }
@@ -368,6 +481,9 @@ func configOf(c registry.GenerateContext, table Table) (Config, error) {
 	var cfg Config
 	if c.Outputs == nil || c.Outputs.Raw[OutputKey] == nil {
 		cfg.Enabled = slices.Contains(table.Services, c.Config.Name)
+		if apiPrefix, ok := table.APIPrefixes[c.Config.Name]; cfg.Enabled && ok {
+			cfg.APIPrefix = apiPrefix
+		}
 		if prefix, ok := table.PagesPrefixes[c.Config.Name]; cfg.Enabled && ok {
 			cfg.Pages = &PagesConfig{Enabled: true, Prefix: prefix, Live: table.PagesLive, Identity: table.PagesIdentity}
 		}
@@ -376,7 +492,7 @@ func configOf(c registry.GenerateContext, table Table) (Config, error) {
 	if err := registry.DecodeOutput(c.Outputs, OutputKey, &cfg); err != nil {
 		return cfg, err
 	}
-	return cfg, cfg.checkPages()
+	return cfg, cfg.check()
 }
 
 // enabled runs the generator for a service whose outputs.topcoat is

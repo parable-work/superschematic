@@ -289,8 +289,8 @@ func TestReferencesResolveByTheCoreRule(t *testing.T) {
 		"page: PageRequest::first(crate::api::ProductListProductsArgs::PAGE.max_limit()),",
 		"async fn product_list_products_by_ids(cx: &Cx, values: &[String]) -> Option<Vec<Value>> {",
 		`(!listed.more).then(|| choices_of(&listed.items, "id", Some("name")))`,
-		"async fn product_list_products_search(cx: &Cx, text: &str) -> Option<Result<Listed, String>> {",
-		`Some(Ok(listed)) => Some((choices_of(&listed.items, "sku", Some("name")), listed.more, capped.then(|| TOO_MANY_SEARCHES.to_owned()))),`,
+		"async fn product_list_products_search(cx: &Cx, text: &str, cursor: Option<&str>) -> Option<Result<Listed, String>> {",
+		`options: choices_of(&listed.items, "sku", Some("name")),`,
 		"for chunk in values.chunks(5).take(MAX_LOOKUP_CALLS) {",
 		"async fn product_by_sku_target_labels(cx: &Cx, values: &BTreeSet<String>) -> Vec<Choice> {",
 		"async fn product_target_labels(cx: &Cx, values: &BTreeSet<String>) -> Vec<Choice> {",
@@ -382,31 +382,46 @@ func TestPickersAreWrittenForSearchingOptions(t *testing.T) {
 			`#[shard("/_superschematic/fixture-console-api/_pick/product")]`,
 			"pub async fn product_pick(cx: &Cx, control: PickControl, pick: Pick) -> topcoat::Result<impl View> {",
 			`#[shard("/_superschematic/fixture-console-api/_pick/product-by-sku")]`,
-			"async fn product_target_picks(cx: &Cx, wanted: &[(String, String, bool)]) -> Vec<Option<Pick>> {",
+			"async fn product_target_picks(cx: &Cx, wanted: &[PickWant]) -> Vec<Option<Pick>> {",
 			"let labels = product_target_labels(cx, &missing).await;",
 			`aria-label="Search Products" aria-controls=(control.id.clone()) maxlength="50" @input=$(|e: Event| {`,
 			"            for (i0, row0) in form.lines.iter().enumerate() {\n                let name = format!(\"lines[{i0}].productId\");",
 			`controls.push(("giftSku".to_owned(), form.gift_sku.clone()));`,
-			"form.finds.text(name).to_owned(), form.finds.pressed(name))",
-			"form.finds.text(name).to_owned(), false)",
+			"text: form.finds.text(name).to_owned(),",
+			"cursor: form.finds.cursor(name).map(str::to_owned),",
+			"back: form.finds.back(name).to_vec(),",
+			"pressed: form.finds.pressed(name),",
 			`found = found.with("ids", pairs(&options));`,
 			"#[memoize]\nfn product_list_products_searched(cx: &Cx) -> Searched {",
-			"let capped = !text.is_empty() && !searched.admits(text, *pressed);",
-			"    let presses = signal(cx, || 0_u32);\n    let typed = text.get();\n    let pressed = presses.get() > 0;\n    let held = value.get_untracked();\n    let pick = if pressed || searched.get_untracked() {",
-			"formnovalidate=(true) @click=$(|e: Event| {\n                            e.prevent_default();\n                            presses.increment()\n                        })>\"Find\"</button>",
+			"let capped = (!want.text.is_empty() || cursor.is_some()) && !searched.admits(&key, want.pressed);",
+			"    let presses = signal(cx, || 0_u32);\n    let typed = text.get();\n    let active_cursor = cursor.get();\n    let pressed = presses.get() > 0;\n    let held = value.get_untracked();\n    let history = back.get_untracked();\n    let pick = if pressed || searched.get_untracked() {",
+			"formnovalidate=(true) @click=$(|e: Event| {\n                            e.prevent_default();\n                            cursor.set(None);\n                            back.set(empty_back.to_vec());\n                            presses.increment()\n                        })>\"Find\"</button>",
+			`class="ss-pick-pager"`,
+			`class="ss-pick-next"`,
+			`class="ss-pick-prev"`,
+			`class="ss-pick-first"`,
 		},
 		"choices.rs": {
 			"pub struct Pick {",
+			"pub cursor: Option<String>,",
+			"pub next: Option<String>,",
+			"pub back: Vec<String>,",
 			"pub fn with_pick(mut self, name: impl Into<String>, pick: Pick) -> Self {",
 			"picks: Arc<Vec<(String, Pick)>>,",
 		},
 		"forms.rs": {
 			"pub struct Finds {",
+			"pub cursors: BTreeMap<String, String>,",
+			"pub backs: BTreeMap<String, Vec<String>>,",
 			"use crate::references::{product_by_sku_pick, product_pick};",
 			"    pub finds: Finds,\n",
-			`finds: Finds::from_posted(posted.get("_find")),`,
-			"        if let Some(name) = action.strip_prefix(\"find:\") {\n            self.finds.pressed = Some(name.to_owned());",
+			"finds: Finds::from_posted(posted),",
+			`if let Some(name) = action.strip_prefix("pick-next:") {`,
+			`if let Some(name) = action.strip_prefix("pick-prev:") {`,
+			`if let Some(name) = action.strip_prefix("pick-first:") {`,
 			"    fn removed(&mut self, path: &[Segment]) {",
+			"        renumber_map(&mut self.cursors, list, gone);",
+			"        renumber_map(&mut self.backs, list, gone);",
 			"        self.finds.removed(&path);\n        Some(path)",
 			`Some(pick) => product_pick(control: pick_control(&name, &id, true, errors.invalid(&name), row0.product_id.as_deref(), true), pick: pick.clone()),`,
 			`Some(pick) => product_pick(control: pick_control("productId", "order-list-orders-product-id", false, errors.invalid("productId"), form.product_id.as_deref(), false), pick: pick.clone()),`,
@@ -950,8 +965,8 @@ func TestAReferenceToAnotherAPIsOptions(t *testing.T) {
 			"    let args = " + hosted + "::api::SupplierListSuppliersArgs {",
 			"page: " + hosted + "::api::runtime::page::PageRequest::first(" + hosted + "::api::SupplierListSuppliersArgs::PAGE.max_limit()),",
 			"let page = " + hosted + "::operations::supplier_list_suppliers(cx, args).await.ok()?;",
-			"async fn fixture_console_suppliers_api_supplier_list_suppliers_search(cx: &Cx, text: &str) -> Option<Result<Listed, String>> {",
-			"async fn supplier_target_picks(cx: &Cx, wanted: &[(String, String, bool)]) -> Vec<Option<Pick>> {",
+			"async fn fixture_console_suppliers_api_supplier_list_suppliers_search(cx: &Cx, text: &str, cursor: Option<&str>) -> Option<Result<Listed, String>> {",
+			"async fn supplier_target_picks(cx: &Cx, wanted: &[PickWant]) -> Vec<Option<Pick>> {",
 			"rate_from: Some(|cx: &Cx| try_context::<" + hosted + "::Setup>(cx)?.rate_limits.of(&" + hosted + "::api::operations::SUPPLIER_LIST_SUPPLIERS)),",
 		},
 		"src/pages.rs": {
@@ -1851,44 +1866,211 @@ async fn a_removed_lines_search_text_goes_with_it() {
     assert_eq!(labels(line), ["Anvil"], "{line}");
 }
 
+// The value of a hidden input named name inside a picker's markup.
+fn hidden_value<'a>(picker: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!(r#"<input type="hidden" name="{name}" value=""#);
+    let rest = picker.split_once(&needle)?.1;
+    Some(rest.split_once('"')?.0)
+}
+
+#[tokio::test]
+async fn a_picker_pages_through_matches_by_post_and_get_keeping_selected_value() {
+    let store = Store::new();
+    store.products.lock().unwrap().extend([product(EASEL, "Easel"), product(FUNNEL, "Funnel")]);
+    let app = app(&store);
+    let anvil = wire(&uuid(ANVIL));
+    let crate_id = wire(&uuid(CRATE));
+
+    // Page 1: Anvil, Bucket; has Next, no Previous or First.
+    let page1 = get(&app, "/console/orders/new", "clerk").await;
+    assert_eq!(page1.status, StatusCode::OK, "{}", page1.html);
+    let line1 = picker(&page1.html, "lines[0].productId");
+    assert_eq!(labels(line1), ["Anvil", "Bucket"], "{line1}");
+    assert!(line1.contains(r#"value="pick-next:lines[0].productId""#), "{line1}");
+    assert!(!line1.contains(r#"value="pick-prev:lines[0].productId""#), "{line1}");
+    assert!(!line1.contains(r#"value="pick-first:lines[0].productId""#), "{line1}");
+    let next1 = hidden_value(line1, "_find_next.lines[0].productId").expect("page 1 next cursor").to_owned();
+
+    // Advance to Page 2 while holding Anvil: Crate, Drum appear and Anvil stays selected via lookup.
+    let body = format!(
+        "lines[0].productId={anvil}&lines[0].quantity=1&_find.lines[0].productId=&_find_next.lines[0].productId={next1}&_action=pick-next:lines[0].productId"
+    );
+    let page2 = post(&app, "/console/orders/new", "clerk", &body).await;
+    assert_eq!(page2.status, StatusCode::OK, "{}", page2.html);
+    let line2 = picker(&page2.html, "lines[0].productId");
+    assert_eq!(labels(line2), ["Anvil", "Crate", "Drum"], "{line2}");
+    assert_eq!(chosen(line2), Some(anvil.clone()), "{line2}");
+    assert!(line2.contains(r#"value="pick-first:lines[0].productId""#), "{line2}");
+    assert!(line2.contains(r#"value="pick-prev:lines[0].productId""#), "{line2}");
+    assert!(line2.contains(r#"value="pick-next:lines[0].productId""#), "{line2}");
+    assert_eq!(hidden_value(line2, "_find_cursor.lines[0].productId"), Some(next1.as_str()), "{line2}");
+    assert_eq!(hidden_value(line2, "_find_back.lines[0].productId"), None, "{line2}");
+    let next2 = hidden_value(line2, "_find_next.lines[0].productId").expect("page 2 next cursor").to_owned();
+
+    // Select Crate on Page 2 and advance to Page 3 (Easel, Funnel): Crate stays selected, no Next.
+    let body = format!(
+        "lines[0].productId={crate_id}&lines[0].quantity=1&_find.lines[0].productId=&_find_cursor.lines[0].productId={next1}&_find_next.lines[0].productId={next2}&_action=pick-next:lines[0].productId"
+    );
+    let page3 = post(&app, "/console/orders/new", "clerk", &body).await;
+    assert_eq!(page3.status, StatusCode::OK, "{}", page3.html);
+    let line3 = picker(&page3.html, "lines[0].productId");
+    assert_eq!(labels(line3), ["Crate", "Easel", "Funnel"], "{line3}");
+    assert_eq!(chosen(line3), Some(crate_id.clone()), "{line3}");
+    assert!(line3.contains(r#"value="pick-first:lines[0].productId""#), "{line3}");
+    assert!(line3.contains(r#"value="pick-prev:lines[0].productId""#), "{line3}");
+    assert!(!line3.contains(r#"value="pick-next:lines[0].productId""#), "{line3}");
+    assert_eq!(hidden_value(line3, "_find_cursor.lines[0].productId"), Some(next2.as_str()), "{line3}");
+    assert_eq!(hidden_value(line3, "_find_back.lines[0].productId"), Some(next1.as_str()), "{line3}");
+
+    // Previous from Page 3 returns to Page 2 (Crate, Drum) with Crate selected.
+    let body = format!(
+        "lines[0].productId={crate_id}&lines[0].quantity=1&_find.lines[0].productId=&_find_cursor.lines[0].productId={next2}&_find_back.lines[0].productId={next1}&_action=pick-prev:lines[0].productId"
+    );
+    let back_to_2 = post(&app, "/console/orders/new", "clerk", &body).await;
+    assert_eq!(back_to_2.status, StatusCode::OK, "{}", back_to_2.html);
+    let line_b2 = picker(&back_to_2.html, "lines[0].productId");
+    assert_eq!(labels(line_b2), ["Crate", "Drum"], "{line_b2}");
+    assert_eq!(chosen(line_b2), Some(crate_id.clone()), "{line_b2}");
+    assert_eq!(hidden_value(line_b2, "_find_cursor.lines[0].productId"), Some(next1.as_str()), "{line_b2}");
+    assert_eq!(hidden_value(line_b2, "_find_back.lines[0].productId"), None, "{line_b2}");
+
+    // Previous from Page 2 returns to Page 1 (Anvil, Bucket) with Crate kept selected via lookup.
+    let body = format!(
+        "lines[0].productId={crate_id}&lines[0].quantity=1&_find.lines[0].productId=&_find_cursor.lines[0].productId={next1}&_action=pick-prev:lines[0].productId"
+    );
+    let back_to_1 = post(&app, "/console/orders/new", "clerk", &body).await;
+    assert_eq!(back_to_1.status, StatusCode::OK, "{}", back_to_1.html);
+    let line_b1 = picker(&back_to_1.html, "lines[0].productId");
+    assert_eq!(labels(line_b1), ["Crate", "Anvil", "Bucket"], "{line_b1}");
+    assert_eq!(chosen(line_b1), Some(crate_id.clone()), "{line_b1}");
+    assert!(!line_b1.contains(r#"value="pick-prev:lines[0].productId""#), "{line_b1}");
+
+    // First from Page 3 jumps straight back to Page 1.
+    let body = format!(
+        "lines[0].productId={crate_id}&lines[0].quantity=1&_find.lines[0].productId=&_find_cursor.lines[0].productId={next2}&_find_back.lines[0].productId={next1}&_action=pick-first:lines[0].productId"
+    );
+    let first = post(&app, "/console/orders/new", "clerk", &body).await;
+    let line_f = picker(&first.html, "lines[0].productId");
+    assert_eq!(labels(line_f), ["Crate", "Anvil", "Bucket"], "{line_f}");
+    assert!(!line_f.contains(r#"value="pick-prev:lines[0].productId""#), "{line_f}");
+
+    // Pressing Find on Page 2 clears cursor and back so the new search starts at Page 1.
+    let body = format!(
+        "lines[0].productId=&lines[0].quantity=1&_find.lines[0].productId=dr&_find_cursor.lines[0].productId={next2}&_find_back.lines[0].productId={next1}&_action=find:lines[0].productId"
+    );
+    let found = post(&app, "/console/orders/new", "clerk", &body).await;
+    let line_found = picker(&found.html, "lines[0].productId");
+    assert_eq!(labels(line_found), ["Drum"], "{line_found}");
+    assert_eq!(hidden_value(line_found, "_find_cursor.lines[0].productId"), None, "{line_found}");
+
+    // Removing row 0 moves row 1's active cursor and back history up to row 0.
+    let body = format!(
+        "lines[0].productId=&lines[0].quantity=1&lines[1].productId=&lines[1].quantity=2&_find.lines[0].productId=an&_find_cursor.lines[1].productId={next2}&_find_back.lines[1].productId={next1}&_action=remove:lines[0]"
+    );
+    let removed = post(&app, "/console/orders/new", "clerk", &body).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.html);
+    let moved = picker(&removed.html, "lines[0].productId");
+    assert_eq!(labels(moved), ["Easel", "Funnel"], "{moved}");
+    assert_eq!(hidden_value(moved, "_find_cursor.lines[0].productId"), Some(next2.as_str()), "{moved}");
+    assert_eq!(hidden_value(moved, "_find_back.lines[0].productId"), Some(next1.as_str()), "{moved}");
+
+    // A malformed or refused cursor resets cleanly to Page 1.
+    for bad in ["not-a-cursor!", "e30"] {
+        let body = format!(
+            "lines[0].productId=&lines[0].quantity=1&_find_cursor.lines[0].productId={bad}&_find_back.lines[0].productId={next1}&_action=add:lines"
+        );
+        let reset = post(&app, "/console/orders/new", "clerk", &body).await;
+        assert_eq!(reset.status, StatusCode::OK, "{}", reset.html);
+        let line_reset = picker(&reset.html, "lines[0].productId");
+        assert_eq!(labels(line_reset), ["Anvil", "Bucket"], "{bad}: {line_reset}");
+        assert_eq!(hidden_value(line_reset, "_find_cursor.lines[0].productId"), None, "{bad}: {line_reset}");
+        assert!(!line_reset.contains(r#"value="pick-prev:lines[0].productId""#), "{bad}: {line_reset}");
+    }
+
+    // Non-JS GET filter picker pages with _find_page without using _action.
+    let filter1 = get(&app, &format!("/console/orders?productId={anvil}"), "clerk").await;
+    let fp1 = picker(&filter1.html, "productId");
+    assert_eq!(labels(fp1), ["Anvil", "Bucket"], "{fp1}");
+    assert!(!fp1.contains("_action"), "{fp1}");
+    let fnext1 = hidden_value(fp1, "_find_next.productId").expect("filter next cursor");
+    let filter2 = get(&app, &format!("/console/orders?productId={anvil}&_find_next.productId={fnext1}&_find_page.productId=next"), "clerk").await;
+    let fp2 = picker(&filter2.html, "productId");
+    assert_eq!(labels(fp2), ["Anvil", "Crate", "Drum"], "{fp2}");
+    assert_eq!(chosen(fp2), Some(anvil.clone()), "{fp2}");
+    let filter_back = get(&app, &format!("/console/orders?productId={anvil}&_find_cursor.productId={fnext1}&_find_page.productId=prev"), "clerk").await;
+    let fpb = picker(&filter_back.html, "productId");
+    assert_eq!(labels(fpb), ["Anvil", "Bucket"], "{fpb}");
+    assert_eq!(chosen(fpb), Some(anvil), "{fpb}");
+}
+
 #[tokio::test]
 async fn a_pickers_shard_renders_what_the_text_finds() {
     let store = Store::new();
+    store.products.lock().unwrap().extend([product(EASEL, "Easel"), product(FUNNEL, "Funnel")]);
     let app = app(&store);
     let new = get(&app, "/console/orders/new", "clerk").await;
     let line = picker(&new.html, "lines[0].productId");
-    // The box's input sets the shard's searched and text signals, the
-    // select's change its value signal.
+    // The box's input sets searched, cursor, back and text signals; Find sets
+    // cursor, back and increments presses; Next sets searched, cursor and back.
     let identity = between(&new.html, r#"::topcoat::shard::start("/_superschematic/fixture-console-api/_pick/product", ""#, "\"");
     let ids = |markup: &str| -> Vec<String> {
         markup.split("&quot;Signal&quot;,&quot;id&quot;:&quot;").skip(1).map(|rest| rest.split("&quot;").next().unwrap().to_owned()).collect()
     };
     let input = between(line, r#"<input type="search""#, "<button");
-    let signals = ids(input);
-    assert_eq!(signals.len(), 2, "{line}");
-    // Find's click counts its presses in a signal of its own, which the
-    // shard reads tracked: each press renders it again, the text unchanged
-    // too.
+    let input_signals = ids(input);
+    assert_eq!(input_signals.len(), 4, "{line}");
     let find = between(line, r#"value="find:lines[0].productId""#, "</button>");
-    let presses = ids(find);
-    assert_eq!(presses.len(), 1, "{find}");
-    assert!(!signals.contains(&presses[0]), "{line}");
-    assert!(new.html.contains(&format!("::topcoat::dep(\"{}\")", presses[0])), "the shard does not depend on Find's presses: {}", new.html);
+    let find_signals = ids(find);
+    assert_eq!(find_signals.len(), 3, "{find}");
+    let next_btn = between(line, r#"value="pick-next:lines[0].productId""#, "</button>");
+    let next_signals = ids(next_btn);
+    assert_eq!(next_signals.len(), 3, "{next_btn}");
+
+    let presses_id = find_signals.iter().find(|id| !input_signals.contains(id)).expect("presses signal").clone();
+    let text_id = input_signals.iter().find(|id| !next_signals.contains(id)).expect("text signal").clone();
+    let searched_id = next_signals.iter().find(|id| !find_signals.contains(id)).expect("searched signal").clone();
+    let shared: Vec<String> = find_signals.iter().filter(|id| next_signals.contains(id)).cloned().collect();
+    assert_eq!(shared.len(), 2, "cursor and back signals: {shared:?}");
+    let (cursor_id, back_id) = if new.html.contains(&format!("::topcoat::dep(\"{}\")", shared[0])) {
+        (shared[0].clone(), shared[1].clone())
+    } else {
+        (shared[1].clone(), shared[0].clone())
+    };
+    assert!(new.html.contains(&format!("::topcoat::dep(\"{presses_id}\")")), "shard lacks dep on presses: {}", new.html);
+    assert!(new.html.contains(&format!("::topcoat::dep(\"{cursor_id}\")")), "shard lacks dep on cursor: {}", new.html);
+    let next1 = hidden_value(line, "_find_next.lines[0].productId").expect("page 1 next cursor").to_owned();
     store.calls();
+
     // The reader typed dr with Bucket held: the shard lists Drum, and
     // Bucket, named through the lookup, stays selected.
     let bucket = wire(&uuid(BUCKET));
-    // The arguments as the runtime sends them back, records, a list and an
-    // option tagged as the shard's start marker writes them.
+    let anvil = wire(&uuid(ANVIL));
     let record = |fields: serde_json::Value| serde_json::json!({"t": "Record", "v": fields});
-    let control = record(serde_json::json!({"name": "lines[0].productId", "id": "order-input-lines-0-product-id", "required": true, "invalid": false, "value": bucket, "post": true}));
-    let pick = |text: &str, options: Vec<serde_json::Value>, more: bool| {
-        record(serde_json::json!({"text": text, "options": {"t": "Vec", "bits": 64, "v": options}, "more": more, "refused": {"t": "Option", "v": null}}))
+    let control = |held: &str| {
+        record(serde_json::json!({"name": "lines[0].productId", "id": "order-input-lines-0-product-id", "required": true, "invalid": false, "value": held, "post": true}))
     };
-    let body = serde_json::json!({"args": [control, pick("", Vec::new(), false)], "signals": {signals[0].clone(): true, signals[1].clone(): "dr"}});
-    let mut request = http::Request::builder().method("POST").uri("/_superschematic/fixture-console-api/_pick/product").header("x-caller", "clerk");
-    request = request.header(header::CONTENT_TYPE, "application/json").header("x-topcoat-identity", identity);
-    let response = app.handle(request.body(Body::from(body.to_string())).unwrap()).await;
+    let pick = |text: &str, options: Vec<serde_json::Value>, more: bool| {
+        record(serde_json::json!({
+            "text": text,
+            "options": {"t": "Vec", "bits": 64, "v": options},
+            "more": more,
+            "cursor": {"t": "Option", "v": null},
+            "next": {"t": "Option", "v": null},
+            "back": {"t": "Vec", "bits": 64, "v": []},
+            "refused": {"t": "Option", "v": null}
+        }))
+    };
+    let call_shard = |body: serde_json::Value, with_identity: bool| {
+        let mut request = http::Request::builder().method("POST").uri("/_superschematic/fixture-console-api/_pick/product").header("x-caller", "clerk");
+        request = request.header(header::CONTENT_TYPE, "application/json");
+        if with_identity {
+            request = request.header("x-topcoat-identity", identity);
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+
+    let body = serde_json::json!({"args": [control(&bucket), pick("", Vec::new(), false)], "signals": {searched_id.clone(): true, text_id.clone(): "dr"}});
+    let response = app.handle(call_shard(body, true)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
     let shard = picker(&html, "lines[0].productId");
@@ -1896,29 +2078,80 @@ async fn a_pickers_shard_renders_what_the_text_finds() {
     assert_eq!(labels(shard), ["Bucket", "Drum"], "{shard}");
     assert_eq!(chosen(shard), Some(bucket.clone()), "{shard}");
     assert_eq!(store.calls(), (1, vec![vec![bucket.clone()]]), "one listing of the text, one lookup of the value");
+
+    // Live JS signal paging: Next -> Page 2 -> Next -> Page 3 -> Previous -> Page 2 -> Previous -> Page 1,
+    // keeping Anvil selected across pages via product_target_labels.
+    let body = serde_json::json!({
+        "args": [control(&anvil), pick("", Vec::new(), true)],
+        "signals": {
+            searched_id.clone(): true,
+            text_id.clone(): "",
+            cursor_id.clone(): {"t": "Option", "v": next1.clone()},
+            back_id.clone(): {"t": "Vec", "bits": 64, "v": []}
+        }
+    });
+    let response = app.handle(call_shard(body, true)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+    let p2 = picker(&html, "lines[0].productId");
+    assert_eq!(labels(p2), ["Anvil", "Crate", "Drum"], "{p2}");
+    assert_eq!(chosen(p2), Some(anvil.clone()), "{p2}");
+    assert!(p2.contains(r#"class="ss-pick-prev""#) && p2.contains(r#"class="ss-pick-next""#), "{p2}");
+    let next2 = hidden_value(p2, "_find_next.lines[0].productId").expect("shard page 2 next cursor").to_owned();
+    assert_eq!(store.calls(), (1, vec![vec![anvil.clone()]]), "page 2 listing and lookup of Anvil");
+
+    // Page 3 via shard: Easel, Funnel with Anvil still kept, no Next button.
+    let body = serde_json::json!({
+        "args": [control(&anvil), pick("", Vec::new(), true)],
+        "signals": {
+            searched_id.clone(): true,
+            text_id.clone(): "",
+            cursor_id.clone(): {"t": "Option", "v": next2},
+            back_id.clone(): {"t": "Vec", "bits": 64, "v": [next1.clone()]}
+        }
+    });
+    let response = app.handle(call_shard(body, true)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+    let p3 = picker(&html, "lines[0].productId");
+    assert_eq!(labels(p3), ["Anvil", "Easel", "Funnel"], "{p3}");
+    assert_eq!(chosen(p3), Some(anvil.clone()), "{p3}");
+    assert!(p3.contains(r#"class="ss-pick-prev""#) && !p3.contains(r#"class="ss-pick-next""#), "{p3}");
+    store.calls();
+
+    // Previous back to Page 1 (cursor: None, back: []): Anvil, Bucket with Anvil selected and no extra lookup.
+    let body = serde_json::json!({
+        "args": [control(&anvil), pick("", Vec::new(), true)],
+        "signals": {
+            searched_id.clone(): true,
+            text_id.clone(): "",
+            cursor_id.clone(): {"t": "Option", "v": null},
+            back_id.clone(): {"t": "Vec", "bits": 64, "v": []}
+        }
+    });
+    let response = app.handle(call_shard(body, true)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+    let p1 = picker(&html, "lines[0].productId");
+    assert_eq!(labels(p1), ["Anvil", "Bucket"], "{p1}");
+    assert_eq!(chosen(p1), Some(anvil), "{p1}");
+    assert!(!p1.contains(r#"class="ss-pick-prev""#), "{p1}");
+    assert_eq!(store.calls(), (1, vec![]), "page 1 listing with Anvil on page needs no lookup");
+
     // A press of Find with the text as the page rendered it, after a post
     // say, searches it: the pick it was given is stale.
     let press = serde_json::json!({"t": "u32", "bits": 32, "v": "1"});
     let stale = pick("dr", vec![record(serde_json::json!({"value": "v", "label": "V"}))], true);
-    let body = serde_json::json!({"args": [control, stale], "signals": {signals[0].clone(): false, signals[1].clone(): "dr", presses[0].clone(): press}});
-    let mut request = http::Request::builder().method("POST").uri("/_superschematic/fixture-console-api/_pick/product").header("x-caller", "clerk");
-    request = request.header(header::CONTENT_TYPE, "application/json").header("x-topcoat-identity", identity);
-    let response = app.handle(request.body(Body::from(body.to_string())).unwrap()).await;
+    let body = serde_json::json!({"args": [control(&bucket), stale], "signals": {searched_id: false, text_id: "dr", presses_id: press}});
+    let response = app.handle(call_shard(body, true)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
     assert_eq!(labels(picker(&html, "lines[0].productId")), ["Bucket", "Drum"], "{html}");
-    assert_eq!(store.calls(), (1, vec![vec![bucket]]), "the text searched again");
+    assert_eq!(store.calls(), (1, vec![vec![bucket.clone()]]), "the text searched again");
+
     // Without the searched signal the shard renders the pick it was given.
-    let body = serde_json::json!({"args": [control, pick("x", vec![record(serde_json::json!({"value": "v", "label": "V"}))], true)]});
-    let response = app.handle(
-        http::Request::builder()
-            .method("POST")
-            .uri("/_superschematic/fixture-console-api/_pick/product")
-            .header("x-caller", "clerk")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    ).await;
+    let body = serde_json::json!({"args": [control(&bucket), pick("x", vec![record(serde_json::json!({"value": "v", "label": "V"}))], true)]});
+    let response = app.handle(call_shard(body, false)).await;
     let html = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
     assert_eq!(labels(picker(&html, "lines[0].productId")), ["V"], "{html}");
     assert_eq!(store.calls(), (0, vec![]));
@@ -2672,7 +2905,8 @@ async fn a_reference_to_a_dependencys_type_offers_and_names_its_items() {
 // hostedAppTest is tests/app.rs of the Topcoat crate of the copy of
 // fixture-console-api whose Supplier, and its options, are
 // fixture-console-suppliers-api's, which one app hosts beside it.
-const hostedAppTest = `use std::sync::{Arc, Mutex};
+const hostedAppTest = `use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use http::request::Parts;
@@ -2688,7 +2922,7 @@ use schemas_fixture_console_api_topcoat::{PageAuthenticator, RouterBuilderFixtur
 use schemas_fixture_console_suppliers_api_topcoat as suppliers;
 use suppliers::RouterBuilderFixtureConsoleSuppliersApiExt;
 use topcoat::context::Cx;
-use topcoat::router::{header, page, to_bytes, Body, Router, RouterBuilderDiscoverExt, StatusCode};
+use topcoat::router::{header, page, to_bytes, Body, RemoteAddr, Router, RouterBuilderDiscoverExt, StatusCode};
 use topcoat::view::{view, View};
 
 #[path = "support/enter.rs"]
@@ -2781,12 +3015,15 @@ impl suppliers::api::SupplierImplementation for Directory {
     }
 }
 
-struct NoRequests;
+struct HeaderAuth;
 
 #[async_trait]
-impl Authenticator for NoRequests {
-    async fn authenticate(&self, _request: &Parts) -> Result<Option<Principal>, ApiError> {
-        Ok(None)
+impl Authenticator for HeaderAuth {
+    async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+        match request.headers.get("x-caller").and_then(|value| value.to_str().ok()) {
+            Some("clerk") => Ok(clerk()),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -2819,12 +3056,12 @@ fn console(shop: &Arc<Shop>) -> Implementations {
         review: Arc::clone(shop) as _,
         site: Arc::clone(shop) as _,
         supplier: Arc::clone(shop) as _,
-        authenticator: Arc::new(NoRequests),
+        authenticator: Arc::new(HeaderAuth),
     }
 }
 
 fn directory() -> suppliers::api::Implementations {
-    suppliers::api::Implementations { supplier: Arc::new(Directory), authenticator: Arc::new(NoRequests) }
+    suppliers::api::Implementations { supplier: Arc::new(Directory), authenticator: Arc::new(HeaderAuth) }
 }
 
 fn shop() -> Arc<Shop> {
@@ -2956,7 +3193,15 @@ async fn a_pickers_shard_meets_the_suppliers_rate_limit() {
     // is the route's 429, with Retry-After, in the place of the picker.
     let record = |fields: serde_json::Value| serde_json::json!({"t": "Record", "v": fields});
     let control = record(serde_json::json!({"name": "supplierId", "id": "product-input-supplier-id", "required": true, "invalid": false, "value": "", "post": true}));
-    let pick = record(serde_json::json!({"text": "", "options": {"t": "Vec", "bits": 64, "v": []}, "more": false, "refused": {"t": "Option", "v": null}}));
+    let pick = record(serde_json::json!({
+        "text": "",
+        "options": {"t": "Vec", "bits": 64, "v": []},
+        "more": false,
+        "cursor": {"t": "Option", "v": null},
+        "next": {"t": "Option", "v": null},
+        "back": {"t": "Vec", "bits": 64, "v": []},
+        "refused": {"t": "Option", "v": null}
+    }));
     let body = serde_json::json!({"args": [control, pick]}).to_string();
     let mut answers = Vec::new();
     for _ in 0..4 {
@@ -3013,6 +3258,76 @@ async fn two_services_serve_their_pages_and_one_json_api() {
     let api = get(&app, "/api/products").await;
     assert_eq!(api.status, StatusCode::UNAUTHORIZED, "{}", api.html);
     assert!(api.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|kind| kind.contains("json")), "{:?}", api.headers);
+}
+
+#[tokio::test]
+async fn two_services_serve_both_json_apis_under_distinct_prefixes_with_client_address() {
+    let shop = shop();
+    let multi = Router::builder()
+        .discover()
+        .with(Settings::new().title("Shop console"))
+        .fixture_console_api_at("/api/shop", console(&shop), Clerk)
+        .fixture_console_suppliers_api_at("/api/suppliers", directory(), Clerk)
+        .build();
+
+    async fn call(router: &Router, uri: &str, ip: Option<[u8; 4]>) -> Answer {
+        let mut request = http::Request::builder().method("GET").uri(uri).header("x-caller", "clerk");
+        if let Some(ip) = ip {
+            request = request.extension(RemoteAddr(SocketAddr::from((ip, 40000))));
+        }
+        let response = router.handle(request.body(Body::empty()).unwrap()).await;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        Answer { status, headers, html: body }
+    }
+
+    // Both JSON APIs respond under their distinct prefixes, including OpenAPI docs.
+    let shop_products = call(&multi, "/api/shop/products", None).await;
+    assert_eq!(shop_products.status, StatusCode::OK, "{}", shop_products.html);
+    assert!(shop_products.html.contains("Anvil"), "{}", shop_products.html);
+    let supplier_list = call(&multi, "/api/suppliers/suppliers?q=bo", None).await;
+    assert_eq!(supplier_list.status, StatusCode::OK, "{}", supplier_list.html);
+    assert!(supplier_list.html.contains("Bolt") && !supplier_list.html.contains("Acme"), "{}", supplier_list.html);
+    assert_eq!(call(&multi, "/api/shop/openapi.json", None).await.status, StatusCode::OK);
+    assert_eq!(call(&multi, "/api/suppliers/openapi.json", None).await.status, StatusCode::OK);
+
+    // ClientAddress attaches each client's IP on the non-/api mount /api/suppliers,
+    // so listSuppliers' 3/min rate limit counts Ada and Bob separately.
+    let (ada, bob) = (Some([10, 0, 0, 1]), Some([10, 0, 0, 2]));
+    for _ in 0..3 {
+        assert_eq!(call(&multi, "/api/suppliers/suppliers", ada).await.status, StatusCode::OK);
+    }
+    let limited = call(&multi, "/api/suppliers/suppliers", ada).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS, "{}", limited.html);
+    assert!(limited.headers.contains_key(header::RETRY_AFTER), "{:?}", limited.headers);
+    assert_eq!(call(&multi, "/api/suppliers/suppliers", bob).await.status, StatusCode::OK);
+
+    // Mounting one service at default /api and another at a normalized prefix
+    // ("api/second/" -> "/api/second") also serves both cleanly.
+    let mixed = Router::builder()
+        .discover()
+        .with(Settings::new().title("Shop console"))
+        .fixture_console_api(console(&shop), Clerk)
+        .fixture_console_suppliers_api_at("api/second/", directory(), Clerk)
+        .build();
+    let p = call(&mixed, "/api/products", None).await;
+    assert_eq!(p.status, StatusCode::OK, "{}", p.html);
+    assert!(p.html.contains("Anvil"), "{}", p.html);
+    let s = call(&mixed, "/api/second/suppliers", None).await;
+    assert_eq!(s.status, StatusCode::OK, "{}", s.html);
+    assert!(s.html.contains("Acme"), "{}", s.html);
+}
+
+#[test]
+fn invalid_api_mount_prefixes_are_refused() {
+    for bad in ["", "/", "///", "/_superschematic", "/_superschematic/x", "/api/{id}", "/api//shop"] {
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Router::builder().fixture_console_suppliers_api_at(bad, directory(), Clerk).build()
+        }));
+        assert!(built.is_err(), "invalid prefix {bad:?} built without panicking");
+    }
 }
 
 #[test]

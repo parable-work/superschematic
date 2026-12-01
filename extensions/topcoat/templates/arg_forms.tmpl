@@ -110,7 +110,7 @@ impl {{ .Name }} {
             input: {{ .Struct.Name }}::from_post(&posted),
 {{- end }}
 {{- if .Picks }}
-            finds: Finds::from_posted(posted.get("_find")),
+            finds: Finds::from_posted(&posted),
 {{- end }}
 {{- if .OwnAction }}
             row_action: posted.get("_action").text(),
@@ -328,9 +328,7 @@ impl {{ .Name }} {
         let Some(action) = self.input.row_action.take() else {
             return false;
         };
-        if let Some(name) = action.strip_prefix("find:") {
-            self.finds.pressed = Some(name.to_owned());
-        }
+        self.finds.apply_action(&action);
 {{- if .Input.Struct.Rows }}
         if let Some(removed) = self.input.apply(&action) {
             self.finds.removed(&removed);
@@ -340,8 +338,8 @@ impl {{ .Name }} {
 {{- end }}
         true
 {{- else if .Picks }}
-        if let Some(name) = self.input.row_action.as_deref().and_then(|action| action.strip_prefix("find:")) {
-            self.finds.pressed = Some(name.to_owned());
+        if let Some(action) = self.input.row_action.as_deref() {
+            self.finds.apply_action(action);
         }
         self.input.apply_action()
 {{- else }}
@@ -350,17 +348,16 @@ impl {{ .Name }} {
     }
 {{- else }}
 
-    /// Applies the picker's "Find" that submitted the form, `row_action`,
-    /// `find:` and its name, which it records as pressed (D61, amended):
-    /// true when one did, and the page renders the form again with what its
-    /// text finds, without calling the operation.
+    /// Applies the picker's button action that submitted the form,
+    /// `row_action` (`find:`, `pick-next:`, `pick-prev:`, or `pick-first:`
+    /// and its control's name), updating its paging state and recording it
+    /// as pressed (D61, amended): true when one did, and the page renders
+    /// the form again without calling the operation.
     pub fn apply_action(&mut self) -> bool {
         let Some(action) = self.row_action.take() else {
             return false;
         };
-        if let Some(name) = action.strip_prefix("find:") {
-            self.finds.pressed = Some(name.to_owned());
-        }
+        self.finds.apply_action(&action);
         true
     }
 {{- end }}

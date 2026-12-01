@@ -238,24 +238,33 @@ func reserved(st *formStruct) error {
 }
 
 // rowActionName is the name of a form's row buttons, whose value is the
-// row action (add:rooms, remove:rooms[1]), and of a picker's "Find"
-// (find:lines[0].productId).
+// row action (add:rooms, remove:rooms[1]), and of a picker's buttons
+// (find:lines[0].productId, pick-next:lines[0].productId,
+// pick-prev:lines[0].productId, pick-first:lines[0].productId).
 const rowActionName = "_action"
 
-// findName is the name a picker's search box is under: `_find.` and its
-// control's name (D61, amended).
-const findName = "_find"
+// findName and its paging companions are the form field prefixes a
+// picker's controls are under: `_find.`, `_find_cursor.`, `_find_back.`,
+// `_find_next.`, and `_find_page.` before its control's name (D61, amended).
+const (
+	findName       = "_find"
+	findCursorName = "_find_cursor"
+	findBackName   = "_find_back"
+	findNextName   = "_find_next"
+	findPageName   = "_find_page"
+)
 
 // reservedPicks refuses a form with a picker whose field would be named as
-// what the form keeps for its pickers: finds, their texts, which the JSON
-// name _find holds, and row_action, the "Find" pressed, which the JSON name
+// what the form keeps for its pickers: finds, their texts and paging state,
+// which the JSON names _find, _find_cursor, _find_back, _find_next and
+// _find_page hold, and row_action, the button pressed, which the JSON name
 // _action holds.
 func reservedPicks(form string, fields []*formField) error {
 	for _, f := range fields {
 		switch {
 		case f.Name == "finds":
 			return fmt.Errorf("topcoat: form %s: field %s is the form's finds, its pickers' texts (D61, amended)", form, f.JSONName)
-		case f.JSONName == findName:
+		case f.JSONName == findName || f.JSONName == findCursorName || f.JSONName == findBackName || f.JSONName == findNextName || f.JSONName == findPageName:
 			return fmt.Errorf("topcoat: form %s: field %s has the name of the form's search boxes", form, f.JSONName)
 		case f.Name == "row_action":
 			return fmt.Errorf("topcoat: form %s: field %s is the form's row_action, the picker whose Find is pressed", form, f.JSONName)

@@ -50,10 +50,12 @@ func TestTheCrateServesAStackApp(t *testing.T) {
 	for _, want := range []string{
 		"fn fixture_app_api_with_parts(self, parts: impl Into<AppParts>) -> Self;",
 		"fn fixture_app_api_with_parts_and_api(self, parts: impl Into<AppParts>) -> Self;",
-		"set_up_parts(self, parts.into(), false)",
-		"set_up_parts(self, parts.into(), true)",
+		"fn fixture_app_api_with_parts_at(self, prefix: &str, parts: impl Into<AppParts>) -> Self;",
+		`set_up_parts(self, parts.into(), None)`,
+		`set_up_parts(self, parts.into(), Some("/api"))`,
+		`set_up_parts(self, parts.into(), Some(prefix))`,
 		"let page_authenticator: Arc<dyn PageAuthenticator> = Arc::new(IdentityPageAuthenticator::of(&parts.implementations));",
-		"set_up(router, parts.implementations, page_authenticator, api)",
+		"set_up(router, parts.implementations, page_authenticator, api_prefix)",
 		"impl From<api::apps::BackofficeParts> for AppParts {",
 	} {
 		if !strings.Contains(string(lib), want) {
@@ -264,6 +266,22 @@ async fn the_parts_set_up_the_pages_and_the_api() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parts_set_up_the_api_at_a_custom_prefix() {
+    let parts = parts(SocketAddr::from(([127, 0, 0, 1], 0))).await;
+    let router = Router::builder().discover().fixture_app_api_with_parts_at("/api/notes-service", parts).build();
+
+    // Default /api is not mounted; custom prefix serves the JSON API.
+    let reply = send(&router, "GET", "/api/notes/count", &[], None).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    let credentials = json!({"login": "ada@example.com", "password": PASSWORD, "session": "cookie"});
+    let login = send(&router, "POST", "/api/notes-service/auth/login", &[("sec-fetch-site", "same-origin")], Some(credentials)).await;
+    assert_eq!(login.status, StatusCode::OK, "{}", login.body);
+    let ada = login.cookies.first().expect("the session cookie").split(';').next().unwrap().to_string();
+    let reply = send(&router, "GET", "/api/notes-service/notes/count", &[("cookie", &ada)], None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
 // A GET of path on addr over a socket of its own, which answers the status
 // line.
 fn get(addr: SocketAddr, path: &str) -> String {
@@ -367,12 +385,14 @@ func TestAppPartsOfAnAPIWithoutIdentityBuild(t *testing.T) {
 	}{
 		{"own auth", true, []string{
 			"fn fixture_app_api_with_parts(self, parts: impl Into<AppParts>, page_authenticator: impl PageAuthenticator) -> Self;",
+			"fn fixture_app_api_with_parts_at(self, prefix: &str, parts: impl Into<AppParts>, page_authenticator: impl PageAuthenticator) -> Self;",
 			"///     let page_authenticator = MyPageAuthenticator::new(&parts.implementations);",
-			"set_up_parts(self, parts.into(), Arc::new(page_authenticator), true)",
+			`set_up_parts(self, parts.into(), Arc::new(page_authenticator), Some("/api"))`,
 		}, ownAuthAppTest},
 		{"no auth", false, []string{
 			"fn fixture_app_api_with_parts(self, parts: impl Into<AppParts>) -> Self;",
-			"set_up(router, parts.implementations, api)",
+			"fn fixture_app_api_with_parts_at(self, prefix: &str, parts: impl Into<AppParts>) -> Self;",
+			"set_up(router, parts.implementations, api_prefix)",
 		}, noAuthAppTest},
 	} {
 		t.Run(c.name, func(t *testing.T) {

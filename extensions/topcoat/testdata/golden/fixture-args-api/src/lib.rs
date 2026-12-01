@@ -4,9 +4,10 @@
 //! mounts the JSON API at `/api`, its routes given the client's address,
 //! and keeps the implementations for the in-process calls of `operations`,
 //! which pages, shards and procedures make by each route's rules.
-//! `fixture_args_api_without_api` keeps them and mounts no JSON API, for an app
-//! that hosts several services' crates and serves at most one JSON API at
-//! `/api` (D61, amended).
+//! `fixture_args_api_at` mounts the JSON API under a chosen prefix (for example
+//! `/api/fixture-args-api`) so one app can serve several services' JSON APIs
+//! under distinct prefixes (D61, amended).
+//! `fixture_args_api_without_api` keeps them and mounts no JSON API.
 //! It makes one registry of the operations' rate limiters
 //! (`Setup.rate_limits`), which the JSON API's routes take theirs from,
 //! and every procedure, page and picker's shard that meets a route's rate
@@ -46,7 +47,7 @@ use api::{build_router_with, Implementations, RouterOptions};
 use topcoat::context::{Cx, try_context};
 use topcoat::router::request::{client_ip, parts};
 use topcoat::router::tower::TowerRoute;
-use topcoat::router::{Body, Layer, LayerFuture, Next, Path, RouterBuilder};
+use topcoat::router::{Body, Layer, LayerFuture, Next, Path, PathBuf, RouterBuilder, Uri};
 
 /// What `fixture_args_api` keeps in the router's context for the in-process calls.
 pub struct Setup {
@@ -72,37 +73,57 @@ pub trait RouterBuilderFixtureArgsApiExt {
     #[must_use]
     fn fixture_args_api(self, implementations: Implementations) -> Self;
 
+    /// Like `fixture_args_api`, mounting the JSON API at `prefix` (normalized to a
+    /// leading `/` and no trailing `/`, for example `/api/fixture-args-api`)
+    /// so one Topcoat app can serve several services' JSON APIs under
+    /// distinct prefixes (D61, amended).
+    #[must_use]
+    fn fixture_args_api_at(self, prefix: &str, implementations: Implementations) -> Self;
+
     /// Keeps `implementations` for the in-process
     /// calls of `operations`, with its own registry of rate limiters, and mounts no JSON API: for an app that hosts
     /// several services' crates (D61, amended), each one's pages and calls,
-    /// which serves at most one service's JSON API at `/api`, since a second
-    /// `/api/{*rest}` is a route Topcoat refuses.
+    /// without exposing this service's JSON API.
     #[must_use]
     fn fixture_args_api_without_api(self, implementations: Implementations) -> Self;
 }
 
 impl RouterBuilderFixtureArgsApiExt for RouterBuilder {
     fn fixture_args_api(self, implementations: Implementations) -> Self {
-        set_up(self, implementations, true)
+        set_up(self, implementations, Some("/api"))
+    }
+
+    fn fixture_args_api_at(self, prefix: &str, implementations: Implementations) -> Self {
+        set_up(self, implementations, Some(prefix))
     }
 
     fn fixture_args_api_without_api(self, implementations: Implementations) -> Self {
-        set_up(self, implementations, false)
+        set_up(self, implementations, None)
     }
 }
 
 /// The app's router with the crate's setup: a new registry of the
-/// operations' rate limiters, the JSON API at `/api/{*rest}` when `api`,
-/// its routes given the client's address and their limiters from the
-/// registry, `Setup` in the router's context.
-fn set_up(router: RouterBuilder, implementations: Implementations, api: bool) -> RouterBuilder {
+/// operations' rate limiters, the JSON API at `{prefix}/{*rest}` when
+/// `api_prefix` is `Some`, its routes given the client's address and their
+/// limiters from the registry, `Setup` in the router's context.
+fn set_up(router: RouterBuilder, implementations: Implementations, api_prefix: Option<&str>) -> RouterBuilder {
     let rate_limits = RateLimits::new();
-    let router = if api {
+    let router = if let Some(prefix) = api_prefix {
+        let prefix = normalize_api_prefix(prefix);
+        let mount_path = Path::new(&prefix).to_owned();
+        let route_path = Path::new(&format!("{prefix}/{{*rest}}")).to_owned();
         let json = build_router_with(
             implementations.clone(),
             RouterOptions { rate_limits: rate_limits.clone(), ..RouterOptions::default() },
         );
-        router.route(TowerRoute::any("/api/{*rest}", json)).layer(ClientAddress)
+        let router = router
+            .route(TowerRoute::any(route_path.clone(), json))
+            .layer(ClientAddress { path: mount_path });
+        if prefix == "/api" {
+            router
+        } else {
+            router.layer(MountPrefix { route: route_path, prefix })
+        }
     } else {
         router
     };
@@ -110,6 +131,38 @@ fn set_up(router: RouterBuilder, implementations: Implementations, api: bool) ->
         implementations,
         rate_limits,
     })
+}
+
+/// Normalizes and checks a JSON API mount prefix: ensures a leading `/`,
+/// drops trailing `/`s, and refuses empty/root prefixes, parameters,
+/// invalid segments, or `/_superschematic`.
+fn normalize_api_prefix(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    let normalized = if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("/{trimmed}")
+    };
+    assert!(
+        !normalized.is_empty(),
+        "API mount prefix {raw:?} must not be empty or '/'"
+    );
+    assert!(
+        normalized[1..].split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+        }),
+        "API mount prefix {raw:?} must be a static path without parameters or empty segments"
+    );
+    assert!(
+        normalized != "/_superschematic" && !normalized.starts_with("/_superschematic/"),
+        "API mount prefix {raw:?} must not be under /_superschematic"
+    );
+    normalized
 }
 
 /// What the app keeps for the crate's in-process calls, from its context,
@@ -131,11 +184,13 @@ pub(crate) fn setup(cx: &Cx) -> Result<&Setup, ApiError> {
 /// falls back to, so without it every client of a route would share one
 /// budget. An address Topcoat does not know is left out, and the
 /// runtime's fallback, `unknown`, stands.
-struct ClientAddress;
+struct ClientAddress {
+    path: PathBuf,
+}
 
 impl Layer for ClientAddress {
     fn path(&self) -> Option<&Path> {
-        Some(Path::new("/api"))
+        Some(&self.path)
     }
 
     fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
@@ -148,6 +203,50 @@ impl Layer for ClientAddress {
             next.run(&cx.with(request), body).await
         })
     }
+}
+
+/// Rewrites requests mounted under a non-`/api` prefix back to `/api/...`
+/// before they reach the generated Axum router, whose routes sit under
+/// `/api`. Scoped to `{prefix}/{*rest}` so nested mounts do not rewrite
+/// each other's URIs.
+struct MountPrefix {
+    route: PathBuf,
+    prefix: String,
+}
+
+impl Layer for MountPrefix {
+    fn path(&self) -> Option<&Path> {
+        Some(&self.route)
+    }
+
+    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+        Box::pin(async move {
+            let mut request = parts(cx).clone();
+            request.uri = rewrite_api_prefix(request.uri, &self.prefix);
+            next.run(&cx.with(request), body).await
+        })
+    }
+}
+
+/// Replaces a leading `prefix` segment sequence on `uri`'s path with `/api`,
+/// keeping the remaining path and query string intact.
+fn rewrite_api_prefix(uri: Uri, prefix: &str) -> Uri {
+    let Some(rest) = uri.path().strip_prefix(prefix) else {
+        return uri;
+    };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return uri;
+    }
+    let path = format!("/api{rest}");
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
+    let mut parts = uri.into_parts();
+    if let Ok(pq) = path_and_query.parse() {
+        parts.path_and_query = Some(pq);
+    }
+    Uri::from_parts(parts).unwrap_or_else(|_| Uri::from_static("/api"))
 }
 
 /// The key a rate limit counts a request's client by: its address as

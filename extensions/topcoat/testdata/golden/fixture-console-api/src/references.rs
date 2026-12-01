@@ -50,7 +50,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use crate::api::runtime::page::PageRequest;
+use crate::api::runtime::page::{Cursor, PageRequest};
 use crate::api::runtime::ApiError;
 use crate::choices::{Choice, Choices, Pick, PickControl, PickOption};
 use crate::forms::{OrderAddLineArgsForm, OrderInputForm, OrderListOrdersArgsForm, ProductListProductsArgsForm};
@@ -68,22 +68,59 @@ use topcoat::view::{View, view};
 /// distinct texts through one options operation (D61, amended).
 pub const MAX_LOOKUP_CALLS: usize = 10;
 
+/// The most previous-page cursors a picker keeps in its history.
+const MAX_PICK_BACK: usize = 64;
+
+/// The previous-page cursor history after advancing from `current` on top
+/// of `back`, capped to `MAX_PICK_BACK` entries.
+fn next_pick_back(back: &[String], current: Option<&str>) -> Vec<String> {
+    let mut next = back.to_vec();
+    if let Some(current) = current {
+        next.push(current.to_owned());
+        if next.len() > MAX_PICK_BACK {
+            next.drain(..next.len() - MAX_PICK_BACK);
+        }
+    }
+    next
+}
+
 /// What a picker past a request's `MAX_LOOKUP_CALLS` searches says, beside
 /// the first page it lists.
 const TOO_MANY_SEARCHES: &str = "Too many searches at once; search this one again";
 
-/// The distinct texts a request's pickers searched through one options
+/// What a picker asks `_target_picks` for: the value it holds, its search
+/// box's text, its active page cursor and previous-page cursor history, and
+/// whether one of its buttons was pressed.
+struct PickWant {
+    value: String,
+    text: String,
+    cursor: Option<String>,
+    back: Vec<String>,
+    pressed: bool,
+}
+
+/// What one search call found for a picker.
+struct PickFound {
+    options: Vec<Choice>,
+    more: bool,
+    cursor: Option<String>,
+    next: Option<String>,
+    back: Vec<String>,
+    refused: Option<String>,
+}
+
+/// The distinct searches a request's pickers ran through one options
 /// operation (D61, amended), which its `<operation>_searched` keeps for the
-/// request: at most `MAX_LOOKUP_CALLS`, past which only a pressed "Find"'s
-/// text is searched.
+/// request: at most `MAX_LOOKUP_CALLS`, past which only a pressed picker's
+/// action is searched.
 #[derive(Debug, Default)]
 struct Searched(Mutex<BTreeSet<String>>);
 
 impl Searched {
     /// Whether a picker searches `text`: one the request searched already,
-    /// one of its first `MAX_LOOKUP_CALLS` distinct texts, or the text of
-    /// the picker whose "Find" the reader pressed, `pressed`, which counts
-    /// but is searched past them.
+    /// one of its first `MAX_LOOKUP_CALLS` distinct searches, or the one
+    /// whose button the reader pressed, `pressed`, which counts but is
+    /// searched past them.
     fn admits(&self, text: &str, pressed: bool) -> bool {
         let mut searched = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if searched.contains(text) {
@@ -101,12 +138,15 @@ impl Searched {
 /// its JSON keys from the record's root.
 type Site = (&'static str, &'static [&'static str]);
 
-/// An options operation's items, as JSON, and whether more follow them: its
-/// page had a next.
+/// An options operation's items, as JSON, whether more follow them, the
+/// cursor of the next page when one follows, and whether a refused cursor
+/// fell back to the first page.
 #[derive(Debug, Clone)]
 struct Listed {
     items: Vec<Value>,
     more: bool,
+    next: Option<String>,
+    reset: bool,
 }
 
 /// Items as JSON.
@@ -216,7 +256,8 @@ async fn product_list_products_options(cx: &Cx) -> Option<Listed> {
         page: PageRequest::first(crate::api::ProductListProductsArgs::PAGE.max_limit()),
     };
     let page = operations::product_list_products(cx, args).await.ok()?;
-    Some(Listed { items: json_of(&page.items), more: page.next.is_some() })
+    let next = page.next.map(|cursor| cursor.as_str().to_owned());
+    Some(Listed { items: json_of(&page.items), more: next.is_some(), next, reset: false })
 }
 
 /// supplier.listSuppliers as the caller lists it, kept for the request
@@ -229,25 +270,54 @@ async fn supplier_list_suppliers_options(cx: &Cx) -> Option<Listed> {
         page: PageRequest::first(crate::api::SupplierListSuppliersArgs::PAGE.max_limit()),
     };
     let page = operations::supplier_list_suppliers(cx, args).await.ok()?;
-    Some(Listed { items: json_of(&page.items), more: page.next.is_some() })
+    let next = page.next.map(|cursor| cursor.as_str().to_owned());
+    Some(Listed { items: json_of(&page.items), more: next.is_some(), next, reset: false })
 }
 
-/// The items product.listProducts finds for `text`, for a picker (D61,
-/// amended): its first page, at its defaultLimit, with `q` set, as JSON, and
-/// whether more follow, the text empty for every item; kept for the request
-/// (`#[memoize]`). None when the caller may not call it (401, 403) or the call
-/// fails; `Err` the search argument's refusal of the text, as its route words
-/// it.
+/// The items product.listProducts finds for `text` and optional `cursor`, for a
+/// picker (D61, amended): a page, at its defaultLimit, with `q` set, as JSON,
+/// whether more follow, and the next cursor, the text empty for every item;
+/// kept for the request (`#[memoize]`). A bad or refused cursor resets cleanly
+/// to the first page. None when the caller may not call it (401, 403) or the
+/// call fails; `Err` the search argument's refusal of the text, as its route
+/// words it.
 #[memoize(as_ref)]
-async fn product_list_products_search(cx: &Cx, text: &str) -> Option<Result<Listed, String>> {
+async fn product_list_products_search(cx: &Cx, text: &str, cursor: Option<&str>) -> Option<Result<Listed, String>> {
+    let limit = crate::api::ProductListProductsArgs::PAGE.default_limit();
+    let (page, reset) = match cursor.filter(|raw| !raw.is_empty()) {
+        Some(raw) => match Cursor::parse(raw) {
+            Ok(parsed) => (PageRequest::after(parsed, limit), false),
+            Err(_) => (PageRequest::first(limit), true),
+        },
+        None => (PageRequest::first(limit), false),
+    };
     let args = crate::api::ProductListProductsArgs {
         q: (!text.is_empty()).then(|| text.to_owned()),
         ids: None,
-        page: PageRequest::first(crate::api::ProductListProductsArgs::PAGE.default_limit()),
+        page,
     };
     match operations::product_list_products(cx, args).await {
-        Ok(page) => Some(Ok(Listed { items: json_of(&page.items), more: page.next.is_some() })),
+        Ok(page) => {
+            let next = page.next.map(|cursor| cursor.as_str().to_owned());
+            Some(Ok(Listed { items: json_of(&page.items), more: next.is_some(), next, reset }))
+        }
         Err(err) if !text.is_empty() && refuses(&err, "q") => Some(Err(err.message)),
+        Err(err) if !reset && cursor.is_some_and(|raw| !raw.is_empty()) && refuses(&err, "cursor") => {
+            // A cursor the implementation refuses falls back cleanly to the first page.
+            let first = crate::api::ProductListProductsArgs {
+                q: (!text.is_empty()).then(|| text.to_owned()),
+                ids: None,
+                page: PageRequest::first(limit),
+            };
+            match operations::product_list_products(cx, first).await {
+                Ok(page) => {
+                    let next = page.next.map(|cursor| cursor.as_str().to_owned());
+                    Some(Ok(Listed { items: json_of(&page.items), more: next.is_some(), next, reset: true }))
+                }
+                Err(err) if !text.is_empty() && refuses(&err, "q") => Some(Err(err.message)),
+                Err(_) => None,
+            }
+        }
         Err(_) => None,
     }
 }
@@ -297,102 +367,188 @@ async fn product_target_labels(cx: &Cx, values: &BTreeSet<String>) -> Vec<Choice
     out
 }
 
-/// The picks of controls that refer to Product (D61, amended), one per `(value,
-/// text, pressed)` wanted: the items `text` finds through
-/// product.listProducts's `q`, the first page of them all for an empty one, one
-/// listing a distinct text. The request searches at most `MAX_LOOKUP_CALLS`
-/// distinct texts through it, counted by `product_list_products_searched` for
-/// every picker it lists; a text past them lists the first page with
-/// `TOO_MANY_SEARCHES`, unless `pressed` says its "Find" is the one the reader
-/// pressed. The value held is always an option, named by its name through
-/// `product_target_labels`, which names every value no match holds at once.
-/// None for each when the caller may not list the items or the call fails.
-async fn product_target_picks(cx: &Cx, wanted: &[(String, String, bool)]) -> Vec<Option<Pick>> {
+/// The picks of controls that refer to Product (D61, amended), one per
+/// `PickWant`: the items `text` finds at `cursor` through
+/// product.listProducts's `q`, the first page of them all for an empty text and
+/// no cursor, one listing a distinct search. The request searches at most
+/// `MAX_LOOKUP_CALLS` distinct queries through it, counted by
+/// `product_list_products_searched` for every picker it lists; a query past
+/// them lists the first page with `TOO_MANY_SEARCHES`, unless `pressed` says
+/// its button is the one the reader pressed. The value held is always an
+/// option, named by its name through `product_target_labels`, which names every
+/// value no match holds at once. None for each when the caller may not list the
+/// items or the call fails.
+async fn product_target_picks(cx: &Cx, wanted: &[PickWant]) -> Vec<Option<Pick>> {
     let searched = product_list_products_searched(cx);
     let mut found = Vec::with_capacity(wanted.len());
-    for (_, text, pressed) in wanted {
-        let capped = !text.is_empty() && !searched.admits(text, *pressed);
-        found.push(match product_list_products_search(cx, if capped { "" } else { text }).await {
+    for want in wanted {
+        let cursor = want.cursor.as_deref().filter(|raw| !raw.is_empty());
+        let key = match cursor {
+            Some(raw) => format!("{}\0{raw}", want.text),
+            None => want.text.clone(),
+        };
+        let capped = (!want.text.is_empty() || cursor.is_some()) && !searched.admits(&key, want.pressed);
+        let search_text = if capped { "" } else { want.text.as_str() };
+        let search_cursor = if capped { None } else { cursor };
+        found.push(match product_list_products_search(cx, search_text, search_cursor).await {
             None => None,
-            Some(Ok(listed)) => Some((choices_of(&listed.items, "id", Some("name")), listed.more, capped.then(|| TOO_MANY_SEARCHES.to_owned()))),
-            Some(Err(refused)) => Some((Vec::new(), false, Some(refused.clone()))),
+            Some(Ok(listed)) => {
+                let (active_cursor, active_back) = if capped || listed.reset {
+                    (None, Vec::new())
+                } else {
+                    (cursor.map(str::to_owned), want.back.clone())
+                };
+                Some(PickFound {
+                    options: choices_of(&listed.items, "id", Some("name")),
+                    more: listed.more,
+                    cursor: active_cursor,
+                    next: listed.next.clone(),
+                    back: active_back,
+                    refused: capped.then(|| TOO_MANY_SEARCHES.to_owned()),
+                })
+            }
+            Some(Err(refused)) => Some(PickFound {
+                options: Vec::new(),
+                more: false,
+                cursor: None,
+                next: None,
+                back: Vec::new(),
+                refused: Some(refused.clone()),
+            }),
         });
     }
     // The values held that no match is, named at once.
     let missing: BTreeSet<String> = wanted
         .iter()
         .zip(&found)
-        .filter_map(|((value, _, _), found)| {
-            let (options, _, _) = found.as_ref()?;
-            (!value.is_empty() && !options.iter().any(|option: &Choice| option.value == *value)).then(|| value.clone())
+        .filter_map(|(want, found)| {
+            let found = found.as_ref()?;
+            (!want.value.is_empty() && !found.options.iter().any(|option: &Choice| option.value == want.value)).then(|| want.value.clone())
         })
         .collect();
     let labels = product_target_labels(cx, &missing).await;
     wanted
         .iter()
         .zip(found)
-        .map(|((value, text, _), found)| {
-            let (choices, more, refused) = found?;
-            let mut options: Vec<PickOption> = choices.into_iter().map(|choice| PickOption { value: choice.value, label: choice.label }).collect();
-            if !value.is_empty() && !options.iter().any(|option| option.value == *value) {
-                let label = labels.iter().find(|choice| choice.value == *value).map_or_else(|| value.clone(), |choice| choice.label.clone());
-                options.insert(0, PickOption { value: value.clone(), label });
+        .map(|(want, found)| {
+            let found = found?;
+            let mut options: Vec<PickOption> = found.options.into_iter().map(|choice| PickOption { value: choice.value, label: choice.label }).collect();
+            if !want.value.is_empty() && !options.iter().any(|option| option.value == want.value) {
+                let label = labels.iter().find(|choice| choice.value == want.value).map_or_else(|| want.value.clone(), |choice| choice.label.clone());
+                options.insert(0, PickOption { value: want.value.clone(), label });
             }
-            Some(Pick { text: text.clone(), options, more, refused })
+            Some(Pick {
+                text: want.text.clone(),
+                options,
+                more: found.more,
+                cursor: found.cursor,
+                next: found.next,
+                back: found.back,
+                refused: found.refused,
+            })
         })
         .collect()
 }
 
 /// The picker of a control that refers to Product (D61, amended): a search box
-/// of `pick`'s text, a "Find" button and a select of its options, the value
-/// held selected, a note when more match and the search's refusal. A shard:
-/// when the app loads Topcoat's runtime, it renders again through
-/// `product_target_picks`, the value the select holds kept, as the reader types
-/// and each time the reader presses "Find", the text unchanged too, so a pick
-/// past the request's `MAX_LOOKUP_CALLS` searches; without the runtime it
-/// renders in place, and "Find" submits its form. A caller who may not list the
-/// items gets the plain control and the value.
+/// of `pick`'s text, a "Find" button, a select of its options with the value
+/// held selected, pager controls (First, Previous, Next) when matches span
+/// pages, a note when more match, and the search's refusal. A shard: when the
+/// app loads Topcoat's runtime, it renders again through
+/// `product_target_picks`, the value the select holds kept, as the reader
+/// types, presses "Find", or pages through matches; without the runtime it
+/// renders in place, and its buttons submit the form. A caller who may not list
+/// the items gets the plain control and the value.
 #[shard("/_superschematic/fixture-console-api/_pick/product")]
 pub async fn product_pick(cx: &Cx, control: PickControl, pick: Pick) -> topcoat::Result<impl View> {
     let typed = pick.text.clone();
     let text = signal(cx, move || typed);
     let held = control.value.clone();
     let value = signal(cx, move || held);
-    // The reader typed, so the shard searches what the box holds.
+    let current = pick.cursor.clone();
+    let cursor = signal(cx, move || current);
+    let history = pick.back.clone();
+    let back = signal(cx, move || history);
+    // The reader typed or paged, so the shard searches what the box and cursor hold.
     let searched = signal(cx, || false);
     // How many times the reader pressed "Find": tracked, so each press
     // renders the shard again and searches the box's text, the same text
     // too.
     let presses = signal(cx, || 0_u32);
     let typed = text.get();
+    let active_cursor = cursor.get();
     let pressed = presses.get() > 0;
     let held = value.get_untracked();
+    let history = back.get_untracked();
     let pick = if pressed || searched.get_untracked() {
-        product_target_picks(cx, &[(held.clone(), typed.clone(), true)]).await.pop().flatten()
+        product_target_picks(
+            cx,
+            &[PickWant {
+                value: held.clone(),
+                text: typed.clone(),
+                cursor: active_cursor,
+                back: history,
+                pressed: true,
+            }],
+        )
+        .await
+        .pop()
+        .flatten()
     } else {
         Some(pick)
     };
+    let empty_back: Vec<String> = Vec::new();
     let find = format!("find:{}", control.name);
+    let pick_first = format!("pick-first:{}", control.name);
+    let pick_prev = format!("pick-prev:{}", control.name);
+    let pick_next = format!("pick-next:{}", control.name);
+    let find_page = format!("_find_page.{}", control.name);
+    let pager_name = if control.post { "_action".to_owned() } else { find_page.clone() };
+    let first_value = if control.post { pick_first } else { "first".to_owned() };
+    let prev_value = if control.post { pick_prev } else { "prev".to_owned() };
+    let next_value = if control.post { pick_next } else { "next".to_owned() };
     let invalid = control.invalid.then_some("true");
     Ok(view! {
         <div class="ss-pick" data-ss-pick=(control.name.clone())>
             match pick {
                 Some(pick) => {
                     let blank = !pick.options.iter().any(|option| option.value == held);
+                    let has_prev = pick.cursor.is_some();
+                    let (prev_cursor, prev_back) = match pick.back.split_last() {
+                        Some((last, rest)) => (Some(last.clone()), rest.to_vec()),
+                        None => (None, Vec::new()),
+                    };
+                    let next_back = next_pick_back(&pick.back, pick.cursor.as_deref());
+                    let has_pager = has_prev || pick.next.is_some();
                     <input type="search" name=(format!("_find.{}", control.name)) value=(typed) aria-label="Search Products" aria-controls=(control.id.clone()) maxlength="50" @input=$(|e: Event| {
                         searched.set(true);
+                        cursor.set(None);
+                        back.set(empty_back.to_vec());
                         text.set(e.target.value)
                     })>
                     if control.post {
                         <button type="submit" name="_action" value=(find) formnovalidate=(true) @click=$(|e: Event| {
                             e.prevent_default();
+                            cursor.set(None);
+                            back.set(empty_back.to_vec());
                             presses.increment()
                         })>"Find"</button>
                     } else {
-                        <button type="submit" formnovalidate=(true) @click=$(|e: Event| {
+                        <button type="submit" formnovalidate=(true) name=(find_page) value="first" @click=$(|e: Event| {
                             e.prevent_default();
+                            cursor.set(None);
+                            back.set(empty_back.to_vec());
                             presses.increment()
                         })>"Find"</button>
+                    }
+                    if let Some(current_cursor) = pick.cursor.clone() {
+                        <input type="hidden" name=(format!("_find_cursor.{}", control.name)) value=(current_cursor)>
+                    }
+                    if !pick.back.is_empty() {
+                        <input type="hidden" name=(format!("_find_back.{}", control.name)) value=(pick.back.join("."))>
+                    }
+                    if let Some(next_cursor) = pick.next.clone() {
+                        <input type="hidden" name=(format!("_find_next.{}", control.name)) value=(next_cursor)>
                     }
                     <select id=(control.id.clone()) name=(control.name.clone()) required=(control.required) aria-invalid=(invalid) @change=$(|e: Event| value.set(e.target.value))>
                         <option value="" selected=(blank)>""</option>
@@ -400,6 +556,41 @@ pub async fn product_pick(cx: &Cx, control: PickControl, pick: Pick) -> topcoat:
                             <option value=(option.value.clone()) selected=(option.value == held)>(option.label)</option>
                         }
                     </select>
+                    if has_pager {
+                        <nav class="ss-pick-pager" aria-label="Picker pages">
+                            if has_prev {
+                                <button type="submit" class="ss-pick-first" name=(pager_name.clone()) value=(first_value) formnovalidate=(true) @click=$(|e: Event| {
+                                    e.prevent_default();
+                                    searched.set(true);
+                                    cursor.set(None);
+                                    back.set(empty_back.to_vec())
+                                })>"First"</button>
+                                if let Some(prev_cursor) = prev_cursor {
+                                    <button type="submit" class="ss-pick-prev" name=(pager_name.clone()) value=(prev_value) formnovalidate=(true) @click=$(|e: Event| {
+                                        e.prevent_default();
+                                        searched.set(true);
+                                        cursor.set(Some(prev_cursor.to_owned()));
+                                        back.set(prev_back.to_vec())
+                                    })>"Previous"</button>
+                                } else {
+                                    <button type="submit" class="ss-pick-prev" name=(pager_name.clone()) value=(prev_value) formnovalidate=(true) @click=$(|e: Event| {
+                                        e.prevent_default();
+                                        searched.set(true);
+                                        cursor.set(None);
+                                        back.set(prev_back.to_vec())
+                                    })>"Previous"</button>
+                                }
+                            }
+                            if let Some(next_cursor) = pick.next {
+                                <button type="submit" class="ss-pick-next" name=(pager_name) value=(next_value) formnovalidate=(true) @click=$(|e: Event| {
+                                    e.prevent_default();
+                                    searched.set(true);
+                                    cursor.set(Some(next_cursor.to_owned()));
+                                    back.set(next_back.to_vec())
+                                })>"Next"</button>
+                            }
+                        </nav>
+                    }
                     if pick.more {
                         <p class="ss-pick-more">"More products match: search for more of the text."</p>
                     }
@@ -437,103 +628,188 @@ async fn product_by_sku_target_labels(cx: &Cx, values: &BTreeSet<String>) -> Vec
     out
 }
 
-/// The picks of controls that refer to Product (D61, amended), one per `(value,
-/// text, pressed)` wanted: the items `text` finds through
-/// product.listProducts's `q`, the first page of them all for an empty one, one
-/// listing a distinct text. The request searches at most `MAX_LOOKUP_CALLS`
-/// distinct texts through it, counted by `product_list_products_searched` for
-/// every picker it lists; a text past them lists the first page with
-/// `TOO_MANY_SEARCHES`, unless `pressed` says its "Find" is the one the reader
-/// pressed. The value held is always an option, named by its name through
-/// `product_by_sku_target_labels`, which names every value no match holds at
-/// once. None for each when the caller may not list the items or the call
-/// fails.
-async fn product_by_sku_target_picks(cx: &Cx, wanted: &[(String, String, bool)]) -> Vec<Option<Pick>> {
+/// The picks of controls that refer to Product (D61, amended), one per
+/// `PickWant`: the items `text` finds at `cursor` through
+/// product.listProducts's `q`, the first page of them all for an empty text and
+/// no cursor, one listing a distinct search. The request searches at most
+/// `MAX_LOOKUP_CALLS` distinct queries through it, counted by
+/// `product_list_products_searched` for every picker it lists; a query past
+/// them lists the first page with `TOO_MANY_SEARCHES`, unless `pressed` says
+/// its button is the one the reader pressed. The value held is always an
+/// option, named by its name through `product_by_sku_target_labels`, which
+/// names every value no match holds at once. None for each when the caller may
+/// not list the items or the call fails.
+async fn product_by_sku_target_picks(cx: &Cx, wanted: &[PickWant]) -> Vec<Option<Pick>> {
     let searched = product_list_products_searched(cx);
     let mut found = Vec::with_capacity(wanted.len());
-    for (_, text, pressed) in wanted {
-        let capped = !text.is_empty() && !searched.admits(text, *pressed);
-        found.push(match product_list_products_search(cx, if capped { "" } else { text }).await {
+    for want in wanted {
+        let cursor = want.cursor.as_deref().filter(|raw| !raw.is_empty());
+        let key = match cursor {
+            Some(raw) => format!("{}\0{raw}", want.text),
+            None => want.text.clone(),
+        };
+        let capped = (!want.text.is_empty() || cursor.is_some()) && !searched.admits(&key, want.pressed);
+        let search_text = if capped { "" } else { want.text.as_str() };
+        let search_cursor = if capped { None } else { cursor };
+        found.push(match product_list_products_search(cx, search_text, search_cursor).await {
             None => None,
-            Some(Ok(listed)) => Some((choices_of(&listed.items, "sku", Some("name")), listed.more, capped.then(|| TOO_MANY_SEARCHES.to_owned()))),
-            Some(Err(refused)) => Some((Vec::new(), false, Some(refused.clone()))),
+            Some(Ok(listed)) => {
+                let (active_cursor, active_back) = if capped || listed.reset {
+                    (None, Vec::new())
+                } else {
+                    (cursor.map(str::to_owned), want.back.clone())
+                };
+                Some(PickFound {
+                    options: choices_of(&listed.items, "sku", Some("name")),
+                    more: listed.more,
+                    cursor: active_cursor,
+                    next: listed.next.clone(),
+                    back: active_back,
+                    refused: capped.then(|| TOO_MANY_SEARCHES.to_owned()),
+                })
+            }
+            Some(Err(refused)) => Some(PickFound {
+                options: Vec::new(),
+                more: false,
+                cursor: None,
+                next: None,
+                back: Vec::new(),
+                refused: Some(refused.clone()),
+            }),
         });
     }
     // The values held that no match is, named at once.
     let missing: BTreeSet<String> = wanted
         .iter()
         .zip(&found)
-        .filter_map(|((value, _, _), found)| {
-            let (options, _, _) = found.as_ref()?;
-            (!value.is_empty() && !options.iter().any(|option: &Choice| option.value == *value)).then(|| value.clone())
+        .filter_map(|(want, found)| {
+            let found = found.as_ref()?;
+            (!want.value.is_empty() && !found.options.iter().any(|option: &Choice| option.value == want.value)).then(|| want.value.clone())
         })
         .collect();
     let labels = product_by_sku_target_labels(cx, &missing).await;
     wanted
         .iter()
         .zip(found)
-        .map(|((value, text, _), found)| {
-            let (choices, more, refused) = found?;
-            let mut options: Vec<PickOption> = choices.into_iter().map(|choice| PickOption { value: choice.value, label: choice.label }).collect();
-            if !value.is_empty() && !options.iter().any(|option| option.value == *value) {
-                let label = labels.iter().find(|choice| choice.value == *value).map_or_else(|| value.clone(), |choice| choice.label.clone());
-                options.insert(0, PickOption { value: value.clone(), label });
+        .map(|(want, found)| {
+            let found = found?;
+            let mut options: Vec<PickOption> = found.options.into_iter().map(|choice| PickOption { value: choice.value, label: choice.label }).collect();
+            if !want.value.is_empty() && !options.iter().any(|option| option.value == want.value) {
+                let label = labels.iter().find(|choice| choice.value == want.value).map_or_else(|| want.value.clone(), |choice| choice.label.clone());
+                options.insert(0, PickOption { value: want.value.clone(), label });
             }
-            Some(Pick { text: text.clone(), options, more, refused })
+            Some(Pick {
+                text: want.text.clone(),
+                options,
+                more: found.more,
+                cursor: found.cursor,
+                next: found.next,
+                back: found.back,
+                refused: found.refused,
+            })
         })
         .collect()
 }
 
 /// The picker of a control that refers to Product (D61, amended): a search box
-/// of `pick`'s text, a "Find" button and a select of its options, the value
-/// held selected, a note when more match and the search's refusal. A shard:
-/// when the app loads Topcoat's runtime, it renders again through
+/// of `pick`'s text, a "Find" button, a select of its options with the value
+/// held selected, pager controls (First, Previous, Next) when matches span
+/// pages, a note when more match, and the search's refusal. A shard: when the
+/// app loads Topcoat's runtime, it renders again through
 /// `product_by_sku_target_picks`, the value the select holds kept, as the
-/// reader types and each time the reader presses "Find", the text unchanged
-/// too, so a pick past the request's `MAX_LOOKUP_CALLS` searches; without the
-/// runtime it renders in place, and "Find" submits its form. A caller who may
-/// not list the items gets the plain control and the value.
+/// reader types, presses "Find", or pages through matches; without the runtime
+/// it renders in place, and its buttons submit the form. A caller who may not
+/// list the items gets the plain control and the value.
 #[shard("/_superschematic/fixture-console-api/_pick/product-by-sku")]
 pub async fn product_by_sku_pick(cx: &Cx, control: PickControl, pick: Pick) -> topcoat::Result<impl View> {
     let typed = pick.text.clone();
     let text = signal(cx, move || typed);
     let held = control.value.clone();
     let value = signal(cx, move || held);
-    // The reader typed, so the shard searches what the box holds.
+    let current = pick.cursor.clone();
+    let cursor = signal(cx, move || current);
+    let history = pick.back.clone();
+    let back = signal(cx, move || history);
+    // The reader typed or paged, so the shard searches what the box and cursor hold.
     let searched = signal(cx, || false);
     // How many times the reader pressed "Find": tracked, so each press
     // renders the shard again and searches the box's text, the same text
     // too.
     let presses = signal(cx, || 0_u32);
     let typed = text.get();
+    let active_cursor = cursor.get();
     let pressed = presses.get() > 0;
     let held = value.get_untracked();
+    let history = back.get_untracked();
     let pick = if pressed || searched.get_untracked() {
-        product_by_sku_target_picks(cx, &[(held.clone(), typed.clone(), true)]).await.pop().flatten()
+        product_by_sku_target_picks(
+            cx,
+            &[PickWant {
+                value: held.clone(),
+                text: typed.clone(),
+                cursor: active_cursor,
+                back: history,
+                pressed: true,
+            }],
+        )
+        .await
+        .pop()
+        .flatten()
     } else {
         Some(pick)
     };
+    let empty_back: Vec<String> = Vec::new();
     let find = format!("find:{}", control.name);
+    let pick_first = format!("pick-first:{}", control.name);
+    let pick_prev = format!("pick-prev:{}", control.name);
+    let pick_next = format!("pick-next:{}", control.name);
+    let find_page = format!("_find_page.{}", control.name);
+    let pager_name = if control.post { "_action".to_owned() } else { find_page.clone() };
+    let first_value = if control.post { pick_first } else { "first".to_owned() };
+    let prev_value = if control.post { pick_prev } else { "prev".to_owned() };
+    let next_value = if control.post { pick_next } else { "next".to_owned() };
     let invalid = control.invalid.then_some("true");
     Ok(view! {
         <div class="ss-pick" data-ss-pick=(control.name.clone())>
             match pick {
                 Some(pick) => {
                     let blank = !pick.options.iter().any(|option| option.value == held);
+                    let has_prev = pick.cursor.is_some();
+                    let (prev_cursor, prev_back) = match pick.back.split_last() {
+                        Some((last, rest)) => (Some(last.clone()), rest.to_vec()),
+                        None => (None, Vec::new()),
+                    };
+                    let next_back = next_pick_back(&pick.back, pick.cursor.as_deref());
+                    let has_pager = has_prev || pick.next.is_some();
                     <input type="search" name=(format!("_find.{}", control.name)) value=(typed) aria-label="Search Products" aria-controls=(control.id.clone()) maxlength="50" @input=$(|e: Event| {
                         searched.set(true);
+                        cursor.set(None);
+                        back.set(empty_back.to_vec());
                         text.set(e.target.value)
                     })>
                     if control.post {
                         <button type="submit" name="_action" value=(find) formnovalidate=(true) @click=$(|e: Event| {
                             e.prevent_default();
+                            cursor.set(None);
+                            back.set(empty_back.to_vec());
                             presses.increment()
                         })>"Find"</button>
                     } else {
-                        <button type="submit" formnovalidate=(true) @click=$(|e: Event| {
+                        <button type="submit" formnovalidate=(true) name=(find_page) value="first" @click=$(|e: Event| {
                             e.prevent_default();
+                            cursor.set(None);
+                            back.set(empty_back.to_vec());
                             presses.increment()
                         })>"Find"</button>
+                    }
+                    if let Some(current_cursor) = pick.cursor.clone() {
+                        <input type="hidden" name=(format!("_find_cursor.{}", control.name)) value=(current_cursor)>
+                    }
+                    if !pick.back.is_empty() {
+                        <input type="hidden" name=(format!("_find_back.{}", control.name)) value=(pick.back.join("."))>
+                    }
+                    if let Some(next_cursor) = pick.next.clone() {
+                        <input type="hidden" name=(format!("_find_next.{}", control.name)) value=(next_cursor)>
                     }
                     <select id=(control.id.clone()) name=(control.name.clone()) required=(control.required) aria-invalid=(invalid) @change=$(|e: Event| value.set(e.target.value))>
                         <option value="" selected=(blank)>""</option>
@@ -541,6 +817,41 @@ pub async fn product_by_sku_pick(cx: &Cx, control: PickControl, pick: Pick) -> t
                             <option value=(option.value.clone()) selected=(option.value == held)>(option.label)</option>
                         }
                     </select>
+                    if has_pager {
+                        <nav class="ss-pick-pager" aria-label="Picker pages">
+                            if has_prev {
+                                <button type="submit" class="ss-pick-first" name=(pager_name.clone()) value=(first_value) formnovalidate=(true) @click=$(|e: Event| {
+                                    e.prevent_default();
+                                    searched.set(true);
+                                    cursor.set(None);
+                                    back.set(empty_back.to_vec())
+                                })>"First"</button>
+                                if let Some(prev_cursor) = prev_cursor {
+                                    <button type="submit" class="ss-pick-prev" name=(pager_name.clone()) value=(prev_value) formnovalidate=(true) @click=$(|e: Event| {
+                                        e.prevent_default();
+                                        searched.set(true);
+                                        cursor.set(Some(prev_cursor.to_owned()));
+                                        back.set(prev_back.to_vec())
+                                    })>"Previous"</button>
+                                } else {
+                                    <button type="submit" class="ss-pick-prev" name=(pager_name.clone()) value=(prev_value) formnovalidate=(true) @click=$(|e: Event| {
+                                        e.prevent_default();
+                                        searched.set(true);
+                                        cursor.set(None);
+                                        back.set(prev_back.to_vec())
+                                    })>"Previous"</button>
+                                }
+                            }
+                            if let Some(next_cursor) = pick.next {
+                                <button type="submit" class="ss-pick-next" name=(pager_name) value=(next_value) formnovalidate=(true) @click=$(|e: Event| {
+                                    e.prevent_default();
+                                    searched.set(true);
+                                    cursor.set(Some(next_cursor.to_owned()));
+                                    back.set(next_back.to_vec())
+                                })>"Next"</button>
+                            }
+                        </nav>
+                    }
                     if pick.more {
                         <p class="ss-pick-more">"More products match: search for more of the text."</p>
                     }
@@ -594,9 +905,15 @@ pub async fn order_add_line_args_form_choices(cx: &Cx, form: &OrderAddLineArgsFo
         if !named(&choices, "productId") {
             controls.push(("productId".to_owned(), form.product_id.clone()));
         }
-        let wanted: Vec<(String, String, bool)> = controls
+        let wanted: Vec<PickWant> = controls
             .iter()
-            .map(|(name, value)| (value.clone().unwrap_or_default(), form.finds.text(name).to_owned(), form.finds.pressed(name)))
+            .map(|(name, value)| PickWant {
+                value: value.clone().unwrap_or_default(),
+                text: form.finds.text(name).to_owned(),
+                cursor: form.finds.cursor(name).map(str::to_owned),
+                back: form.finds.back(name).to_vec(),
+                pressed: form.finds.pressed(name),
+            })
             .collect();
         for ((name, _), pick) in controls.into_iter().zip(product_target_picks(cx, &wanted).await) {
             if let Some(pick) = pick {
@@ -628,9 +945,15 @@ pub async fn order_input_form_choices(cx: &Cx, form: &OrderInputForm, choices: C
                 }
             }
         }
-        let wanted: Vec<(String, String, bool)> = controls
+        let wanted: Vec<PickWant> = controls
             .iter()
-            .map(|(name, value)| (value.clone().unwrap_or_default(), form.finds.text(name).to_owned(), form.finds.pressed(name)))
+            .map(|(name, value)| PickWant {
+                value: value.clone().unwrap_or_default(),
+                text: form.finds.text(name).to_owned(),
+                cursor: form.finds.cursor(name).map(str::to_owned),
+                back: form.finds.back(name).to_vec(),
+                pressed: form.finds.pressed(name),
+            })
             .collect();
         for ((name, _), pick) in controls.into_iter().zip(product_target_picks(cx, &wanted).await) {
             if let Some(pick) = pick {
@@ -644,9 +967,15 @@ pub async fn order_input_form_choices(cx: &Cx, form: &OrderInputForm, choices: C
         if !named(&choices, "giftSku") {
             controls.push(("giftSku".to_owned(), form.gift_sku.clone()));
         }
-        let wanted: Vec<(String, String, bool)> = controls
+        let wanted: Vec<PickWant> = controls
             .iter()
-            .map(|(name, value)| (value.clone().unwrap_or_default(), form.finds.text(name).to_owned(), form.finds.pressed(name)))
+            .map(|(name, value)| PickWant {
+                value: value.clone().unwrap_or_default(),
+                text: form.finds.text(name).to_owned(),
+                cursor: form.finds.cursor(name).map(str::to_owned),
+                back: form.finds.back(name).to_vec(),
+                pressed: form.finds.pressed(name),
+            })
             .collect();
         for ((name, _), pick) in controls.into_iter().zip(product_by_sku_target_picks(cx, &wanted).await) {
             if let Some(pick) = pick {
@@ -672,9 +1001,15 @@ pub async fn order_list_orders_args_form_choices(cx: &Cx, form: &OrderListOrders
         if !named(&choices, "productId") {
             controls.push(("productId".to_owned(), form.product_id.clone()));
         }
-        let wanted: Vec<(String, String, bool)> = controls
+        let wanted: Vec<PickWant> = controls
             .iter()
-            .map(|(name, value)| (value.clone().unwrap_or_default(), form.finds.text(name).to_owned(), false))
+            .map(|(name, value)| PickWant {
+                value: value.clone().unwrap_or_default(),
+                text: form.finds.text(name).to_owned(),
+                cursor: form.finds.cursor(name).map(str::to_owned),
+                back: form.finds.back(name).to_vec(),
+                pressed: form.finds.pressed(name),
+            })
             .collect();
         for ((name, _), pick) in controls.into_iter().zip(product_target_picks(cx, &wanted).await) {
             if let Some(pick) = pick {

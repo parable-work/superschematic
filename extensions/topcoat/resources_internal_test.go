@@ -226,6 +226,31 @@ func TestAPagePrefixIsAPath(t *testing.T) {
 	}
 }
 
+// TestAnAPIPrefixIsAPath accepts valid JSON API mount prefixes and refuses
+// malformed or reserved ones.
+func TestAnAPIPrefixIsAPath(t *testing.T) {
+	for _, prefix := range []string{"/api", "/api/shop", "/v1/billing", "/a-b.c~d"} {
+		if err := CheckAPIPrefix(prefix); err != nil {
+			t.Errorf("%s: %v", prefix, err)
+		}
+	}
+	for _, prefix := range []string{"", "api", "/", "/api/", "/_superschematic", "/_superschematic/x", "/api/{id}", "/a//b", "/a/../b"} {
+		if err := CheckAPIPrefix(prefix); err == nil {
+			t.Errorf("%q: accepted, want it refused", prefix)
+		}
+	}
+	// Config.check rejects overlap between apiPrefix and pages.prefix.
+	if err := (Config{Enabled: true, APIPrefix: "/console", Pages: &PagesConfig{Enabled: true}}).check(); err == nil {
+		t.Error("apiPrefix /console overlapping default pages prefix /console was accepted")
+	}
+	if err := (Config{Enabled: true, APIPrefix: "/console/api", Pages: &PagesConfig{Enabled: true, Prefix: "/console"}}).check(); err == nil {
+		t.Error("apiPrefix under pages.prefix was accepted")
+	}
+	if err := (Config{Enabled: true, APIPrefix: "/api/shop", Pages: &PagesConfig{Enabled: true, Prefix: "/console"}}).check(); err != nil {
+		t.Errorf("distinct apiPrefix /api/shop and pages.prefix /console refused: %v", err)
+	}
+}
+
 // TestNamesFromPaths gives a collection's parameter and labels from its
 // words.
 func TestNamesFromPaths(t *testing.T) {

@@ -85,6 +85,14 @@ func (o *refOptions) PageRequest() string {
 	return "PageRequest"
 }
 
+// Cursor is the Rust path of the cursor a paged search call parses.
+func (o *refOptions) Cursor() string {
+	if o.Hosted != nil {
+		return o.Hosted.Ident + "::api::runtime::page::Cursor"
+	}
+	return "Cursor"
+}
+
 // refSearch is an options operation's search argument (SearchQuery, D62),
 // which makes a reference to its target a picker (D61, amended): one call
 // per distinct text, kept for the request, of the first page, and at most
@@ -369,6 +377,17 @@ func sitesText(sites []refSite) string {
 func (m *referencesModel) Paged() bool {
 	for _, o := range m.Options {
 		if o.Paged && o.Hosted == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// PagedSearch reports whether an options operation of the service's own
+// pages and searches, so references.rs names Cursor.
+func (m *referencesModel) PagedSearch() bool {
+	for _, o := range m.Options {
+		if o.Paged && o.Hosted == nil && m.Searching(o) {
 			return true
 		}
 	}

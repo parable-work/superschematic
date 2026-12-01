@@ -286,12 +286,22 @@ async fn choice_select(
     })
 }
 
-/// The texts of a form's search pickers (D61, amended): each picker's box,
-/// `_find.<control>`, by its control's name, as sent, and the picker whose
-/// "Find" a post pressed (`find:<control>`), which `apply_action` records.
+/// The most previous-page cursors a picker keeps in its history.
+const MAX_PICK_BACK: usize = 64;
+
+/// The texts and paging state of a form's search pickers (D61, amended):
+/// each picker's box (`_find.<control>`), active page cursor
+/// (`_find_cursor.<control>`), previous-page cursor history
+/// (`_find_back.<control>`), and next-page cursor (`_find_next.<control>`),
+/// by its control's name, as sent, and the picker whose action a post
+/// pressed (`find:<control>`, `pick-next:<control>`, `pick-prev:<control>`,
+/// `pick-first:<control>`), which `apply_action` records.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Finds {
     pub texts: BTreeMap<String, String>,
+    pub cursors: BTreeMap<String, String>,
+    pub backs: BTreeMap<String, Vec<String>>,
+    pub nexts: BTreeMap<String, String>,
     pub pressed: Option<String>,
 }
 
@@ -301,42 +311,170 @@ impl Finds {
         self.texts.get(name).map_or("", String::as_str)
     }
 
-    /// Whether a post's "Find" was the one of the picker named `name`, so
-    /// its text is searched past the request's `MAX_LOOKUP_CALLS`.
+    /// The active page cursor of the picker named `name`, or none for the
+    /// first page.
+    pub fn cursor(&self, name: &str) -> Option<&str> {
+        self.cursors.get(name).filter(|cursor| !cursor.is_empty()).map(String::as_str)
+    }
+
+    /// The previous-page cursors of the picker named `name`, oldest first.
+    pub fn back(&self, name: &str) -> &[String] {
+        self.backs.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a post's action was the one of the picker named `name`, so
+    /// its search or page is admitted past the request's `MAX_LOOKUP_CALLS`.
     pub fn pressed(&self, name: &str) -> bool {
         self.pressed.as_deref() == Some(name)
     }
 
-    /// The texts posted under `_find`, `posted`, each by the name of its
-    /// control, which the tree's steps spell.
+    /// The texts and paging state posted under `_find`, `_find_cursor`,
+    /// `_find_back`, `_find_next`, and `_find_page`, each by the name of
+    /// its control, which the tree's steps spell.
     fn from_posted(posted: &Posted) -> Self {
         let mut texts = BTreeMap::new();
-        texts_under(posted, String::new(), &mut texts);
-        Self { texts, pressed: None }
+        texts_under(posted.get("_find"), String::new(), &mut texts);
+        let mut cursors = BTreeMap::new();
+        texts_under(posted.get("_find_cursor"), String::new(), &mut cursors);
+        cursors.retain(|_, value| !value.is_empty());
+        let mut raw_backs = BTreeMap::new();
+        texts_under(posted.get("_find_back"), String::new(), &mut raw_backs);
+        let mut backs = BTreeMap::new();
+        for (name, value) in raw_backs {
+            let entries: Vec<String> = value
+                .split('.')
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !entries.is_empty() {
+                let keep = if entries.len() > MAX_PICK_BACK {
+                    entries[entries.len() - MAX_PICK_BACK..].to_vec()
+                } else {
+                    entries
+                };
+                backs.insert(name, keep);
+            }
+        }
+        let mut nexts = BTreeMap::new();
+        texts_under(posted.get("_find_next"), String::new(), &mut nexts);
+        nexts.retain(|_, value| !value.is_empty());
+        let mut finds = Self { texts, cursors, backs, nexts, pressed: None };
+        let mut pages = BTreeMap::new();
+        texts_under(posted.get("_find_page"), String::new(), &mut pages);
+        for (name, direction) in pages {
+            match direction.as_str() {
+                "next" => {
+                    finds.pressed = Some(name.clone());
+                    finds.next_page(&name);
+                }
+                "prev" => {
+                    finds.pressed = Some(name.clone());
+                    finds.prev_page(&name);
+                }
+                "first" => {
+                    finds.pressed = Some(name.clone());
+                    finds.cursors.remove(&name);
+                    finds.backs.remove(&name);
+                }
+                _ => {}
+            }
+        }
+        finds
     }
 
-    /// Numbers the texts again after a row button removed the row at
-    /// `path`, as `act` numbers the rows: the row's own texts go with it,
-    /// and those of each row after it move up one, so a picker keeps its
-    /// row's text.
+    /// Applies a picker button action (`find:<control>`,
+    /// `pick-next:<control>`, `pick-prev:<control>`, or
+    /// `pick-first:<control>`), recording the picker as pressed and
+    /// updating its cursor and page history. True when `action` was a
+    /// picker action.
+    fn apply_action(&mut self, action: &str) -> bool {
+        if let Some(name) = action.strip_prefix("find:") {
+            self.pressed = Some(name.to_owned());
+            self.cursors.remove(name);
+            self.backs.remove(name);
+            return true;
+        }
+        if let Some(name) = action.strip_prefix("pick-next:") {
+            self.pressed = Some(name.to_owned());
+            self.next_page(name);
+            return true;
+        }
+        if let Some(name) = action.strip_prefix("pick-prev:") {
+            self.pressed = Some(name.to_owned());
+            self.prev_page(name);
+            return true;
+        }
+        if let Some(name) = action.strip_prefix("pick-first:") {
+            self.pressed = Some(name.to_owned());
+            self.cursors.remove(name);
+            self.backs.remove(name);
+            return true;
+        }
+        false
+    }
+
+    /// Advances the picker named `name` to its next page, pushing the
+    /// current page's cursor onto its history (bounded to `MAX_PICK_BACK`).
+    fn next_page(&mut self, name: &str) {
+        let Some(next) = self.nexts.get(name).filter(|cursor| !cursor.is_empty()).cloned() else {
+            return;
+        };
+        if let Some(current) = self.cursors.insert(name.to_owned(), next) {
+            let back = self.backs.entry(name.to_owned()).or_default();
+            back.push(current);
+            if back.len() > MAX_PICK_BACK {
+                back.drain(..back.len() - MAX_PICK_BACK);
+            }
+        }
+    }
+
+    /// Moves the picker named `name` back one page by popping its history,
+    /// returning to the first page when the history is empty.
+    fn prev_page(&mut self, name: &str) {
+        match self.backs.get_mut(name).and_then(Vec::pop) {
+            Some(prev) => {
+                self.cursors.insert(name.to_owned(), prev);
+                if self.backs.get(name).is_some_and(Vec::is_empty) {
+                    self.backs.remove(name);
+                }
+            }
+            None => {
+                self.cursors.remove(name);
+                self.backs.remove(name);
+            }
+        }
+    }
+
+    /// Numbers the texts, cursors, histories, and next cursors again after
+    /// a row button removed the row at `path`, as `act` numbers the rows:
+    /// the row's own entries go with it, and those of each row after it
+    /// move up one, so a picker keeps its row's state.
     fn removed(&mut self, path: &[Segment]) {
         let Some((&Segment::Index(gone), list)) = path.split_last() else {
             return;
         };
-        for (name, text) in std::mem::take(&mut self.texts) {
-            let Some(mut steps) = segments(&name).filter(|steps| steps.starts_with(list)) else {
-                self.texts.insert(name, text);
-                continue;
-            };
-            match steps.get(list.len()) {
-                Some(&Segment::Index(index)) if index == gone => {}
-                Some(&Segment::Index(index)) if index > gone => {
-                    steps[list.len()] = Segment::Index(index - 1);
-                    self.texts.insert(name_of(&steps), text);
-                }
-                _ => {
-                    self.texts.insert(name, text);
-                }
+        renumber_map(&mut self.texts, list, gone);
+        renumber_map(&mut self.cursors, list, gone);
+        renumber_map(&mut self.backs, list, gone);
+        renumber_map(&mut self.nexts, list, gone);
+    }
+}
+
+/// Renumbers keys of `map` under `list` after row `gone` was removed.
+fn renumber_map<T>(map: &mut BTreeMap<String, T>, list: &[Segment], gone: usize) {
+    for (name, value) in std::mem::take(map) {
+        let Some(mut steps) = segments(&name).filter(|steps| steps.starts_with(list)) else {
+            map.insert(name, value);
+            continue;
+        };
+        match steps.get(list.len()) {
+            Some(&Segment::Index(index)) if index == gone => {}
+            Some(&Segment::Index(index)) if index > gone => {
+                steps[list.len()] = Segment::Index(index - 1);
+                map.insert(name_of(&steps), value);
+            }
+            _ => {
+                map.insert(name, value);
             }
         }
     }
@@ -730,7 +868,7 @@ impl OrderInputForm {
     fn from_post(posted: &Posted) -> Self {
         Self {
             row_action: posted.get("_action").text(),
-            finds: Finds::from_posted(posted.get("_find")),
+            finds: Finds::from_posted(posted),
             overflow: posted.overflow,
             ..Self::from_posted(posted)
         }
@@ -774,8 +912,7 @@ impl OrderInputForm {
     /// The path of the row it removed, if it removed one, by which an
     /// argument form that embeds the input numbers its own texts.
     fn apply(&mut self, action: &str) -> Option<Vec<Segment>> {
-        if let Some(name) = action.strip_prefix("find:") {
-            self.finds.pressed = Some(name.to_owned());
+        if self.finds.apply_action(action) {
             return None;
         }
         let (add, name) = match action.split_once(':') {
@@ -1045,7 +1182,7 @@ impl OrderAddLineArgsForm {
             id: posted.get("id").first(),
             product_id: posted.get("productId").first(),
             quantity: posted.get("quantity").first(),
-            finds: Finds::from_posted(posted.get("_find")),
+            finds: Finds::from_posted(&posted),
             row_action: posted.get("_action").text(),
             overflow: posted.overflow,
         }
@@ -1092,17 +1229,16 @@ impl OrderAddLineArgsForm {
         operations::order_add_line(cx, args).await.map_err(|err| Refusal::from_api(&err))
     }
 
-    /// Applies the picker's "Find" that submitted the form, `row_action`,
-    /// `find:` and its name, which it records as pressed (D61, amended):
-    /// true when one did, and the page renders the form again with what its
-    /// text finds, without calling the operation.
+    /// Applies the picker's button action that submitted the form,
+    /// `row_action` (`find:`, `pick-next:`, `pick-prev:`, or `pick-first:`
+    /// and its control's name), updating its paging state and recording it
+    /// as pressed (D61, amended): true when one did, and the page renders
+    /// the form again without calling the operation.
     pub fn apply_action(&mut self) -> bool {
         let Some(action) = self.row_action.take() else {
             return false;
         };
-        if let Some(name) = action.strip_prefix("find:") {
-            self.finds.pressed = Some(name.to_owned());
-        }
+        self.finds.apply_action(&action);
         true
     }
 
@@ -1228,7 +1364,7 @@ impl OrderListOrdersArgsForm {
             cursor: posted.get("cursor").first(),
             limit: posted.get("limit").first(),
             sort: posted.get("sort").first(),
-            finds: Finds::from_posted(posted.get("_find")),
+            finds: Finds::from_posted(&posted),
             overflow: posted.overflow,
         }
     }
