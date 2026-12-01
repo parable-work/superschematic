@@ -3982,9 +3982,12 @@ config may leave `outputs` out.
   matcher's would answer an API's 404 with the site's page. The page and
   its APIs share one host and one certificate. A server that only an
   origin serves takes load balancers' traffic, with its invoker check
-  off, and has no load balancer of its own; an API of another provider is
-  refused, since a serverless network endpoint group reaches Cloud Run
-  alone. Without a domain the origin is HTTP, where a browser keeps no
+  off, and has no load balancer of its own; an API of another provider
+  with a static `http://` or `https://` FQDN root URL lowers to a global
+  internet network endpoint group (`INTERNET_FQDN_PORT`), its global
+  network endpoint and a backend service over it, with `hostRewrite` set
+  to the upstream FQDN on its route rules (dynamic output upstreams, IP
+  literals and non-root paths, queries or fragments are refused). Without a domain the origin is HTTP, where a browser keeps no
   `Secure` cookie, so a cookie session there needs a domain.
 
 ### 8.11 Trace export

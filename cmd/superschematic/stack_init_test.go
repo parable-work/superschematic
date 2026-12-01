@@ -200,7 +200,13 @@ func TestStackInitOverAcmeShop(t *testing.T) {
 	}
 	written := stackDecl(filepath.Join(schemasRoot, "services", "shop-stack-init", "src", "stack.schema.ts"))
 	byHand := stackDecl(filepath.Join(acme, "services", "shop-stack", "src", "stack.schema.ts"))
-	if written != byHand {
-		t.Errorf("stack init wrote\n  %s\nwhere acme's shop-stack declares\n  %s", written, byHand)
+	// shop-stack also puts ShopWeb and its APIs on one origin (D91), which
+	// stack init leaves to the author.
+	byHandWithoutOrigins := strings.Replace(byHand, ", origins: [{ site: ShopWeb }]", "", 1)
+	if byHandWithoutOrigins == byHand {
+		t.Fatalf("acme's shop-stack no longer declares origins: [{ site: ShopWeb }]:\n  %s", byHand)
+	}
+	if written != byHandWithoutOrigins {
+		t.Errorf("stack init wrote\n  %s\nwhere acme's shop-stack declares\n  %s", written, byHandWithoutOrigins)
 	}
 }

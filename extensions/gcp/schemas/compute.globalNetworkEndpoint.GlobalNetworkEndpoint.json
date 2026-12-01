@@ -1,0 +1,35 @@
+{
+  "token": "gcp:compute/globalNetworkEndpoint:GlobalNetworkEndpoint",
+  "terraform": {
+    "type": "google_compute_global_network_endpoint",
+    "renames": {
+      "deletionPolicy": "deletion_policy",
+      "globalNetworkEndpointGroup": "global_network_endpoint_group",
+      "ipAddress": "ip_address"
+    }
+  },
+  "inputProperties": {
+    "deletionPolicy": {
+      "type": "string"
+    },
+    "fqdn": {
+      "type": "string"
+    },
+    "globalNetworkEndpointGroup": {
+      "type": "string"
+    },
+    "ipAddress": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "requiredInputs": [
+    "globalNetworkEndpointGroup",
+    "port"
+  ]
+}

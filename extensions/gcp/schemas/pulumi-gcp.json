@@ -30,6 +30,8 @@
     "gcp:compute/backendService:BackendService",
     "gcp:compute/globalAddress:GlobalAddress",
     "gcp:compute/globalForwardingRule:GlobalForwardingRule",
+    "gcp:compute/globalNetworkEndpoint:GlobalNetworkEndpoint",
+    "gcp:compute/globalNetworkEndpointGroup:GlobalNetworkEndpointGroup",
     "gcp:compute/network:Network",
     "gcp:compute/regionNetworkEndpointGroup:RegionNetworkEndpointGroup",
     "gcp:compute/router:Router",

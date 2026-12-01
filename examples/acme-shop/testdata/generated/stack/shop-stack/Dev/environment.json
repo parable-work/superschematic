@@ -28,25 +28,16 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "exposed": true,
+      "origins": [
+        "shop-web"
+      ],
       "resourceName": "shop-api",
-      "address": "http://127.0.0.1:22469",
-      "publicAddress": "http://127.0.0.1:22469",
+      "address": "http://127.0.0.1:22291",
+      "publicAddress": "http://127.0.0.1:22291",
       "bindings": [
-        {
-          "field": "SHOP_API_CORS",
-          "source": "derived",
-          "value": {
-            "origins": [
-              "http://127.0.0.1:22683"
-            ]
-          },
-          "corsOf": "shop-api",
-          "edges": [
-            "site:shop-web->shop-api"
-          ]
-        },
         {
           "field": "SHOP_API_IDENTITY",
           "source": "literal",
@@ -60,7 +51,7 @@
           "value": {
             "auth": "none",
             "store": "shop-cache",
-            "url": "redis://127.0.0.1:28304/0"
+            "url": "redis://127.0.0.1:28126/0"
           },
           "edge": "memoryStore:shop-api->shop-cache"
         },
@@ -68,7 +59,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-api->shop-db"
         },
@@ -76,7 +67,7 @@
           "field": "SHOP_MEDIA_BUCKET",
           "source": "derived",
           "value": {
-            "endpoint": "http://127.0.0.1:25304",
+            "endpoint": "http://127.0.0.1:25126",
             "name": "shop-media"
           },
           "edge": "bucket:shop-api->shop-media"
@@ -106,6 +97,7 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "shop-api",
@@ -128,7 +120,7 @@
           "value": {
             "auth": "none",
             "store": "shop-cache",
-            "url": "redis://127.0.0.1:28304/0"
+            "url": "redis://127.0.0.1:28126/0"
           },
           "edge": "memoryStore:shop-api-checkout-timers->shop-cache"
         },
@@ -136,7 +128,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-api-checkout-timers->shop-db"
         },
@@ -144,7 +136,7 @@
           "field": "SHOP_MEDIA_BUCKET",
           "source": "derived",
           "value": {
-            "endpoint": "http://127.0.0.1:25304",
+            "endpoint": "http://127.0.0.1:25126",
             "name": "shop-media"
           },
           "edge": "bucket:shop-api-checkout-timers->shop-media"
@@ -162,7 +154,7 @@
         }
       ],
       "resourceName": "shop-cache",
-      "address": "redis://127.0.0.1:28304/0"
+      "address": "redis://127.0.0.1:28126/0"
     },
     {
       "name": "shop-cart",
@@ -175,11 +167,12 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "exposed": true,
       "resourceName": "shop-cart",
-      "address": "http://127.0.0.1:21091",
-      "publicAddress": "http://127.0.0.1:21091",
+      "address": "http://127.0.0.1:20913",
+      "publicAddress": "http://127.0.0.1:20913",
       "bindings": [
         {
           "field": "SHOP_CART_IDENTITY",
@@ -192,7 +185,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-cart->shop-db"
         }
@@ -209,6 +202,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "shop-cart",
@@ -228,7 +222,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-cart-ticket-reactions->shop-db"
         }
@@ -245,6 +239,7 @@
         }
       ],
       "language": "TYPESCRIPT",
+      "rules": true,
       "artifact": "image",
       "deriver": {
         "api": "shop-cart",
@@ -263,7 +258,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-cart-triage-tickets->shop-db"
         }
@@ -281,7 +276,7 @@
       ],
       "dialect": "postgres",
       "resourceName": "shop-db",
-      "address": "127.0.0.1:32304"
+      "address": "127.0.0.1:32126"
     },
     {
       "name": "shop-media",
@@ -294,7 +289,7 @@
         }
       ],
       "resourceName": "shop-media",
-      "address": "http://127.0.0.1:25304"
+      "address": "http://127.0.0.1:25126"
     },
     {
       "name": "shop-orders",
@@ -313,11 +308,12 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "exposed": true,
       "resourceName": "shop-orders",
-      "address": "http://127.0.0.1:21798",
-      "publicAddress": "http://127.0.0.1:21798",
+      "address": "http://127.0.0.1:21620",
+      "publicAddress": "http://127.0.0.1:21620",
       "bindings": [
         {
           "field": "ACMEPAY_API_KEY",
@@ -339,7 +335,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-orders->shop-db"
         },
@@ -365,7 +361,7 @@
               },
               "source": "signed-token"
             },
-            "url": "http://127.0.0.1:21427"
+            "url": "http://127.0.0.1:21249"
           },
           "edge": "http:shop-orders->shop-stock"
         }
@@ -388,6 +384,7 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "shop-orders",
@@ -420,7 +417,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-orders-fulfil-orders->shop-db"
         },
@@ -439,7 +436,7 @@
               },
               "source": "signed-token"
             },
-            "url": "http://127.0.0.1:21427"
+            "url": "http://127.0.0.1:21249"
           },
           "edge": "http:shop-orders-fulfil-orders->shop-stock"
         }
@@ -462,6 +459,7 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "job": {
         "api": "shop-orders",
@@ -493,7 +491,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-orders-settle-payments->shop-db"
         },
@@ -512,7 +510,7 @@
               },
               "source": "signed-token"
             },
-            "url": "http://127.0.0.1:21427"
+            "url": "http://127.0.0.1:21249"
           },
           "edge": "http:shop-orders-settle-payments->shop-stock"
         }
@@ -535,6 +533,7 @@
         }
       ],
       "language": "GO",
+      "rules": true,
       "artifact": "image",
       "job": {
         "api": "shop-orders",
@@ -566,7 +565,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-orders-ship-orders->shop-db"
         },
@@ -585,7 +584,7 @@
               },
               "source": "signed-token"
             },
-            "url": "http://127.0.0.1:21427"
+            "url": "http://127.0.0.1:21249"
           },
           "edge": "http:shop-orders-ship-orders->shop-stock"
         }
@@ -602,17 +601,18 @@
         }
       ],
       "language": "RUST",
+      "rules": true,
       "artifact": "image",
       "exposed": true,
       "resourceName": "shop-stock",
-      "address": "http://127.0.0.1:21427",
-      "publicAddress": "http://127.0.0.1:21427",
+      "address": "http://127.0.0.1:21249",
+      "publicAddress": "http://127.0.0.1:21249",
       "bindings": [
         {
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-stock->shop-db"
         },
@@ -759,6 +759,7 @@
         }
       ],
       "language": "RUST",
+      "rules": true,
       "artifact": "image",
       "app": {
         "api": "shop-stock",
@@ -770,14 +771,14 @@
       },
       "exposed": true,
       "resourceName": "shop-stock-backoffice",
-      "address": "http://127.0.0.1:21515",
-      "publicAddress": "http://127.0.0.1:21515",
+      "address": "http://127.0.0.1:21337",
+      "publicAddress": "http://127.0.0.1:21337",
       "bindings": [
         {
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-stock-backoffice->shop-db"
         },
@@ -809,6 +810,7 @@
         }
       ],
       "language": "RUST",
+      "rules": true,
       "artifact": "image",
       "job": {
         "api": "shop-stock",
@@ -823,7 +825,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-stock-order-restocks->shop-db"
         }
@@ -840,6 +842,7 @@
         }
       ],
       "language": "RUST",
+      "rules": true,
       "artifact": "image",
       "worker": {
         "api": "shop-stock",
@@ -856,7 +859,7 @@
           "field": "SHOP_DB_DATABASE",
           "source": "derived",
           "value": {
-            "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+            "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
           },
           "edge": "sql:shop-stock-reorder-stock->shop-db"
         }
@@ -876,8 +879,8 @@
       "artifact": "image",
       "exposed": true,
       "resourceName": "shop-storefront",
-      "address": "http://127.0.0.1:22465",
-      "publicAddress": "http://127.0.0.1:22465"
+      "address": "http://127.0.0.1:22287",
+      "publicAddress": "http://127.0.0.1:22287"
     },
     {
       "name": "shop-web",
@@ -902,18 +905,26 @@
         "fallback": "index.html",
         "dev": {
           "command": "dev"
-        }
+        },
+        "origin": [
+          {
+            "service": "shop-api",
+            "server": "shop-api",
+            "path": "/api/shop-api"
+          }
+        ]
       },
       "exposed": true,
       "resourceName": "shop-web",
-      "address": "http://127.0.0.1:22683",
-      "publicAddress": "http://127.0.0.1:22683",
+      "address": "http://127.0.0.1:22505",
+      "publicAddress": "http://127.0.0.1:22505",
       "bindings": [
         {
           "field": "shop-api",
           "source": "derived",
           "value": {
-            "url": "http://127.0.0.1:22469"
+            "upstream": "http://127.0.0.1:22291",
+            "url": "http://127.0.0.1:22505/api/shop-api"
           },
           "edge": "site:shop-web->shop-api"
         }
@@ -1225,16 +1236,16 @@
           ],
           "image": "valkey/valkey:8.0.2-alpine",
           "labels": {
-            "superschematic.checkout": "d2b7bd",
+            "superschematic.checkout": "1636db",
             "superschematic.environment": "Dev",
             "superschematic.stack": "shop-stack"
           },
-          "name": "superschematic-shop-stack-dev-d2b7bd-memorystore",
+          "name": "superschematic-shop-stack-dev-1636db-memorystore",
           "ports": [
             {
               "containerPort": 6379,
               "host": "127.0.0.1",
-              "hostPort": 28304
+              "hostPort": 28126
             }
           ],
           "readiness": {
@@ -1263,16 +1274,16 @@
           ],
           "image": "postgres:16-alpine",
           "labels": {
-            "superschematic.checkout": "d2b7bd",
+            "superschematic.checkout": "1636db",
             "superschematic.environment": "Dev",
             "superschematic.stack": "shop-stack"
           },
-          "name": "superschematic-shop-stack-dev-d2b7bd-postgres",
+          "name": "superschematic-shop-stack-dev-1636db-postgres",
           "ports": [
             {
               "containerPort": 5432,
               "host": "127.0.0.1",
-              "hostPort": 32304
+              "hostPort": 32126
             }
           ],
           "readiness": {
@@ -1308,15 +1319,15 @@
             },
             {
               "name": "SHOP_CACHE_MEMORY_STORE_URL",
-              "value": "redis://127.0.0.1:28304/0"
+              "value": "redis://127.0.0.1:28126/0"
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_MEDIA_BUCKET_ENDPOINT",
-              "value": "http://127.0.0.1:25304"
+              "value": "http://127.0.0.1:25126"
             },
             {
               "name": "SHOP_MEDIA_BUCKET_NAME",
@@ -1344,10 +1355,6 @@
         "properties": {
           "env": [
             {
-              "name": "SHOP_API_CORS_ORIGINS",
-              "value": "http://127.0.0.1:22683"
-            },
-            {
               "name": "SHOP_API_IDENTITY",
               "value": "{\"cookie\":{\"secure\":false}}"
             },
@@ -1361,15 +1368,15 @@
             },
             {
               "name": "SHOP_CACHE_MEMORY_STORE_URL",
-              "value": "redis://127.0.0.1:28304/0"
+              "value": "redis://127.0.0.1:28126/0"
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_MEDIA_BUCKET_ENDPOINT",
-              "value": "http://127.0.0.1:25304"
+              "value": "http://127.0.0.1:25126"
             },
             {
               "name": "SHOP_MEDIA_BUCKET_NAME",
@@ -1379,7 +1386,7 @@
           "language": "go",
           "module": "server/shop-stack/shop-api",
           "name": "shop-api",
-          "port": 22469,
+          "port": 22291,
           "readiness": "/readyz"
         },
         "phase": "rollout",
@@ -1394,7 +1401,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "WORKER_CONCURRENCY",
@@ -1419,7 +1426,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "WORKER_CONCURRENCY",
@@ -1448,13 +1455,13 @@
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             }
           ],
           "language": "typescript",
           "module": "server/shop-stack/shop-cart",
           "name": "shop-cart",
-          "port": 21091,
+          "port": 20913,
           "readiness": "/readyz"
         },
         "phase": "rollout",
@@ -1474,7 +1481,7 @@
           },
           "name": "shop_db",
           "service": "shop-db",
-          "url": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+          "url": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
         },
         "dependsOn": [
           "postgres.container"
@@ -1494,7 +1501,7 @@
               "name": "name"
             }
           },
-          "endpoint": "http://127.0.0.1:25304",
+          "endpoint": "http://127.0.0.1:25126",
           "name": "shop-media",
           "service": "shop-media"
         },
@@ -1538,7 +1545,7 @@
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_STOCK_SERVICE_CREDENTIAL_AUDIENCE",
@@ -1563,7 +1570,7 @@
             },
             {
               "name": "SHOP_STOCK_SERVICE_URL",
-              "value": "http://127.0.0.1:21427"
+              "value": "http://127.0.0.1:21249"
             },
             {
               "name": "WORKER_CONCURRENCY",
@@ -1617,7 +1624,7 @@
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_STOCK_SERVICE_CREDENTIAL_AUDIENCE",
@@ -1642,7 +1649,7 @@
             },
             {
               "name": "SHOP_STOCK_SERVICE_URL",
-              "value": "http://127.0.0.1:21427"
+              "value": "http://127.0.0.1:21249"
             }
           ],
           "job": "SettlePayments",
@@ -1695,7 +1702,7 @@
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_STOCK_SERVICE_CREDENTIAL_AUDIENCE",
@@ -1720,7 +1727,7 @@
             },
             {
               "name": "SHOP_STOCK_SERVICE_URL",
-              "value": "http://127.0.0.1:21427"
+              "value": "http://127.0.0.1:21249"
             }
           ],
           "job": "ShipOrders",
@@ -1772,7 +1779,7 @@
             },
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_ORDERS_IDENTITY",
@@ -1801,13 +1808,13 @@
             },
             {
               "name": "SHOP_STOCK_SERVICE_URL",
-              "value": "http://127.0.0.1:21427"
+              "value": "http://127.0.0.1:21249"
             }
           ],
           "language": "go",
           "module": "server/shop-stack/shop-orders",
           "name": "shop-orders",
-          "port": 21798,
+          "port": 21620,
           "readiness": "/readyz"
         },
         "dependsOn": [
@@ -1825,7 +1832,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_STOCK_CALLERS_ISSUERS",
@@ -1840,7 +1847,7 @@
           "language": "rust",
           "module": "server/shop-stack/shop-stock-backoffice",
           "name": "shop-stock-backoffice",
-          "port": 21515,
+          "port": 21337,
           "readiness": "listening"
         },
         "phase": "rollout",
@@ -1856,7 +1863,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             }
           ],
           "job": "OrderRestocks",
@@ -1879,7 +1886,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "WORKER_CONCURRENCY",
@@ -1904,7 +1911,7 @@
           "env": [
             {
               "name": "SHOP_DB_DATABASE_URL",
-              "value": "postgres://postgres@127.0.0.1:32304/shop_db?sslmode=disable"
+              "value": "postgres://postgres@127.0.0.1:32126/shop_db?sslmode=disable"
             },
             {
               "name": "SHOP_STOCK_CALLERS_ISSUERS",
@@ -2098,7 +2105,7 @@
           "language": "rust",
           "module": "server/shop-stack/shop-stock",
           "name": "shop-stock",
-          "port": 21427,
+          "port": 21249,
           "readiness": "/readyz"
         },
         "dependsOn": [
@@ -2119,7 +2126,7 @@
           "language": "typescript",
           "module": "server/shop-stack/shop-storefront",
           "name": "shop-storefront",
-          "port": 22465,
+          "port": 22287,
           "readiness": "/readyz"
         },
         "phase": "rollout",
@@ -2135,19 +2142,22 @@
           "config": {
             "apis": {
               "shop-api": {
-                "url": "http://127.0.0.1:22469"
+                "url": "http://127.0.0.1:22505/api/shop-api"
               }
             }
           },
           "dev": {
             "command": "dev",
-            "port": 20862
+            "port": 20684
           },
           "dir": "web/shop-web",
           "fallback": "index.html",
           "name": "shop-web",
+          "origin": {
+            "shop-api": "http://127.0.0.1:22291"
+          },
           "output": "dist",
-          "port": 22683
+          "port": 22505
         },
         "phase": "rollout",
         "owners": [
@@ -2170,22 +2180,22 @@
             "-filesystem-root",
             "/storage",
             "-public-host",
-            "127.0.0.1:25304",
+            "127.0.0.1:25126",
             "-external-url",
-            "http://127.0.0.1:25304"
+            "http://127.0.0.1:25126"
           ],
           "image": "fsouza/fake-gcs-server:1.56.1",
           "labels": {
-            "superschematic.checkout": "d2b7bd",
+            "superschematic.checkout": "1636db",
             "superschematic.environment": "Dev",
             "superschematic.stack": "shop-stack"
           },
-          "name": "superschematic-shop-stack-dev-d2b7bd-storage",
+          "name": "superschematic-shop-stack-dev-1636db-storage",
           "ports": [
             {
               "containerPort": 4443,
               "host": "127.0.0.1",
-              "hostPort": 25304
+              "hostPort": 25126
             }
           ],
           "readiness": {

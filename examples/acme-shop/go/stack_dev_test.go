@@ -99,12 +99,12 @@ import (
 // products, filtered, searched, sorted and a page at a time, and reads
 // one; staff change one, a member the body leaves out left as it is; and
 // each refuses as a hand-written route would. It
-// reads the static site shop-web, whose dev server stack dev runs behind a
-// proxy that serves shop-api on the site's origin, opens the page's
-// hot-reload socket through it, signs a shopper in with a cookie session
-// there with no CORS to set (D82), and asks shop-api, as a browser on
-// another origin would, whether the site's origin may call it, and another
-// origin (D55). Then shop-orders' job ShipOrders, on its generated entrypoint with
+// reads the static site shop-web, whose origin serves shop-api in every
+// environment (D91) and whose dev server stack dev runs behind a proxy on
+// that origin, opens the page's hot-reload socket through it, signs a
+// shopper in with a cookie session there with no CORS to set (D82, D91),
+// and checks that shop-api answers no CORS preflight for the site's origin
+// or another origin on its own port. Then shop-orders' job ShipOrders, on its generated entrypoint with
 // the implementation's NewJobs, ships the order fulfilled: once on demand
 // with `superschematic stack run`, and again on the every-minute schedule
 // Dev's settings give it, which stack dev runs
@@ -789,7 +789,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if site == "" {
 		t.Fatalf("environment Dev has no site shop-web")
 	}
-	if !strings.Contains(output.String(), "  site     shop-web                 "+site+", its dev server (bun run dev) and its APIs under /api/<service>") {
+	if !strings.Contains(output.String(), "  site     shop-web                 "+site+", its dev server (bun run dev) and shop-api under /api/<service>") {
 		t.Fatalf("stack dev's summary does not say it runs shop-web's dev server at %s", site)
 	}
 	for _, path := range []string{"/", "/products/42"} {
@@ -838,23 +838,18 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if status, body := call(t, http.MethodGet, site+"/api/shop-api/api/products?filter[inStock]=true", "", ""); status != http.StatusUnauthorized {
 		t.Fatalf("list the products through the site's origin with no session: %d %s, want 401", status, body)
 	}
-	// shop-api answers CORS for the site's origin, which its CORS field
-	// lists, as a deploy's site, on an origin of its own, needs, and for no
-	// other: the site's CORS answers that origin's preflight itself, 204,
-	// and hands another origin's on to shop-api's router (D55, amended).
-	// There the identity runtime's CORS answers the trusted origins of its
-	// config, which in Dev trusts none, and the router, which routes no
-	// OPTIONS, answers 405 with no Access-Control-Allow-Origin, so the
-	// browser refuses it.
+	// shop-web serves shop-api on its own origin (`origins: [{ site: ShopWeb }]`,
+	// D91), so shop-api has no CORS field for shop-web and Dev trusts no
+	// origin: preflights to shop-api's own port from either the site's origin
+	// or another origin reach shop-api's router, which routes no OPTIONS and
+	// answers 405 with no Access-Control-Allow-Origin, so the browser refuses
+	// them.
 	listing := env.servers["shop-api"] + "/api/products?filter[inStock]=true"
-	if status, allowed := preflight(t, listing, site); status != http.StatusNoContent ||
-		allowed.Get("Access-Control-Allow-Origin") != site || allowed.Get("Access-Control-Allow-Credentials") != "true" ||
-		!strings.Contains(allowed.Get("Access-Control-Allow-Headers"), "Authorization") || !strings.Contains(allowed.Get("Access-Control-Allow-Methods"), "GET") {
-		t.Fatalf("shop-api's answer to the site's preflight: %d %v, want 204 allowing the site", status, allowed)
-	}
-	if status, refused := preflight(t, listing, "https://evil.example"); status != http.StatusMethodNotAllowed ||
-		refused.Get("Access-Control-Allow-Origin") != "" || refused.Get("Access-Control-Allow-Credentials") != "" {
-		t.Fatalf("shop-api's answer to another origin's preflight: %d %v, want 405 allowing no origin", status, refused)
+	for _, origin := range []string{site, "https://evil.example"} {
+		if status, refused := preflight(t, listing, origin); status != http.StatusMethodNotAllowed ||
+			refused.Get("Access-Control-Allow-Origin") != "" || refused.Get("Access-Control-Allow-Credentials") != "" {
+			t.Fatalf("shop-api's answer to %s's preflight: %d %v, want 405 allowing no origin", origin, status, refused)
+		}
 	}
 
 	// shop-orders' job ShipOrders ships every fulfilled order (D52).
@@ -1252,18 +1247,25 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if status := get(t, againEnv.servers["shop-storefront"]+"/readyz"); status != http.StatusOK {
 		t.Fatalf("shop-storefront built in %s answered GET /readyz %d", otherRoot, status)
 	}
-	// shop-web built in its mirror, which its file server serves, with
-	// shop-api's own address in its config and the page for a route of the
-	// application, and not in the project's package.
+	// shop-web built in its mirror, which stack dev serves behind its origin
+	// proxy (D91), with shop-api under /api/shop-api on the site's own origin
+	// in its config and the page for a route of the application, and not in
+	// the project's package.
 	if _, err := os.Stat(filepath.Join(otherRoot, "impl", "shop-web", "dist", "index.html")); err != nil {
 		t.Fatalf("shop-web's build in %s wrote no page into its mirror: %v", otherRoot, err)
+	}
+	if !strings.Contains(again.output.String(), "  site     shop-web                 "+againEnv.site+", its build and shop-api under /api/<service>") {
+		t.Fatalf("stack dev --build-sites summary does not say it serves shop-web's build and shop-api at %s", againEnv.site)
 	}
 	if status, body := call(t, http.MethodGet, againEnv.site+"/products/42", "", ""); status != http.StatusOK || !strings.Contains(string(body), "<title>acme shop</title>") || strings.Contains(string(body), "/_bun/client/") {
 		t.Fatalf("shop-web built in %s answered a route of the application %d %s, want the built page", otherRoot, status, body)
 	}
 	status, body = call(t, http.MethodGet, againEnv.site+"/__superschematic/config.json", "", "")
-	if status != http.StatusOK || json.Unmarshal(body, &config) != nil || config.APIs["shop-api"].URL != againEnv.servers["shop-api"] {
-		t.Fatalf("the built site's config: %d %s, want shop-api at %s", status, body, againEnv.servers["shop-api"])
+	if status != http.StatusOK || json.Unmarshal(body, &config) != nil || config.APIs["shop-api"].URL != againEnv.site+"/api/shop-api" {
+		t.Fatalf("the built site's config: %d %s, want shop-api at %s/api/shop-api", status, body, againEnv.site)
+	}
+	if status, body := call(t, http.MethodGet, againEnv.site+"/api/shop-api/api/products?filter[inStock]=true", "", ""); status != http.StatusUnauthorized {
+		t.Fatalf("list the products through the built site's origin with no session: %d %s, want 401", status, body)
 	}
 	if got := projectLinks(t, outputRoot); !maps.Equal(got, links) {
 		t.Fatalf("stack dev --out %s relinked the project's TypeScript packages:\n%v\nwas\n%v", otherRoot, got, links)

@@ -146,16 +146,31 @@ func TestOriginWithoutDomainOnGCP(t *testing.T) {
 
 // otherRun registers other.run, a server platform of another provider
 // with a public address, and its edges to Cloud SQL and Cloud Storage.
-type otherRun struct{}
+type otherRun struct {
+	publicAddress func(registry.PlatformContext) any
+}
 
 func (otherRun) Name() string { return "other" }
 
-func (otherRun) Register(r *registry.Registry) error {
+func (o otherRun) Register(r *registry.Registry) error {
+	pub := o.publicAddress
+	if pub == nil {
+		pub = func(ctx registry.PlatformContext) any { return "https://" + ctx.Deployable.Name + ".other.test" }
+	}
 	if err := r.RegisterPlatform(registry.PlatformSpec{
 		Name: "other.run", Provider: "other", Kind: ir.DeployableServer, Languages: []string{registry.APILanguageGo},
-		NameOf:          func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
-		AddressOf:       func(ctx registry.PlatformContext) any { return "https://" + ctx.Deployable.Name + ".other.test" },
-		PublicAddressOf: func(ctx registry.PlatformContext) any { return "https://" + ctx.Deployable.Name + ".other.test" },
+		NameOf: func(ctx registry.PlatformContext) any {
+			if len(ctx.Environment.Parameters) == 0 {
+				return ctx.Deployable.Name
+			}
+			parts := ir.Concat{ctx.Deployable.Name}
+			for _, p := range ctx.Environment.Parameters {
+				parts = append(parts, "-"+p, ir.Parameter(p))
+			}
+			return parts
+		},
+		AddressOf:       pub,
+		PublicAddressOf: pub,
 		Lower:           func(registry.PlatformContext) (registry.Lowered, error) { return registry.Lowered{}, nil },
 	}); err != nil {
 		return err
@@ -168,26 +183,378 @@ func (otherRun) Register(r *registry.Registry) error {
 	})
 }
 
-// TestOriginRefusesAnAPIOnAnotherProvider: a serverless network endpoint
-// group reaches Cloud Run alone, so the site's load balancer refuses an
-// API of its origin whose server is on another provider, which the
-// generic connector would reach at its public address.
-func TestOriginRefusesAnAPIOnAnotherProvider(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, otherRun{})
+// resolveOriginOnOtherProvider resolves originShop with shop-api placed on
+// other.run (using pub for its PublicAddressOf) in environment envName.
+func resolveOriginOnOtherProvider(t *testing.T, pub func(registry.PlatformContext) any, envName string, edit func(*ir.Stack, []stack.Service) []stack.Service) (*ir.ResolvedEnvironment, error) {
+	t.Helper()
+	reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, otherRun{publicAddress: pub})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s, services := originShop("index.html")
 	s.Expose = []ir.DeployableRef{stacktest.Of(stacktest.ShopAPI)}
-	media := func(e *ir.DeployableSettings) bool {
-		return e.Of.Service != nil && *e.Of.Service == stacktest.ShopMedia
+	drop := func(e *ir.DeployableSettings) bool {
+		return e.Of.Service != nil && (*e.Of.Service == stacktest.ShopMedia || *e.Of.Service == stacktest.ShopAPI)
 	}
 	for _, env := range s.Environments {
-		env.Settings = append(slices.DeleteFunc(env.Settings, media), &ir.DeployableSettings{Of: stacktest.Of(stacktest.ShopAPI), Platform: "other.run"})
+		env.Settings = append(slices.DeleteFunc(env.Settings, drop), &ir.DeployableSettings{Of: stacktest.Of(stacktest.ShopAPI), Platform: "other.run"})
 	}
-	_, err = stack.Resolve(reg, stack.Input{Stack: s, Services: stacktest.WithoutBuckets(services), Environment: "Staging"})
-	if err == nil || !strings.Contains(err.Error(), "unrealizable") || !strings.Contains(err.Error(), "site shop-web serves shop-api on its origin, and shop-api's server shop-api is on another provider") {
+	services = stacktest.WithoutBuckets(services)
+	if edit != nil {
+		services = edit(s, services)
+	}
+	return stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: envName})
+}
+
+// TestOriginAPIOnAnotherProviderOnGCP verifies that an API of a GCP site's
+// origin whose server runs on another provider lowers to a global internet
+// network endpoint group (INTERNET_FQDN_PORT), a global network endpoint
+// with the upstream's FQDN and port, a backend service over it with the
+// upstream's protocol and no CDN, and URL map rules that rewrite Host to
+// the upstream FQDN while stripping the API prefix and setting
+// X-Forwarded-Prefix (D91).
+func TestOriginAPIOnAnotherProviderOnGCP(t *testing.T) {
+	env, err := resolveOriginOnOtherProvider(t, nil, "Staging", nil)
+	if err != nil {
 		t.Fatalf("resolution: %v", err)
+	}
+	var gcpResources []*ir.Resource
+	for _, res := range env.Resources.Resources {
+		if strings.HasPrefix(res.Type, "gcp:") {
+			gcpResources = append(gcpResources, res)
+		}
+	}
+	checkNoDeprecated(t, "", []*ir.ResolvedEnvironment{{
+		Environment: env.Environment,
+		Resources:   &ir.ResourceGraph{Resources: gcpResources},
+	}})
+
+	group := node(t, env, "shop-web.api.shop-api.endpoint-group")
+	if group.Type != gcp.TypeGlobalEndpointGroup || group.Phase != ir.PhaseRollout {
+		t.Fatalf("endpoint-group type=%s phase=%s, want %s rollout", group.Type, group.Phase, gcp.TypeGlobalEndpointGroup)
+	}
+	wantJSON(t, "the global endpoint group", group.Properties,
+		`{"defaultPort":443,"name":"shop-web-shop-api-neg","networkEndpointType":"INTERNET_FQDN_PORT","project":"acme-staging"}`)
+
+	endpoint := node(t, env, "shop-web.api.shop-api.endpoint")
+	if endpoint.Type != gcp.TypeGlobalEndpoint || endpoint.Phase != ir.PhaseRollout {
+		t.Fatalf("endpoint type=%s phase=%s, want %s rollout", endpoint.Type, endpoint.Phase, gcp.TypeGlobalEndpoint)
+	}
+	wantJSON(t, "the global endpoint", endpoint.Properties,
+		`{"fqdn":"shop-api.other.test","globalNetworkEndpointGroup":{"$output":{"resource":"shop-web.api.shop-api.endpoint-group","name":"name"}},"port":443,"project":"acme-staging"}`)
+
+	backend := node(t, env, "shop-web.api.shop-api.backend")
+	if backend.Type != gcp.TypeBackendService || backend.Phase != ir.PhaseRollout {
+		t.Fatalf("backend type=%s phase=%s, want %s rollout", backend.Type, backend.Phase, gcp.TypeBackendService)
+	}
+	if !slices.Equal(backend.DependsOn, []string{"shop-web.api.shop-api.endpoint", "shop-web.api.shop-api.endpoint-group"}) {
+		t.Errorf("backend DependsOn = %v, want endpoint and endpoint-group", backend.DependsOn)
+	}
+	wantJSON(t, "the API's backend", backend.Properties,
+		`{"backends":[{"group":{"$output":{"resource":"shop-web.api.shop-api.endpoint-group","name":"id"}}}],"enableCdn":false,"loadBalancingScheme":"EXTERNAL_MANAGED","name":"shop-web-shop-api-api","project":"acme-staging","protocol":"HTTPS"}`)
+
+	matcher := node(t, env, "shop-web.url-map").Properties["pathMatchers"].([]any)[0].(map[string]any)
+	notFound := `{"errorResponseRules":[{"matchResponseCodes":["404"],"overrideResponseCode":200,"path":"/{site-digest}/index.html"}],"errorService":{"$output":{"resource":"shop-web.backend","name":"id"}}}`
+	apiRule := func(priority int, match string) string {
+		return fmt.Sprintf(`{"headerAction":{"requestHeadersToAdds":[{"headerName":"X-Forwarded-Prefix","headerValue":"/api/shop-api","replace":true}]},"matchRules":[%s],"priority":%d,"routeAction":{"urlRewrite":{"hostRewrite":"shop-api.other.test","pathPrefixRewrite":"/"}},"service":{"$output":{"resource":"shop-web.api.shop-api.backend","name":"id"}}}`, match, priority)
+	}
+	files := `{"$output":{"resource":"shop-web.backend","name":"id"}}`
+	wantJSON(t, "the route rules", matcher["routeRules"], "["+strings.Join([]string{
+		`{"customErrorResponsePolicy":` + notFound + `,"matchRules":[{"fullPathMatch":"/"}],"priority":1,"routeAction":{"urlRewrite":{"pathPrefixRewrite":"/{site-digest}/index.html"}},"service":` + files + `}`,
+		`{"matchRules":[{"fullPathMatch":"/__superschematic/none"}],"priority":2,"service":{"$output":{"resource":"shop-web.anchor","name":"id"}}}`,
+		apiRule(3, `{"fullPathMatch":"/api/shop-api"}`),
+		apiRule(4, `{"prefixMatch":"/api/shop-api/"}`),
+		`{"customErrorResponsePolicy":` + notFound + `,"matchRules":[{"prefixMatch":"/"}],"priority":5,"routeAction":{"urlRewrite":{"pathPrefixRewrite":"/{site-digest}/"}},"service":` + files + `}`,
+	}, ",")+"]")
+
+	wantJSON(t, "shop-web's binding", binding(t, env, "shop-web", "shop-api").Value,
+		`{"upstream":"https://shop-api.other.test","url":"https://shop-web.staging.acme.dev/api/shop-api"}`)
+	for _, b := range env.Deployable("shop-api").Bindings {
+		if b.CORSOf != "" {
+			t.Errorf("shop-api has the CORS field %s", b.Field)
+		}
+	}
+	for _, id := range []string{"shop-web.api.shop-api.endpoint-group", "shop-web.api.shop-api.endpoint", "shop-web.api.shop-api.backend"} {
+		found := false
+		for _, step := range env.DeployOrder {
+			if slices.Contains(step.Resources, id) {
+				found = true
+				if !slices.Contains(step.Deployables, "shop-web") {
+					t.Errorf("%s applies in step %s %d, without shop-web", id, step.Step, step.Wave)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s missing from DeployOrder", id)
+		}
+	}
+
+	// Verify urlMapLoadBalancer rewrites Host to the upstream FQDN while
+	// stripping /api/shop-api and setting X-Forwarded-Prefix.
+	var seen *http.Request
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Clone(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	lb := &urlMapLoadBalancer{
+		t:       t,
+		urlMap:  node(t, env, "shop-web.url-map"),
+		objects: func(string) ([]byte, bool) { return []byte("site"), true },
+		apis:    map[string]http.Handler{"shop-web.api.shop-api.backend": upstream},
+	}
+	rec := httptest.NewRecorder()
+	lb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://shop-web.staging.acme.dev/api/shop-api/products?inStock=true", nil))
+	if rec.Code != http.StatusOK || seen == nil {
+		t.Fatalf("forwarded request: status=%d seen=%v", rec.Code, seen)
+	}
+	if seen.Host != "shop-api.other.test" || seen.URL.Path != "/products" || seen.URL.RawQuery != "inStock=true" || seen.Header.Get("X-Forwarded-Prefix") != "/api/shop-api" {
+		t.Fatalf("upstream saw host=%q path=%q query=%q prefix=%q", seen.Host, seen.URL.Path, seen.URL.RawQuery, seen.Header.Get("X-Forwarded-Prefix"))
+	}
+
+	t.Run("protocols and explicit ports", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw      string
+			fqdn     string
+			port     int
+			protocol string
+		}{
+			{"http://shop-api.other.test", "shop-api.other.test", 80, "HTTP"},
+			{"http://shop-api.other.test:8080", "shop-api.other.test", 8080, "HTTP"},
+			{"https://Shop-API.Other.Test:8443/", "shop-api.other.test", 8443, "HTTPS"},
+		} {
+			t.Run(tc.raw, func(t *testing.T) {
+				env, err := resolveOriginOnOtherProvider(t, func(registry.PlatformContext) any { return tc.raw }, "Staging", nil)
+				if err != nil {
+					t.Fatalf("resolution for %s: %v", tc.raw, err)
+				}
+				group := node(t, env, "shop-web.api.shop-api.endpoint-group").Properties
+				endpoint := node(t, env, "shop-web.api.shop-api.endpoint").Properties
+				backend := node(t, env, "shop-web.api.shop-api.backend").Properties
+				if int(number(group["defaultPort"])) != tc.port || int(number(endpoint["port"])) != tc.port || endpoint["fqdn"] != tc.fqdn || backend["protocol"] != tc.protocol {
+					t.Fatalf("got defaultPort=%v port=%v fqdn=%v protocol=%v, want %d %d %q %q",
+						group["defaultPort"], endpoint["port"], endpoint["fqdn"], backend["protocol"], tc.port, tc.port, tc.fqdn, tc.protocol)
+				}
+				rules := node(t, env, "shop-web.url-map").Properties["pathMatchers"].([]any)[0].(map[string]any)["routeRules"].([]any)
+				urlRewrite := rules[2].(map[string]any)["routeAction"].(map[string]any)["urlRewrite"].(map[string]any)
+				if urlRewrite["hostRewrite"] != tc.fqdn || urlRewrite["pathPrefixRewrite"] != "/" {
+					t.Fatalf("urlRewrite = %v, want hostRewrite=%q pathPrefixRewrite=/", urlRewrite, tc.fqdn)
+				}
+			})
+		}
+	})
+
+	t.Run("parameterized preview environment", func(t *testing.T) {
+		pub := func(ctx registry.PlatformContext) any {
+			if len(ctx.Environment.Parameters) == 0 {
+				return "https://" + ctx.Deployable.Name + ".other.test"
+			}
+			return ir.Concat{"https://", ctx.Deployable.Name, "-pr", ir.Parameter("pr"), ".other.test"}
+		}
+		env, err := resolveOriginOnOtherProvider(t, pub, "Preview", nil)
+		if err != nil {
+			t.Fatalf("Preview resolution: %v", err)
+		}
+		wantJSON(t, "preview endpoint", node(t, env, "shop-web.api.shop-api.endpoint").Properties,
+			`{"fqdn":{"$concat":["shop-api-pr",{"$parameter":"pr"},".other.test"]},"globalNetworkEndpointGroup":{"$output":{"resource":"shop-web.api.shop-api.endpoint-group","name":"name"}},"port":443,"project":"acme-staging"}`)
+		rules := node(t, env, "shop-web.url-map").Properties["pathMatchers"].([]any)[0].(map[string]any)["routeRules"].([]any)
+		wantJSON(t, "preview hostRewrite", rules[2].(map[string]any)["routeAction"].(map[string]any)["urlRewrite"],
+			`{"hostRewrite":{"$concat":["shop-api-pr",{"$parameter":"pr"},".other.test"]},"pathPrefixRewrite":"/"}`)
+	})
+
+	t.Run("oauth well-known rules rewrite host without pathPrefixRewrite", func(t *testing.T) {
+		env, err := resolveOriginOnOtherProvider(t, nil, "Staging", func(_ *ir.Stack, services []stack.Service) []stack.Service {
+			for i := range services {
+				if services[i].Name == "shop-api" {
+					services[i].Identity = true
+					services[i].OAuth = true
+				}
+			}
+			return services
+		})
+		if err != nil {
+			t.Fatalf("OAuth resolution: %v", err)
+		}
+		rules := node(t, env, "shop-web.url-map").Properties["pathMatchers"].([]any)[0].(map[string]any)["routeRules"].([]any)
+		// Rules 4..9 are the 3 path-suffixed and 3 bare /.well-known rules.
+		for _, idx := range []int{4, 5, 6, 7, 8, 9} {
+			rule := rules[idx].(map[string]any)
+			wantJSON(t, fmt.Sprintf("well-known rule %d routeAction", idx), rule["routeAction"],
+				`{"urlRewrite":{"hostRewrite":"shop-api.other.test"}}`)
+		}
+	})
+
+	t.Run("long api name shortens neg and backend without adding description to endpoint", func(t *testing.T) {
+		longAPI := "very-long-external-partner-payments-settlement-gateway-api-name"
+		env, err := resolveOriginOnOtherProvider(t, nil, "Staging", func(s *ir.Stack, services []stack.Service) []stack.Service {
+			ref := ir.ServiceRef{Name: longAPI, Kind: ir.SchemaKindAPI}
+			s.Deploy = []ir.ServiceRef{ref, stacktest.ShopWeb}
+			s.Deployables = nil
+			s.Expose = []ir.DeployableRef{{Service: &ref}}
+			s.Origins = []*ir.Origin{{Site: stacktest.ShopWeb, APIs: []ir.ServiceRef{ref}}}
+			for _, env := range s.Environments {
+				env.Settings = []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &ref}, Platform: "other.run"}}
+			}
+			var kept []stack.Service
+			for _, svc := range services {
+				switch svc.Name {
+				case stacktest.ShopAPI.Name:
+					svc.Name = longAPI
+					svc.AuthDB = nil
+					svc.Dependencies = nil
+					svc.MemoryStores = nil
+					kept = append(kept, svc)
+				case stacktest.ShopWeb.Name:
+					svc.Calls = []ir.ServiceRef{ref}
+					kept = append(kept, svc)
+				}
+			}
+			return kept
+		})
+		if err != nil {
+			t.Fatalf("long name resolution: %v", err)
+		}
+		group := node(t, env, "shop-web.api."+longAPI+".endpoint-group").Properties
+		endpoint := node(t, env, "shop-web.api."+longAPI+".endpoint").Properties
+		backend := node(t, env, "shop-web.api."+longAPI+".backend").Properties
+		if name := group["name"].(string); len(name) > 63 || !strings.HasSuffix(name, "-neg") {
+			t.Errorf("shortened NEG name = %q (len %d), want <=63 ending in -neg", name, len(name))
+		}
+		if name := backend["name"].(string); len(name) > 63 || !strings.HasSuffix(name, "-api") {
+			t.Errorf("shortened backend name = %q (len %d), want <=63 ending in -api", name, len(name))
+		}
+		if group["description"] == nil || backend["description"] == nil {
+			t.Errorf("expected description on shortened group and backend")
+		}
+		if _, hasDesc := endpoint["description"]; hasDesc {
+			t.Errorf("GlobalNetworkEndpoint must not set description: %v", endpoint)
+		}
+	})
+}
+
+// TestOriginRefusesInvalidUpstreamOnGCP checks that a GCP site's internet
+// NEG refuses dynamic output upstreams and URLs that GlobalNetworkEndpoint
+// (INTERNET_FQDN_PORT) cannot represent statically.
+func TestOriginRefusesInvalidUpstreamOnGCP(t *testing.T) {
+	cases := []struct {
+		name     string
+		upstream func(registry.PlatformContext) any
+		wantSub  string
+	}{
+		{
+			name:     "dynamic output",
+			upstream: func(registry.PlatformContext) any { return ir.Output{Resource: "shop-api.service", Name: "url"} },
+			wantSub:  "dynamic resource output",
+		},
+		{
+			name: "concat with dynamic output",
+			upstream: func(registry.PlatformContext) any {
+				return ir.Concat{"https://", ir.Output{Resource: "shop-api.service", Name: "host"}}
+			},
+			wantSub: "dynamic resource output",
+		},
+		{
+			name:     "unsupported scheme ftp",
+			upstream: func(registry.PlatformContext) any { return "ftp://shop-api.other.test" },
+			wantSub:  "unsupported scheme",
+		},
+		{
+			name:     "unsupported scheme ws",
+			upstream: func(registry.PlatformContext) any { return "ws://shop-api.other.test" },
+			wantSub:  "unsupported scheme",
+		},
+		{
+			name:     "missing scheme",
+			upstream: func(registry.PlatformContext) any { return "shop-api.other.test" },
+			wantSub:  "unsupported scheme",
+		},
+		{
+			name:     "missing host",
+			upstream: func(registry.PlatformContext) any { return "https://" },
+			wantSub:  "has no host",
+		},
+		{
+			name:     "missing host with port",
+			upstream: func(registry.PlatformContext) any { return "https://:443" },
+			wantSub:  "has no host",
+		},
+		{
+			name:     "ipv4 literal",
+			upstream: func(registry.PlatformContext) any { return "https://203.0.113.10" },
+			wantSub:  "IP address",
+		},
+		{
+			name:     "ipv4 literal with port",
+			upstream: func(registry.PlatformContext) any { return "http://127.0.0.1:8080" },
+			wantSub:  "IP address",
+		},
+		{
+			name:     "ipv6 literal",
+			upstream: func(registry.PlatformContext) any { return "https://[2001:db8::1]" },
+			wantSub:  "IP address",
+		},
+		{
+			name:     "single-label host",
+			upstream: func(registry.PlatformContext) any { return "https://localhost" },
+			wantSub:  "not a valid FQDN",
+		},
+		{
+			name:     "non-root path",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test/v1" },
+			wantSub:  "non-root path",
+		},
+		{
+			name:     "double slash path",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test//" },
+			wantSub:  "non-root path",
+		},
+		{
+			name:     "query string",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test?foo=bar" },
+			wantSub:  "query string",
+		},
+		{
+			name:     "empty query marker",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test?" },
+			wantSub:  "query string",
+		},
+		{
+			name:     "fragment",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test#frag" },
+			wantSub:  "fragment",
+		},
+		{
+			name:     "empty fragment marker",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test#" },
+			wantSub:  "fragment",
+		},
+		{
+			name:     "userinfo",
+			upstream: func(registry.PlatformContext) any { return "https://user:pass@shop-api.other.test" },
+			wantSub:  "userinfo",
+		},
+		{
+			name:     "port zero",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test:0" },
+			wantSub:  "invalid port",
+		},
+		{
+			name:     "port out of range",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test:70000" },
+			wantSub:  "invalid port",
+		},
+		{
+			name:     "empty port",
+			upstream: func(registry.PlatformContext) any { return "https://shop-api.other.test:" },
+			wantSub:  "empty port",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resolveOriginOnOtherProvider(t, tc.upstream, "Staging", nil)
+			if err == nil || !strings.Contains(err.Error(), "unrealizable") || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("resolution = %v, want unrealizable containing %q", err, tc.wantSub)
+			}
+		})
 	}
 }
 
@@ -476,8 +843,13 @@ func (lb *urlMapLoadBalancer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		out := r.Clone(r.Context())
 		if action, set := rule["routeAction"].(map[string]any); set {
-			if rewrite, set := action["urlRewrite"].(map[string]any)["pathPrefixRewrite"].(string); set {
-				out.URL.Path = rewrite + strings.TrimPrefix(r.URL.Path, matched)
+			if urlRewrite, set := action["urlRewrite"].(map[string]any); set {
+				if rewrite, set := urlRewrite["pathPrefixRewrite"].(string); set {
+					out.URL.Path = rewrite + strings.TrimPrefix(r.URL.Path, matched)
+				}
+				if host, set := urlRewrite["hostRewrite"].(string); set {
+					out.Host = host
+				}
 			}
 		}
 		out.Header.Set("X-Forwarded-Proto", "https")
