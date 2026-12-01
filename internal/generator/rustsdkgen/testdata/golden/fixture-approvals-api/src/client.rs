@@ -25,6 +25,12 @@ pub const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(300);
 /// before it is decoded into the method's type.
 pub type JsonResponseObserver = Arc<dyn Fn(&Value) + Send + Sync>;
 
+/// Sees the status and the headers of every response, before its body is
+/// read: an error's and each send's of a call that is sent again among
+/// them. A caller reads from it what no method returns, a `Retry-After`
+/// or a header of the server's own.
+pub type ResponseObserver = Arc<dyn Fn(u16, &HeaderMap) + Send + Sync>;
+
 pub type TokenProviderFuture = Pin<Box<dyn Future<Output = Result<Option<String>, SDKError>> + Send>>;
 pub type TokenProvider = Arc<dyn Fn() -> TokenProviderFuture + Send + Sync>;
 
@@ -173,6 +179,7 @@ pub struct HttpClient {
     client_version: Option<HeaderValue>,
     max_rate_limit_retries: u32,
     json_response_observer: Option<JsonResponseObserver>,
+    response_observer: Option<ResponseObserver>,
 }
 
 struct AuthState {
@@ -298,6 +305,7 @@ impl HttpClient {
                 .max_rate_limit_retries
                 .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
             json_response_observer: None,
+            response_observer: None,
         })
     }
 
@@ -315,6 +323,16 @@ impl HttpClient {
     pub(crate) fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {
         Self {
             json_response_observer: Some(observer),
+            ..self.clone()
+        }
+    }
+
+    /// This client with `observer` seeing every response's status and
+    /// headers. The SDK's `with_response_observer` gives it to every
+    /// namespace.
+    pub(crate) fn with_response_observer(&self, observer: ResponseObserver) -> Self {
+        Self {
+            response_observer: Some(observer),
             ..self.clone()
         }
     }
@@ -497,9 +515,10 @@ impl HttpClient {
     }
 
     /// Sends a request through the configured [`Transport`], or the
-    /// client's own `send` without one.
+    /// client's own `send` without one, and shows the response to the
+    /// response observer.
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, SDKError> {
-        match &self.transport {
+        let response = match &self.transport {
             Some(transport) => {
                 let request = request.build().map_err(SDKError::from)?;
                 transport(self.client.clone(), request)
@@ -507,7 +526,11 @@ impl HttpClient {
                     .map_err(SDKError::from)
             }
             None => request.send().await.map_err(SDKError::from),
+        }?;
+        if let Some(observer) = &self.response_observer {
+            observer(response.status().as_u16(), response.headers());
         }
+        Ok(response)
     }
 
     async fn send_multipart_with_refresh(

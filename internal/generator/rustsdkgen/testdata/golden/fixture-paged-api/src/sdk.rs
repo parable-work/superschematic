@@ -1,4 +1,4 @@
-use crate::client::{ClientConfig, HttpClient, JsonResponseObserver};
+use crate::client::{ClientConfig, HttpClient, JsonResponseObserver, ResponseObserver};
 use crate::errors::SDKError;
 use crate::namespaces;
 
@@ -43,5 +43,12 @@ impl FixturePagedApiSdk {
     /// SDK's connections and credentials.
     pub fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {
         Self::from_client(self.client.with_json_response_observer(observer))
+    }
+
+    /// An SDK whose `observer` sees the status and the headers of every
+    /// response, before its body is read. It shares this SDK's connections
+    /// and credentials.
+    pub fn with_response_observer(&self, observer: ResponseObserver) -> Self {
+        Self::from_client(self.client.with_response_observer(observer))
     }
 }

@@ -134,6 +134,8 @@ let no_retries = sdk.with_max_rate_limit_retries(0);
 no redirect, so a `3xx` is the call's error.
 `sdk.with_json_response_observer(observer)` gives an SDK whose `observer` sees
 the data of each successful JSON response before it is decoded.
+`sdk.with_response_observer(observer)` gives one whose `observer` sees the
+status and the headers of every response before its body is read.
 
 ## Route Constants
 

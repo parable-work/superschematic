@@ -252,7 +252,10 @@ end-user refresh and the one fresh service credential of a call.
 `<Name>Sdk::new_without_redirects(config)` builds an SDK that follows no
 redirect, so a 3xx is the call's error, and
 `sdk.with_json_response_observer(observer)` gives an SDK whose observer
-sees the data of each successful JSON response before it is decoded. A
+sees the data of each successful JSON response before it is decoded.
+`sdk.with_response_observer(observer)` gives one whose observer sees the
+status and the headers of every response, an error's and each send's of a
+call that is sent again among them, before the body is read. A
 namespace's module names each operation's route in two constants,
 `GET_PRODUCT_HTTP_METHOD` and `GET_PRODUCT_PATH_TEMPLATE`, the path as
 the schema declares it with a `{name}` placeholder for each path

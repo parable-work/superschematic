@@ -27,7 +27,8 @@ func TestSDKNamesEachOperationsRoute(t *testing.T) {
 }
 
 // TestSDKClientCallsText: the SDK struct builds a client that follows no
-// redirect and one that shows an observer each successful JSON response;
+// redirect, one that shows an observer each successful JSON response and
+// one that shows an observer every response's status and headers;
 // the client says Content-Length: 0 for a POST, PUT or PATCH without a
 // body; and an error whose body names no message gets the Go SDK's for
 // its status.
@@ -37,12 +38,15 @@ func TestSDKClientCallsText(t *testing.T) {
 		filepath.Join("src", "sdk.rs"): {
 			"pub fn new_without_redirects(config: ClientConfig) -> Result<Self, SDKError> {",
 			"pub fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {",
+			"pub fn with_response_observer(&self, observer: ResponseObserver) -> Self {",
 		},
 		filepath.Join("src", "client.rs"): {
 			"pub type JsonResponseObserver = Arc<dyn Fn(&Value) + Send + Sync>;",
 			"Self::build(config, reqwest::redirect::Policy::none())",
 			".redirect(redirects)",
 			"observer(&data);",
+			"pub type ResponseObserver = Arc<dyn Fn(u16, &HeaderMap) + Send + Sync>;",
+			"observer(response.status().as_u16(), response.headers());",
 			`None if matches!(method, "POST" | "PUT" | "PATCH") => request.header(CONTENT_LENGTH, "0"),`,
 		},
 		filepath.Join("src", "errors.rs"): {
@@ -67,7 +71,8 @@ func TestSDKClientCallsText(t *testing.T) {
 // the crate's module name: an SDK made with new_without_redirects returns
 // a 302 as the call's error where new follows it; a JSON response observer
 // sees each successful response's data, and neither an error nor a call of
-// the SDK it was made from; a POST, PUT or PATCH without a body says
+// the SDK it was made from; a response observer sees the status and the
+// headers of every response, an error's and each send's among them; a POST, PUT or PATCH without a body says
 // Content-Length: 0; an operation's constants name the route its method
 // sends; and an error whose body names no message gets its status's.
 const clientCallsSDKTest = `use std::sync::{mpsc, Arc, Mutex};
@@ -134,6 +139,26 @@ async fn a_json_response_observer_sees_each_successful_responses_data() {
     assert_eq!(cell(&plain).await.unwrap(), "a");
     assert_eq!(cell(&observed).await.unwrap_err().status_code(), Some(404));
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_response_observer_sees_every_responses_status_and_headers() {
+    let (base_url, _requests) = serve(vec![(429, "Retry-After: 1\r\n", "{}"), OK, MISSING, OK]);
+    let plain = FixtureNestedArraysApiSdk::new(config(base_url)).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = plain.with_response_observer({
+        let seen = seen.clone();
+        Arc::new(move |status: u16, headers: &HeaderMap| {
+            let retry_after = headers.get("retry-after").and_then(|value| value.to_str().ok());
+            seen.lock().unwrap().push((status, retry_after.map(str::to_string)));
+        })
+    });
+    // Each send of a call that is sent again, and an error, are observed;
+    // a call of the SDK it was made from is not.
+    assert_eq!(cell(&observed).await.unwrap(), "a");
+    assert_eq!(cell(&observed).await.unwrap_err().status_code(), Some(404));
+    assert_eq!(cell(&plain).await.unwrap(), "a");
+    assert_eq!(*seen.lock().unwrap(), [(429, Some("1".to_string())), (200, None), (404, None)]);
 }
 
 #[tokio::test]
