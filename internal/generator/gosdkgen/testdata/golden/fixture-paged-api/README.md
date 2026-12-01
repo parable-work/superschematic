@@ -13,6 +13,7 @@ Generated Go SDK for the `fixture-paged-api` API. Auto-generated from GraphQL sc
 - Encrypted payload helpers for encrypted endpoints
 - Multipart file upload helpers
 - Typed API errors by status code
+- Idle connections: a client keeps an idle connection for half of the time the server states in the `Keep-Alive: timeout=N` header of its HTTP/1 responses, and for 30 seconds at most (`DefaultIdleConnTimeout`), so it writes no request to a connection the server is closing. The clients of the package share that transport, `SharedTransport()`. A `Transport` in `SDKConfig` is the caller's own, which the SDK never changes; one that wraps a transport wraps `SharedTransport()` to keep the rule
 - Paged lists (`@paginated`): a paged method takes a `runtime.PageRequest` and returns one `runtime.Page`, and its `<Method>All` yields every item as an `iter.Seq2`, asking for each page as the loop reaches it
 - Sorted lists (`SortBy`): the sort is a `*string` field of the method's query parameters, a field or `-` and a field; a cursor holds the sort it was returned under, so `<Method>All` sends the same sort with every page, and the route refuses a sort it does not offer
 - Filtered lists (`FilterBy`): the filter is a field of the method's query parameters, a struct with a member per field a caller may filter by, each a `*filterparse.Equals`, `Ordered` or `Text` of the HTTP runtime; the method sends it as `filter[field]=value` and `filter[field][op]=value`, and `<Method>All` sends it with every page
