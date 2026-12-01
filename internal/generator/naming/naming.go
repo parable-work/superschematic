@@ -235,8 +235,9 @@ type Naming struct {
 	// Go is the [go] table: shapes of the generated Go types and ORM that
 	// a project whose Go code another compiler's output shaped can set.
 	Go GoConfig `toml:"go"`
-	// Rust is the [rust] table: shapes of the generated Rust types that a
-	// project whose Rust code another compiler's output shaped can set.
+	// Rust is the [rust] table: shapes of the generated Rust types and env
+	// loader that a project whose Rust code another compiler's output
+	// shaped can set.
 	Rust RustConfig `toml:"rust"`
 	// GoAPI is the [go_api] table: how the generated Go API routers answer
 	// a request they refuse, and the symbols they write beside the routes.

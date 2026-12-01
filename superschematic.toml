@@ -203,12 +203,15 @@ enums_package = "off"
 #   setting = "app.account_id"
 #   pool = "scope"
 
-# Shapes of the generated Rust types beyond the core's. A project whose
-# Rust code another compiler's output shaped sets them, so that code
-# compiles and behaves the same. limit_constants gives each struct a
-# constant per limit a field declares with Validate<>, and writes
+# Shapes of the generated Rust types and env loader beyond the core's. A
+# project whose Rust code another compiler's output shaped sets them, so
+# that code compiles and behaves the same. limit_constants gives each
+# struct a constant per limit a field declares with Validate<>, and writes
 # src/argument_limits.rs; validate_methods gives each struct and union
-# validate() on the typed value, and writes src/validation.rs.
+# validate() on the typed value, and writes src/validation.rs;
+# env_fragment_macros writes, in the Rust env loader, a macro for each
+# class the @envVars class takes fields from, which implements a trait of
+# the caller's with one method per field.
 [rust]
 limit_constants = "off"
 validate_methods = "off"

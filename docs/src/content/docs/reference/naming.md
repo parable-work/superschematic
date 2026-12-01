@@ -1126,11 +1126,11 @@ declares fails the build.
 
 ## `[rust]`
 
-Shapes of the generated Rust types. The defaults are the core's output. A
-project whose hand-written Rust code another compiler's output shaped sets
-these keys, so that code compiles and behaves the same. Every schema of a
-build reads the same file, so a crate and the crates it depends on agree.
-The two keys are independent: either works without the other.
+Shapes of the generated Rust types and env loader. The defaults are the
+core's output. A project whose hand-written Rust code another compiler's
+output shaped sets these keys, so that code compiles and behaves the same.
+Every schema of a build reads the same file, so a crate and the crates it
+depends on agree. The keys are independent: each works without the others.
 
 ### `rust.limit_constants`
 
