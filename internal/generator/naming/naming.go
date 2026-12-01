@@ -151,6 +151,14 @@ type Naming struct {
 	// the schemas' readers expect.
 	MetadataKeyPrefix string `toml:"metadata_key_prefix"`
 
+	// VendorExtensionPrefix prefixes the vendor-extension keys written into
+	// generated OpenAPI documents (<prefix>-docs, <prefix>-reference,
+	// <prefix>-search, <prefix>-sort), SDK and MCP tool documents
+	// (<prefix>-scalar, <prefix>-reference, <prefix>-search, <prefix>-sort),
+	// and values-schema.json (<prefix>). OpenAPIHook and ToolHook still run
+	// after prefix seeding and take precedence when they rename a key.
+	VendorExtensionPrefix string `toml:"vendor_extension_prefix"`
+
 	// IdentityPermissionPrefix prefixes the permissions the user model's
 	// administration routes need (D50): <prefix>.users.read,
 	// <prefix>.users.write, <prefix>.roles.read and <prefix>.roles.write.
@@ -981,6 +989,7 @@ func Default() Naming {
 		PackageAuthor:            "superschematic",
 		MetaSchemaURLPrefix:      "superschematic://",
 		MetadataKeyPrefix:        "superschematic.",
+		VendorExtensionPrefix:    "x-superschematic",
 		IdentityPermissionPrefix: ir.DefaultIdentityPermissionPrefix,
 		HistoryActorSetting:      "superschematic.history_actor_id",
 		AuthProvider:             "session",
@@ -1056,6 +1065,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.PackageAuthor, d.PackageAuthor)
 	fill(&n.MetaSchemaURLPrefix, d.MetaSchemaURLPrefix)
 	fill(&n.MetadataKeyPrefix, d.MetadataKeyPrefix)
+	fill(&n.VendorExtensionPrefix, d.VendorExtensionPrefix)
 	fill(&n.IdentityPermissionPrefix, d.IdentityPermissionPrefix)
 	fill(&n.HistoryActorSetting, d.HistoryActorSetting)
 	fill(&n.AuthProvider, d.AuthProvider)
@@ -1122,6 +1132,17 @@ func (n Naming) AuthoringScope() string {
 // MetaSchemaURL returns the $id for one of the tool's JSON Schemas.
 func (n Naming) MetaSchemaURL(name string) string {
 	return n.MetaSchemaURLPrefix + name
+}
+
+// VendorKey returns the vendor-extension key for suffix under
+// VendorExtensionPrefix (defaulting via OrDefault when unset): the prefix
+// itself when suffix is empty, else "<prefix>-<suffix>".
+func (n Naming) VendorKey(suffix string) string {
+	prefix := n.OrDefault().VendorExtensionPrefix
+	if suffix == "" {
+		return prefix
+	}
+	return prefix + "-" + suffix
 }
 
 // DeclaringPackage returns the authoring package the import specifier
@@ -1488,8 +1509,16 @@ func Parse(data []byte, name string) (Naming, error) {
 	if !identityPermissionPrefixRE.MatchString(n.IdentityPermissionPrefix) {
 		return Naming{}, fmt.Errorf("naming: %s: identity_permission_prefix %q is not a permission's form: use segments of letters, digits, _ and - joined by dots", name, n.IdentityPermissionPrefix)
 	}
+	if !vendorExtensionPrefixRE.MatchString(n.VendorExtensionPrefix) {
+		return Naming{}, fmt.Errorf("naming: %s: vendor_extension_prefix %q is not an OpenAPI/JSON vendor extension prefix: start with \"x-\" followed by a letter or digit and letters, digits, _ or -", name, n.VendorExtensionPrefix)
+	}
 	return n, nil
 }
+
+// vendorExtensionPrefixRE is the prefixes vendor_extension_prefix accepts:
+// an OpenAPI/JSON vendor extension prefix starting with "x-" followed by
+// safe key characters.
+var vendorExtensionPrefixRE = regexp.MustCompile(`^x-[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 // identityPermissionPrefixRE is the prefixes identity_permission_prefix
 // accepts: the form of a permission (D50), so the prefix and the suffix the

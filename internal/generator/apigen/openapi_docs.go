@@ -2,9 +2,10 @@ package apigen
 
 import ir "github.com/parable-work/superschematic/ir"
 
-// OpenAPIDocsKey is the vendor-extension key under which an operation's
-// @docs record appears in the OpenAPI document. A distribution that wants
-// its own key renames it with an OpenAPIHook.
+// OpenAPIDocsKey is the default vendor-extension key under which an
+// operation's @docs record appears in the OpenAPI document. Setting
+// vendor_extension_prefix in superschematic.toml changes the prefix; an
+// OpenAPIHook can still rename the key afterwards.
 const OpenAPIDocsKey = "x-superschematic-docs"
 
 // openAPIDocsExtension renders an operation's @docs record for the OpenAPI

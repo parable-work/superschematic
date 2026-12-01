@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/ir"
 )
@@ -85,26 +86,26 @@ func checkValues(t *testing.T, schema valuesSchemaFile, values map[string]string
 // API build writes it: the Go build has no EnvConfig for it and writes
 // CallersValues, and the TypeScript and Rust builds write their EnvConfig,
 // which holds the callers field.
-func serviceAuthValues(t *testing.T) map[string][]byte {
+func serviceAuthValues(t *testing.T, names naming.Naming) map[string][]byte {
 	t.Helper()
 	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-service-auth-api"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	const name = "fixture-service-auth-api"
-	goOutput, err := envgen.GenerateWithOptions(schema, envgen.Options{SchemaName: name, Derived: true})
+	goOutput, err := envgen.GenerateWithOptions(schema, envgen.Options{SchemaName: name, Naming: names, Derived: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if goOutput != nil {
 		t.Fatalf("the Go build of %s has an EnvConfig: %+v", name, goOutput)
 	}
-	callersOutput, err := envgen.GenerateWithOptions(schema, envgen.Options{SchemaName: name, Derived: true, Callers: true, CORS: true})
+	callersOutput, err := envgen.GenerateWithOptions(schema, envgen.Options{SchemaName: name, Naming: names, Derived: true, Callers: true, CORS: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	written := map[string][]byte{}
-	for language, output := range map[string]*envgen.ConfigOutput{"go": envgen.CallersValues(name), "typescript and rust": callersOutput} {
+	for language, output := range map[string]*envgen.ConfigOutput{"go": envgen.CallersValues(name, names), "typescript and rust": callersOutput} {
 		dir := t.TempDir()
 		if err := envgen.WriteValuesSchema(output, dir); err != nil {
 			t.Fatal(err)
@@ -126,7 +127,7 @@ func serviceAuthValues(t *testing.T) map[string][]byte {
 //
 //	go test ./internal/generator/envgen -run TestValuesSchemaListsTheCallersField -update
 func TestValuesSchemaListsTheCallersField(t *testing.T) {
-	written := serviceAuthValues(t)
+	written := serviceAuthValues(t, naming.Default())
 	got := written["go"]
 	if string(written["typescript and rust"]) != string(got) {
 		t.Errorf("the TypeScript and Rust values-schema.json differs from Go's:\n%s\nwant\n%s", written["typescript and rust"], got)
@@ -150,6 +151,25 @@ func TestValuesSchemaListsTheCallersField(t *testing.T) {
 	}
 }
 
+func TestValuesSchemaCallersVendorExtensionPrefix(t *testing.T) {
+	written := serviceAuthValues(t, naming.Naming{VendorExtensionPrefix: "x-acme"})
+	got := written["go"]
+	if string(written["typescript and rust"]) != string(got) {
+		t.Errorf("the TypeScript and Rust values-schema.json differs from Go's:\n%s\nwant\n%s", written["typescript and rust"], got)
+	}
+	if strings.Contains(string(got), "x-superschematic") {
+		t.Errorf("values-schema.json leaked default vendor prefix:\n%s", got)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "golden", "service-auth", "values-schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(string(golden), `"x-superschematic"`, `"x-acme"`)
+	if string(got) != want {
+		t.Errorf("values-schema.json with x-acme differs from expected:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
 // TestTheCallersFieldsSchemaIsWhatTheReadersRead: every variable of every
 // callers field the stackconfig parity vectors' readers accept is declared
 // by values-schema.json and has the shape it gives, and so is every
@@ -161,7 +181,7 @@ func TestValuesSchemaListsTheCallersField(t *testing.T) {
 func TestTheCallersFieldsSchemaIsWhatTheReadersRead(t *testing.T) {
 	const field = "SHOP_API_CALLERS"
 	dir := t.TempDir()
-	if err := envgen.WriteValuesSchema(envgen.CallersValues("shop-api"), dir); err != nil {
+	if err := envgen.WriteValuesSchema(envgen.CallersValues("shop-api", naming.Default()), dir); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "values-schema.json"))

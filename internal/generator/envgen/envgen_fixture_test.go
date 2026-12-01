@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 )
 
@@ -165,6 +166,46 @@ func TestWriteConfigGolden(t *testing.T) {
 		if string(got) != string(want) {
 			t.Errorf("%s differs from golden (run with -update to accept)", name)
 		}
+	}
+}
+
+func TestValuesSchemaVendorExtensionPrefix(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-general"))
+	if err != nil {
+		t.Fatalf("load fixture-general: %v", err)
+	}
+
+	output, err := envgen.GenerateWithOptions(schema, envgen.Options{
+		SchemaName: "fixture-general",
+		Naming:     naming.Naming{VendorExtensionPrefix: "x-acme"},
+	})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+
+	built := envgen.BuildValuesSchema(output)
+	if len(built.XSuperschematic.EnvVars) != 4 {
+		t.Fatalf("BuildValuesSchema().XSuperschematic.EnvVars = %d, want 4", len(built.XSuperschematic.EnvVars))
+	}
+
+	outDir := t.TempDir()
+	if err := envgen.WriteValuesSchema(output, outDir); err != nil {
+		t.Fatalf("write values schema: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(outDir, "values-schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "x-superschematic") {
+		t.Errorf("values-schema.json leaked default vendor prefix:\n%s", got)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "golden", "fixture-general", "values-schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(string(golden), `"x-superschematic"`, `"x-acme"`)
+	if string(got) != want {
+		t.Errorf("values-schema.json with x-acme differs from expected:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 }
 

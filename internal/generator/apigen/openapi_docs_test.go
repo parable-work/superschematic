@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -142,5 +144,80 @@ func TestOpenAPIDocsSurviveAHookByteForByte(t *testing.T) {
 	})
 	if hooked.OpenAPISpecRaw != plain.OpenAPISpecRaw {
 		t.Fatalf("a hook that edits nothing changed the document:\n%s", hooked.OpenAPISpecRaw)
+	}
+}
+
+func TestOpenAPIDocsVendorExtensionPrefixAndHookPrecedence(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-docs"))
+	if err != nil {
+		t.Fatalf("load fixture-docs: %v", err)
+	}
+	names := naming.Naming{VendorExtensionPrefix: "x-acme"}
+
+	renamed, err := apigen.Generate(schema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-docs",
+		ModulePath:  "example.com/schemas/api/fixture-docs",
+		TypesModule: "example.com/schemas/types/go/fixture-docs",
+		Naming:      names,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("generate with prefix: %v", err)
+	}
+	if strings.Contains(renamed.OpenAPISpecRaw, "x-superschematic") {
+		t.Errorf("OpenAPI spec leaked default prefix:\n%s", renamed.OpenAPISpecRaw)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal([]byte(renamed.OpenAPISpecRaw), &spec); err != nil {
+		t.Fatal(err)
+	}
+	get := openAPIOperation(t, spec, "/api/orders/{id}", "get")
+	if _, ok := get[apigen.OpenAPIDocsKey]; ok {
+		t.Errorf("default key %s still present", apigen.OpenAPIDocsKey)
+	}
+	docs, ok := get["x-acme-docs"].(map[string]any)
+	if !ok || docs["capability"] != "orders.get" {
+		t.Fatalf("x-acme-docs = %#v, want capability orders.get", get["x-acme-docs"])
+	}
+
+	hooked, err := apigen.Generate(schema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-docs",
+		ModulePath:  "example.com/schemas/api/fixture-docs",
+		TypesModule: "example.com/schemas/types/go/fixture-docs",
+		Naming:      names,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		OpenAPIHooks: []apigen.OpenAPIHook{{
+			Name: "override-docs-key",
+			Edit: func(_ *ir.Schema, doc map[string]any) error {
+				op := doc["paths"].(map[string]any)["/api/orders/{id}"].(map[string]any)["get"].(map[string]any)
+				record, ok := op["x-acme-docs"]
+				if !ok {
+					t.Errorf("OpenAPIHook did not see naming-seeded x-acme-docs key")
+					return nil
+				}
+				delete(op, "x-acme-docs")
+				op["x-custom-docs"] = record
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("generate with hook: %v", err)
+	}
+	var hookedSpec map[string]any
+	if err := json.Unmarshal([]byte(hooked.OpenAPISpecRaw), &hookedSpec); err != nil {
+		t.Fatal(err)
+	}
+	hookedGet := openAPIOperation(t, hookedSpec, "/api/orders/{id}", "get")
+	if _, ok := hookedGet["x-acme-docs"]; ok {
+		t.Error("x-acme-docs survived hook override")
+	}
+	if _, ok := hookedGet[apigen.OpenAPIDocsKey]; ok {
+		t.Errorf("%s survived hook override", apigen.OpenAPIDocsKey)
+	}
+	if custom, ok := hookedGet["x-custom-docs"].(map[string]any); !ok || custom["capability"] != "orders.get" {
+		t.Fatalf("x-custom-docs = %#v, want capability orders.get", hookedGet["x-custom-docs"])
 	}
 }

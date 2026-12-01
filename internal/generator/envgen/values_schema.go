@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/ir"
 )
 
@@ -40,7 +41,74 @@ type valuesSchema struct {
 	// of a callers field's issuers, keys and callers, under their indexes.
 	PatternProperties map[string]valuesSchemaProp `json:"patternProperties,omitempty"`
 	Required          []string                    `json:"required,omitempty"`
-	XSuperschematic   valuesSchemaExtension       `json:"x-superschematic"`
+	XSuperschematic   valuesSchemaExtension       `json:"-"`
+
+	// vendorKey is the top-level JSON key XSuperschematic is marshaled under
+	// (Naming.VendorExtensionPrefix; defaults to naming.Default().VendorExtensionPrefix).
+	vendorKey string
+}
+
+// MarshalJSON encodes valuesSchema in the exact field order ($schema, title,
+// description, type, additionalProperties, properties, optional
+// patternProperties, optional required, then the configured vendor key) so
+// output with the default vendor_extension_prefix is byte-identical.
+func (s valuesSchema) MarshalJSON() ([]byte, error) {
+	type head struct {
+		Schema               string                      `json:"$schema"`
+		Title                string                      `json:"title"`
+		Description          string                      `json:"description"`
+		Type                 string                      `json:"type"`
+		AdditionalProperties bool                        `json:"additionalProperties"`
+		Properties           map[string]valuesSchemaProp `json:"properties"`
+		PatternProperties    map[string]valuesSchemaProp `json:"patternProperties,omitempty"`
+		Required             []string                    `json:"required,omitempty"`
+	}
+	encodedHead, err := marshalJSONUnescaped(head{
+		Schema:               s.Schema,
+		Title:                s.Title,
+		Description:          s.Description,
+		Type:                 s.Type,
+		AdditionalProperties: s.AdditionalProperties,
+		Properties:           s.Properties,
+		PatternProperties:    s.PatternProperties,
+		Required:             s.Required,
+	})
+	if err != nil {
+		return nil, err
+	}
+	vendorKey := s.vendorKey
+	if vendorKey == "" {
+		vendorKey = naming.Default().VendorExtensionPrefix
+	}
+	encodedKey, err := marshalJSONUnescaped(vendorKey)
+	if err != nil {
+		return nil, err
+	}
+	encodedExt, err := marshalJSONUnescaped(s.XSuperschematic)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.Write(encodedHead[:len(encodedHead)-1])
+	buf.WriteByte(',')
+	buf.Write(encodedKey)
+	buf.WriteByte(':')
+	buf.Write(encodedExt)
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// marshalJSONUnescaped encodes v without escaping HTML characters: the
+// encoder that called MarshalJSON escapes the whole result according to its
+// own configuration.
+func marshalJSONUnescaped(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // valuesSchemaProp is a single property in the JSON Schema "properties" map.
@@ -230,6 +298,7 @@ func BuildValuesSchema(output *ConfigOutput) *valuesSchema {
 			TypeName:   title,
 			EnvVars:    envVars,
 		},
+		vendorKey: output.Naming.OrDefault().VendorExtensionPrefix,
 	}
 }
 
@@ -296,8 +365,13 @@ func callersVariables(field string) []callersVariable {
 // configuration is its callers field: a Go API with a service clause and
 // no @envVars type, database, call or bucket, whose EnvConfig the build
 // does not write, since its entrypoint reads the field itself.
-func CallersValues(schemaName string) *ConfigOutput {
-	return &ConfigOutput{SchemaName: schemaName, Fields: []ConfigField{}, ListedCallersField: ir.CallersField(schemaName)}
+func CallersValues(schemaName string, names naming.Naming) *ConfigOutput {
+	return &ConfigOutput{
+		SchemaName:         schemaName,
+		Naming:             names.OrDefault(),
+		Fields:             []ConfigField{},
+		ListedCallersField: ir.CallersField(schemaName),
+	}
 }
 
 // derivedNoun names what a derived field holds.

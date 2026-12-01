@@ -1199,7 +1199,7 @@ func (r run) generateGoAPI() error {
 		// values-schema.json lists the field, which a deployment outside a
 		// stack sets.
 		if output.EnvConfig == nil && r.Schema.HasServiceCallers() {
-			return envgen.WriteValuesSchema(envgen.CallersValues(r.Config.Name), dir)
+			return envgen.WriteValuesSchema(envgen.CallersValues(r.Config.Name, r.Options.Naming), dir)
 		}
 		return nil
 	}); err != nil {

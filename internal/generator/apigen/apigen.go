@@ -527,7 +527,7 @@ type APIOutput struct {
 	// schemas list their values.
 	TypeEnums map[string]ToolEnumInfo
 	// ToolKeys are the vendor-extension keys the SDK tool documents are
-	// written with: DefaultToolKeys, as the tool hooks left them.
+	// written with: ToolKeysForNaming(Naming), as the tool hooks left them.
 	ToolKeys ToolKeys
 	// ToolInvocation is the invocation policy the tool documents write
 	// each visible tool's policy under (Options.ToolInvocation).
@@ -1149,7 +1149,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	if output.RawBodyCheckImports, err = rawBodyCheckImports(output.Endpoints); err != nil {
 		return nil, err
 	}
-	keys, err := applyToolHooks(schema, output.Endpoints, opts.ToolHooks)
+	keys, err := applyToolHooks(schema, output.Endpoints, ToolKeysForNaming(opts.Naming), opts.ToolHooks)
 	if err != nil {
 		return nil, err
 	}

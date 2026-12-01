@@ -265,6 +265,23 @@ for [projection views](/superschematic/reference/projections/):
 `<prefix>projection.settings` and the rest. Set it to the namespace the
 schemas' readers expect; the part after the prefix is fixed.
 
+### `vendor_extension_prefix`
+
+Default: `x-superschematic`
+
+Prefix of the vendor-extension keys the generators write into OpenAPI
+documents (`<prefix>-docs`, `<prefix>-reference`, `<prefix>-search`,
+`<prefix>-sort`), SDK and MCP tool documents (`<prefix>-scalar`,
+`<prefix>-reference`, `<prefix>-search`, `<prefix>-sort`), and
+`values-schema.json` (`<prefix>`). `OpenAPIHook` and `ToolHook` still run
+after prefix seeding and take precedence when they rename a key. The MCP
+`_meta` key `superschematic/operation-guidance` is not an `x-` vendor
+extension and keeps its default unless renamed by a `ToolHook`.
+
+The value must start with `x-` followed by a letter or digit and any
+number of letters, digits, `_` or `-` (`^x-[A-Za-z0-9][A-Za-z0-9_-]*$`).
+Any other value fails the load.
+
 ### `identity_permission_prefix`
 
 Default: `identity`

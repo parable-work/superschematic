@@ -7,8 +7,27 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 )
+
+// openAPIVendorKeys holds the vendor-extension keys written into an OpenAPI
+// document, derived from Naming.VendorExtensionPrefix before OpenAPIHook runs.
+type openAPIVendorKeys struct {
+	docs      string
+	reference string
+	search    string
+	sort      string
+}
+
+func openAPIKeysForNaming(n naming.Naming) openAPIVendorKeys {
+	return openAPIVendorKeys{
+		docs:      n.VendorKey("docs"),
+		reference: n.VendorKey("reference"),
+		search:    n.VendorKey("search"),
+		sort:      n.VendorKey("sort"),
+	}
+}
 
 // generateOpenAPISpec builds the OpenAPI 3.0 document for the API output.
 // Returns (rawJSON, backtickEscapedForGoEmbed, error). The version and base
@@ -19,8 +38,9 @@ func generateOpenAPISpec(output *APIOutput, schema *ir.Schema, dependencies map[
 	scalarMap := buildOpenAPIScalarMap(schema, dependencies)
 	scalarExamples, scalarDescriptions := collectOpenAPIScalarMetadata(schema, dependencies)
 
+	keys := openAPIKeysForNaming(output.Naming)
 	components, built := buildOpenAPISchemas(output.Endpoints, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
-	addOpenAPIFieldReferences(components, built.types, schema, dependencies)
+	addOpenAPIFieldReferences(components, built.types, schema, dependencies, keys.reference)
 	markOwnedFieldsReadOnly(components, built.types, schema, dependencies)
 
 	// info.version and servers are placeholders: the generated server
@@ -228,7 +248,7 @@ func buildCommonHeaderParameters(output *APIOutput) []map[string]interface{} {
 // argument says so, on the parameter object (D61, D62). The sort argument
 // is a string of its values, its default when absent, and says so too
 // (D60, amended).
-func buildQueryParams(params []Param, scalarExamples, scalarDescriptions, scalarMap map[string]string, schema *ir.Schema, dependencies map[string]*ir.Schema) []map[string]interface{} {
+func buildQueryParams(params []Param, scalarExamples, scalarDescriptions, scalarMap map[string]string, schema *ir.Schema, dependencies map[string]*ir.Schema, keys openAPIVendorKeys) []map[string]interface{} {
 	var result []map[string]interface{}
 	for _, param := range params {
 		definition := map[string]interface{}{
@@ -251,7 +271,7 @@ func buildQueryParams(params []Param, scalarExamples, scalarDescriptions, scalar
 				"default": param.Sort.Default,
 			}
 		}
-		openAPIParameterKeys(definition, param)
+		openAPIParameterKeys(definition, param, keys)
 		result = append(result, definition)
 	}
 	return result
@@ -305,6 +325,7 @@ func applyOpenAPIValidationConstraints(
 }
 
 func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, scalarMap map[string]string, schema *ir.Schema, dependencies map[string]*ir.Schema) map[string]interface{} {
+	keys := openAPIKeysForNaming(output.Naming)
 	paths := make(map[string]interface{})
 
 	for _, endpoint := range output.Endpoints {
@@ -325,7 +346,7 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		description := endpoint.Description
 		if endpoint.Docs != nil {
 			description = endpoint.Docs.Description
-			operation[OpenAPIDocsKey] = openAPIDocsExtension(endpoint.Docs)
+			operation[keys.docs] = openAPIDocsExtension(endpoint.Docs)
 			if endpoint.Docs.Lifecycle == ir.DocsLifecycleDeprecated || endpoint.Docs.Lifecycle == ir.DocsLifecycleRetired {
 				operation["deprecated"] = true
 			}
@@ -344,17 +365,17 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 				"description": fmt.Sprintf("%s parameter", param.Name),
 				"schema":      paramSchema,
 			}
-			openAPIParameterKeys(definition, param)
+			openAPIParameterKeys(definition, param, keys)
 			parameters = append(parameters, definition)
 		}
 
 		// GET endpoints carry scalar args in the query string instead of a body.
 		if !endpoint.ArgumentsInBody() && len(endpoint.ScalarArgs) > 0 {
-			parameters = append(parameters, buildQueryParams(endpoint.ScalarArgs, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)...)
+			parameters = append(parameters, buildQueryParams(endpoint.ScalarArgs, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies, keys)...)
 		}
 
 		if len(endpoint.QueryParams) > 0 {
-			parameters = append(parameters, buildQueryParams(endpoint.QueryParams, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)...)
+			parameters = append(parameters, buildQueryParams(endpoint.QueryParams, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies, keys)...)
 		}
 
 		// The filter is one deepObject parameter, a property per field
@@ -462,7 +483,7 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 					pattern: arg.ValidatePattern,
 					listMin: arg.ValidateListMin, listMax: arg.ValidateListMax,
 				}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
-				openAPIParameterKeys(property, arg)
+				openAPIParameterKeys(property, arg, keys)
 				properties[arg.Name] = property
 			}
 

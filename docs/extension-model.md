@@ -670,13 +670,16 @@ the config package under any name the table maps onto
 `@acme/schema-config`.
 A distribution also sets `metadata_key_prefix` (default `superschematic.`),
 the namespace of every metadata key in the Arrow schemas the `sql`
-generator writes for projection views; `scalar_jsdoc_tag` (default unset),
+generator writes for projection views; `vendor_extension_prefix` (default
+`x-superschematic`), the prefix of the vendor-extension keys written into
+OpenAPI documents, SDK and MCP tool documents, and `values-schema.json`;
+`scalar_jsdoc_tag` (default unset),
 the JSDoc tag the TypeScript types write above every scalar-typed field
 (`/** @<tag> Contact.Email */`) for a tool that reads the declaration
 files; `history_actor_setting` (default
 `superschematic.history_actor_id`), the Postgres setting a versioned
 table's history trigger reads a delete's actor from; and `[deps] copy`,
-the committed path of the dependency graph (section 3.8). The first three
+the committed path of the dependency graph (section 3.8). The first four
 are names in the output, so they are naming keys rather than registrations
 (D10, D13).
 
@@ -2178,12 +2181,15 @@ a candidate for a change with its own test.
    output key and does not carry its `OutputSchema`, so an editor that
    validates against it does not catch a misspelt extension key or a bad
    section. The build does.
-8. D10 puts a distribution's names in the naming file, but the prefix of
-   the core's vendor-extension keys has no naming key. A distribution
-   renames the OpenAPI and tool document keys (`x-superschematic-docs`,
-   `x-superschematic-scalar` and the tool `_meta` keys) with
-   `RegisterOpenAPIHook` and `RegisterToolHook` (sections 3.13 and 3.14);
-   the `x-superschematic` key of `values-schema.json` has no seam.
+8. Closed. `vendor_extension_prefix` in `superschematic.toml` (default
+   `x-superschematic`) prefixes the OpenAPI vendor keys (`<prefix>-docs`,
+   `<prefix>-reference`, `<prefix>-search`, `<prefix>-sort`), the SDK and
+   MCP tool document keys (`<prefix>-scalar`, `<prefix>-reference`,
+   `<prefix>-search`, `<prefix>-sort`), and the `values-schema.json`
+   extension key (`<prefix>`). `RegisterOpenAPIHook` and
+   `RegisterToolHook` (sections 3.13 and 3.14) still run after prefix
+   seeding and take precedence when they rename a key; the MCP `_meta` key
+   `superschematic/operation-guidance` remains overridable via `ToolHook`.
 9. A data form's class reference to an imported name is taken on trust.
    The reader does not load the dependency, so it checks only that the
    schema's imports list the name, and cannot tell a class from an enum or

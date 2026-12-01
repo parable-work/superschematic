@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -386,5 +387,64 @@ func TestParamDescriptionsPropagatePurposeCommentAndSourceTable(t *testing.T) {
 		if got[name] != expected {
 			t.Errorf("field %s description = %q, want %q", name, got[name], expected)
 		}
+	}
+}
+
+func TestToolKeysForNamingAndHookPrecedence(t *testing.T) {
+	if got := apigen.ToolKeysForNaming(naming.Naming{}); !reflect.DeepEqual(got, apigen.DefaultToolKeys()) {
+		t.Fatalf("ToolKeysForNaming(zero) = %+v, want DefaultToolKeys %+v", got, apigen.DefaultToolKeys())
+	}
+	names := naming.Naming{VendorExtensionPrefix: "x-acme"}
+	wantAcme := apigen.ToolKeys{
+		Scalar:    "x-acme-scalar",
+		Reference: "x-acme-reference",
+		Search:    "x-acme-search",
+		Sort:      "x-acme-sort",
+		Guidance:  apigen.DefaultToolGuidanceKey,
+	}
+	if got := apigen.ToolKeysForNaming(names); !reflect.DeepEqual(got, wantAcme) {
+		t.Fatalf("ToolKeysForNaming(x-acme) = %+v, want %+v", got, wantAcme)
+	}
+
+	seeded, err := apigen.Generate(loadMCPFixture(t), apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-mcp",
+		ModulePath:  "example.com/schemas/api/fixture-mcp",
+		TypesModule: "example.com/schemas/types/go/fixture-mcp",
+		Naming:      names,
+	})
+	if err != nil {
+		t.Fatalf("generate with prefix: %v", err)
+	}
+	if !reflect.DeepEqual(seeded.ToolKeys, wantAcme) {
+		t.Fatalf("ToolKeys with x-acme = %+v, want %+v", seeded.ToolKeys, wantAcme)
+	}
+
+	hooked, err := apigen.Generate(loadMCPFixture(t), apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-mcp",
+		ModulePath:  "example.com/schemas/api/fixture-mcp",
+		TypesModule: "example.com/schemas/types/go/fixture-mcp",
+		Naming:      names,
+		ToolHooks: []apigen.ToolHook{{
+			Name: "override",
+			Edit: func(_ *ir.Schema, tools *apigen.ToolSet) error {
+				if tools.Keys.Scalar != "x-acme-scalar" || tools.Keys.Reference != "x-acme-reference" {
+					return fmt.Errorf("hook did not see naming-seeded keys: %+v", tools.Keys)
+				}
+				tools.Keys.Scalar = "x-custom-scalar"
+				tools.Keys.Guidance = "acme/operation-guidance"
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("generate with prefix and hook: %v", err)
+	}
+	wantHooked := wantAcme
+	wantHooked.Scalar = "x-custom-scalar"
+	wantHooked.Guidance = "acme/operation-guidance"
+	if !reflect.DeepEqual(hooked.ToolKeys, wantHooked) {
+		t.Fatalf("ToolKeys after hook = %+v, want %+v", hooked.ToolKeys, wantHooked)
 	}
 }

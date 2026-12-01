@@ -141,7 +141,7 @@ func (m *typeMapper) fieldReference(holder *ir.TypeDef, field *ir.FieldDef) *Ref
 // those of the type it was built from (types, from addSchemaFromIR), the
 // schema's own or a dependency's; a property the type does not declare is
 // left alone.
-func addOpenAPIFieldReferences(components map[string]interface{}, types map[string]*ir.TypeDef, schema *ir.Schema, dependencies map[string]*ir.Schema) {
+func addOpenAPIFieldReferences(components map[string]interface{}, types map[string]*ir.TypeDef, schema *ir.Schema, dependencies map[string]*ir.Schema, referenceKey string) {
 	names := make([]string, 0, len(components))
 	for name := range components {
 		names = append(names, name)
@@ -169,7 +169,7 @@ func addOpenAPIFieldReferences(components map[string]interface{}, types map[stri
 				continue
 			}
 			if ref := fieldReference(schema, dependencies, holder, field); ref != nil {
-				openAPIExtensionTarget(property)[OpenAPIReferenceKey] = ref.openAPIValue()
+				openAPIExtensionTarget(property)[referenceKey] = ref.openAPIValue()
 			}
 		}
 	}
@@ -195,18 +195,18 @@ func openAPIExtensionTarget(property map[string]interface{}) map[string]interfac
 // argument holds: on a property that is a bare $ref, beside an allOf that
 // holds it (openAPIExtensionTarget). A parameter object holds its schema
 // under "schema", and takes them as it is.
-func openAPIParameterKeys(target map[string]interface{}, param Param) {
+func openAPIParameterKeys(target map[string]interface{}, param Param, keys openAPIVendorKeys) {
 	if param.Reference == nil && !param.Search && param.Sort == nil {
 		return
 	}
 	target = openAPIExtensionTarget(target)
 	if param.Reference != nil {
-		target[OpenAPIReferenceKey] = param.Reference.openAPIValue()
+		target[keys.reference] = param.Reference.openAPIValue()
 	}
 	if param.Search {
-		target[OpenAPISearchKey] = true
+		target[keys.search] = true
 	}
 	if param.Sort != nil {
-		target[OpenAPISortKey] = true
+		target[keys.sort] = true
 	}
 }

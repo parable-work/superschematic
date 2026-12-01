@@ -22,8 +22,9 @@ const namingFixtureDir = "testdata/naming"
 
 // defaultCoordinateRE matches every default coordinate a manifest could
 // carry: module roots, npm scope, Python module prefixes, crate prefixes,
-// the runtime modules, the scalar library and the history actor setting.
-var defaultCoordinateRE = regexp.MustCompile(`superschematic\.history_actor_id|example\.com/schemas|@schemas/|schemas_types_|schemas_[a-z0-9_]+_sdk|schemas-[a-z0-9-]+-(types|sdk|api)|parable-work/superschematic|parable-work/superscalar|superschematic-http-runtime|@superschematic/http-runtime|@superschematic/versiongraph|@superschematic/rules|@superschematic/engine\b|superschematic[-_]versiongraph|\bsuperscalar\b`)
+// the runtime modules, the scalar library, the history actor setting and
+// the vendor extension prefix.
+var defaultCoordinateRE = regexp.MustCompile(`x-superschematic|superschematic\.history_actor_id|example\.com/schemas|@schemas/|schemas_types_|schemas_[a-z0-9_]+_sdk|schemas-[a-z0-9-]+-(types|sdk|api)|parable-work/superschematic|parable-work/superscalar|superschematic-http-runtime|@superschematic/http-runtime|@superschematic/versiongraph|@superschematic/rules|@superschematic/engine\b|superschematic[-_]versiongraph|\bsuperscalar\b`)
 
 // TestRunWithFixtureNamingEmitsFixtureNames builds the fixture services with
 // a superschematic.toml whose every value differs from the core defaults,
@@ -207,6 +208,23 @@ func TestRunWithFixtureNamingEmitsFixtureNames(t *testing.T) {
 		t.Errorf("types.ts does not carry the fixture's scalar JSDoc tag:\n%s", tsTypes)
 	}
 
+	// vendor_extension_prefix reaches values-schema.json and SDK tool documents.
+	for _, check := range []struct {
+		rel  string
+		want string
+	}{
+		{"api/fixture-env-go/values-schema.json", `"` + names.VendorExtensionPrefix + `":`},
+		{"sdk/typescript/fixture-api/tools/schema.json", `"` + names.VendorKey("scalar") + `"`},
+	} {
+		data, err := os.ReadFile(filepath.Join(outputRoot, check.rel))
+		if err != nil {
+			t.Fatalf("read generated %s: %v", check.rel, err)
+		}
+		if !strings.Contains(string(data), check.want) {
+			t.Errorf("%s does not carry %s:\n%s", check.rel, check.want, data)
+		}
+	}
+
 	manifests := []string{
 		"types/go/fixture-db/go.mod",
 		"package.json",
@@ -253,5 +271,32 @@ func TestRunWithFixtureNamingEmitsFixtureNames(t *testing.T) {
 		if string(got) != string(want) {
 			t.Errorf("%s differs from golden (run with -update to accept):\n--- got ---\n%s", rel, got)
 		}
+	}
+}
+
+func TestVendorExtensionPrefixCallersGoAPI(t *testing.T) {
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-service-auth-api"))
+	if err != nil {
+		t.Fatalf("load fixture-service-auth-api: %v", err)
+	}
+	outputRoot := t.TempDir()
+	names := naming.Naming{VendorExtensionPrefix: "x-acme"}
+	if _, err := Run(schema, cfg, Options{
+		OutputRoot: outputRoot,
+		Naming:     names,
+		Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}); err != nil {
+		t.Fatalf("run fixture-service-auth-api: %v", err)
+	}
+	valuesPath := filepath.Join(outputRoot, "api/fixture-service-auth-api/values-schema.json")
+	data, err := os.ReadFile(valuesPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", valuesPath, err)
+	}
+	if !strings.Contains(string(data), `"x-acme":`) {
+		t.Errorf("values-schema.json lacks x-acme extension:\n%s", data)
+	}
+	if strings.Contains(string(data), "x-superschematic") {
+		t.Errorf("values-schema.json leaked default prefix:\n%s", data)
 	}
 }

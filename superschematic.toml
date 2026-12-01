@@ -55,6 +55,13 @@ meta_schema_url_prefix = "superschematic://"
 # (<prefix>scalar.canonical_name, <prefix>projection.settings, ...).
 metadata_key_prefix = "superschematic."
 
+# Prefix of the vendor-extension keys written into OpenAPI documents
+# (<prefix>-docs, <prefix>-reference, <prefix>-search, <prefix>-sort),
+# SDK and MCP tool documents (<prefix>-scalar, <prefix>-reference,
+# <prefix>-search, <prefix>-sort), and values-schema.json (<prefix>).
+# Must start with "x-" followed by letters, digits, _ or -.
+vendor_extension_prefix = "x-superschematic"
+
 # Prefix of the permissions the user model's administration routes need
 # (<prefix>.users.read, <prefix>.users.write, <prefix>.roles.read and
 # <prefix>.roles.write). Dotted segments of letters, digits, _ and -.

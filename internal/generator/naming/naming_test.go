@@ -578,6 +578,57 @@ func TestMetadataKeyPrefixDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestVendorExtensionPrefixDefaultsOverridesValidationAndVendorKey(t *testing.T) {
+	if got := Default().VendorExtensionPrefix; got != "x-superschematic" {
+		t.Errorf("default VendorExtensionPrefix = %q", got)
+	}
+	if got := (Naming{}).OrDefault().VendorExtensionPrefix; got != "x-superschematic" {
+		t.Errorf("empty Naming.OrDefault().VendorExtensionPrefix = %q, want x-superschematic", got)
+	}
+	for _, value := range []string{"x-acme", "x-acme_corp-2", "x-a", "x-9"} {
+		got, err := Parse([]byte("vendor_extension_prefix = \""+value+"\"\n"), "superschematic.toml")
+		if err != nil {
+			t.Fatalf("vendor_extension_prefix = %q: %v", value, err)
+		}
+		if got.VendorExtensionPrefix != value {
+			t.Errorf("VendorExtensionPrefix = %q, want %q", got.VendorExtensionPrefix, value)
+		}
+	}
+	empty, err := Parse([]byte("vendor_extension_prefix = \"\"\n"), "superschematic.toml")
+	if err != nil {
+		t.Fatalf("empty vendor_extension_prefix should keep default, got %v", err)
+	}
+	if empty.VendorExtensionPrefix != "x-superschematic" {
+		t.Errorf("empty VendorExtensionPrefix = %q, want default", empty.VendorExtensionPrefix)
+	}
+	for _, value := range []string{"acme", "x-", "x--acme", "x-_acme", "X-acme", "x-acme.v1", "x-acme foo", "x-acme/foo"} {
+		_, err := Parse([]byte("vendor_extension_prefix = \""+value+"\"\n"), "superschematic.toml")
+		if err == nil || !strings.Contains(err.Error(), "vendor_extension_prefix") {
+			t.Errorf("vendor_extension_prefix = %q: err = %v, want a vendor_extension_prefix error", value, err)
+		}
+	}
+
+	if got := Default().VendorKey(""); got != "x-superschematic" {
+		t.Errorf("Default().VendorKey(\"\") = %q", got)
+	}
+	if got := Default().VendorKey("docs"); got != "x-superschematic-docs" {
+		t.Errorf("Default().VendorKey(\"docs\") = %q", got)
+	}
+	if got := (Naming{}).VendorKey(""); got != "x-superschematic" {
+		t.Errorf("(Naming{}).VendorKey(\"\") = %q", got)
+	}
+	if got := (Naming{}).VendorKey("scalar"); got != "x-superschematic-scalar" {
+		t.Errorf("(Naming{}).VendorKey(\"scalar\") = %q", got)
+	}
+	custom := Naming{VendorExtensionPrefix: "x-acme"}
+	if got := custom.VendorKey(""); got != "x-acme" {
+		t.Errorf("custom.VendorKey(\"\") = %q", got)
+	}
+	if got := custom.VendorKey("reference"); got != "x-acme-reference" {
+		t.Errorf("custom.VendorKey(\"reference\") = %q", got)
+	}
+}
+
 // TestIdentityPermissionPrefixDefaultsAndOverrides: the administration
 // routes' permissions take the prefix (D50), "identity" by default; a file
 // may set another of a permission's form, and any other value fails the

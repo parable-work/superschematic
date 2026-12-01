@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -487,4 +489,113 @@ func decodeOpenAPI(t *testing.T, raw string) map[string]any {
 		t.Fatalf("decode the OpenAPI document: %v", err)
 	}
 	return doc
+}
+
+func TestRefsSearchAndSortOpenAPIVendorExtensionPrefixAndHookPrecedence(t *testing.T) {
+	names := naming.Naming{VendorExtensionPrefix: "x-acme"}
+
+	refsSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-refs-api"))
+	if err != nil {
+		t.Fatalf("load fixture-refs-api: %v", err)
+	}
+	refsOutput, err := apigen.Generate(refsSchema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-refs-api",
+		ModulePath:  "example.com/schemas/api/fixture-refs-api",
+		TypesModule: "example.com/schemas/types/go/fixture-refs-api",
+		Naming:      names,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("generate refs: %v", err)
+	}
+	if strings.Contains(refsOutput.OpenAPISpecRaw, "x-superschematic") {
+		t.Errorf("refs OpenAPI spec leaked default prefix:\n%s", refsOutput.OpenAPISpecRaw)
+	}
+	refsDoc := decodeOpenAPI(t, refsOutput.OpenAPISpecRaw)
+	schemas := refsDoc["components"].(map[string]any)["schemas"].(map[string]any)
+	itemIDProp := schemas["BasketLine"].(map[string]any)["properties"].(map[string]any)["itemId"].(map[string]any)
+	if itemIDProp["x-acme-reference"] == nil || itemIDProp[apigen.OpenAPIReferenceKey] != nil {
+		t.Errorf("BasketLine.itemId = %v, want x-acme-reference only", itemIDProp)
+	}
+	findParam := func(doc map[string]any, path, method, name string) map[string]any {
+		t.Helper()
+		op := doc["paths"].(map[string]any)[path].(map[string]any)[method].(map[string]any)
+		for _, p := range op["parameters"].([]any) {
+			if m := p.(map[string]any); m["name"] == name {
+				return m
+			}
+		}
+		t.Fatalf("missing parameter %s on %s %s", name, method, path)
+		return nil
+	}
+	if ids := findParam(refsDoc, "/api/items", "get", "ids"); ids["x-acme-reference"] == nil || ids[apigen.OpenAPIReferenceKey] != nil {
+		t.Errorf("listItems(ids) = %v, want x-acme-reference only", ids)
+	}
+	if itemID := findParam(refsDoc, "/api/items/{itemId}", "get", "itemId"); itemID["x-acme-reference"] == nil || itemID[apigen.OpenAPIReferenceKey] != nil {
+		t.Errorf("getItem(itemId) = %v, want x-acme-reference only", itemID)
+	}
+	if q := findParam(refsDoc, "/api/items", "get", "q"); q["x-acme-search"] != true || q[apigen.OpenAPISearchKey] != nil {
+		t.Errorf("listItems(q) = %v, want x-acme-search true only", q)
+	}
+	shelve := refsDoc["paths"].(map[string]any)["/api/items/{itemId}/shelf"].(map[string]any)["post"].(map[string]any)
+	kindProp := shelve["requestBody"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)
+	if kindProp["x-acme-reference"] == nil || kindProp[apigen.OpenAPIReferenceKey] != nil {
+		t.Errorf("shelveItem(kind) = %v, want x-acme-reference only", kindProp)
+	}
+
+	// OpenAPIHook runs after prefix seeding and takes precedence.
+	hookedRefs, err := apigen.Generate(refsSchema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-refs-api",
+		ModulePath:  "example.com/schemas/api/fixture-refs-api",
+		TypesModule: "example.com/schemas/types/go/fixture-refs-api",
+		Naming:      names,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		OpenAPIHooks: []apigen.OpenAPIHook{{
+			Name: "rename-search",
+			Edit: func(_ *ir.Schema, doc map[string]any) error {
+				op := doc["paths"].(map[string]any)["/api/items"].(map[string]any)["get"].(map[string]any)
+				for _, p := range op["parameters"].([]any) {
+					m := p.(map[string]any)
+					if m["name"] == "q" {
+						if m["x-acme-search"] != true {
+							t.Errorf("OpenAPIHook did not see naming-seeded x-acme-search")
+						}
+						delete(m, "x-acme-search")
+						m["x-custom-search"] = true
+					}
+				}
+				return nil
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("generate hooked refs: %v", err)
+	}
+	hookedDoc := decodeOpenAPI(t, hookedRefs.OpenAPISpecRaw)
+	if q := findParam(hookedDoc, "/api/items", "get", "q"); q["x-custom-search"] != true || q["x-acme-search"] != nil {
+		t.Errorf("hooked listItems(q) = %v, want x-custom-search true only", q)
+	}
+
+	// Paged API sort parameter uses <prefix>-sort.
+	pagedSchema := loadPagedAPI(t)
+	pagedOutput, err := apigen.Generate(pagedSchema, apigen.Options{
+		Provider:    sessionauth.Provider{},
+		SchemaName:  "fixture-paged-api",
+		ModulePath:  "example.com/schemas/api/fixture-paged-api",
+		TypesModule: "example.com/schemas/types/go/fixture-paged-api",
+		Naming:      names,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("generate paged: %v", err)
+	}
+	if strings.Contains(pagedOutput.OpenAPISpecRaw, "x-superschematic") {
+		t.Errorf("paged OpenAPI spec leaked default prefix:\n%s", pagedOutput.OpenAPISpecRaw)
+	}
+	pagedDoc := decodeOpenAPI(t, pagedOutput.OpenAPISpecRaw)
+	if sortParam := findParam(pagedDoc, "/api/items", "get", "sort"); sortParam["x-acme-sort"] != true || sortParam[apigen.OpenAPISortKey] != nil {
+		t.Errorf("listItems(sort) = %v, want x-acme-sort true only", sortParam)
+	}
 }

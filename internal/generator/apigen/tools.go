@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -89,6 +90,19 @@ func DefaultToolKeys() ToolKeys {
 	}
 }
 
+// ToolKeysForNaming returns the vendor keys seeded from n's
+// VendorExtensionPrefix, keeping DefaultToolGuidanceKey for the MCP _meta
+// guidance key.
+func ToolKeysForNaming(n naming.Naming) ToolKeys {
+	return ToolKeys{
+		Scalar:    n.VendorKey("scalar"),
+		Reference: n.VendorKey("reference"),
+		Search:    n.VendorKey("search"),
+		Sort:      n.VendorKey("sort"),
+		Guidance:  DefaultToolGuidanceKey,
+	}
+}
+
 // ToolHook edits what the SDK generators publish about an API's MCP tools:
 // the vendor keys of the tool documents and each operation's resolved @mcp
 // record. It is how an extension renames the core's keys, adds its own
@@ -108,7 +122,8 @@ type ToolHook struct {
 
 // ToolSet is what a ToolHook edits.
 type ToolSet struct {
-	// Keys starts as DefaultToolKeys.
+	// Keys starts as ToolKeysForNaming(Naming) (DefaultToolKeys under the
+	// default naming).
 	Keys ToolKeys
 	// Tools holds one entry per operation of the API, in endpoint order.
 	// A hook edits entries; it does not add or remove them.
@@ -173,14 +188,13 @@ var reservedToolPropertyKeys = []string{
 // with no tools, and an error when a hook leaves a key a JSON Schema
 // keyword.
 func ResolveToolKeys(schema *ir.Schema, hooks []ToolHook) (ToolKeys, error) {
-	return applyToolHooks(schema, nil, hooks)
+	return applyToolHooks(schema, nil, DefaultToolKeys(), hooks)
 }
 
-// applyToolHooks runs hooks over the endpoints' tool set, writes the MCP
-// records they leave back onto the endpoints, and returns the keys. With no
-// hooks it returns DefaultToolKeys and changes nothing.
-func applyToolHooks(schema *ir.Schema, endpoints []EndpointInfo, hooks []ToolHook) (ToolKeys, error) {
-	keys := DefaultToolKeys()
+// applyToolHooks runs hooks over the endpoints' tool set starting from keys,
+// writes the MCP records they leave back onto the endpoints, and returns the
+// keys. With no hooks it returns keys and changes nothing.
+func applyToolHooks(schema *ir.Schema, endpoints []EndpointInfo, keys ToolKeys, hooks []ToolHook) (ToolKeys, error) {
 	if len(hooks) == 0 {
 		return keys, nil
 	}
