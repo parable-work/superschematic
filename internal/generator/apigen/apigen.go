@@ -445,6 +445,13 @@ type APIOutput struct {
 	// output Generate returns.
 	AccessGrantEndpoints []EndpointInfo
 
+	// TriageEndpoints are the operations of the API's @triageOperations set
+	// (#746), which triage.go serves through Config.Inbound:
+	// ImplementedOutput moves them here from Endpoints, so the Go server
+	// mounts them on its handlers and implements none of them. Nil in the
+	// output Generate returns.
+	TriageEndpoints []EndpointInfo
+
 	// graphOwner is the API's schema, which holds each @graphOperations
 	// set, and graphSchemas its dependencies, its database's among them,
 	// which graphs.go is modelled from.
@@ -602,10 +609,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among
@@ -1095,6 +1102,17 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	if db := accessGrantsDatabase(output.Endpoints); db != "" {
 		if output.Deps.Database == "" {
 			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
+		}
+		output.setTableDeps()
+	}
+	// The triage operations run through the inbound path of the API's
+	// database (#746), which Deps.Wiring holds.
+	if db := triageDatabase(output.Endpoints); db != "" {
+		if output.Deps.Database == "" {
+			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
+		}
+		if output.Deps.Wiring == nil {
+			output.Deps.Wiring = WiringOf(opts.Dependencies[db], false)
 		}
 		output.setTableDeps()
 	}

@@ -547,6 +547,9 @@ type API struct {
 	// AccessGrants is true when the API lists the active grants, which
 	// are read through the ORM of its database (#735).
 	AccessGrants bool
+	// Triage is true when the API serves the inbound path's triage, which
+	// runs through Deps.Inbound (#746).
+	Triage bool
 
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
@@ -955,6 +958,7 @@ func Plan(in Input) (*Server, error) {
 			apis[i].Graphs = o.HasGraphEndpoints()
 			apis[i].RowFeatures = o.HasRowFeatureEndpoints()
 			apis[i].AccessGrants = o.HasAccessGrantEndpoints()
+			apis[i].Triage = o.HasTriageEndpoints()
 			apis[i].Attachments = o.RowFeatureBucket() != ""
 			// A provider that calls the app with its key runs as itself on
 			// the API's routes (#744), whether the API authenticates with
@@ -1126,6 +1130,9 @@ func Plan(in Input) (*Server, error) {
 	s.APIs = apis
 	s.planWiring(in)
 	for _, a := range s.APIs {
+		if a.Triage && (a.Wiring == nil || !a.Wiring.Inbound) {
+			return nil, fmt.Errorf("stack %s: server %s serves %s, whose triage operations run through Deps.Inbound (#746), and it wires no inbound path", in.Stack, in.Server, a.Service)
+		}
 		if a.CORS && a.Wiring != nil {
 			a.CORSMethods = mergeMethods(a.CORSMethods, wiredCORSMethods(a.Wiring))
 		}

@@ -33,6 +33,9 @@ var partiesRustCases = []string{
 	"a party with no grant is on its timeline and in triage, and a user's text is the notifier's reply",
 	"two parties sharing an address are told apart by the thread, and held in triage otherwise",
 	"sending to a party takes the permission, keeps to the rate limit, waits for approval when asked, and stops after STOP",
+	"a held message settled onto a party by an address entered by hand is filed as from the party, at the lower trust",
+	"a held message settled onto a party to be verified waits for the code its address answers, then is filed",
+	"settling is held to the triage permission, the party's row and an address that is no user's",
 }
 
 //go:embed testdata/store_backend_rust.rs

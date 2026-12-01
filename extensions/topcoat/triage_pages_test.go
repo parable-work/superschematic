@@ -17,12 +17,12 @@ const (
 
 // triageDBOutputs are fixture-parties-db's outputs as the Topcoat crate's
 // build reads them: its Rust types (and its Go types, which the Go ORM a
-// DB service always writes imports), on Postgres alone, since the Rust types
-// of a database's conversations are Postgres's (D193).
+// DB service always writes imports) and its SQLite DDL, so the test runs
+// the generated triage handlers over a real SQLite Inbound path (#746).
 func triageDBOutputs() map[string]map[string]any {
 	return map[string]map[string]any{triageDB: {
 		"types": map[string]any{"rust": map[string]any{"enabled": true}, "go": map[string]any{"enabled": true}},
-		"sql":   map[string]any{"dialects": []any{"postgres"}},
+		"sql":   map[string]any{"dialects": []any{"sqlite", "postgres"}},
 	}}
 }
 
@@ -71,164 +71,183 @@ func TestTheTriageIsAConsolePage(t *testing.T) {
 }
 
 // TestTheTriagePagesServeATopcoatApp builds fixture-triage-api's crates
-// with the pages on, over fixture-parties-db's Rust types, and runs cargo
-// clippy, then cargo test, with triageAppTest: a staff member who holds
-// parties.triage finds the held messages in the nav and lists them, a page
-// at a time and by channel; a clerk without it is offered no list and is
-// refused it (403); a held message's page shows its sender, channel, body
-// and files, with the settle form, whose party is a select of the contacts,
-// and the dismiss form; settling posts through the operation and goes back
-// to the message, now settled onto the contact and out of the list; a
-// settle of a message no longer held is the operation's 409 at the form;
-// and dismissing takes a message out of the list. The implementation is the
-// test's, in memory: a Rust server keeps the triage operations its
-// implementation's (#746).
+// with the pages on, over fixture-parties-db's Rust types and SQLite DDL,
+// and runs cargo clippy, then cargo test, with triageAppTest: the generated
+// triage handlers run over a real SQLite-backed Inbound instance (#746).
 func TestTheTriagePagesServeATopcoatApp(t *testing.T) {
 	cargoTestCrateWith(t, triageService, triageAppTest, crateOptions{
 		outputs:      pagesOutputs(),
 		dependencies: []string{triageDB},
 		depOutputs:   triageDBOutputs(),
-		devDependencies: `serde_json = "1.0.149"
+		devDependencies: `bytes = "1"
+futures-core = "0.3"
+serde_json = "1.0.149"
 `,
 	})
 }
 
-const triageAppTest = `use std::sync::{Arc, Mutex};
+const triageAppTest = `use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_core::Stream;
 use http::request::Parts;
-use schemas_fixture_triage_api_topcoat::api::runtime::page::{Cursor, Page};
-use schemas_fixture_triage_api_topcoat::api::runtime::{ApiError, Authenticator, Principal, RequestContext};
-use schemas_fixture_triage_api_topcoat::api::{
-    types, ContactImplementation, Implementations, TriageDismissArgs, TriageImplementation, TriageSettleOntoArgs,
-    TriageTriageArgs, TriageTriageMessageArgs,
+use schemas_fixture_triage_api_topcoat::api::database_types;
+use schemas_fixture_triage_api_topcoat::api::runtime::access::IssueGrant;
+use schemas_fixture_triage_api_topcoat::api::runtime::bucket::{
+    Body, Bucket, BucketError, ListOptions, Object, Page as BucketPage, PutOptions, PutResult,
+    Reader, SignedUrlOptions,
 };
+use schemas_fixture_triage_api_topcoat::api::runtime::orm::inbound::{Inbound, ReceivedMessage};
+use schemas_fixture_triage_api_topcoat::api::runtime::orm::notify::Notifier;
+use schemas_fixture_triage_api_topcoat::api::runtime::orm::sqlite::{rusqlite, Database};
+use schemas_fixture_triage_api_topcoat::api::runtime::orm::store::Store;
+use schemas_fixture_triage_api_topcoat::api::runtime::orm::Values;
+use schemas_fixture_triage_api_topcoat::api::runtime::providers::InboundAttachment;
+use schemas_fixture_triage_api_topcoat::api::runtime::queue::QueueDefinition;
+use schemas_fixture_triage_api_topcoat::api::runtime::{
+    ApiError, Authenticator, Principal, PrincipalKind, RequestContext,
+};
+use schemas_fixture_triage_api_topcoat::api::{types, ContactImplementation, Implementations};
 use schemas_fixture_triage_api_topcoat::pages::Settings;
 use schemas_fixture_triage_api_topcoat::{PageAuthenticator, RouterBuilderFixtureTriageApiExt};
+use serde_json::{json, Value};
 use topcoat::context::Cx;
 use topcoat::router::request::parts;
-use topcoat::router::{header, to_bytes, Body, Router, RouterBuilderDiscoverExt, StatusCode};
+use topcoat::router::{header, to_bytes, Body as HttpBody, Router, RouterBuilderDiscoverExt, StatusCode};
 
 #[path = "support/enter.rs"]
 mod enter;
 
-const FAY: &str = "8d1f6c9e-0000-4000-8000-000000000001";
-const DEE: &str = "8d1f6c9e-0000-4000-8000-000000000002";
-const GATE: &str = "8d1f6c9e-0000-4000-8000-000000000101";
-const HELLO: &str = "8d1f6c9e-0000-4000-8000-000000000102";
-const MAIL: &str = "8d1f6c9e-0000-4000-8000-000000000103";
+const SQLITE_DDL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../sql/fixture-parties-db/sqlite/create.sql"
+));
+
+static NEXT_DB: AtomicU64 = AtomicU64::new(1);
+
+fn values(v: Value) -> Values {
+    match v {
+        Value::Object(map) => map,
+        _ => Values::new(),
+    }
+}
+
+fn text(row: &Values, field: &str) -> String {
+    row.get(field)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
 
 fn uuid(text: &str) -> types::IdentityUUID {
-    serde_json::from_value(serde_json::json!(text)).unwrap()
+    serde_json::from_value(json!(text)).unwrap()
 }
 
-// An id as the API's JSON writes it, which a row's link holds.
 fn wire(text: &str) -> String {
-    serde_json::to_value(uuid(text)).unwrap().as_str().unwrap().to_owned()
+    serde_json::to_value(uuid(text))
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
-fn held(id: &str, channel: &str, from: &str, body: &str, at: &str, files: serde_json::Value) -> types::TriageMessage {
-    serde_json::from_value(serde_json::json!({
-        "id": id, "channel": channel, "slot": channel.to_uppercase(), "fromAddress": from, "body": body,
-        "at": at, "state": "open", "disposition": "unknown", "attachments": files,
-    }))
-    .unwrap()
+type Objects = HashMap<String, (Vec<u8>, Option<String>)>;
+
+#[derive(Default)]
+struct MemoryBucket {
+    objects: Mutex<Objects>,
 }
 
-// The held messages and the contacts, in memory, as the inbound path holds
-// them: newest first.
-struct Store {
-    messages: Mutex<Vec<types::TriageMessage>>,
-    contacts: Vec<types::ContactView>,
+struct Once(Option<Bytes>);
+
+impl Stream for Once {
+    type Item = Result<Bytes, BucketError>;
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.take().map(Ok))
+    }
 }
 
-impl Store {
-    fn new() -> Arc<Self> {
-        Arc::new(Store {
-            messages: Mutex::new(vec![
-                held(MAIL, "email", "someone@example.test", "Who is this?", "2026-11-28T10:02:00Z", serde_json::json!([])),
-                held(HELLO, "sms", "+15550100043", "Hello?", "2026-11-28T10:01:00Z", serde_json::json!([])),
-                held(GATE, "sms", "+15550100041", "Gate fixed", "2026-11-28T10:00:00Z", serde_json::json!([
-                    { "id": "file-1", "name": "gate.png", "mediaType": "image/png", "size": 2048 }
-                ])),
-            ]),
-            contacts: vec![
-                types::ContactView { id: uuid(FAY), name: "Fay".to_owned() },
-                types::ContactView { id: uuid(DEE), name: "Dee".to_owned() },
-            ],
+#[async_trait]
+impl Bucket for MemoryBucket {
+    fn name(&self) -> &str {
+        "memory/files"
+    }
+
+    async fn put(
+        &self,
+        name: &str,
+        body: Body,
+        options: PutOptions,
+    ) -> Result<PutResult, BucketError> {
+        let bytes = body.as_bytes().cloned().unwrap_or_default();
+        let size = bytes.len() as u64;
+        self.objects
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), (bytes.to_vec(), options.content_type.clone()));
+        let object = Object {
+            name: name.to_owned(),
+            size,
+            content_type: options.content_type,
+            updated: None,
+        };
+        Ok(PutResult {
+            object,
+            created: true,
         })
     }
+
+    async fn head(&self, name: &str) -> Result<Option<Object>, BucketError> {
+        Ok(self.objects.lock().unwrap().get(name).map(|(bytes, ct)| Object {
+            name: name.to_owned(),
+            size: bytes.len() as u64,
+            content_type: ct.clone(),
+            updated: None,
+        }))
+    }
+
+    async fn get(&self, name: &str) -> Result<Reader, BucketError> {
+        let Some((bytes, content_type)) = self.objects.lock().unwrap().get(name).cloned() else {
+            return Err(BucketError::NotFound {
+                bucket: "memory/files".into(),
+                object: name.into(),
+            });
+        };
+        let object = Object {
+            name: name.to_owned(),
+            size: bytes.len() as u64,
+            content_type,
+            updated: None,
+        };
+        Ok(Reader::new(object, Once(Some(Bytes::from(bytes)))))
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketError> {
+        self.objects.lock().unwrap().remove(name);
+        Ok(())
+    }
+
+    async fn list(&self, _options: ListOptions) -> Result<BucketPage, BucketError> {
+        Ok(BucketPage::default())
+    }
+
+    async fn signed_url(&self, name: &str, options: SignedUrlOptions) -> Result<String, BucketError> {
+        Ok(format!("https://files.test/{name}?method={}", options.method.as_str()))
+    }
 }
 
-struct Triage(Arc<Store>);
+struct Contacts(Vec<types::ContactView>);
 
 #[async_trait]
-impl ContactImplementation for Triage {
+impl ContactImplementation for Contacts {
     async fn list_contacts(&self, _ctx: RequestContext) -> Result<Vec<types::ContactView>, ApiError> {
-        Ok(self.0.contacts.clone())
-    }
-}
-
-#[async_trait]
-impl TriageImplementation for Triage {
-    async fn triage(&self, _ctx: RequestContext, args: TriageTriageArgs) -> Result<Page<types::TriageMessage>, ApiError> {
-        let offset: usize = match &args.page.cursor {
-            Some(cursor) => cursor.decode()?,
-            None => 0,
-        };
-        let limit = usize::try_from(args.page.limit).unwrap_or(1);
-        let messages = self.0.messages.lock().unwrap();
-        let open: Vec<types::TriageMessage> = messages
-            .iter()
-            .filter(|m| m.state == types::TriageState::Open && args.channel.as_ref().is_none_or(|c| &m.channel == c))
-            .skip(offset)
-            .take(limit + 1)
-            .cloned()
-            .collect();
-        if open.len() > limit {
-            return Ok(Page::more(open[..limit].to_vec(), Cursor::encode(&(offset + limit))?));
-        }
-        Ok(Page::last(open))
-    }
-    async fn triage_message(&self, _ctx: RequestContext, args: TriageTriageMessageArgs) -> Result<types::TriageMessage, ApiError> {
-        let messages = self.0.messages.lock().unwrap();
-        messages.iter().find(|m| m.id == args.message).cloned().ok_or_else(|| ApiError::not_found("no such held message"))
-    }
-    async fn dismiss(&self, ctx: RequestContext, args: TriageDismissArgs) -> Result<types::TriageMessage, ApiError> {
-        let mut messages = self.0.messages.lock().unwrap();
-        let message = messages.iter_mut().find(|m| m.id == args.message).ok_or_else(|| ApiError::not_found("no such held message"))?;
-        if message.state != types::TriageState::Open {
-            return Err(ApiError::conflict("The message is no longer held in triage"));
-        }
-        message.state = types::TriageState::Closed;
-        message.closed_by = ctx.principal.map(|p| p.subject);
-        Ok(message.clone())
-    }
-    async fn settle_onto(&self, ctx: RequestContext, args: TriageSettleOntoArgs) -> Result<types::TriageSettled, ApiError> {
-        if !self.0.contacts.iter().any(|c| c.id == args.input.party) {
-            return Err(ApiError::not_found("no such contact"));
-        }
-        let mut messages = self.0.messages.lock().unwrap();
-        let message = messages.iter_mut().find(|m| m.id == args.message).ok_or_else(|| ApiError::not_found("no such held message"))?;
-        if message.state != types::TriageState::Open {
-            return Err(ApiError::conflict("The message is no longer held in triage"));
-        }
-        message.party_table = Some("Contact".to_owned());
-        message.party = Some(args.input.party);
-        let outcome = match args.input.trust {
-            types::TriageTrust::Entered => {
-                message.state = types::TriageState::Closed;
-                message.trust = Some("entered".to_owned());
-                message.disposition = Some("run".to_owned());
-                message.closed_by = ctx.principal.map(|p| p.subject);
-                types::TriageOutcome::Run
-            }
-            types::TriageTrust::Verified => {
-                message.disposition = Some("verifying".to_owned());
-                types::TriageOutcome::Verifying
-            }
-        };
-        Ok(types::TriageSettled { outcome, message: args.message, party: args.input.party, grant: None })
+        Ok(self.0.clone())
     }
 }
 
@@ -249,7 +268,11 @@ struct Callers;
 #[async_trait]
 impl PageAuthenticator for Callers {
     async fn principal(&self, cx: &Cx) -> Result<Option<Principal>, ApiError> {
-        let caller = parts(cx).headers.get("x-caller").and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let caller = parts(cx)
+            .headers
+            .get("x-caller")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
         let permissions: &[&str] = match caller {
             "staff" => &["parties.triage", "contacts.read"],
             "clerk" => &["contacts.read"],
@@ -259,17 +282,160 @@ impl PageAuthenticator for Callers {
     }
 }
 
-fn app(store: &Arc<Store>) -> Router {
-    let implementations = Implementations {
-        contact: Arc::new(Triage(Arc::clone(store))),
-        triage: Arc::new(Triage(Arc::clone(store))),
-        authenticator: Arc::new(NoRequests),
+struct Fixture {
+    app: Router,
+    inbound: Inbound,
+    fay: String,
+    dee: String,
+    gate: String,
+    hello: String,
+    mail: String,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn fixture() -> Fixture {
+    let seq = NEXT_DB.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "triage-topcoat-{}-{seq}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("triage.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(SQLITE_DDL).unwrap();
+    }
+    let db = Arc::new(Database::open(&path).unwrap());
+    let store: Store = database_types::orm::sqlite::tables(Arc::clone(&db)).into();
+    let dispatch = QueueDefinition::parse(database_types::queues::NOTICE_WORK_QUEUE).unwrap();
+    let runs = QueueDefinition::parse(database_types::queues::RUN_REQUEST_QUEUE).unwrap();
+    let notifier = Notifier::new(store.clone(), dispatch).unwrap();
+    let bucket = Arc::new(MemoryBucket::default());
+    let inbound = Inbound::new(store.clone(), notifier, runs)
+        .unwrap()
+        .with_bucket(bucket);
+
+    let (fay, dee) = {
+        let mut client = store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let def = store.definition().unwrap();
+        let repos = tx.db().repositories(def).unwrap().as_system();
+        repos
+            .table("Role")
+            .unwrap()
+            .create_one(&values(json!({
+                "name": "contractor",
+                "permissions": ["reports.write"],
+                "reaches": ["Report:job"],
+            })))
+            .await
+            .unwrap();
+        let fay = text(
+            &repos
+                .table("Contact")
+                .unwrap()
+                .create_one(&values(json!({ "name": "Fay" })))
+                .await
+                .unwrap(),
+            "id",
+        );
+        let dee = text(
+            &repos
+                .table("Contact")
+                .unwrap()
+                .create_one(&values(json!({ "name": "Dee" })))
+                .await
+                .unwrap(),
+            "id",
+        );
+        let job = text(
+            &repos
+                .table("Job")
+                .unwrap()
+                .create_one(&values(json!({ "title": "Fix the gate" })))
+                .await
+                .unwrap(),
+            "id",
+        );
+        repos
+            .issue_grant(&IssueGrant {
+                holder: fay.clone(),
+                holder_kind: PrincipalKind::Party,
+                role: "contractor".to_owned(),
+                target_type: "Job".to_owned(),
+                target_id: job,
+                starts_at: None,
+                ends_at: None,
+                ends_when: None,
+            })
+            .await
+            .unwrap();
+        drop(repos);
+        tx.commit().await.unwrap();
+        (fay, dee)
     };
-    Router::builder()
+
+    let base = UNIX_EPOCH + Duration::from_secs(1_795_860_000);
+    let mut gate_msg = ReceivedMessage::of("sms", "+15550100041", "Gate fixed");
+    gate_msg.slot = Some("SMS".to_owned());
+    gate_msg.received_at = Some(base);
+    gate_msg.attachments = vec![InboundAttachment {
+        name: "gate.png".to_owned(),
+        media_type: "image/png".to_owned(),
+        bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+    }];
+    let gate = inbound.receive(gate_msg).await.unwrap().message.unwrap();
+
+    let mut hello_msg = ReceivedMessage::of("sms", "+15550100043", "Hello?");
+    hello_msg.slot = Some("SMS".to_owned());
+    hello_msg.received_at = Some(base + Duration::from_secs(60));
+    let hello = inbound.receive(hello_msg).await.unwrap().message.unwrap();
+
+    let mut mail_msg = ReceivedMessage::of("email", "someone@example.test", "Who is this?");
+    mail_msg.slot = Some("EMAIL".to_owned());
+    mail_msg.received_at = Some(base + Duration::from_secs(120));
+    let mail = inbound.receive(mail_msg).await.unwrap().message.unwrap();
+
+    let contacts = vec![
+        types::ContactView {
+            id: uuid(&fay),
+            name: "Fay".to_owned(),
+        },
+        types::ContactView {
+            id: uuid(&dee),
+            name: "Dee".to_owned(),
+        },
+    ];
+    let implementations = Implementations {
+        contact: Arc::new(Contacts(contacts)),
+        authenticator: Arc::new(NoRequests),
+        inbound: inbound.clone(),
+    };
+    let app = Router::builder()
         .discover()
         .with(Settings::new().title("Office").sign_in("/sign-in"))
         .fixture_triage_api(implementations, Callers)
-        .build()
+        .build();
+    Fixture {
+        app,
+        inbound,
+        fay,
+        dee,
+        gate,
+        hello,
+        mail,
+        dir,
+    }
 }
 
 struct Answer {
@@ -286,13 +452,21 @@ async fn send(router: &Router, method: &str, uri: &str, caller: &str, body: &str
     if method == "POST" {
         request = request.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     }
-    let response = router.handle(request.body(Body::from(body.to_owned())).unwrap()).await;
+    let response = router
+        .handle(request.body(HttpBody::from(body.to_owned())).unwrap())
+        .await;
     let (status, headers) = (response.status(), response.headers().clone());
-    let location = headers.get(header::LOCATION).map(|value| value.to_str().unwrap().to_owned());
+    let location = headers
+        .get(header::LOCATION)
+        .map(|value| value.to_str().unwrap().to_owned());
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
     enter::check_page(uri, &headers, &html);
-    Answer { status, html, location }
+    Answer {
+        status,
+        html,
+        location,
+    }
 }
 
 async fn get(router: &Router, uri: &str, caller: &str) -> Answer {
@@ -305,15 +479,23 @@ async fn post(router: &Router, uri: &str, caller: &str, body: &str) -> Answer {
 
 #[tokio::test]
 async fn the_held_messages_are_offered_and_listed_to_the_triage_permission_alone() {
-    let app = app(&Store::new());
-    let index = get(&app, "/console", "staff").await;
+    let f = fixture().await;
+    let index = get(&f.app, "/console", "staff").await;
     assert_eq!(index.status, StatusCode::OK, "{}", index.html);
-    assert!(index.html.contains(r#"<a href="/console/triage"><span class="ss-icon" data-icon="inbox" aria-hidden="true"></span>Held messages</a>"#), "{}", index.html);
+    assert!(
+        index.html.contains(r#"<a href="/console/triage"><span class="ss-icon" data-icon="inbox" aria-hidden="true"></span>Held messages</a>"#),
+        "{}",
+        index.html
+    );
 
-    let list = get(&app, "/console/triage", "staff").await;
+    let list = get(&f.app, "/console/triage", "staff").await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.html);
     assert!(list.html.contains("<h1>Held messages</h1>"), "{}", list.html);
-    for (id, from) in [(MAIL, "someone@example.test"), (HELLO, "+15550100043"), (GATE, "+15550100041")] {
+    for (id, from) in [
+        (&f.mail, "someone@example.test"),
+        (&f.hello, "+15550100043"),
+        (&f.gate, "+15550100041"),
+    ] {
         let link = format!(r#"<a href="/console/triage/{}">{from}</a>"#, wire(id));
         assert!(list.html.contains(&link), "the list lacks {link}: {}", list.html);
     }
@@ -321,42 +503,54 @@ async fn the_held_messages_are_offered_and_listed_to_the_triage_permission_alone
     assert!(list.html.contains(r#"name="channel""#), "{}", list.html);
 
     // A clerk is offered no list, and is refused it and a message's page.
-    let index = get(&app, "/console", "clerk").await;
+    let index = get(&f.app, "/console", "clerk").await;
     assert!(!index.html.contains("/console/triage"), "a clerk is offered the triage: {}", index.html);
-    let refused = get(&app, "/console/triage", "clerk").await;
+    let refused = get(&f.app, "/console/triage", "clerk").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.html);
     assert!(!refused.html.contains("Gate fixed"), "{}", refused.html);
-    let refused = get(&app, &format!("/console/triage/{GATE}"), "clerk").await;
+    let refused = get(&f.app, &format!("/console/triage/{}", wire(&f.gate)), "clerk").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.html);
     // Signed out, the list asks for a sign-in.
-    let refused = get(&app, "/console/triage", "").await;
+    let refused = get(&f.app, "/console/triage", "").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.html);
 }
 
 #[tokio::test]
 async fn the_held_messages_page_and_filter_by_channel() {
-    let app = app(&Store::new());
-    let first = get(&app, "/console/triage?limit=2", "staff").await;
+    let f = fixture().await;
+    let first = get(&f.app, "/console/triage?limit=2", "staff").await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.html);
-    assert!(first.html.contains("someone@example.test") && first.html.contains("+15550100043"), "{}", first.html);
+    assert!(
+        first.html.contains("someone@example.test") && first.html.contains("+15550100043"),
+        "{}",
+        first.html
+    );
     assert!(!first.html.contains("+15550100041"), "{}", first.html);
     let next = first.html.split(r#"<a rel="next" href=""#).nth(1).unwrap_or_default();
     let next = next.split('"').next().unwrap_or_default().replace("&amp;", "&");
     assert!(next.starts_with("/console/triage?"), "no next page's link: {}", first.html);
-    let second = get(&app, &next, "staff").await;
+    let second = get(&f.app, &next, "staff").await;
     assert_eq!(second.status, StatusCode::OK, "{}", second.html);
-    assert!(second.html.contains("+15550100041") && !second.html.contains("someone@example.test"), "{}", second.html);
+    assert!(
+        second.html.contains("+15550100041") && !second.html.contains("someone@example.test"),
+        "{}",
+        second.html
+    );
 
-    let texts = get(&app, "/console/triage?channel=email", "staff").await;
+    let texts = get(&f.app, "/console/triage?channel=email", "staff").await;
     assert_eq!(texts.status, StatusCode::OK, "{}", texts.html);
-    assert!(texts.html.contains("someone@example.test") && !texts.html.contains("+15550100043"), "{}", texts.html);
+    assert!(
+        texts.html.contains("someone@example.test") && !texts.html.contains("+15550100043"),
+        "{}",
+        texts.html
+    );
 }
 
 #[tokio::test]
 async fn a_held_message_shows_its_sender_its_channel_its_body_and_its_files_and_settles_onto_a_contact() {
-    let store = Store::new();
-    let app = app(&store);
-    let item = get(&app, &format!("/console/triage/{GATE}"), "staff").await;
+    let f = fixture().await;
+    let gate_id = wire(&f.gate);
+    let item = get(&f.app, &format!("/console/triage/{gate_id}"), "staff").await;
     assert_eq!(item.status, StatusCode::OK, "{}", item.html);
     for want in [
         "<h1>+15550100041</h1>".to_owned(),
@@ -365,51 +559,83 @@ async fn a_held_message_shows_its_sender_its_channel_its_body_and_its_files_and_
         r#"<div data-field="body"><dt>Body</dt><dd>Gate fixed</dd></div>"#.to_owned(),
         "gate.png".to_owned(),
         "image/png".to_owned(),
-        format!(r#"<form method="post" action="/console/triage/{GATE}/settle" class="ss-action" data-action="settle">"#),
-        format!(r#"<form method="post" action="/console/triage/{GATE}/dismiss" class="ss-action" data-action="dismiss">"#),
+        format!(r#"<form method="post" action="/console/triage/{gate_id}/settle" class="ss-action" data-action="settle">"#),
+        format!(r#"<form method="post" action="/console/triage/{gate_id}/dismiss" class="ss-action" data-action="dismiss">"#),
         // The party is a select of the contacts listContacts lists.
-        format!(r#"<option value="{}">Fay</option>"#, wire(FAY)),
-        format!(r#"<option value="{}">Dee</option>"#, wire(DEE)),
+        format!(r#"<option value="{}">Fay</option>"#, wire(&f.fay)),
+        format!(r#"<option value="{}">Dee</option>"#, wire(&f.dee)),
         r#"<option value="verified""#.to_owned(),
         "Trust the sender's address".to_owned(),
     ] {
         assert!(item.html.contains(&want), "the message's page lacks {want}: {}", item.html);
     }
 
-    let settled = post(&app, &format!("/console/triage/{GATE}/settle"), "staff", &format!("party={}&trust=entered", wire(FAY))).await;
+    let settled = post(
+        &f.app,
+        &format!("/console/triage/{gate_id}/settle"),
+        "staff",
+        &format!("party={}&trust=entered", wire(&f.fay)),
+    )
+    .await;
     assert_eq!(settled.status, StatusCode::SEE_OTHER, "{}", settled.html);
-    assert_eq!(settled.location.as_deref(), Some(format!("/console/triage/{GATE}").as_str()));
-    {
-        let messages = store.messages.lock().unwrap();
-        let gate = messages.iter().find(|m| m.id == uuid(GATE)).unwrap();
-        assert_eq!(gate.party, Some(uuid(FAY)));
-        assert_eq!(gate.state, types::TriageState::Closed);
-        assert_eq!(gate.closed_by.as_deref(), Some("staff"));
-    }
-    let shown = get(&app, &format!("/console/triage/{GATE}"), "staff").await;
+    assert_eq!(
+        settled.location.as_deref(),
+        Some(format!("/console/triage/{gate_id}").as_str())
+    );
+    let gate_row = f.inbound.message(&f.gate).await.unwrap().unwrap();
+    assert_eq!(text(&gate_row, "party"), f.fay);
+    assert_eq!(text(&gate_row, "triage"), "closed");
+    assert_eq!(text(&gate_row, "triageClosedBy"), "staff");
+
+    let shown = get(&f.app, &format!("/console/triage/{gate_id}"), "staff").await;
     assert!(shown.html.contains(r#"<data value="closed">"#), "{}", shown.html);
-    let list = get(&app, "/console/triage", "staff").await;
+    let list = get(&f.app, "/console/triage", "staff").await;
     assert!(!list.html.contains("+15550100041"), "a settled message is still listed: {}", list.html);
 
     // A settle of a message no longer held is the operation's 409, at the form.
-    let again = post(&app, &format!("/console/triage/{GATE}/settle"), "staff", &format!("party={}&trust=entered", wire(DEE))).await;
+    let again = post(
+        &f.app,
+        &format!("/console/triage/{gate_id}/settle"),
+        "staff",
+        &format!("party={}&trust=entered", wire(&f.dee)),
+    )
+    .await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.html);
-    assert!(again.html.contains("The message is no longer held in triage"), "{}", again.html);
+    assert!(again.html.contains("is no longer held in triage"), "{}", again.html);
 
     // A clerk may not settle.
-    let refused = post(&app, &format!("/console/triage/{HELLO}/settle"), "clerk", &format!("party={}&trust=entered", wire(FAY))).await;
+    let refused = post(
+        &f.app,
+        &format!("/console/triage/{}/settle", wire(&f.hello)),
+        "clerk",
+        &format!("party={}&trust=entered", wire(&f.fay)),
+    )
+    .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.html);
 }
 
 #[tokio::test]
 async fn dismissing_a_held_message_takes_it_out_of_the_list() {
-    let store = Store::new();
-    let app = app(&store);
-    let dismissed = post(&app, &format!("/console/triage/{HELLO}/dismiss"), "staff", &format!("message={HELLO}")).await;
+    let f = fixture().await;
+    let hello_id = wire(&f.hello);
+    let mail_id = wire(&f.mail);
+    let dismissed = post(
+        &f.app,
+        &format!("/console/triage/{hello_id}/dismiss"),
+        "staff",
+        &format!("message={hello_id}"),
+    )
+    .await;
     assert_eq!(dismissed.status, StatusCode::SEE_OTHER, "{}", dismissed.html);
-    let list = get(&app, "/console/triage", "staff").await;
+    let list = get(&f.app, "/console/triage", "staff").await;
     assert!(!list.html.contains("+15550100043"), "a dismissed message is still listed: {}", list.html);
-    let refused = post(&app, &format!("/console/triage/{MAIL}/dismiss"), "clerk", &format!("message={MAIL}")).await;
+    let refused = post(
+        &f.app,
+        &format!("/console/triage/{mail_id}/dismiss"),
+        "clerk",
+        &format!("message={mail_id}"),
+    )
+    .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.html);
 }
 `

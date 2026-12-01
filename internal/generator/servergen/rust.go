@@ -553,6 +553,10 @@ type RustAPI struct {
 	// repositories the router's handler reads them.
 	AccessGrants bool
 
+	// Triage is true when the API serves the inbound path's triage (#746):
+	// Implementations::new then takes a clone of Wired.inbound.
+	Triage bool
+
 	// Idempotency is true when the API has @idempotent operations (D140):
 	// Implementations::new then takes Database's pool too, over which it
 	// builds the store of their keys.
@@ -1094,6 +1098,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose active grants are read from %s (#735), and opens no pool on it", in.Stack, s.Kind, in.Server, o.SchemaName, o.AccessGrantsDatabase())
 			}
 			api.AccessGrants = true
+		}
+		if o.HasTriageOperations() && !background {
+			if o.Wiring() == nil || !o.Wiring().Inbound {
+				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose triage operations run through Wired.inbound (#746), and wires no inbound path for %s", in.Stack, s.Kind, in.Server, o.SchemaName, o.TriageDatabase())
+			}
+			api.Triage = true
 		}
 		if o.HasIdempotent() && !background {
 			if api.Database == nil {
@@ -2060,6 +2070,9 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	}
 	if a.RowFeatures && a.AttachmentsBucket != nil {
 		args = append(args, "Arc::clone(&"+a.AttachmentsBucket.Var+")")
+	}
+	if a.Triage && a.Wiring != nil {
+		args = append(args, a.Wiring.Wired+".inbound.clone()")
 	}
 	return args
 }

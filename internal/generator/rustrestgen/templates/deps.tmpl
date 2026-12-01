@@ -171,7 +171,7 @@ pub struct Handlers {
 
 impl Implementations {
     /// The API's `Implementations`: the handlers the implementation's
-    /// `create` returns{{ if or .Identity .HasServiceCallers .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasIdempotent }}, with what the server's entrypoint builds{{ end }}.
+    /// `create` returns{{ if or .Identity .HasServiceCallers .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasTriageOperations .HasIdempotent }}, with what the server's entrypoint builds{{ end }}.
 {{- if .Identity }}
     ///
     /// `authenticator` is the identity runtime's (D50), which the
@@ -226,6 +226,11 @@ impl Implementations {
     /// operations, {{ .RowFeatureBucket }}, whose URLs a file's upload and download sign
     /// (#723): what `Deps.{{ .RowFeatureBucketField }}` holds.
 {{- end }}
+{{- if .HasTriageOperations }}
+    ///
+    /// `inbound` is the inbound path of {{ .TriageDatabase }}, through which the
+    /// triage operations run (#746): what `Deps.inbound` holds.
+{{- end }}
 {{ .NewSignature }}
 {{- if not $handlers }}
         let Handlers {} = handlers;
@@ -260,6 +265,9 @@ impl Implementations {
 {{- end }}
 {{- if .HasAccessGrantOperations }}
             access_grants: crate::accessgrants::AccessGrants::new(db),
+{{- end }}
+{{- if .HasTriageOperations }}
+            inbound,
 {{- end }}
         }
     }

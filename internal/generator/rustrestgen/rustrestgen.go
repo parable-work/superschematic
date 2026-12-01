@@ -139,6 +139,11 @@ type EndpointInfo struct {
 	// it.
 	AccessGrants *AccessGrantsInfo
 
+	// Triage is the triage operation the endpoint is (#746), nil for every
+	// other: the router's handler runs it through Implementations.inbound
+	// (src/triage.rs), and its namespace's trait has no method for it.
+	Triage *TriageInfo
+
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
@@ -1080,6 +1085,13 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				return nil, err
 			}
 		}
+		// The triage operations' handlers run through the inbound path
+		// (#746): their namespace has no method for them either.
+		if info.Behavior == nil && info.Table == nil && info.Graph == nil && info.RowFeature == nil && info.AccessGrants == nil {
+			if info.Triage, err = triageInfo(endpoint, info); err != nil {
+				return nil, err
+			}
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1277,6 +1289,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
+		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
 		{"files.tmpl", FilesFile, output.HasFileProcessing()},
 		{"providers.tmpl", ProvidersFile, output.Providers != nil},
 		{"wiring.tmpl", WiringFile, output.HasWiring()},

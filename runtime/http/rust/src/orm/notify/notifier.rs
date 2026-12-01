@@ -3343,7 +3343,8 @@ impl Notifier {
                     principal: Some(RecipientRef {
                         kind: string(&identity, "principalKind"),
                         id: principal,
-                        table: None,
+                        table: Some(string(&identity, "principalTable"))
+                            .filter(|table| !table.is_empty()),
                     }),
                     ..ReplyOutcome::default()
                 });

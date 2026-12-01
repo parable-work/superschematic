@@ -123,6 +123,9 @@ func TestGoPartiesOnSQLite(t *testing.T) {
 			"a text with a photo from a party with a grant becomes a row on the granted record, with the photo attached",
 			"a text from an unknown number lands in triage",
 			"the same text from a party whose grant has ended reaches nothing",
+			"a held message settled onto a party by an address entered by hand is filed as from the party, at the lower trust",
+			"a held message settled onto a party to be verified waits for the code its address answers, then is filed",
+			"settling is held to the triage permission, the party's row and an address that is no user's",
 		},
 	})
 }

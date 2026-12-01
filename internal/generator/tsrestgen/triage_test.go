@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -39,8 +40,14 @@ var triageDeps = DepsInfo{
 }
 
 // triageFixture is fixture-triage-api with its database and apigen's
-// endpoints for it.
+// endpoints for it, on Postgres.
 func triageFixture(t *testing.T) apiFixture {
+	return triageFixtureFor(t, false)
+}
+
+// triageFixtureFor is fixture-triage-api with its database and apigen's
+// endpoints for it, on Postgres or on SQLite.
+func triageFixtureFor(t *testing.T, sqlite bool) apiFixture {
 	t.Helper()
 	reg := registry.New(naming.Default())
 	db, err := loader.LoadService(filepath.Join(fixturesDir, triageDB), loader.WithRegistry(reg))
@@ -62,7 +69,11 @@ func triageFixture(t *testing.T) apiFixture {
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	return apiFixture{name: triageAPI, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: triageDeps}
+	depsInfo := triageDeps
+	if sqlite {
+		depsInfo.Dialect = SQLiteDialect
+	}
+	return apiFixture{name: triageAPI, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: depsInfo, sqlite: sqlite}
 }
 
 // generateTriage generates the package for fixture-triage-api, its Deps
@@ -193,11 +204,53 @@ func TestGeneratedTriageEndToEnd(t *testing.T) {
 	createSQL := filepath.Join(ddlDir, "test-create.sql")
 	pgtest.WriteCreateSQL(t, filepath.Join(ddlDir, "create.sql"), createSQL)
 
+	runTriageRuntime(t, tree, "triage.junit.xml", "CREATE_SQL="+createSQL, "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL="+dsn)
+}
+
+// TestGeneratedTriageEndToEndOnSQLite serves fixture-triage-api's generated
+// router under bun over fixture-parties-db's generated SQLite repositories
+// (./orm/sqlite on openSqlite over a SQLite file made from sqlite/create.sql),
+// with the inbound path built over them from @superschematic/http-runtime/d1,
+// and drives every case of triageCases over HTTP with ORM_DIALECT=sqlite. It
+// needs no database server.
+func TestGeneratedTriageEndToEndOnSQLite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated TypeScript server's triage on SQLite in -short mode")
+	}
+	fixture := triageFixtureFor(t, true)
+	tree := materializeAPI(t, fixture)
+	tree.typeCheck(t)
+
+	model, err := sqlmigrate.BuildModel(fixture.deps[triageDB], sqlgen.Options{SchemaName: triageDB}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatalf("build %s's SQLite model: %v", triageDB, err)
+	}
+	script, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatalf("write %s's SQLite create.sql: %v", triageDB, err)
+	}
+	createSQL := filepath.Join(tree.root, "sql", triageDB, "sqlite", "create.sql")
+	if err := os.MkdirAll(filepath.Dir(createSQL), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(createSQL, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runTriageRuntime(t, tree, "triage-sqlite.junit.xml",
+		"CREATE_SQL="+createSQL,
+		"ORM_DIALECT=sqlite",
+		"SQLITE_FILE="+filepath.Join(tree.root, "triage.sqlite"),
+	)
+}
+
+func runTriageRuntime(t *testing.T, tree *generatedTree, reportName string, extraEnv ...string) {
+	t.Helper()
 	testFile := tree.stage(t, "triage_runtime.test.ts")
-	report := filepath.Join(tree.root, "triage.junit.xml")
+	report := filepath.Join(tree.root, reportName)
 	run := exec.Command(tree.bun, "test", testFile, "--timeout=120000", "--reporter=junit", "--reporter-outfile="+report)
 	run.Dir = tree.apiDir
-	run.Env = append(os.Environ(), "API_DIR="+tree.apiDir, "CREATE_SQL="+createSQL, "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL="+dsn)
+	run.Env = append(append(os.Environ(), "API_DIR="+tree.apiDir), extraEnv...)
 	out, err := run.CombinedOutput()
 	if err != nil {
 		t.Fatalf("triage_runtime.test.ts failed: %v\n%s", err, out)

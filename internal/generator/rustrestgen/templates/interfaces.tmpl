@@ -231,6 +231,12 @@ pub struct Implementations {
     /// the caller may see, so no namespace trait has a method for it.
     pub access_grants: crate::accessgrants::AccessGrants,
 {{- end }}
+{{- if .HasTriageOperations }}
+    /// What the triage operations run on (#746): the inbound path of
+    /// {{ .TriageDatabase }}, through which the router's handler of each
+    /// runs it, so no namespace trait has a method for it.
+    pub inbound: crate::runtime::orm::inbound::Inbound,
+{{- end }}
 }
 {{- if .WebhookProviders }}
 

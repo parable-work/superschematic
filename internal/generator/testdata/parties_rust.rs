@@ -29,6 +29,7 @@ use runtime::bucket::{
 };
 use runtime::orm::inbound::{
     Inbound, InboundError, InboundOutcome, RunRequest, SendApproval, SendDecision, SendInput,
+    SettleOnto, TriageOptions,
 };
 use runtime::orm::notify::Notifier;
 use runtime::orm::parties::PartyRef;
@@ -625,7 +626,14 @@ async fn a_text_with_a_photo_becomes_a_row_on_the_granted_record() {
     let pending = w.pending_runs().await;
     assert_eq!(
         pending,
-        vec![RunRequest { trigger: "inbound".to_owned(), party: w.dee_party(), message: id.clone(), grant: w.grant.clone() }]
+        vec![RunRequest {
+            trigger: "inbound".to_owned(),
+            party: w.dee_party(),
+            message: id.clone(),
+            grant: w.grant.clone(),
+            thread_id: None,
+            is_group: false,
+        }]
     );
     let message = w.message(&id).await;
     for (member, want) in [("direction", "inbound"), ("via", "sms"), ("fromAddress", DEE), ("disposition", "run"), ("partyTable", "Contact"), ("trust", "verified")] {
@@ -915,6 +923,255 @@ async fn sending_takes_the_permission_rate_limit_approval_and_stop() {
     w.drop().await;
 }
 
+async fn held_message_settled_by_entered_address_is_filed() {
+    case("a held message settled onto a party by an address entered by hand is filed as from the party, at the lower trust");
+    let w = world(false).await;
+    let fay = w.create("Contact", json!({ "name": "Fay" })).await;
+    let fay_grant = w.grant_to(&fay, "Job", &w.job).await;
+    let phone_fay = "+15550100041";
+    let held = w
+        .sms_in(
+            phone_fay,
+            "Gate fixed",
+            json!({ "media": [{ "url": "https://sms.test/media/1", "type": "image/jpeg", "name": "gate.jpg" }] }),
+        )
+        .await;
+    assert_eq!(held.outcome, "unknown", "{held:?}");
+    let held_id = held.message.clone().unwrap();
+    let files = w.inbound.attachments_of(&w.staff, &held_id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "gate.jpg");
+
+    let other = w.mail_in("stranger@example.test", "Hello", json!({})).await;
+    assert_eq!(other.outcome, "unknown", "{other:?}");
+    let sms_held = w
+        .inbound
+        .triage(
+            &w.staff,
+            TriageOptions {
+                channel: Some("sms".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sms_held.iter().map(|m| text(m, "id")).collect::<Vec<_>>(),
+        vec![held_id.clone()]
+    );
+    let paged = w
+        .inbound
+        .triage(
+            &w.staff,
+            TriageOptions {
+                limit: Some(1),
+                offset: Some(1),
+                channel: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(paged.len(), 1);
+
+    let party = PartyRef::new("Contact", fay.clone());
+    let settled = w
+        .inbound
+        .settle_onto(&w.staff, &held_id, &SettleOnto::entered(party.clone()))
+        .await
+        .unwrap();
+    assert_eq!(settled.outcome, "run", "{settled:?}");
+    assert_eq!(settled.message.as_deref(), Some(held_id.as_str()));
+    assert_eq!(settled.party.as_ref(), Some(&party));
+    assert_eq!(settled.grant.as_deref(), Some(fay_grant.as_str()));
+
+    let message = w.message(&held_id).await;
+    assert_eq!(
+        (
+            text(&message, "partyTable"),
+            text(&message, "disposition"),
+            text(&message, "trust"),
+            text(&message, "triage"),
+            text(&message, "triageClosedBy"),
+        ),
+        (
+            "Contact".to_owned(),
+            "run".to_owned(),
+            "entered".to_owned(),
+            "closed".to_owned(),
+            w.ann.clone(),
+        )
+    );
+    assert_eq!(
+        w.pending_runs().await,
+        vec![RunRequest {
+            trigger: "inbound".to_owned(),
+            party: party.clone(),
+            message: held_id.clone(),
+            grant: fay_grant.clone(),
+            thread_id: None,
+            is_group: false,
+        }]
+    );
+    assert!(w
+        .backlinks("Contact", &fay)
+        .await
+        .iter()
+        .any(|(t, k)| t == "Message" && k == &held_id));
+
+    let next = w.sms_in(phone_fay, "Back tomorrow", json!({})).await;
+    assert_eq!(next.outcome, "run", "{next:?}");
+    assert_eq!(next.party.as_ref(), Some(&party));
+    assert_eq!(next.grant.as_deref(), Some(fay_grant.as_str()));
+    assert_eq!(
+        text(&w.message(next.message.as_deref().unwrap()).await, "trust"),
+        "entered"
+    );
+
+    // Settling the same message again is refused.
+    assert!(matches!(
+        w.inbound
+            .settle_onto(&w.staff, &held_id, &SettleOnto::entered(party))
+            .await,
+        Err(InboundError::Refused(_))
+    ));
+    answer(
+        "settle-entered",
+        json!({ "outcome": settled.outcome, "files": files.len(), "next": next.outcome }),
+    );
+    w.drop().await;
+}
+
+async fn held_message_settled_to_be_verified_waits_for_code() {
+    case("a held message settled onto a party to be verified waits for the code its address answers, then is filed");
+    let w = world(false).await;
+    let fay = w.create("Contact", json!({ "name": "Fay" })).await;
+    let fay_grant = w.grant_to(&fay, "Job", &w.job).await;
+    let phone_fay = "+15550100041";
+    let held = w.sms_in(phone_fay, "Gate fixed", json!({})).await;
+    let held_id = held.message.clone().unwrap();
+    let party = PartyRef::new("Contact", fay.clone());
+
+    let settling = w
+        .inbound
+        .settle_onto(&w.staff, &held_id, &SettleOnto::verified(party.clone()))
+        .await
+        .unwrap();
+    assert_eq!(settling.outcome, "verifying", "{settling:?}");
+    assert_eq!(settling.party.as_ref(), Some(&party));
+    let waiting = w.message(&held_id).await;
+    assert_eq!(
+        (text(&waiting, "disposition"), text(&waiting, "triage")),
+        ("verifying".to_owned(), "open".to_owned())
+    );
+    assert!(w.pending_runs().await.is_empty());
+
+    let sent = w.relays.sms();
+    let code: String = sent
+        .last()
+        .unwrap()
+        .text
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let code = &code[code.len() - 6..];
+    let verified = w.sms_in(phone_fay, code, json!({})).await;
+    assert_eq!(verified.outcome, "verified", "{verified:?}");
+    assert_eq!(verified.party.as_ref(), Some(&party));
+
+    let done = w.message(&held_id).await;
+    assert_eq!(
+        (
+            text(&done, "partyTable"),
+            text(&done, "disposition"),
+            text(&done, "trust"),
+            text(&done, "triage"),
+            text(&done, "triageClosedBy"),
+        ),
+        (
+            "Contact".to_owned(),
+            "run".to_owned(),
+            "verified".to_owned(),
+            "closed".to_owned(),
+            w.ann.clone(),
+        )
+    );
+    assert_eq!(
+        w.pending_runs().await,
+        vec![RunRequest {
+            trigger: "inbound".to_owned(),
+            party,
+            message: held_id,
+            grant: fay_grant,
+            thread_id: None,
+            is_group: false,
+        }]
+    );
+    answer(
+        "settle-verified",
+        json!({ "settling": settling.outcome, "verified": verified.outcome, "final": text(&done, "disposition") }),
+    );
+    w.drop().await;
+}
+
+async fn settling_is_held_to_permission_party_and_user_address() {
+    case("settling is held to the triage permission, the party's row and an address that is no user's");
+    let w = world(false).await;
+    let fay = w.create("Contact", json!({ "name": "Fay" })).await;
+    let phone_stranger = "+15550100042";
+    let held = w.sms_in(phone_stranger, "Who is this?", json!({})).await;
+    let held_id = held.message.clone().unwrap();
+    let party = PartyRef::new("Contact", fay.clone());
+
+    let clerk = Principal::new(w.ann.clone(), ["parties.message"]);
+    let err = w
+        .inbound
+        .settle_onto(&clerk, &held_id, &SettleOnto::entered(party.clone()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("parties.triage"), "{err}");
+
+    let err = w
+        .inbound
+        .settle_onto(
+            &w.staff,
+            &held_id,
+            &SettleOnto::entered(PartyRef::new("Contact", uuid::Uuid::new_v4().to_string())),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no party"), "{err}");
+
+    w.create(
+        "ChannelIdentity",
+        json!({ "kind": "phone", "address": phone_stranger, "principalKind": "user", "principal": w.ann, "trust": "unverified" }),
+    )
+    .await;
+    let err = w
+        .inbound
+        .settle_onto(&w.staff, &held_id, &SettleOnto::entered(party))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("user's"), "{err}");
+
+    let still = w.message(&held_id).await;
+    assert_eq!(
+        (text(&still, "disposition"), text(&still, "triage")),
+        ("unknown".to_owned(), "open".to_owned())
+    );
+    let party_ids = w
+        .rows(
+            "ChannelIdentity",
+            json!({ "principalKind": { "eq": "party" }, "address": { "eq": phone_stranger } }),
+        )
+        .await;
+    assert!(party_ids.is_empty());
+    answer(
+        "settle-refused",
+        json!({ "disposition": text(&still, "disposition"), "triage": text(&still, "triage") }),
+    );
+    w.drop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parties_end_to_end() {
     a_text_with_a_photo_becomes_a_row_on_the_granted_record().await;
@@ -924,4 +1181,7 @@ async fn parties_end_to_end() {
     a_party_with_no_grant_is_on_its_timeline().await;
     two_parties_on_one_address_are_told_apart_by_the_thread().await;
     sending_takes_the_permission_rate_limit_approval_and_stop().await;
+    held_message_settled_by_entered_address_is_filed().await;
+    held_message_settled_to_be_verified_waits_for_code().await;
+    settling_is_held_to_permission_party_and_user_address().await;
 }

@@ -240,7 +240,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 						return ReplyOutcome{}, err
 					}
 					n.echo(ctx, input, address, "This address is confirmed.", identity.str("principal"))
-					return ReplyOutcome{Outcome: "verified", Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.str("principalKind"), ID: identity.str("principal")}}, nil
+					return ReplyOutcome{Outcome: "verified", Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.str("principalKind"), ID: identity.str("principal"), Table: identity.str("principalTable")}}, nil
 				}
 			}
 		}

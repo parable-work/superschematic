@@ -169,9 +169,11 @@ func Wire(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (Deps, error) {
 	host := db.{{ if or $w.Agents $w.Inbound }}Orchestration{{ else }}Notifications{{ end }}()
 {{- if $w.Agents }}
 	agentOptions := wiring.Agents
+{{- if .Deps.Providers }}
 	if agentOptions.Providers == nil {
 		agentOptions.Providers = deps.Providers
 	}
+{{- end }}
 	if agentOptions.Logger == nil {
 		agentOptions.Logger = deps.Logger
 	}
@@ -184,9 +186,11 @@ func Wire(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (Deps, error) {
 	}
 {{- end }}
 	notifierOptions := wiring.Notifier
+{{- if .Deps.Providers }}
 	if notifierOptions.Providers == nil {
 		notifierOptions.Providers = deps.Providers
 	}
+{{- end }}
 	if notifierOptions.Logger == nil {
 		notifierOptions.Logger = deps.Logger
 	}
@@ -221,9 +225,11 @@ func Wire(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (Deps, error) {
 		if inboundOptions.Notifier == nil {
 			inboundOptions.Notifier = notifier
 		}
+{{- if .Deps.Providers }}
 		if inboundOptions.Providers == nil {
 			inboundOptions.Providers = deps.Providers
 		}
+{{- end }}
 		if inboundOptions.Logger == nil {
 			inboundOptions.Logger = deps.Logger
 		}

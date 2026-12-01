@@ -1802,14 +1802,19 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		deps.Database = db
 		// A Rust API's Deps.db is the client of its database's first
 		// dialect (D116): a pool, or the SQLite file.
+		var dbCfg *schemaconfig.SchemaConfig
 		if r.Options.DependencyConfig != nil {
-			if cfg, ok := r.Options.DependencyConfig(db); ok {
-				outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-				if err != nil {
-					return deps, fmt.Errorf("generator: schema config for %s: %w", db, err)
-				}
-				deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
+			dbCfg, _ = r.Options.DependencyConfig(db)
+		}
+		if dbCfg == nil && r.Options.LoadDependencyConfig != nil {
+			dbCfg, _ = r.Options.LoadDependencyConfig(db)
+		}
+		if dbCfg != nil {
+			outputs, err := registry.ParseOutputs(dbCfg.Outputs, r.Registry)
+			if err != nil {
+				return deps, fmt.Errorf("generator: schema config for %s: %w", db, err)
 			}
+			deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
 		}
 		if err := r.rustQueueTypes(db, apiDir, &deps); err != nil {
 			return deps, err
@@ -1910,7 +1915,7 @@ func (r run) rustQueueTypes(db, apiDir string, deps *rustrestgen.DepsInfo) error
 func (r run) rustTableTypes(db, apiDir string, deps *rustrestgen.DepsInfo) error {
 	graphs := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsGraphOperations() })
 	rows := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
-		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations())
+		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsTriageOperations())
 	})
 	files := r.rustFiles(db)
 	held := false

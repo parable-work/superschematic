@@ -49,13 +49,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::notify::{
-    default_address_kind, normalise_address, same_id, Notifier, NotifierError, ReplyInput,
-    ReplyOutcome,
+    default_address_kind, normalise_address, same_id, AddIdentity, Notifier, NotifierError,
+    RecipientRef, ReplyInput, ReplyOutcome,
 };
 use super::parties::{identity_lapsed, party_principal, party_tables_of, same_uuid, PartyRef};
 #[cfg(feature = "postgres")]
 use super::postgres::deadpool_postgres;
-use super::rowfeatures::{BeginFile, FileOnto, FileRef, RowRef};
+use super::rowfeatures::{Attachment, BeginFile, FileOnto, FileRef, RowRef};
 use super::store::{Db, PartQueue, PgClient, Store, StoreRepositories};
 use super::{
     rfc3339_millis, AccessCaller, Definition, Error, FindOptions, OrderBy, Values, WriteOptions,
@@ -228,6 +228,52 @@ impl ReceivedMessage {
             opt_out: message.opt_out,
             thread_id: message.thread_id,
             is_group: message.is_group,
+        }
+    }
+}
+
+/// Narrows [`Inbound::triage`]: how many messages to read, how many to skip,
+/// and one kind of channel when set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TriageOptions {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub channel: Option<String>,
+}
+
+impl From<Option<u32>> for TriageOptions {
+    fn from(limit: Option<u32>) -> Self {
+        Self {
+            limit,
+            offset: None,
+            channel: None,
+        }
+    }
+}
+
+/// What [`Inbound::settle_onto`] takes: the party a held message belongs to,
+/// and whether its sender's address is verified by code (`"verified"`) or
+/// entered by hand (`"entered"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettleOnto {
+    pub party: PartyRef,
+    pub trust: String,
+}
+
+impl SettleOnto {
+    /// Settles onto `party` with the sender's address entered by hand.
+    pub fn entered(party: PartyRef) -> Self {
+        Self {
+            party,
+            trust: "entered".to_owned(),
+        }
+    }
+
+    /// Settles onto `party`, verifying the sender's address by code.
+    pub fn verified(party: PartyRef) -> Self {
+        Self {
+            party,
+            trust: "verified".to_owned(),
         }
     }
 }
@@ -1493,6 +1539,7 @@ impl Inbound {
             );
             return self.held(input, address, "unknown", &detail, None).await;
         }
+        let kind = self.address_kind_of(&input.channel);
         if let Some(first) = lapsed.first() {
             // A code sent to verify the lapsed identity again, replied with.
             let body = input.body.trim();
@@ -1514,6 +1561,7 @@ impl Inbound {
                         let (message, conversation) = self
                             .record_inbound(input, address, values, Some(&party), None)
                             .await?;
+                        self.file_settled(&kind, address, &party).await?;
                         return Ok(InboundOutcome {
                             message: Some(string(&message, "id")),
                             conversation: Some(string(&conversation, "id")),
@@ -1551,6 +1599,9 @@ impl Inbound {
                 let (message, conversation) = self
                     .record_inbound(input, address, values, party.as_ref(), None)
                     .await?;
+                if let Some(party) = &party {
+                    self.file_settled(&kind, address, party).await?;
+                }
                 return Ok(InboundOutcome {
                     message: Some(string(&message, "id")),
                     conversation: Some(string(&conversation, "id")),
@@ -2052,20 +2103,348 @@ impl Inbound {
         Ok(())
     }
 
+    /// Files a held message as if it had come from `party` through `identity`:
+    /// the party's conversation on its channel, the party on the message and a
+    /// reference to the party's row, and with an active grant a run request in
+    /// the same transaction, its triage closed; with none, on the party's
+    /// timeline and still in triage, as [`Inbound::party_message`] does.
+    async fn file_as_from(
+        &self,
+        row: &Values,
+        identity: &Values,
+        party: &PartyRef,
+    ) -> Result<InboundOutcome> {
+        let mut grants = {
+            let client = self.store().client().await?;
+            client
+                .db()
+                .active_grants(
+                    self.inner.definition,
+                    &ActiveGrantsFilter {
+                        holder: Some(party.key.clone()),
+                        now: Some(self.now()),
+                        ..ActiveGrantsFilter::default()
+                    },
+                )
+                .await?
+        };
+        let started = |g: &Values| {
+            g.get("startsAt")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339)
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        };
+        grants.sort_by_key(|g| std::cmp::Reverse(started(g)));
+        let grant = grants.first().cloned();
+        let row_id = string(row, "id");
+        let grant_id = grant.as_ref().map(|g| same_id(&string(g, "id")));
+        let conversation = {
+            let mut client = self.store().client().await?;
+            let tx = client.transaction().await?;
+            let conversation = self
+                .conversation_of(
+                    tx.db(),
+                    &string(row, "via"),
+                    &string(row, "fromAddress"),
+                    Some(party),
+                    opt(row, "subject").as_deref(),
+                )
+                .await?;
+            let conv_id = conversation.get("id").cloned().unwrap_or(Value::Null);
+            let mut update = obj(json!({
+                "conversation": conv_id,
+                "partyTable": party.table,
+                "party": party.key,
+                "identity": identity.get("id").cloned().unwrap_or(Value::Null),
+                "trust": identity.get("trust").cloned().unwrap_or(Value::Null),
+                "disposition": if grant.is_some() { "run" } else { "timeline" },
+                "grant": grant.as_ref().and_then(|g| g.get("id").cloned()).unwrap_or(Value::Null),
+                "detail": if grant.is_some() {
+                    format!("settled onto {} {}", party.table, party.key)
+                } else {
+                    "settled onto a party that holds no active grant".to_owned()
+                },
+            }));
+            if grant.is_some() {
+                update.insert("triage".to_owned(), json!("closed"));
+                update.insert("triageClosedAt".to_owned(), at_text(self.now()));
+            }
+            let last_at = row
+                .get("at")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| at_text(self.now()));
+            let sys = self.sys(tx.db())?;
+            sys.table(&self.inner.messages)?
+                .update_one(&key(&row_id), &update, &none())
+                .await?;
+            sys.table(&self.inner.conversations)?
+                .update_one(&conv_id, &obj(json!({ "lastMessageAt": last_at })), &none())
+                .await?;
+            drop(sys);
+            if let Some(grant_key) = &grant_id {
+                let request = RunRequest {
+                    trigger: "inbound".to_owned(),
+                    party: party.clone(),
+                    message: same_id(&row_id),
+                    grant: grant_key.clone(),
+                    thread_id: None,
+                    is_group: false,
+                };
+                tx.db()
+                    .enqueue(&self.inner.runs, &request, Duration::ZERO)
+                    .await?;
+            }
+            tx.commit().await?;
+            conversation
+        };
+        let party_row = RowRef::new(party.table.clone(), party.key.clone());
+        self.refer(&row_id, &party_row, "from").await;
+        Ok(InboundOutcome {
+            message: Some(row_id),
+            conversation: Some(string(&conversation, "id")),
+            party: Some(party.clone()),
+            grant: grant_id,
+            ..InboundOutcome::of(if grant.is_some() { "run" } else { "timeline" })
+        })
+    }
+
+    /// Files each message settled onto `party` whose address the code just
+    /// verified.
+    async fn file_settled(&self, kind: &str, address: &str, party: &PartyRef) -> Result<()> {
+        let verified = {
+            let client = self.store().client().await?;
+            let filter = obj(json!({
+                "kind": { "eq": kind },
+                "address": { "eq": address },
+                "principalKind": { "eq": "party" },
+                "principal": { "eq": party.key },
+                "trust": { "eq": "verified" },
+                "revokedAt": { "isNull": true },
+            }));
+            self.sys(client.db())?
+                .table(&self.inner.identities)?
+                .find_many(Some(&filter), &many(10))
+                .await?
+                .rows
+        };
+        for identity in verified {
+            let waiting = {
+                let client = self.store().client().await?;
+                let filter = obj(json!({
+                    "identity": { "eq": identity.get("id").cloned().unwrap_or(Value::Null) },
+                    "disposition": { "eq": "verifying" },
+                    "triage": { "eq": "open" },
+                }));
+                let options = FindOptions {
+                    order_by: vec![OrderBy::asc("at")],
+                    ..many(100)
+                };
+                self.sys(client.db())?
+                    .table(&self.inner.messages)?
+                    .find_many(Some(&filter), &options)
+                    .await?
+                    .rows
+            };
+            for row in waiting {
+                self.file_as_from(&row, &identity, party).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles a held inbound message onto a party (#606): records the
+    /// sender's address on the party (entered by hand or verified by code),
+    /// files the message onto the party's conversation when the identity is
+    /// trusted and current, or holds it in disposition `"verifying"` until
+    /// the address replies with the verification code sent to it.
+    pub async fn settle_onto(
+        &self,
+        as_: &Principal,
+        id: &str,
+        onto: &SettleOnto,
+    ) -> Result<InboundOutcome> {
+        self.require_permission(as_, &self.inner.triage_permission, "settle triage")?;
+        let row = self
+            .message(id)
+            .await?
+            .filter(|row| string(row, "direction") == "inbound" && string(row, "triage") == "open")
+            .ok_or_else(|| refused(format!("message {id} is not held in triage")))?;
+        // Whoever settles reads the party's row, as a sender does.
+        self.party_table(&onto.party.table)?;
+        if !self.reads(as_, &onto.party.table, &onto.party.key).await? {
+            return Err(refused(format!(
+                "no party {} {}",
+                onto.party.table, onto.party.key
+            )));
+        }
+        let party = PartyRef::new(onto.party.table.clone(), same_id(&onto.party.key));
+        let kind = self.address_kind_of(&string(&row, "via"));
+        let address = string(&row, "fromAddress");
+        let held = {
+            let client = self.store().client().await?;
+            let filter = obj(json!({
+                "kind": { "eq": kind },
+                "address": { "eq": address },
+                "revokedAt": { "isNull": true },
+            }));
+            self.sys(client.db())?
+                .table(&self.inner.identities)?
+                .find_many(Some(&filter), &many(50))
+                .await?
+                .rows
+        };
+        // A user shares an address with no one (D157).
+        if held
+            .iter()
+            .any(|i| string(i, "principalKind") == "user" || opt(i, "principalKind").is_none())
+        {
+            return Err(refused("the address is a user's: it is no party's"));
+        }
+        let existing = held.into_iter().find(|i| {
+            string(i, "principalKind") == "party"
+                && string(i, "principalTable") == party.table
+                && same_uuid(&string(i, "principal"), &party.key)
+        });
+        let identity = match existing {
+            None => {
+                let trust = if onto.trust == "entered" {
+                    "entered"
+                } else {
+                    "unverified"
+                };
+                self.inner
+                    .notifier
+                    .add_identity(AddIdentity {
+                        kind: kind.clone(),
+                        address: address.clone(),
+                        principal: RecipientRef {
+                            kind: "party".to_owned(),
+                            id: party.key.clone(),
+                            table: Some(party.table.clone()),
+                        },
+                        trust: Some(trust.to_owned()),
+                    })
+                    .await?
+            }
+            Some(existing) => {
+                let is_lapsed = {
+                    let client = self.store().client().await?;
+                    identity_lapsed(client.db(), self.inner.definition, &existing, self.now())
+                        .await?
+                };
+                if onto.trust == "entered"
+                    && (string(&existing, "trust") == "unverified" || is_lapsed)
+                {
+                    // Entered by hand: trusted from now at the lower trust, a
+                    // lapsed identity among them.
+                    let client = self.store().client().await?;
+                    self.sys(client.db())?
+                        .table(&self.inner.identities)?
+                        .update_one(
+                            &key(&string(&existing, "id")),
+                            &obj(json!({
+                                "trust": "entered",
+                                "verifiedAt": at_text(self.now()),
+                            })),
+                            &none(),
+                        )
+                        .await?
+                } else {
+                    existing
+                }
+            }
+        };
+        let trust = string(&identity, "trust");
+        let current = if trust == "verified" || trust == "entered" {
+            let client = self.store().client().await?;
+            !identity_lapsed(client.db(), self.inner.definition, &identity, self.now()).await?
+        } else {
+            false
+        };
+        let row_id = string(&row, "id");
+        if current {
+            self.update_message(&row_id, json!({ "triageClosedBy": as_.subject }))
+                .await?;
+            return self.file_as_from(&row, &identity, &party).await;
+        }
+        // Verified: a code goes to the address, and the message waits for it.
+        let identity_id = string(&identity, "id");
+        let detail = format!(
+            "settled onto {} {}: held until the address answers the code sent to it",
+            party.table, party.key
+        );
+        self.update_message(
+            &row_id,
+            json!({
+                "triageClosedBy": as_.subject,
+                "identity": identity_id,
+                "disposition": "verifying",
+                "detail": detail,
+            }),
+        )
+        .await?;
+        self.inner
+            .notifier
+            .start_verification(&identity_id, "verify")
+            .await?;
+        Ok(InboundOutcome {
+            message: Some(row_id),
+            conversation: opt(&row, "conversation"),
+            party: Some(party),
+            ..InboundOutcome::of("verifying")
+        })
+    }
+
     /// The messages held in triage, newest first; `as_` holds the triage
     /// permission.
-    pub async fn triage(&self, as_: &Principal, limit: Option<u32>) -> Result<Vec<Values>> {
+    pub async fn triage(
+        &self,
+        as_: &Principal,
+        options: impl Into<TriageOptions>,
+    ) -> Result<Vec<Values>> {
         self.require_permission(as_, &self.inner.triage_permission, "read triage")?;
+        let options = options.into();
+        let mut filter = obj(json!({ "triage": { "eq": "open" } }));
+        if let Some(channel) = options.channel.filter(|c| !c.is_empty()) {
+            filter.insert("via".to_owned(), eq(channel));
+        }
+        let find = FindOptions {
+            limit: Some(options.limit.unwrap_or(50)),
+            offset: options.offset,
+            skip_count: true,
+            order_by: vec![OrderBy::desc("at"), OrderBy::desc("id")],
+            ..FindOptions::default()
+        };
         let client = self.store().client().await?;
         Ok(self
             .sys(client.db())?
             .table(&self.inner.messages)?
-            .find_many(
-                Some(&obj(json!({ "triage": { "eq": "open" } }))),
-                &newest(limit.unwrap_or(50), "at"),
-            )
+            .find_many(Some(&filter), &find)
             .await?
             .rows)
+    }
+
+    /// The ready attachments of `message`; `as_` holds the triage permission.
+    /// Returns an empty vector when the messages table declares no
+    /// `@attachments`.
+    pub async fn attachments_of(&self, as_: &Principal, message: &str) -> Result<Vec<Attachment>> {
+        self.require_permission(as_, &self.inner.triage_permission, "read triage")?;
+        let holds = self
+            .inner
+            .definition
+            .attachments
+            .as_ref()
+            .is_some_and(|attachments| attachments.holders.contains_key(&self.inner.messages));
+        if !holds {
+            return Ok(Vec::new());
+        }
+        let client = self.store().client().await?;
+        Ok(self
+            .sys(client.db())?
+            .attachments()?
+            .list(&RowRef::new(self.inner.messages.clone(), message))
+            .await?)
     }
 
     /// Closes a message's triage; `as_` holds the triage permission.

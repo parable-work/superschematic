@@ -76,15 +76,16 @@ import (
 
 // What became of an inbound message (InboundDisposition).
 const (
-	Reply    = "reply"
-	Run      = "run"
-	Steered  = "steered"
-	Timeline = "timeline"
-	Unknown  = "unknown"
-	Lapsed   = "lapsed"
-	OptOut   = "optOut"
-	Verified = "verified"
-	Ignored  = "ignored"
+	Reply     = "reply"
+	Run       = "run"
+	Steered   = "steered"
+	Timeline  = "timeline"
+	Unknown   = "unknown"
+	Lapsed    = "lapsed"
+	OptOut    = "optOut"
+	Verified  = "verified"
+	Verifying = "verifying"
+	Ignored   = "ignored"
 )
 
 // What a send or a release came to.
@@ -911,6 +912,9 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 					if err != nil {
 						return Outcome{}, err
 					}
+					if err := in.fileSettled(ctx, kind, address, party); err != nil {
+						return Outcome{}, err
+					}
 					return Outcome{Outcome: Verified, Message: message.Str("id"), Conversation: conversation.Str("id"), Party: &party}, nil
 				}
 			}
@@ -932,6 +936,11 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 			if err != nil {
 				return Outcome{}, err
 			}
+			if party != nil {
+				if err := in.fileSettled(ctx, kind, address, *party); err != nil {
+					return Outcome{}, err
+				}
+			}
 			return Outcome{Outcome: Verified, Message: message.Str("id"), Conversation: conversation.Str("id"), Party: party}, nil
 		}
 	}
@@ -940,6 +949,10 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 
 func standingOf(identity notify.ChannelIdentity) orchestration.IdentityStanding {
 	return orchestration.IdentityStanding{PrincipalKind: identity.PrincipalKind, Principal: identity.Principal, VerifiedAt: identity.VerifiedAt, CreatedAt: identity.CreatedAt}
+}
+
+func rowStandingOf(r orchestration.Row) orchestration.IdentityStanding {
+	return orchestration.IdentityStanding{PrincipalKind: r.Str("principalKind"), Principal: r.Str("principal"), VerifiedAt: r.Time("verifiedAt"), CreatedAt: r.Time("createdAt")}
 }
 
 // Inbound is the messages an adapter's @webhook request carries, each
@@ -1326,16 +1339,58 @@ func (in *Inbound) File(ctx context.Context, input FileInput) error {
 	return nil
 }
 
-// Triage is the messages held in triage, newest first (50 unless limit);
+// TriageOptions narrows a Triage read: how many messages to read, how many
+// to skip, and one kind of channel when set.
+type TriageOptions struct {
+	Limit   int
+	Offset  int
+	Channel string
+}
+
+// SettleOntoInput is what SettleOnto takes: the party a held message belongs
+// to, and whether its sender's address is verified by code ("verified") or
+// entered by hand ("entered").
+type SettleOntoInput struct {
+	Party orchestration.PartyRef
+	Trust string
+}
+
+// Triage is the messages held in triage, newest first (50 unless opts.Limit);
 // as holds the triage permission.
-func (in *Inbound) Triage(ctx context.Context, as orchestration.Principal, limit int) ([]orchestration.Row, error) {
+func (in *Inbound) Triage(ctx context.Context, as orchestration.Principal, opts TriageOptions) ([]orchestration.Row, error) {
 	if err := requirePermission(as, in.opts.TriagePermission, "read triage"); err != nil {
 		return nil, err
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = 50
 	}
-	return orchestration.Find(ctx, in.host, in.messages.Where().Eq("triage", "open"), in.messages.C("at")+" DESC", limit)
+	w := in.messages.Where().Eq("triage", "open")
+	if opts.Channel != "" {
+		w.Eq("via", opts.Channel)
+	}
+	return orchestration.FindWithOffset(ctx, in.host, w, in.messages.C("at")+" DESC, "+in.messages.C("id")+" DESC", limit, opts.Offset)
+}
+
+// AttachmentsOf is the ready attachments of messageID; as holds the triage
+// permission. A database whose messages table declares no @attachments
+// returns an empty slice.
+func (in *Inbound) AttachmentsOf(ctx context.Context, as orchestration.Principal, messageID string) ([]rowrefs.Attachment, error) {
+	if err := requirePermission(as, in.opts.TriagePermission, "read triage"); err != nil {
+		return nil, err
+	}
+	attachments := in.host.Attachments()
+	if attachments == nil || !attachments.Holds(in.messageType) {
+		return []rowrefs.Attachment{}, nil
+	}
+	files, err := attachments.List(in.system(ctx), rowrefs.RowRef{Table: in.messageType, Key: messageID})
+	if err != nil {
+		return nil, err
+	}
+	if files == nil {
+		return []rowrefs.Attachment{}, nil
+	}
+	return files, nil
 }
 
 // Settle closes a message's triage; as holds the triage permission.
@@ -1352,6 +1407,233 @@ func (in *Inbound) Settle(ctx context.Context, as orchestration.Principal, id st
 	}
 	_, err = orchestration.UpdateID(ctx, in.host, in.messages, row.Str("id"), map[string]any{"triage": "closed", "triageClosedBy": as.Subject, "triageClosedAt": in.now()})
 	return err
+}
+
+// fileAsFrom files a held message as if it had come from party through
+// identity: the party's conversation on its channel, the party on the message
+// and a reference to the party's row, and with an active grant a run request
+// in the same transaction, its triage closed; with none, on the party's
+// timeline and still in triage, as fromParty does.
+func (in *Inbound) fileAsFrom(ctx context.Context, row orchestration.Row, identityID, identityTrust string, party orchestration.PartyRef) (Outcome, error) {
+	grants, err := in.host.Grants(ctx, party.Key, true, in.now())
+	if err != nil {
+		return Outcome{}, err
+	}
+	var grant *access.Grant
+	if len(grants) > 0 {
+		// Grants come newest first.
+		grant = &grants[0]
+	}
+	var conversation orchestration.Row
+	err = in.host.Transaction(ctx, func(tx notifications.Host) error {
+		c, err := in.conversationOf(ctx, tx, row.Str("via"), row.Str("fromAddress"), &party, row.Str("subject"))
+		if err != nil {
+			return err
+		}
+		conversation = c
+		values := map[string]any{
+			"conversation": c.Str("id"),
+			"partyTable":   party.Table,
+			"party":        party.Key,
+			"identity":     identityID,
+			"trust":        nullable(identityTrust),
+			"disposition":  Timeline,
+			"grant":        nil,
+			"detail":       "settled onto a party that holds no active grant",
+		}
+		if grant != nil {
+			values["disposition"] = Run
+			values["grant"] = grant.ID
+			values["detail"] = fmt.Sprintf("settled onto %s %s", party.Table, party.Key)
+			values["triage"] = "closed"
+			values["triageClosedAt"] = in.now()
+		}
+		if _, err := orchestration.UpdateID(ctx, tx, in.messages, row.Str("id"), values); err != nil {
+			return err
+		}
+		lastAt := row.Time("at")
+		if lastAt == nil {
+			at := in.now()
+			lastAt = &at
+		}
+		if _, err := orchestration.Update(ctx, tx, in.conversations.Where().Eq("id", c.Str("id")), map[string]any{"lastMessageAt": *lastAt}); err != nil {
+			return err
+		}
+		if grant != nil {
+			h, err := orchestration.Of(tx)
+			if err != nil {
+				return err
+			}
+			request := RunRequest{
+				Trigger: "inbound",
+				Party:   party,
+				Message: notify.SameID(row.Str("id")),
+				Grant:   notify.SameID(grant.ID),
+			}
+			data, err := json.Marshal(request)
+			if err != nil {
+				return err
+			}
+			if err := h.EnqueueOn(ctx, orchestration.RunRequests, data, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Outcome{}, err
+	}
+	in.refer(ctx, row.Str("id"), rowrefs.RowRef{Table: party.Table, Key: party.Key}, "from")
+	out := Outcome{
+		Outcome:      Timeline,
+		Message:      row.Str("id"),
+		Conversation: conversation.Str("id"),
+		Party:        &party,
+	}
+	if grant != nil {
+		out.Outcome = Run
+		out.Grant = notify.SameID(grant.ID)
+	}
+	return out, nil
+}
+
+// fileSettled files each message settled onto party whose address the code
+// just verified.
+func (in *Inbound) fileSettled(ctx context.Context, kind, address string, party orchestration.PartyRef) error {
+	if !in.identities.Holds("principal", party.Key) {
+		return nil
+	}
+	verified, err := orchestration.Find(ctx, in.host, in.identities.Where().Eq("kind", kind).Eq("address", address).Eq("principalKind", "party").Eq("principal", party.Key).Eq("trust", "verified").Null("revokedAt"), "", 10)
+	if err != nil {
+		return err
+	}
+	for _, identity := range verified {
+		waiting, err := orchestration.Find(ctx, in.host, in.messages.Where().Eq("identity", identity.Str("id")).Eq("disposition", Verifying).Eq("triage", "open"), in.messages.C("at")+" ASC", 100)
+		if err != nil {
+			return err
+		}
+		for _, row := range waiting {
+			if _, err := in.fileAsFrom(ctx, row, identity.Str("id"), identity.Str("trust"), party); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// SettleOnto settles a held inbound message onto a party (#606): it records
+// the sender's address on the party (entered by hand or verified by code),
+// files the message onto the party's conversation when the identity is
+// trusted and current, or holds the message in disposition "verifying" until
+// the address replies with the verification code sent to it.
+func (in *Inbound) SettleOnto(ctx context.Context, as orchestration.Principal, id string, onto SettleOntoInput) (Outcome, error) {
+	if err := requirePermission(as, in.opts.TriagePermission, "settle triage"); err != nil {
+		return Outcome{}, err
+	}
+	row, err := orchestration.ByID(ctx, in.host, in.messages, id)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if row == nil || row.Str("direction") != "inbound" || row.Str("triage") != "open" {
+		return Outcome{}, refused("message %s is not held in triage", id)
+	}
+	// Whoever settles reads the party's row, as a sender does.
+	visible, err := in.visibleParty(ctx, as, onto.Party)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !visible {
+		return Outcome{}, refused("no party %s %s", onto.Party.Table, onto.Party.Key)
+	}
+	party := orchestration.PartyRef{Table: onto.Party.Table, Key: notify.SameID(onto.Party.Key)}
+	kind := in.addressKindOf(row.Str("via"))
+	address := row.Str("fromAddress")
+	held, err := orchestration.Find(ctx, in.host, in.identities.Where().Eq("kind", kind).Eq("address", address).Null("revokedAt"), "", 50)
+	if err != nil {
+		return Outcome{}, err
+	}
+	// A user shares an address with no one (D157).
+	for _, i := range held {
+		pk := i.Str("principalKind")
+		if pk == "user" || pk == "" {
+			return Outcome{}, refused("the address is a user's: it is no party's")
+		}
+	}
+	var identityRow orchestration.Row
+	for _, i := range held {
+		if i.Str("principalKind") == "party" && i.Str("principalTable") == party.Table && orchestration.SameUUID(i.Str("principal"), party.Key) {
+			identityRow = i
+			break
+		}
+	}
+	var identityID, identityTrust string
+	var standing orchestration.IdentityStanding
+	if identityRow == nil {
+		trust := "unverified"
+		if onto.Trust == "entered" {
+			trust = "entered"
+		}
+		added, err := in.opts.Notifier.AddIdentity(ctx, notify.AddIdentityInput{
+			Kind:      kind,
+			Address:   address,
+			Principal: notify.RecipientRef{Kind: "party", ID: party.Key, Table: party.Table},
+			Trust:     trust,
+		})
+		if err != nil {
+			return Outcome{}, err
+		}
+		identityID = added.ID
+		identityTrust = added.Trust
+		standing = standingOf(added)
+	} else {
+		standing = rowStandingOf(identityRow)
+		if onto.Trust == "entered" {
+			lapsed, err := orchestration.IdentityLapsed(ctx, in.host, standing, in.now())
+			if err != nil {
+				return Outcome{}, err
+			}
+			if identityRow.Str("trust") == "unverified" || lapsed {
+				// Entered by hand: trusted from now at the lower trust, a
+				// lapsed identity among them.
+				updated, err := orchestration.UpdateID(ctx, in.host, in.identities, identityRow.Str("id"), map[string]any{"trust": "entered", "verifiedAt": in.now()})
+				if err != nil {
+					return Outcome{}, err
+				}
+				identityRow = updated
+				standing = rowStandingOf(identityRow)
+			}
+		}
+		identityID = identityRow.Str("id")
+		identityTrust = identityRow.Str("trust")
+	}
+	current := false
+	if identityTrust == "verified" || identityTrust == "entered" {
+		lapsed, err := orchestration.IdentityLapsed(ctx, in.host, standing, in.now())
+		if err != nil {
+			return Outcome{}, err
+		}
+		current = !lapsed
+	}
+	if current {
+		if _, err := orchestration.UpdateID(ctx, in.host, in.messages, row.Str("id"), map[string]any{"triageClosedBy": as.Subject}); err != nil {
+			return Outcome{}, err
+		}
+		return in.fileAsFrom(ctx, row, identityID, identityTrust, party)
+	}
+	// Verified: a code goes to the address, and the message waits for it.
+	detail := fmt.Sprintf("settled onto %s %s: held until the address answers the code sent to it", party.Table, party.Key)
+	if _, err := orchestration.UpdateID(ctx, in.host, in.messages, row.Str("id"), map[string]any{
+		"triageClosedBy": as.Subject,
+		"identity":       identityID,
+		"disposition":    Verifying,
+		"detail":         detail,
+	}); err != nil {
+		return Outcome{}, err
+	}
+	if err := in.opts.Notifier.StartVerification(ctx, identityID, ""); err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Outcome: Verifying, Message: row.Str("id"), Conversation: row.Str("conversation"), Party: &party}, nil
 }
 
 // Timeline is a party's messages on every channel, newest first (50

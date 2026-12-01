@@ -70,12 +70,21 @@ pub async fn {{ .SnakeName }}(cx: &Cx{{ if .ArgsName }}, {{ if .Sorted }}mut {{ 
     args.page = crate::api::{{ .ArgsName }}::PAGE.unbind(args.page)?;
     let request = args.page.clone();
 {{- end }}
+{{- if .Triage }}
+    crate::api::triage::{{ .SnakeName }}(
+        &crate::setup(cx)?.implementations.inbound,
+        caller,
+        args,
+    )
+    .await
+{{- else }}
     crate::setup(cx)?
         .implementations
         .{{ .Field }}
         .{{ .FunctionName }}(operations::{{ .ConstName }}.context(caller){{ if .ArgsName }}, args{{ end }})
         .await{{ if .Sorted }}?
         .bind(&request){{ end }}
+{{- end }}
 }
 {{- end }}
 {{- range .Guards }}
@@ -143,12 +152,21 @@ impl AsService<'_> {
         args.page = crate::api::{{ .ArgsName }}::PAGE.unbind(args.page)?;
         let request = args.page.clone();
 {{- end }}
+{{- if .Triage }}
+        crate::api::triage::{{ .SnakeName }}(
+            &crate::setup(cx)?.implementations.inbound,
+            caller,
+            args,
+        )
+        .await
+{{- else }}
         crate::setup(cx)?
             .implementations
             .{{ .Field }}
             .{{ .FunctionName }}(operations::{{ .ConstName }}.service_context(self.caller.clone(), caller){{ if .ArgsName }}, args{{ end }})
             .await{{ if .Sorted }}?
             .bind(&request){{ end }}
+{{- end }}
     }
 
     {{ doc4 .ServiceGuardDoc }}

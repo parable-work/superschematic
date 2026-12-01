@@ -305,6 +305,10 @@ type operation struct {
 	// picker's and a page's without the form, sets it to its default,
 	// which filters by nothing.
 	Filter string
+	// Triage marks an operation of a @triageOperations set (#746), which
+	// the API crate's triage module serves over Implementations.inbound
+	// rather than a namespace trait.
+	Triage bool
 	// NoCall is why the operation has no in-process call, and so no
 	// procedure; NoProcedure why one with a call has no procedure. Each is
 	// a reason (noCall, noProcedure), empty when the operation has the
@@ -331,6 +335,7 @@ func operationOf(e registry.RustEndpoint) operation {
 		AsService:    e.ServiceCallers != nil,
 		Paged:        e.Page != nil,
 		Sorted:       e.Page != nil && e.Page.Sort != nil,
+		Triage:       e.Triage != nil,
 	}
 	if e.HasArgs() {
 		op.ArgsName = e.ArgsName

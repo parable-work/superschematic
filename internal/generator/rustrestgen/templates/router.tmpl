@@ -729,6 +729,15 @@ async fn handle_{{ .SnakeName }}(
         args,
     )
     .await;
+{{- else if .Triage }}
+    // {{ .Namespace }}.{{ .Name }} (#746): run through the inbound path of
+    // {{ .Triage.Database }}, as the request's caller.
+    let result = crate::triage::{{ .SnakeName }}(
+        &state.implementations.inbound,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
 {{- else }}
 {{- if and .Page .Page.Sort }}
     // The page's next names the sort it was read in (D60, amended).
