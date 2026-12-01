@@ -163,6 +163,7 @@ var symbolPackages = map[string]string{
 	"denyUnknownFields": "@superschematic/schema", "strictJSON": "@superschematic/schema", "allowUnknownFields": "@superschematic/schema",
 	"purpose": "@superschematic/schema", "behavior": "@superschematic/schema", "display": "@superschematic/schema",
 	"uiControl": "@superschematic/schema", "stateMachine": "@superschematic/schema", "fenced": "@superschematic/schema",
+	"writeNull": "@superschematic/schema", "omitEmpty": "@superschematic/schema", "orderedKeys": "@superschematic/schema",
 	// jsonField is exported by both @superschematic/schema and @superschematic/db; emit the
 	// @superschematic/schema import so General schemas (which do not stage @superschematic/db)
 	// round-trip.

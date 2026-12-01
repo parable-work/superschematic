@@ -165,7 +165,10 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 		expr = e.fileUploadExpr(fd.FileUpload)
 	}
 
-	if fd.Default != nil {
+	// A list's one default is the empty list, which wraps the list, not its
+	// element: Default<T[], "[]">.
+	emptyList := fd.Default != nil && fd.TypeRef.IsArray && *fd.Default == "[]"
+	if fd.Default != nil && !emptyList {
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, e.defaultLiteral(fd, owner))
 	}
 	if cfg := validateConfigExpr(fd); cfg != "" {
@@ -214,6 +217,11 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 	switch {
 	case !wrapsArray:
 		expr += arraySuffix(fd.TypeRef)
+		if emptyList {
+			expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, quote("[]"))
+		}
+	case emptyList:
+		e.failf("%s: an empty-list default on a hasMany or manyToMany field has no TypeScript authoring form", owner)
 	case fd.TypeRef.IsArray:
 		// HasMany<T> / ManyToMany<T> already denote T[].
 		expr += strings.Repeat("[]", fd.TypeRef.ArrayDepth()-1)

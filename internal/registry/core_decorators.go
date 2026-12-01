@@ -291,6 +291,11 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 			return nil
 		},
 	})
+	// The wire rules: what a generated JSON writer writes for the field.
+	// ir.Schema.Validate refuses one on a field that cannot carry it.
+	fieldFlag("writeNull", []string{pkgSchema}, func(f *ir.FieldDef) { f.WriteNull = true })
+	fieldFlag("omitEmpty", []string{pkgSchema}, func(f *ir.FieldDef) { f.OmitEmpty = true })
+	fieldFlag("orderedKeys", []string{pkgSchema}, func(f *ir.FieldDef) { f.OrderedKeys = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "idempotent", Packages: []string{pkgAPI}, Target: TargetOperation,
 		Apply: func(n Node, args []any, _ Site) error {

@@ -666,6 +666,27 @@ type FieldDef struct {
 	// empty, and no wrapper, default or rule applies (D130).
 	RequiredNull bool `json:"requiredNull,omitempty" yaml:"requiredNull,omitempty"`
 
+	// WriteNull, OmitEmpty and OrderedKeys are the field's wire rules. Each
+	// changes what a generated writer writes for the field and nothing a
+	// reader reads. Validate refuses one on a field that cannot carry it.
+
+	// WriteNull marks an optional field that a writer writes as null when
+	// it has no value, in place of leaving the key out (@writeNull). A
+	// reader reads an absent key and a null the same. Only on an optional
+	// field with no default.
+	WriteNull bool `json:"writeNull,omitempty" yaml:"writeNull,omitempty"`
+
+	// OmitEmpty marks a list or map field that a writer leaves out when it
+	// is empty (@omitEmpty). The field declares the empty default, `[]` or
+	// `{}`, so a reader reads the absent key as empty. Only on a required
+	// list or map with that default.
+	OmitEmpty bool `json:"omitEmpty,omitempty" yaml:"omitEmpty,omitempty"`
+
+	// OrderedKeys marks a map field that a writer writes in key order
+	// (@orderedKeys), so the same map always has the same bytes. The Rust
+	// type holds it in a BTreeMap. Only on a map.
+	OrderedKeys bool `json:"orderedKeys,omitempty" yaml:"orderedKeys,omitempty"`
+
 	// Runtime marks an @envVars field the service reads again while it runs
 	// (Runtime<T>): the env loaders hold it in a Live handle whose apply
 	// takes a new value with no restart (D129).

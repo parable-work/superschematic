@@ -373,6 +373,8 @@ export interface FieldDef {
   mcp?: OperationMCP;
   middleware?: MiddlewareConfig;
   name: string;
+  omitEmpty?: boolean;
+  orderedKeys?: boolean;
   page?: OperationPage;
   paramType?: 'query';
   permissions?: string[];
@@ -417,6 +419,7 @@ export interface FieldDef {
   validateUploadMaxBytes?: number;
   virtual?: boolean;
   webhook?: boolean;
+  writeNull?: boolean;
 }
 
 /**

@@ -5136,6 +5136,14 @@
         "name": {
           "type": "string"
         },
+        "omitEmpty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "orderedKeys": {
+          "default": false,
+          "type": "boolean"
+        },
         "page": {
           "$ref": "#/$defs/OperationPage"
         },
@@ -5297,6 +5305,10 @@
           "type": "boolean"
         },
         "webhook": {
+          "default": false,
+          "type": "boolean"
+        },
+        "writeNull": {
           "default": false,
           "type": "boolean"
         }

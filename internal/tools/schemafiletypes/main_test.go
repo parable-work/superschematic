@@ -25,6 +25,7 @@ var corpus = []string{
 	"internal/loader/tsreader/testdata/services/fixture-general",
 	"internal/loader/tsreader/testdata/services/fixture-deny-unknown-fields",
 	"internal/loader/tsreader/testdata/services/fixture-strict-json",
+	"internal/loader/tsreader/testdata/services/fixture-wire-rules",
 	"internal/loader/tsreader/testdata/services/fixture-docs",
 	"internal/loader/tsreader/testdata/services/fixture-mcp",
 	"internal/loader/tsreader/testdata/services/fixture-projection",
