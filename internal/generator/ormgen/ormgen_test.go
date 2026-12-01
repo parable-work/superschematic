@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
@@ -1895,5 +1896,73 @@ func TestRequiredEnumDefaultAppliesToLocalAndImportedEnums(t *testing.T) {
 		if n := strings.Count(string(source), want); n != count {
 			t.Errorf("CreateOne, UpsertOne and CreateMany must each insert the default; found %d of %q, want %d", n, want, count)
 		}
+	}
+}
+
+// A list of an enum the schema imports filters as a list of one of its own
+// does: sqlutil's table classes both as enums, and the repository must
+// agree with it or attachTable refuses the build.
+func TestEnumListFilterAppliesToLocalAndImportedEnums(t *testing.T) {
+	enums := ir.NewSchema("enums", ir.SchemaKindGeneral)
+	enums.Enums["BuildReason"] = &ir.EnumDef{Name: "BuildReason"}
+
+	db := ir.NewSchema("build-db", ir.SchemaKindDB)
+	db.Imports = []ir.Import{{Package: "@schemas/enums", Types: []string{"BuildReason"}}}
+	db.Enums["BuildStage"] = &ir.EnumDef{Name: "BuildStage"}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	db.Types["BuildTrigger"] = &ir.TypeDef{
+		Name: "BuildTrigger",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "reasons", TypeRef: ir.TypeRef{Name: "BuildReason", IsArray: true}, Required: true},
+			{Name: "stages", TypeRef: ir.TypeRef{Name: "BuildStage", IsArray: true}, Required: true},
+			{Name: "reason", TypeRef: ir.TypeRef{Name: "BuildReason"}, Required: true},
+			{Name: "stage", TypeRef: ir.TypeRef{Name: "BuildStage"}, Required: true},
+		},
+	}
+
+	output, err := Generate(db, Options{
+		SchemaName:   "build-db",
+		ModulePath:   "example.com/schemas/orm/build-db",
+		TypesModule:  "example.com/schemas/types/go/build-db",
+		Dependencies: map[string]*ir.Schema{"enums": enums},
+		Clock:        codegen.FixedClock(time.Unix(0, 0).UTC()),
+	})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	fields := map[string]Field{}
+	for _, field := range output.Repositories[0].Fields {
+		fields[field.Name] = field
+	}
+	if got := fields["stages"].FilterKind; got != sqlutil.FilterStringList {
+		t.Fatalf("a list of the schema's own enum filters as %q, want %q", got, sqlutil.FilterStringList)
+	}
+	for imported, own := range map[string]string{"reasons": "stages", "reason": "stage"} {
+		if got, want := fields[imported].FilterKind, fields[own].FilterKind; got != want {
+			t.Errorf("%s, of an imported enum, filters as %q; %s, of the schema's own, as %q", imported, got, own, want)
+		}
+		if !fields[imported].IsEnum {
+			t.Errorf("%s, of an imported enum, is not an enum field", imported)
+		}
+	}
+
+	outDir := t.TempDir()
+	if err := WriteORM(output, outDir); err != nil {
+		t.Fatalf("WriteORM: %v", err)
+	}
+	source, err := os.ReadFile(filepath.Join(outDir, "repository_build_trigger.go"))
+	if err != nil {
+		t.Fatalf("read repository: %v", err)
+	}
+	// Each condition the repository writes for the own enum's list, it
+	// writes for the imported enum's.
+	own := strings.Count(string(source), `"stages"`)
+	if own == 0 {
+		t.Fatal("the repository names no stages column")
+	}
+	if got := strings.Count(string(source), `"reasons"`); got != own {
+		t.Errorf("the repository names the reasons column %d times and the stages column %d times", got, own)
 	}
 }
