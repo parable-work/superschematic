@@ -513,11 +513,14 @@ because a renamed field fails to compile, while an `-X` flag naming a
 renamed variable is silently ignored.
 
 `json-schema` emits the data-form schema for the binary's registry
-(section 5). `format` reads the file with the binary's registry, so a file
-that uses an extension's kind, decorators, documents or tool invocation
-policy key converts between JSON and YAML in a binary that links the
-extension. The TypeScript writer cannot render an extension's slots or
-documents and fails with the slot's name instead of dropping it.
+(section 5). `format` reads and writes the file with the binary's registry,
+so a file that uses an extension's kind, decorators, documents or tool
+invocation policy key converts in a binary that links the extension.
+Node-level extension data (on types, fields, operation sets and operations)
+converts to TypeScript as the extension's registered decorators. Schema-level
+extension data and sidecar documents have no TypeScript authoring form and
+convert between JSON and YAML only; the TypeScript writer refuses them
+instead of dropping them.
 `behaviors` writes the declaration of each behavior the binary registers
 into the npm package that implements it (section 3.16).
 
@@ -2163,9 +2166,13 @@ a candidate for a change with its own test.
    file that used an extension kind, decorator, document or tool
    invocation policy key did not convert. It reads with the binary's
    registry (section 3.9).
-6. The TypeScript writer cannot render an extension's decorators or
-   documents. `format --to=ts` fails on a file with extension data and
-   names the slot; JSON and YAML carry it.
+6. Closed for decorators; schema-level slots and sidecar documents remain
+   data-form only. The TypeScript writer renders node-level extension data
+   (on types, fields, operation sets and operations) as the registry's
+   registered decorators, importing each from its declaring package and
+   emitting `ClassRef` arguments as bare class identifiers. Schema-level
+   `extensions` and `documents` have no TypeScript authoring form, so
+   `format --to=ts` continues to refuse them; JSON and YAML carry them.
 7. The config schema is not composed per registry the way the schema-file
    schema is (section 5). `json-schema --config` admits any extension
    output key and does not carry its `OutputSchema`, so an editor that

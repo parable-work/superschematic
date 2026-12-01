@@ -46,9 +46,11 @@ to the file convert, and service-level definitions that TypeScript cannot
 attribute to a file (enums, scalars) ride along with the service's first
 schema file.
 
-The file is read with the extensions this binary links. Extension data
-converts between JSON and YAML; the TypeScript writer cannot render it and
-fails with the slot's name.
+The file is read with the extensions this binary links. Extension data on
+types, fields, operation sets, and operations converts across JSON, YAML,
+and TypeScript using the linked extension decorators. Schema-level
+extension data and sidecar documents convert between JSON and YAML only;
+the TypeScript writer refuses them instead of dropping them.
 
 The converted file is written next to the input as <name>.schema.<format>.
 An existing file is not overwritten without --force. Use --stdout to print

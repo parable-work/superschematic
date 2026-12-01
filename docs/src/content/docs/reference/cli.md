@@ -824,10 +824,13 @@ implements, and descriptions as comments. The file then belongs to a DB
 service. A type with a field named as such a value field is refused.
 
 The file is read with the binary's registry, so a file that uses a linked
-extension's kind, decorators, documents or behaviors converts between JSON
-and YAML with its extension data. The TypeScript writer cannot render an
-extension's decorators: converting such a file to `ts` fails and names the
-extension slot instead of dropping it. It writes a General schema type's
+extension's kind, decorators, documents or behaviors converts across JSON,
+YAML and TypeScript. Node-level extension data (on types, fields, operation
+sets and operations) renders to `ts` as the linked extension's registered
+decorators, with `ClassRef` arguments emitted as bare class identifiers;
+schema-level extension data and sidecar documents have no TypeScript
+authoring form, so converting such a file to `ts` fails instead of dropping
+them. It writes a General schema type's
 behaviors as `@behavior` decorators, and a table's as `implements` uses
 and field types (`status: Workflow<{ ... }>`). It imports each scalar namespace from the npm
 package the linked extension's scalar catalog names for it (`Acme` from

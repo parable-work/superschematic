@@ -46,9 +46,9 @@ func TestSplitSchemaCarriesRootExtensionsAndDocuments(t *testing.T) {
 	}
 }
 
-// Extension slots have no form the TypeScript writer can render: the
-// extension's decorators live in its own authoring package. Writing TS
-// fails and names the slot instead of dropping it; JSON and YAML keep it.
+// Without a registry (and for schema-level extensions or documents even with
+// one), writing TS fails and names the slot instead of dropping it; JSON and
+// YAML keep it.
 func TestTSWriterRefusesExtensionData(t *testing.T) {
 	acme := map[string]json.RawMessage{"acme": json.RawMessage(`{"tagged":true}`)}
 	for name, doc := range map[string]*schemafile.Document{

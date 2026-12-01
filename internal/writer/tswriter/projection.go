@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -70,6 +71,7 @@ func (e *emitter) emitProjection(def *ir.TypeDef) {
 		}
 		fmt.Fprintf(&e.body, "@%s<%s>(%s, { %s }%s)\n", e.use("join"), e.renderTypeName(j.Type, def.Name), quote(j.Alias), strings.Join(on, ", "), kind)
 	}
+	e.emitExtensionDecorators("", def.Extensions, registry.TargetType, "type "+def.Name)
 
 	fmt.Fprintf(&e.body, "export abstract class %s {\n", e.ident(def.Name, "type"))
 	first := true
@@ -93,6 +95,7 @@ func (e *emitter) emitProjection(def *ir.TypeDef) {
 		case fd.ProjectedFrom != "":
 			fmt.Fprintf(&e.body, "  @%s(%s)\n", e.use("column"), quote(fd.ProjectedFrom))
 		}
+		e.emitExtensionDecorators("  ", fd.Extensions, registry.TargetField, fieldOwner)
 		fmt.Fprintf(&e.body, "  %s: %s;\n", e.ident(fd.Name, "field"), e.fieldTypeExpr(&plain, fieldOwner, structField))
 	}
 	e.body.WriteString("}\n")

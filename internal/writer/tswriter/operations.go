@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -28,9 +29,6 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 	owner := "operation set " + set.Name
 	if set.Description != "" {
 		e.failf("%s: descriptions have no TypeScript authoring form", owner)
-	}
-	if len(set.Extensions) > 0 {
-		e.failf("%s: extension data (%s) has no TypeScript authoring form in this writer", owner, strings.Join(slices.Sorted(maps.Keys(set.Extensions)), ", "))
 	}
 	if set.IsIdentityRoutes() {
 		e.emitIdentityRoutesSet(set, owner)
@@ -76,6 +74,7 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 	e.comment("", set.Comment)
 	e.emitMiddlewareDecorators("", set.Middleware)
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 
 	heritage := ""
 	if auth {
@@ -153,6 +152,7 @@ func (e *emitter) emitIdentityRoutesSet(set *ir.OperationSet, owner string) {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("userAdministration"), optionalObjectLiteral(keys))
 	}
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export class %s {}\n", e.ident(set.Name, "operation set"))
 }
 
@@ -203,6 +203,7 @@ func (e *emitter) emitBehaviorOperationsSet(set *ir.OperationSet, owner string) 
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
 }
 
@@ -326,6 +327,7 @@ func (e *emitter) emitGraphOperationsSet(set *ir.OperationSet, owner string) {
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
 }
 
@@ -387,6 +389,7 @@ func (e *emitter) emitRowFeatureOperationsSet(set *ir.OperationSet, owner string
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
 }
 
@@ -438,6 +441,7 @@ func (e *emitter) emitTriageOperationsSet(set *ir.OperationSet, owner string) {
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
 }
 
@@ -543,6 +547,7 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 	}
 	e.emitMiddlewareDecorators("  ", op.Middleware)
 	e.emitIdempotentDecorator("  ", op.Idempotent)
+	e.emitExtensionDecorators("  ", op.Extensions, registry.TargetOperation, owner)
 
 	params := make([]string, 0, len(op.Arguments))
 	for _, arg := range op.Arguments {
@@ -673,6 +678,7 @@ func (e *emitter) checkOperationField(op *ir.FieldDef, owner string) {
 	rest.HTTPBinaryStream = nil
 	rest.Middleware = nil
 	rest.Arguments = nil
+	rest.Extensions = nil
 	if !reflect.DeepEqual(&rest, &ir.FieldDef{}) {
 		e.failf("%s: carries metadata with no TypeScript authoring form on an operation", owner)
 	}
@@ -883,5 +889,6 @@ func (e *emitter) emitAccessGrantsOperationsSet(set *ir.OperationSet, owner stri
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
 }

@@ -88,9 +88,9 @@ func WriteWith(doc *schemafile.Document, format Format, catalog registry.ScalarC
 }
 
 // WriteFor is WriteWith for a document read with reg: the TypeScript
-// writer takes the scalar catalog from it, and the declarations of the
-// behaviors the document's types use, which say how a use anchored on a
-// field is written (D147).
+// writer takes the scalar catalog from it, the declarations of the behaviors
+// the document's types use (D147), and the extension decorators used to render
+// node-level Extensions slots (#633).
 func WriteFor(doc *schemafile.Document, format Format, reg *registry.Registry) ([]byte, error) {
 	if format != FormatTS || reg == nil {
 		var catalog registry.ScalarCatalog
@@ -290,6 +290,14 @@ func SplitSchema(schema *ir.Schema) map[string]*schemafile.Document {
 // data formats have no compiler and need the imports-block escape hatch
 // so verification can stand the authored SourceRef without ExternalTypes.
 func WriteService(schema *ir.Schema, format Format, outDir string) ([]string, error) {
+	return WriteServiceFor(schema, format, outDir, nil)
+}
+
+// WriteServiceFor is WriteService with an optional registry reg. When format
+// is FormatTS and reg is non-nil, the TypeScript writer receives reg and its
+// scalar catalog so extension scalars, behaviors, and node-level extension
+// decorators round-trip across multi-file services.
+func WriteServiceFor(schema *ir.Schema, format Format, outDir string, reg *registry.Registry) ([]string, error) {
 	docs := SplitSchema(schema)
 	if format == FormatJSON || format == FormatYAML {
 		// Materialize @source lineage into each document's imports block so
@@ -318,11 +326,16 @@ func WriteService(schema *ir.Schema, format Format, outDir string) ([]string, er
 		var data []byte
 		var err error
 		if format == FormatTS {
-			data, err = tswriter.WriteContext(docs[base], &tswriter.Context{
+			ctx := &tswriter.Context{
 				Enums:        schema.Enums,
 				DefLocations: defLocations,
 				Base:         base,
-			})
+				Registry:     reg,
+			}
+			if reg != nil {
+				ctx.Scalars = reg.Scalars()
+			}
+			data, err = tswriter.WriteContext(docs[base], ctx)
 		} else {
 			data, err = Write(docs[base], format)
 		}

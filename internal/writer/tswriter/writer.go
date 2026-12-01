@@ -8,11 +8,13 @@
 // traits, and IR Comment metadata as '//' comments above each node.
 //
 // TypeScript is the only format that cannot carry the full IR: schema-level
-// comments, extension data and documents, descriptions on the schema and on
-// type, enum and operation-set definitions, unions, map-typed fields, and
-// scalar metadata beyond the language primitive have no TypeScript authoring
-// form. The writer returns a descriptive error rather than silently dropping
-// such content.
+// comments, schema-level extension data and documents, descriptions on the
+// schema and on type, enum and operation-set definitions, unions, map-typed
+// fields, and scalar metadata beyond the language primitive have no TypeScript
+// authoring form. Node-level extension data (on types, fields, operation sets,
+// and operations) renders as the linked registry's decorators. The writer
+// returns a descriptive error rather than silently dropping unsupported
+// content.
 package tswriter
 
 import (
@@ -59,8 +61,10 @@ type Context struct {
 
 	// Registry is the registry the document was read with, whose behaviors'
 	// declarations say how a field-anchored use's field type is written: a
-	// value a create gives takes its type before its config (D147). Nil is
-	// the core registry.
+	// value a create gives takes its type before its config (D147), and whose
+	// registered extension decorators map node-level Extensions slots back to
+	// TypeScript decorators (#633). Nil uses the core registry for behaviors
+	// and refuses node-level extension data.
 	Registry *registry.Registry
 
 	// Tables writes a General document's type that composes a behavior on
@@ -100,6 +104,8 @@ func WriteContext(doc *schemafile.Document, ctx *Context) ([]byte, error) {
 		ctx:        ctx,
 		pkgImports: make(map[string]map[string]bool),
 		relImports: make(map[string]map[string]bool),
+		localNames: make(map[string]importBinding),
+		extAliases: make(map[importBinding]string),
 	}
 	e.emitDocument()
 	if len(e.errs) > 0 {
@@ -127,6 +133,14 @@ type emitter struct {
 
 	// relImports maps relative module specifiers to imported symbols.
 	relImports map[string]map[string]bool
+
+	// localNames maps each local identifier imported into the file to its
+	// resolved module specifier and exported symbol name.
+	localNames map[string]importBinding
+
+	// extAliases caches the chosen local identifier for each extension
+	// decorator (resolved package + exported name) across uses in one file.
+	extAliases map[importBinding]string
 
 	errs []error
 }
@@ -215,6 +229,8 @@ func (e *emitter) importSymbol(pkg, symbol string) {
 		e.pkgImports[pkg] = make(map[string]bool)
 	}
 	e.pkgImports[pkg][symbol] = true
+	exported, local := parseImportEntry(symbol)
+	e.localNames[local] = importBinding{source: pkg, symbol: exported}
 }
 
 func (e *emitter) importRelative(module, symbol string) {
@@ -222,6 +238,8 @@ func (e *emitter) importRelative(module, symbol string) {
 		e.relImports[module] = make(map[string]bool)
 	}
 	e.relImports[module][symbol] = true
+	exported, local := parseImportEntry(symbol)
+	e.localNames[local] = importBinding{source: module, symbol: exported}
 }
 
 // renderImports writes the import block: packages sorted by name, then
@@ -728,10 +746,11 @@ func equalOptionalInt64(left, right *int64) bool {
 
 // sortedTypes returns type names topologically sorted so heritage, @source,
 // @graphMember, @enqueueOnChange and @versionGraph queue targets, the tables and queues
-// @references, @attachments and @searchable name, and the classes a Stack
-// declaration names, are declared before the classes that reference them
-// (decorator arguments and extends clauses are value positions in
-// TypeScript: forward references do not compile). The @environment classes come last, in declaration order
+// @references, @attachments and @searchable name, the classes a Stack or Task
+// declaration names, and classes named by extension decorators are declared
+// before the classes that reference them (decorator arguments and extends
+// clauses are value positions in TypeScript: forward references do not
+// compile). The @environment classes come last, in declaration order
 // (ir.EnvironmentNames), since the reader numbers them by their place.
 func (e *emitter) sortedTypes() []string {
 	var names []string
@@ -803,6 +822,12 @@ func (e *emitter) sortedTypes() []string {
 		}
 		// A task names the tasks it uses and follows by their classes.
 		for _, ref := range taskClassRefs(def) {
+			if _, ok := e.doc.Types[ref]; ok && ref != name {
+				d = append(d, ref)
+			}
+		}
+		// Extension decorators on a type or its fields may name local classes as values.
+		for _, ref := range extensionClassRefs(def) {
 			if _, ok := e.doc.Types[ref]; ok && ref != name {
 				d = append(d, ref)
 			}

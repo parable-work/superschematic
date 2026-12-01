@@ -94,9 +94,10 @@ func TestFormatCommand_SameFormatRejected(t *testing.T) {
 }
 
 // A binary that links an extension converts a file that uses it: format reads
-// with the registry the binary assembles. The core binary rejects the same
-// file, and the TypeScript writer refuses extension data it cannot write
-// instead of dropping it.
+// and writes with the registry the binary assembles. The core binary rejects
+// the same file; node-level extension decorators convert to TypeScript, while
+// schema-level extensions and sidecar documents still fail instead of being
+// dropped.
 func TestFormatCommand_ReadsWithTheLinkedExtensions(t *testing.T) {
 	yamlInput := filepath.Join(acmeTestdata, "shop-yaml/src/product.schema.yaml")
 	acme := []registry.Extension{registrytest.Acme{}}
@@ -115,8 +116,24 @@ func TestFormatCommand_ReadsWithTheLinkedExtensions(t *testing.T) {
 	assert.Contains(t, out, "kind: Catalog")
 	assert.Contains(t, out, "aisle: 3")
 
-	_, err = runFormatCommandWith(t, acme, "--to=ts", "--stdout", yamlInput)
-	require.ErrorContains(t, err, "extension data (acme) has no TypeScript authoring form")
+	out, err = runFormatCommandWith(t, acme, "--to=ts", "--stdout", yamlInput)
+	require.NoError(t, err)
+	assert.Contains(t, out, `import { meta, shelf, tagged } from "@acme/schematic";`)
+	assert.Contains(t, out, `@meta({ region: "eu", tiers: [1, 2] })`)
+	assert.Contains(t, out, "@tagged\n")
+	assert.Contains(t, out, "@shelf({ aisle: 3 })")
+
+	// Schema-level extensions and sidecar documents have no TypeScript form.
+	dir := t.TempDir()
+	rootExt := filepath.Join(dir, "root-ext.schema.yaml")
+	require.NoError(t, os.WriteFile(rootExt, []byte("name: shop\nkind: Catalog\nextensions:\n  acme:\n    catalog: true\n"), 0o644))
+	_, err = runFormatCommandWith(t, acme, "--to=ts", "--stdout", rootExt)
+	require.ErrorContains(t, err, "schema-level extension data and documents have no TypeScript form")
+
+	rootDoc := filepath.Join(dir, "root-doc.schema.yaml")
+	require.NoError(t, os.WriteFile(rootDoc, []byte("name: shop\nkind: Catalog\ndocuments:\n  catalogConfig:\n    shelves: 3\n"), 0o644))
+	_, err = runFormatCommandWith(t, acme, "--to=ts", "--stdout", rootDoc)
+	require.ErrorContains(t, err, "schema-level extension data and documents have no TypeScript form")
 }
 
 // extScalarsPackage is the npm package the Ext namespace's brands live in.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -26,6 +27,7 @@ func (e *emitter) emitQuery(def *ir.TypeDef) {
 	e.body.WriteString("\n")
 	e.comment("", def.Comment)
 	fmt.Fprintf(&e.body, "@%s<%s, %s>(%s)\n", e.use("query"), e.renderTypeName(q.Params, def.Name), e.renderTypeName(q.Row, def.Name), queryArgs(def.Name, q))
+	e.emitExtensionDecorators("", def.Extensions, registry.TargetType, "type "+def.Name)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(def.Name, "type"))
 }
 

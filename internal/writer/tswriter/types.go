@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -86,9 +87,6 @@ func (e *emitter) emitType(def *ir.TypeDef) {
 	if def.Description != "" {
 		e.failf("type %s: descriptions have no TypeScript authoring form", def.Name)
 	}
-	if len(def.Extensions) > 0 {
-		e.failf("type %s: extension data (%s) has no TypeScript authoring form in this writer", def.Name, strings.Join(slices.Sorted(maps.Keys(def.Extensions)), ", "))
-	}
 
 	switch def.Role {
 	case ir.RoleDBTable:
@@ -145,7 +143,8 @@ func (e *emitter) emitTypeAlias(def *ir.TypeDef) {
 		def.User != nil || def.UserRole != nil || def.IdempotencyKeys != nil || def.Mergeable ||
 		def.IsTrait || def.TraitConfig != nil || def.Source != nil ||
 		len(def.Indexes) > 0 || len(def.RawSQL) > 0 || def.JsonField || def.EnvVars || def.SQLName != "" ||
-		def.DenyUnknownFields || def.StrictJSON || def.AllowUnknownFields || len(def.Behaviors) > 0 || def.Display != nil {
+		def.DenyUnknownFields || def.StrictJSON || def.AllowUnknownFields || len(def.Behaviors) > 0 || def.Display != nil ||
+		len(def.Extensions) > 0 {
 		e.failf("%s: embedded structs in a DB schema render as type aliases and cannot carry heritage or decorators", owner)
 		return
 	}
@@ -308,6 +307,7 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 	}
 	e.emitStackDeclarations(def)
 	e.emitTaskDeclarations(def)
+	e.emitExtensionDecorators("", def.Extensions, registry.TargetType, "type "+def.Name)
 
 	// A class with no fields of its own, such as each class of a Stack
 	// schema, closes on its line, as the @job and @worker classes do.
@@ -332,7 +332,7 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		}
 		first = false
 		e.comment("  ", fd.Comment)
-		for _, dec := range e.fieldDecorators(fd) {
+		for _, dec := range e.fieldDecorators(fd, fieldOwner) {
 			fmt.Fprintf(&e.body, "  @%s\n", dec)
 		}
 		fmt.Fprintf(&e.body, "  %s: %s;\n", e.ident(fd.Name, "field"), e.fieldTypeExpr(fd, fieldOwner, structField))
@@ -761,7 +761,7 @@ func (e *emitter) emitSourceDecorator(def *ir.TypeDef) {
 // fieldDecorators returns the rendered decorator names for a struct field.
 // JsonField, Secret, AutoGenerate, and the relation forms render as type
 // wrappers instead.
-func (e *emitter) fieldDecorators(fd *ir.FieldDef) []string {
+func (e *emitter) fieldDecorators(fd *ir.FieldDef, owner string) []string {
 	var out []string
 	if fd.Title != "" {
 		out = append(out, e.useAs("@superschematic/schema", "docs", "schemaDocs")+fmt.Sprintf("({ title: %s })", quote(fd.Title)))
@@ -813,6 +813,7 @@ func (e *emitter) fieldDecorators(fd *ir.FieldDef) []string {
 	if fd.ConflictUnit != "" {
 		out = append(out, e.use("conflictUnit")+fmt.Sprintf("(%s)", quote(fd.ConflictUnit)))
 	}
+	out = append(out, e.extensionDecorators(fd.Extensions, registry.TargetField, owner)...)
 	return out
 }
 
@@ -872,6 +873,7 @@ func (e *emitter) checkStructField(fd *ir.FieldDef, owner string) {
 	rest.Relation = nil
 	rest.References = nil
 	rest.HasMany, rest.ManyToMany = false, false
+	rest.Extensions = nil
 	if !isZeroField(&rest) {
 		e.failf("%s: carries metadata with no TypeScript authoring form on a data field", owner)
 	}

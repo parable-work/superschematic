@@ -175,10 +175,9 @@ func TestClassArgumentsLoadTheSameFromEveryForm(t *testing.T) {
 	}
 }
 
-// format carries class references from TypeScript to JSON and YAML, and from
-// one data form to the other, and each loads back to the same IR. The
-// TypeScript writer cannot render extension data (extension-model.md,
-// section 11).
+// format carries class references from TypeScript to JSON and YAML, between
+// the data forms, and back to TypeScript through WriteServiceFor, and each
+// loads back to the same IR.
 func TestClassArgumentsRoundTripThroughFormat(t *testing.T) {
 	reg := acmeRegistry(t)
 	schema, err := loader.LoadService(classService(t, classSource), loader.WithRegistry(reg))
@@ -224,8 +223,26 @@ func TestClassArgumentsRoundTripThroughFormat(t *testing.T) {
 	}
 	yamlDir := t.TempDir()
 	writeFiles(t, yamlDir, map[string][]byte{"src/product.schema.yaml": out})
-	if got := normalized(t, reload(t, yamlDir)); got != want {
+	fromYAML := reload(t, yamlDir)
+	if got := normalized(t, fromYAML); got != want {
 		t.Fatalf("IR changed across JSON -> YAML\nwant:\n%s\ngot:\n%s", want, got)
+	}
+
+	// YAML -> IR -> TS -> IR using WriteServiceFor with the extension registry.
+	tsRoot := t.TempDir()
+	depot := filepath.Join(tsRoot, "depot")
+	writeFiles(t, depot, map[string][]byte{
+		"package.json": []byte(`{"name": "@schemas/depot", "private": true}`),
+		"src/index.ts": []byte("export abstract class Warehouse {\n  name: string;\n}\n"),
+	})
+	tsDir := filepath.Join(tsRoot, "shop")
+	tsProject(t, tsDir)
+	addTSPath(t, tsDir, "@schemas/depot", filepath.Join(depot, "src", "index.ts"))
+	if _, err := writer.WriteServiceFor(fromYAML, writer.FormatTS, tsDir, reg); err != nil {
+		t.Fatalf("WriteServiceFor(ts): %v", err)
+	}
+	if got := normalized(t, reload(t, tsDir)); got != want {
+		t.Fatalf("IR changed across YAML -> TS -> IR\nwant:\n%s\ngot:\n%s", want, got)
 	}
 }
 
