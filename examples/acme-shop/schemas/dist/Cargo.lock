@@ -2507,6 +2507,7 @@ dependencies = [
  "futures-core",
  "http",
  "http-body-util",
+ "jiff",
  "native-tls",
  "opentelemetry",
  "opentelemetry-http",
