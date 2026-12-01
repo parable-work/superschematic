@@ -496,6 +496,11 @@ func closeBehaviors(defs map[string]any, reg *registry.Registry) error {
 			if err := json.Unmarshal(b.ConfigSchema, &config); err != nil {
 				return fmt.Errorf("behavior %s configSchema: %w", b.Name, err)
 			}
+			if b.Name == ir.WorkflowBehavior {
+				if err := widenWorkflowTransitions(config); err != nil {
+					return fmt.Errorf("behavior %s configSchema: %w", b.Name, err)
+				}
+			}
 		}
 		then := map[string]any{"properties": map[string]any{"config": config}}
 		if b.ConfigRequired() {
@@ -527,6 +532,57 @@ func closeBehaviors(defs map[string]any, reg *registry.Registry) error {
 		def["allOf"] = branches
 	}
 	defs["BehaviorRef"] = def
+	return nil
+}
+
+// widenWorkflowTransitions widens Workflow's transitions[].from and
+// transitions[].to in the schema-file JSON Schema so JSON and YAML schema
+// files may list states in the short form (D109): either a string or a
+// non-empty array of unique strings. The readers expand listed transitions on
+// field-anchored and table-implemented uses before validating against
+// Workflow's plain configSchema and before storing canonical IR.
+func widenWorkflowTransitions(config any) error {
+	obj, ok := config.(map[string]any)
+	if !ok {
+		return fmt.Errorf("expected an object schema")
+	}
+	props, ok := obj["properties"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("missing properties")
+	}
+	transitions, ok := props["transitions"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("missing transitions property")
+	}
+	items, ok := transitions["items"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("missing transitions.items")
+	}
+	itemProps, ok := items["properties"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("missing transitions.items.properties")
+	}
+	for _, key := range []string{"from", "to"} {
+		end, ok := itemProps[key].(map[string]any)
+		if !ok {
+			return fmt.Errorf("missing transitions.items.properties.%s", key)
+		}
+		widened := map[string]any{
+			"oneOf": []any{
+				map[string]any{"type": "string"},
+				map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"minItems":    1,
+					"uniqueItems": true,
+				},
+			},
+		}
+		if desc, ok := end["description"]; ok {
+			widened["description"] = desc
+		}
+		itemProps[key] = widened
+	}
 	return nil
 }
 

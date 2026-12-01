@@ -469,15 +469,6 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 			[]apigen.UnservedTableOperation{{Operation: "Issues.createIssue", Reason: owner}, {Operation: "Watching.createWatchedIssue", Reason: owner}},
 			[]string{"CreateIssue", "CreateWatchedIssue", "SummarizeTeam"}, 22,
 		},
-		// A create that names the state its row starts in (D109) makes
-		// a Workflow's transition, which the Go handlers do not yet.
-		"a create that starts its row in a state": {
-			func(api, _ *ir.Schema) {
-				tableOperation(t, api, "createIssue").TableOperation.Starts = []string{"status"}
-			},
-			[]apigen.UnservedTableOperation{{Operation: "Issues.createIssue", Reason: "its body names the state the row starts in, status, and the Go server writes no create that makes a Workflow's transition so far (D109)"}},
-			[]string{"CreateIssue", "SummarizeTeam"}, 23,
-		},
 		"every operation": {
 			func(api, _ *ir.Schema) {
 				for _, set := range api.OperationSets {
@@ -628,6 +619,25 @@ func TestATableOperationTheLoaderDidNotFillIsAnError(t *testing.T) {
 			},
 			"operation Issues.createIssue: its body CreateIssueInput sets createdBy, which is no column of Issue a caller may set",
 		},
+		"a start state on a non-create": {
+			func(api, _ *ir.Schema) {
+				tableOperation(t, api, "updateIssue").TableOperation.Starts = []string{"status"}
+			},
+			"operation Issues.updateIssue: its @tableOperation names start states on a update; the loader fills them on a create alone (D109)",
+		},
+		"a start state that is no Workflow field": {
+			func(api, _ *ir.Schema) {
+				api.Types["CreateIssueInput"].Fields = append(api.Types["CreateIssueInput"].Fields, &ir.FieldDef{Name: "status", TypeRef: ir.TypeRef{Name: "string"}})
+				tableOperation(t, api, "createIssue").TableOperation.Starts = []string{"status"}
+			},
+			"operation Issues.createIssue: its @tableOperation names status in starts, which is no Workflow field of Issue (D109)",
+		},
+		"a start state the body does not hold": {
+			func(api, _ *ir.Schema) {
+				tableOperation(t, api, "createIssue").TableOperation.Starts = []string{"status"}
+			},
+			"operation Issues.createIssue: its @tableOperation starts status, which its body CreateIssueInput does not hold (D109)",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, db := loadFixturePair(t, trackerFixtures)
@@ -747,4 +757,68 @@ func TestTableOperationsOverATableOfBehaviorsCompile(t *testing.T) {
 			t.Errorf("tables.go holds no %q", want)
 		}
 	}
+}
+
+// TestTableOperationsStartState serves fixture-workflow-view-api's placeOrder,
+// a create whose body names the Workflow state its row starts in (D109): the
+// Go server serves it from tables.go with no unserved warning, runs
+// repo.Status().Transition inside the create's transaction when the body sets
+// a state other than the initial one, re-reads via repo.GetOne when moved, and
+// builds and vets cleanly.
+func TestTableOperationsStartState(t *testing.T) {
+	viewFixtures := behaviorFixtures{"fixture-workflow-view-api", behaviorDB}
+	api, db := loadFixturePair(t, viewFixtures)
+	output := generatePairAPI(t, viewFixtures, api, db)
+
+	unserved, err := apigen.UnservedTableOperations(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unserved) != 0 {
+		t.Fatalf("UnservedTableOperations = %+v, want none", unserved)
+	}
+	view, err := apigen.ImplementedOutput(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.TableEndpoints) != 1 || view.TableEndpoints[0].Name != "placeOrder" {
+		t.Fatalf("TableEndpoints = %+v, want placeOrder alone", view.TableEndpoints)
+	}
+	if len(view.Endpoints) != 1 || view.Endpoints[0].Name != "getOrderView" {
+		t.Fatalf("Endpoints = %+v, want getOrderView alone", view.Endpoints)
+	}
+
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("write api: %v", err)
+	}
+	tables, err := os.ReadFile(filepath.Join(outDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"func tableOrderViewsPlaceOrder(",
+		"members, err := tableMembersOf(raw)",
+		"row := &orm.OrderCreate{}",
+		"created, err := repo.CreateOne(ctx, row)",
+		"moved := false",
+		`if members.set("status") && input.Status != created.Status {`,
+		"if _, err := repo.Status().Transition(ctx, *created.Id, orm.OrderStatusTransitionParams{To: orm.OrderStatusState(input.Status)}); err != nil {",
+		"if moved {",
+		"if created, err = repo.GetOne(ctx, *created.Id, nil); err != nil {",
+		"view := asOrderView(created)",
+	} {
+		if !strings.Contains(string(tables), want) {
+			t.Errorf("tables.go holds no %q\n%s", want, tables)
+		}
+	}
+	if strings.Contains(string(tables), "row.Status =") {
+		t.Errorf("tables.go copies owned start-state field status onto row:\n%s", tables)
+	}
+
+	if testing.Short() {
+		return
+	}
+	apiDir, _ := writeFixtureModulesWith(t, viewFixtures, api, db, nil)
+	buildGoModule(t, apiDir)
 }

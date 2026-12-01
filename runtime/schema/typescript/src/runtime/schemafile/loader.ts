@@ -156,6 +156,7 @@ export class SchemaFileLoader {
       throw err;
     }
     const document = intoDocument(decoded, form);
+    expandWorkflowTransitions(document, source);
     dropEmptyExtensionEntries(document);
     this.fillInvocationPolicy(document);
     return { document: toPlain(document) as Document, canonical: writeCanonical(document) };
@@ -333,6 +334,147 @@ function intoDocument(decoded: JSONObject, form: FileForm): JSONObject {
   }
   const name = decoded.get('name');
   return new Map([[key, new Map([[typeof name === 'string' ? name : '', decoded]])]]);
+}
+
+interface TransitionEnd {
+  states: string[];
+  listed: boolean;
+}
+
+function readTransitionEnd(value: JSONNode | undefined): TransitionEnd | undefined {
+  if (typeof value === 'string') {
+    return { states: [value], listed: false };
+  }
+  if (Array.isArray(value) && value.every((item): item is string => typeof item === 'string')) {
+    return { states: value, listed: true };
+  }
+  return undefined;
+}
+
+function transitionLabel(from: TransitionEnd, to: TransitionEnd): string {
+  const side = (end: TransitionEnd): string => (end.listed ? `[${end.states.map((s) => JSON.stringify(s)).join(', ')}]` : JSON.stringify(end.states[0]));
+  return `the transition from ${side(from)} to ${side(to)}`;
+}
+
+/**
+ * expandWorkflowTransitions mirrors Go's ir.ExpandTransitionLists for
+ * field-anchored and table-implemented Workflow uses (D109): each transition
+ * whose from or to lists states is written out as plain single-state
+ * transitions in Cartesian order, skipping self-moves when listed. General
+ * @behavior uses without field or implements do not admit transition lists.
+ */
+function expandWorkflowTransitions(document: JSONObject, source: string): void {
+  const types = document.get('types');
+  if (!isJSONObject(types)) {
+    return;
+  }
+  for (const [typeName, typeNode] of types) {
+    if (!isJSONObject(typeNode)) {
+      continue;
+    }
+    const behaviors = typeNode.get('behaviors');
+    if (!Array.isArray(behaviors)) {
+      continue;
+    }
+    for (let bIndex = 0; bIndex < behaviors.length; bIndex += 1) {
+      const ref = behaviors[bIndex];
+      if (!isJSONObject(ref) || ref.get('name') !== 'Workflow') {
+        continue;
+      }
+      const config = ref.get('config');
+      if (!isJSONObject(config)) {
+        continue;
+      }
+      const transitions = config.get('transitions');
+      if (!Array.isArray(transitions)) {
+        continue;
+      }
+      const ends: Array<{ from: TransitionEnd; to: TransitionEnd; raw: JSONObject }> = [];
+      let short = false;
+      let skip = false;
+      for (const raw of transitions) {
+        if (!isJSONObject(raw)) {
+          skip = true;
+          break;
+        }
+        const from = readTransitionEnd(raw.get('from'));
+        const to = readTransitionEnd(raw.get('to'));
+        if (from === undefined || to === undefined) {
+          skip = true;
+          break;
+        }
+        ends.push({ from, to, raw });
+        short = short || from.listed || to.listed;
+      }
+      if (skip || !short) {
+        continue;
+      }
+      const path = `/types/${escapePointer(typeName)}/behaviors/${bIndex}/config/transitions`;
+      const field = ref.get('field');
+      const allowsShort = (typeof field === 'string' && field !== '') || ref.get('implements') === true;
+      if (!allowsShort) {
+        throw new SchemaFileError(source, [{ path, message: 'Workflow transition lists require field or implements' }]);
+      }
+      const made = new Map<string, number>();
+      const out: JSONObject[] = [];
+      for (let i = 0; i < ends.length; i += 1) {
+        const entry = ends[i];
+        const label = transitionLabel(entry.from, entry.to);
+        for (const [sideName, end] of [
+          ['from', entry.from],
+          ['to', entry.to],
+        ] as const) {
+          if (!end.listed) {
+            continue;
+          }
+          if (end.states.length === 0) {
+            throw new SchemaFileError(source, [{ path, message: `${label} lists no state in ${sideName}` }]);
+          }
+          const seen = new Set<string>();
+          for (const state of end.states) {
+            if (seen.has(state)) {
+              throw new SchemaFileError(source, [{ path, message: `${label} lists ${JSON.stringify(state)} twice in ${sideName}` }]);
+            }
+            seen.add(state);
+          }
+        }
+        let moves = 0;
+        for (const from of entry.from.states) {
+          for (const to of entry.to.states) {
+            if (from === to && (entry.from.listed || entry.to.listed)) {
+              continue;
+            }
+            const key = `${JSON.stringify(from)}\0${JSON.stringify(to)}`;
+            const first = made.get(key);
+            if (
+              first !== undefined &&
+              (ends[first].from.listed || ends[first].to.listed || entry.from.listed || entry.to.listed)
+            ) {
+              const message =
+                first === i
+                  ? `${label} lists the move from ${JSON.stringify(from)} to ${JSON.stringify(to)} twice`
+                  : `the transition from ${JSON.stringify(from)} to ${JSON.stringify(to)} is listed twice: by ${transitionLabel(ends[first].from, ends[first].to)}, and by ${label}`;
+              throw new SchemaFileError(source, [{ path, message }]);
+            }
+            if (!made.has(key)) {
+              made.set(key, i);
+            }
+            const one: JSONObject = new Map(entry.raw);
+            one.set('from', from);
+            one.set('to', to);
+            out.push(one);
+            moves += 1;
+          }
+        }
+        if (moves === 0) {
+          throw new SchemaFileError(source, [
+            { path, message: `${label} makes no move: a state both lists hold moves to the others, and there are none` },
+          ]);
+        }
+      }
+      config.set('transitions', out);
+    }
+  }
 }
 
 /**

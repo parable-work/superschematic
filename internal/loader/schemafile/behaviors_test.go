@@ -90,6 +90,10 @@ func TestDefinitionForComposesBehaviors(t *testing.T) {
 		ok        bool
 	}{
 		{`[{"name": "Workflow", "config": {"states": ["open", "done"], "transitions": [{"from": "open", "to": "done"}]}}, {"name": "Comments"}, {"name": "Revisions"}]`, true},
+		{`[{"name": "Workflow", "field": "status", "config": {"states": ["open", "todo", "done"], "transitions": [{"from": ["open", "todo"], "to": ["done"]}]}}]`, true},
+		{`[{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": [], "to": "done"}]}}]`, false},
+		{`[{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": ["open", "open"], "to": "done"}]}}]`, false},
+		{`[{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": [1], "to": "done"}]}}]`, false},
 		{`[{"name": "Revisions", "config": {"review": {"permission": "documents.review"}}}]`, true},
 		{`[{"name": "Workflow"}]`, false},
 		{`[{"name": "Workflow", "config": {"states": [], "transitions": []}}]`, false},
@@ -141,5 +145,108 @@ func TestDecodeBehaviors(t *testing.T) {
 	_, err = DecodeWith([]byte(`{"types": {"Product": {"name": "Product", "role": "EmbeddedStruct", "behaviors": [{"name": "acme.Ghost"}]}}}`), "doc.schema.json", reg)
 	if err == nil || !strings.Contains(err.Error(), `behavior "acme.Ghost" on type "Product" is not a registered behavior`) {
 		t.Errorf("document form: err = %v", err)
+	}
+}
+
+// TestDecodeWorkflowShortTransitions verifies short-form Workflow transition
+// lists (from/to as arrays) in JSON schema files (D109): field-anchored and
+// table-implemented uses expand into canonical plain transitions, general
+// @behavior uses without field or implements stay on the plain schema, and
+// invalid short-form lists fail with clear messages.
+func TestDecodeWorkflowShortTransitions(t *testing.T) {
+	shortConfig := `{
+		"states": ["backlog", "todo", "started", "done", "canceled"],
+		"transitions": [
+			{"from": ["backlog", "todo", "started"], "to": ["backlog", "todo", "started"]},
+			{"from": ["backlog", "todo", "started"], "to": ["done", "canceled"], "permission": "issues.close"},
+			{"from": "done", "to": "todo"}
+		],
+		"outcomes": {"canceled": "neutral"}
+	}`
+	wantConfig := `{"outcomes":{"canceled":"neutral"},"states":["backlog","todo","started","done","canceled"],"transitions":[` +
+		`{"from":"backlog","to":"todo"},{"from":"backlog","to":"started"},` +
+		`{"from":"todo","to":"backlog"},{"from":"todo","to":"started"},` +
+		`{"from":"started","to":"backlog"},{"from":"started","to":"todo"},` +
+		`{"from":"backlog","permission":"issues.close","to":"done"},{"from":"backlog","permission":"issues.close","to":"canceled"},` +
+		`{"from":"todo","permission":"issues.close","to":"done"},{"from":"todo","permission":"issues.close","to":"canceled"},` +
+		`{"from":"started","permission":"issues.close","to":"done"},{"from":"started","permission":"issues.close","to":"canceled"},` +
+		`{"from":"done","to":"todo"}]}`
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "single type file field-anchored",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": ` + shortConfig + `}]}`,
+		},
+		{
+			name:    "document form field-anchored",
+			payload: `{"types": {"Issue": {"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": ` + shortConfig + `}]}}}`,
+		},
+		{
+			name:    "implements true",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "implements": true, "config": ` + shortConfig + `}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Decode([]byte(tc.payload), "issue.schema.json")
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			got := string(doc.Types["Issue"].Behaviors[0].Config)
+			if got != wantConfig {
+				t.Errorf("config =\n%s\nwant\n%s", got, wantConfig)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "empty from array",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": [], "to": "done"}]}}]}`,
+			want:    `issue.schema.json: type "Issue": behavior Workflow config: the transition from [] to "done" lists no state in from`,
+		},
+		{
+			name:    "empty to array",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": "open", "to": []}]}}]}`,
+			want:    `issue.schema.json: type "Issue": behavior Workflow config: the transition from "open" to [] lists no state in to`,
+		},
+		{
+			name:    "duplicate state in from array",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": ["open", "open"], "to": "done"}]}}]}`,
+			want:    `issue.schema.json: type "Issue": behavior Workflow config: the transition from ["open", "open"] to "done" lists "open" twice in from`,
+		},
+		{
+			name:    "self-only move",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": ["open"], "to": ["open"]}]}}]}`,
+			want:    `issue.schema.json: type "Issue": behavior Workflow config: the transition from ["open"] to ["open"] makes no move`,
+		},
+		{
+			name:    "duplicate move across transitions",
+			payload: `{"name": "Issue", "role": "DBTable", "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["backlog", "todo", "done"], "transitions": [{"from": "todo", "to": "done"}, {"from": ["backlog", "todo"], "to": "done"}]}}]}`,
+			want:    `issue.schema.json: type "Issue": behavior Workflow config: the transition from "todo" to "done" is listed twice`,
+		},
+		{
+			name:    "general @behavior without field or implements rejects transition lists",
+			payload: `{"name": "Document", "role": "EmbeddedStruct", "behaviors": [{"name": "Workflow", "config": {"states": ["open", "todo", "done"], "transitions": [{"from": ["open", "todo"], "to": "done"}]}}]}`,
+			want:    `issue.schema.json: type "Document": behavior Workflow config:`,
+		},
+		{
+			name:    "empty field string does not enable transition lists",
+			payload: `{"name": "Document", "role": "EmbeddedStruct", "behaviors": [{"name": "Workflow", "field": "", "config": {"states": ["open", "todo", "done"], "transitions": [{"from": ["open", "todo"], "to": "done"}]}}]}`,
+			want:    `issue.schema.json: type "Document": behavior Workflow config:`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode([]byte(tc.payload), "issue.schema.json")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want substring %q", err, tc.want)
+			}
+		})
 	}
 }

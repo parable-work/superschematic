@@ -38,12 +38,11 @@ func (ref *BehaviorRef) ExpandTransitions() error {
 // is every move among its states. It returns raw itself, byte for byte,
 // when no transition lists states.
 //
-// The TypeScript reader calls it before it holds a config to its
-// configSchema, so the schema, the build's rules, the generators and the
-// core read plain transitions, each a from and a to, and none of them
-// knows the short form. It is the TypeScript form's: a JSON or YAML schema
-// file is held to the document's schema as written, which the engine's
-// declaration of Workflow shares, and writes each transition out.
+// All schema readers (TypeScript, JSON, and YAML) call it before holding a
+// config to its configSchema and before storing canonical IR, so the build's
+// rules, the generators and the core read plain transitions, each a single
+// from and to, and none of them knows the short form. General @behavior uses
+// without field or implements stay on the plain schema.
 //
 // What only the short form can get wrong is refused here, in the words of
 // the checks that follow: a list with no state or with one twice, a

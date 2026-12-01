@@ -476,8 +476,8 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if to.Projection {
 		return nil, unserved("its result %s reads the projection %s, and the Go server writes handlers over a table's repository alone so far", endpoint.OutputType, to.Type)
 	}
-	if len(to.Starts) > 0 {
-		return nil, unserved("its body names the state the row starts in, %s, and the Go server writes no create that makes a Workflow's transition so far (D109)", strings.Join(to.Starts, ", "))
+	if len(to.Starts) > 0 && to.Kind != ir.TableOperationCreate {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names start states on a %s; the loader fills them on a create alone (D109)", owner, to.Kind)
 	}
 	if len(to.Behaviors) > 0 && to.Kind != ir.TableOperationCreate {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names create behaviors on a %s; the loader fills them on a create alone (#729)", owner, to.Kind)
@@ -1112,11 +1112,17 @@ func (b *tableBuilder) tableRows(owner string, view *tableView) (string, error) 
 // rowKey is the key of the row a handler found, as the repository's
 // UpdateOne and DeleteOne take it.
 func (b *tableBuilder) rowKey(owner string, view *tableView) (string, error) {
+	return b.rowKeyOf(owner, view, "row")
+}
+
+// rowKeyOf is the key of variable, a row pointer of view's table, as the
+// repository's GetOne, UpdateOne, DeleteOne and behavior operations take it.
+func (b *tableBuilder) rowKeyOf(owner string, view *tableView, variable string) (string, error) {
 	key := view.model.KeyColumn()
 	if key == nil {
 		return "", fmt.Errorf("apigen: operation %s: %s has no key (D106)", owner, view.model.Type)
 	}
-	expr := "row." + codegen.ToPascalCase(key.Field)
+	expr := variable + "." + codegen.ToPascalCase(key.Field)
 	pointer := true
 	if key.Def != nil {
 		held, ok := goMemberOf(b.dbTypes, key.Def)
@@ -1352,20 +1358,24 @@ func (b *tableBuilder) unfiltered(_ string, view *tableView, field FilterFieldIn
 }
 
 // bodyMember is one member of a create's or an update's body held to its
-// column: how the view holds it, how the body's Go type does, and the
-// enum's Go type in the database's types package, for an enum.
+// column: how the view holds it, how the body's Go type does, the enum's Go
+// type in the database's types package for an enum, and whether it names a
+// Workflow start state for a create (D109).
 type bodyMember struct {
 	field   *ir.FieldDef
 	column  *sqlutil.ColumnModel
 	held    goMember
 	input   string
 	convert string
+	start   bool
 }
 
 // bodyMembers are the members of body, a create's or an update's, in the
 // view's order. On a create carrying expanded behavior create parameters
 // (#729), the expanded behaviors member is left out here and handed to
-// repo.CreateOne through orm.CreateOptions.
+// repo.CreateOne through orm.CreateOptions. On a create naming Workflow
+// start states (D109), those owned fields are accepted here with start=true
+// so create leaves them off row and transitions them after CreateOne.
 func (b *tableBuilder) bodyMembers(owner string, body *tableView, operation *ir.TableOperation) ([]bodyMember, error) {
 	var out []bodyMember
 	for _, field := range body.def.Fields {
@@ -1376,15 +1386,28 @@ func (b *tableBuilder) bodyMembers(owner string, body *tableView, operation *ir.
 			field.Name == ir.TableOperationBehaviors && field.Origin == ir.OriginBehavior {
 			continue
 		}
+		start := operation != nil && operation.Kind == ir.TableOperationCreate && slices.Contains(operation.Starts, field.Name)
 		column := body.column(field.Name)
-		if column == nil || field.Virtual || column.Internal || column.Audit != "" || (column.Def != nil && column.Def.Owned()) {
+		if column == nil || field.Virtual || column.Internal || column.Audit != "" || (!start && column.Def != nil && column.Def.Owned()) {
 			return nil, fmt.Errorf("apigen: operation %s: its body %s sets %s, which is no column of %s a caller may set; the loader holds a @tableOperation's body to its table (D106)", owner, body.def.Name, field.Name, body.model.Type)
+		}
+		if start {
+			if column.Relation != "" {
+				return nil, fmt.Errorf("apigen: operation %s: its body %s starts %s, which is a relation of %s and no Workflow state (D109)", owner, body.def.Name, field.Name, body.model.Type)
+			}
+			use, anchors := body.table.FieldBehavior(column.Field)
+			if !anchors || use.Name != ir.WorkflowBehavior {
+				return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names %s in starts, which is no Workflow field of %s (D109)", owner, field.Name, body.model.Type)
+			}
+			if field.TypeRef.Name != codegen.PrimitiveString || field.TypeRef.IsArray || field.TypeRef.IsMap {
+				return nil, fmt.Errorf("apigen: operation %s: its body %s holds %s as %s, and a Workflow's state is string (D109)", owner, body.def.Name, field.Name, typeLabel(field.TypeRef))
+			}
 		}
 		held, ok := goMemberOf(b.source.types, field)
 		if !ok {
 			return nil, unservable(owner, body, field)
 		}
-		m := bodyMember{field: field, column: column, held: held, input: "input." + codegen.ToPascalCase(field.Name)}
+		m := bodyMember{field: field, column: column, held: held, input: "input." + codegen.ToPascalCase(field.Name), start: start}
 		if held.enum != "" {
 			if column.Def == nil || !b.dbTypes.isEnum(column.Def.TypeRef.Name) {
 				return nil, fmt.Errorf("apigen: operation %s: its body %s holds %s as the enum %s, and %s holds %s as another kind of value (D106)", owner, body.def.Name, field.Name, held.enum, body.model.Type, column.Field)
@@ -1513,6 +1536,9 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 	}
 
 	for _, m := range members {
+		if m.start {
+			continue
+		}
 		if _, isParent := parents[m.field.Name]; isParent {
 			return fmt.Errorf("apigen: operation %s: its body %s sets %s, the relation the path's {%s} sets; the loader refuses it on a @tableOperation (D106)", owner, body.def.Name, m.field.Name, m.field.Name)
 		}
@@ -1580,11 +1606,6 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 			"}")
 		h.Body = append(h.Body, callers...)
 	}
-	refusals := b.refusals(nil, members, false)
-	if len(refusals) > 0 || slices.ContainsFunc(h.Body, func(line string) bool { return strings.Contains(line, "members.set(") }) {
-		b.info.UsesMembers = true
-		h.Before = append(append(h.Before, tableMembersLines...), refusals...)
-	}
 	if len(operation.Behaviors) > 0 {
 		behaviorLines, err := b.createBehaviorOpts(owner, body, operation)
 		if err != nil {
@@ -1602,6 +1623,60 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 			"if err != nil {",
 			"return err",
 			"}")
+	}
+	if len(operation.Starts) > 0 {
+		// The state the body names for the row to start in (D109): the row is
+		// created in its Workflow's initial state, then moved by the Workflow's
+		// own transition inside this transaction as the route's caller. Any
+		// refusal rolls the create back.
+		createdKey, err := b.rowKeyOf(owner, body, "created")
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, "moved := false")
+		for _, name := range operation.Starts {
+			m, ok := byMember[name]
+			if !ok || !m.start {
+				return fmt.Errorf("apigen: operation %s: its @tableOperation starts %s, which its body %s does not hold (D109)", owner, name, body.def.Name)
+			}
+			current, err := b.rowMemberOf(owner, body, m.field, m.column, "created")
+			if err != nil {
+				return err
+			}
+			value := m.input
+			if m.held.pointer {
+				value = "*" + m.input
+			}
+			diff := value + " != " + current.expr
+			if current.held.pointer {
+				diff = "(" + current.expr + " == nil || " + value + " != *" + current.expr + ")"
+			}
+			condition := diff
+			if setCond := b.set(m); setCond != "" {
+				condition = setCond + " && " + diff
+			}
+			fieldGo := codegen.ToPascalCase(m.column.Field)
+			paramsType := "orm." + typeName + fieldGo + "TransitionParams"
+			stateType := "orm." + typeName + fieldGo + "State"
+			h.Body = append(h.Body,
+				"if "+condition+" {",
+				"if _, err := repo."+fieldGo+"().Transition(ctx, "+createdKey+", "+paramsType+"{To: "+stateType+"("+value+")}); err != nil {",
+				"return err",
+				"}",
+				"moved = true",
+				"}")
+		}
+		h.Body = append(h.Body,
+			"if moved {",
+			"if created, err = repo.GetOne(ctx, "+createdKey+", nil); err != nil {",
+			"return err",
+			"}",
+			"}")
+	}
+	refusals := b.refusals(nil, members, false)
+	if len(refusals) > 0 || slices.ContainsFunc(h.Body, func(line string) bool { return strings.Contains(line, "members.set(") }) {
+		b.info.UsesMembers = true
+		h.Before = append(append(h.Before, tableMembersLines...), refusals...)
 	}
 	h.Body = append(h.Body, b.viewLines(asView, "created", "view", true)...)
 	h.Body = append(h.Body, "result = &view", "return nil")

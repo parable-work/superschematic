@@ -169,11 +169,31 @@ func checkBehaviorRefs(td map[string]any, where string, reg *registry.Registry) 
 			}
 			config = encoded
 		}
+		if name == ir.WorkflowBehavior && len(config) > 0 && workflowAllowsTransitionLists(ref) {
+			expanded, err := ir.ExpandTransitionLists(config)
+			if err != nil {
+				return fmt.Errorf("%s: behavior %s config: %w", where, name, err)
+			}
+			config = expanded
+		}
 		if err := behavior.ValidateConfig(config); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
 	return nil
+}
+
+// workflowAllowsTransitionLists reports whether ref names a field-anchored or
+// table-implemented Workflow use (D103, D109), which may write transitions
+// with from/to state lists. General @behavior uses stay on the plain schema.
+func workflowAllowsTransitionLists(ref map[string]any) bool {
+	if field, ok := ref["field"].(string); ok && field != "" {
+		return true
+	}
+	if implements, ok := ref["implements"].(bool); ok && implements {
+		return true
+	}
+	return false
 }
 
 func unknownSlotName(slot, name, where string, registered []string) error {

@@ -206,6 +206,24 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"a behavior a table implements", "core", `{"name": "Ticket", "role": "DBTable", "behaviors": [
 		{"name": "Timers", "implements": true, "config": {"deadlines": {"respond": {"start": {"create": true}, "afterMs": 1500}}}},
 		{"name": "Workflow", "field": "status", "config": {"states": ["open", "closed"], "transitions": [{"from": "open", "to": "closed"}]}}]}`},
+	{"a field-anchored workflow with short transition lists", "core", `{"name": "Issue", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "field": "status", "config": {"states": ["backlog", "todo", "started", "done", "canceled"], "transitions": [
+			{"from": ["backlog", "todo"], "to": ["backlog", "todo"]},
+			{"from": ["backlog", "todo"], "to": ["done", "canceled"], "permission": "issues.close"},
+			{"from": "done", "to": "todo"}]}}]}`},
+	{"a table-implemented workflow with short transition lists", "core", `{"name": "Ticket", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "implements": true, "config": {"states": ["open", "in_progress", "done"], "transitions": [
+			{"from": ["open", "in_progress"], "to": "done"}]}}]}`},
+	{"a workflow with an empty from transition list", "core", `{"name": "Issue", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": [], "to": "done"}]}}]}`},
+	{"a workflow with duplicate entries in a transition list", "core", `{"name": "Issue", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": ["open", "open"], "to": "done"}]}}]}`},
+	{"a workflow with a self-only transition list", "core", `{"name": "Issue", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "field": "status", "config": {"states": ["open", "done"], "transitions": [{"from": ["open"], "to": ["open"]}]}}]}`},
+	{"a workflow with a move repeated by a transition list", "core", `{"name": "Issue", "role": "DBTable", "behaviors": [
+		{"name": "Workflow", "field": "status", "config": {"states": ["backlog", "todo", "done"], "transitions": [{"from": "todo", "to": "done"}, {"from": ["backlog", "todo"], "to": "done"}]}}]}`},
+	{"a general workflow behavior with short transition lists", "core", `{"name": "Document", "role": "EmbeddedStruct", "behaviors": [
+		{"name": "Workflow", "config": {"states": ["open", "todo", "done"], "transitions": [{"from": ["open", "todo"], "to": "done"}]}}]}`},
 	{"implements that is not a boolean", "core", `{"name": "Ticket", "role": "DBTable", "behaviors": [{"name": "Timers", "implements": "yes", "config": {"deadlines": {"respond": {"start": {"create": true}}}}}]}`},
 	{"a behavior worker", "core", `{"kind": "API", "name": "tickets-api", "imports": [{"package": "@schemas/tickets-db", "types": ["Ticket"]}],
 		"workers": [{"name": "TicketTimers", "behaviorWorker": {"type": "Ticket", "permissions": ["tickets.escalate"]}, "concurrency": 2}]}`},

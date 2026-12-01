@@ -23,6 +23,11 @@ func canonicalizeDocument(doc *Document) error {
 		if err := ir.CanonicalizeExtensions(def.Extensions); err != nil {
 			return fmt.Errorf("type %q: %w", name, err)
 		}
+		for i := range def.Behaviors {
+			if err := def.Behaviors[i].ExpandTransitions(); err != nil {
+				return fmt.Errorf("type %q: behavior %s config: %w", name, def.Behaviors[i].Name, err)
+			}
+		}
 		if err := ir.CanonicalizeBehaviors(def.Behaviors); err != nil {
 			return fmt.Errorf("type %q: %w", name, err)
 		}

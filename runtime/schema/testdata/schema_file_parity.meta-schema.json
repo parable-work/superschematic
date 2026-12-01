@@ -3965,7 +3965,19 @@
                         },
                         "from": {
                           "description": "The state the instance is in.",
-                          "type": "string"
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            }
+                          ]
                         },
                         "permission": {
                           "description": "The permission a caller needs to make this transition. Absent, any caller who may write the instance can.",
@@ -3974,7 +3986,19 @@
                         },
                         "to": {
                           "description": "The state it moves to.",
-                          "type": "string"
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            }
+                          ]
                         }
                       },
                       "required": [

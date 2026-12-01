@@ -356,6 +356,55 @@
       "canonical": "{\"types\":{\"Ticket\":{\"behaviors\":[{\"config\":{\"deadlines\":{\"respond\":{\"afterMs\":1500,\"start\":{\"create\":true}}}},\"implements\":true,\"name\":\"Timers\"},{\"config\":{\"states\":[\"open\",\"closed\"],\"transitions\":[{\"from\":\"open\",\"to\":\"closed\"}]},\"field\":\"status\",\"name\":\"Workflow\"}],\"name\":\"Ticket\",\"role\":\"DBTable\"}}}"
     },
     {
+      "name": "a field-anchored workflow with short transition lists",
+      "registry": "core",
+      "input": "{\"name\": \"Issue\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"field\": \"status\", \"config\": {\"states\": [\"backlog\", \"todo\", \"started\", \"done\", \"canceled\"], \"transitions\": [\n\t\t\t{\"from\": [\"backlog\", \"todo\"], \"to\": [\"backlog\", \"todo\"]},\n\t\t\t{\"from\": [\"backlog\", \"todo\"], \"to\": [\"done\", \"canceled\"], \"permission\": \"issues.close\"},\n\t\t\t{\"from\": \"done\", \"to\": \"todo\"}]}}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Issue\":{\"behaviors\":[{\"config\":{\"states\":[\"backlog\",\"todo\",\"started\",\"done\",\"canceled\"],\"transitions\":[{\"from\":\"backlog\",\"to\":\"todo\"},{\"from\":\"todo\",\"to\":\"backlog\"},{\"from\":\"backlog\",\"permission\":\"issues.close\",\"to\":\"done\"},{\"from\":\"backlog\",\"permission\":\"issues.close\",\"to\":\"canceled\"},{\"from\":\"todo\",\"permission\":\"issues.close\",\"to\":\"done\"},{\"from\":\"todo\",\"permission\":\"issues.close\",\"to\":\"canceled\"},{\"from\":\"done\",\"to\":\"todo\"}]},\"field\":\"status\",\"name\":\"Workflow\"}],\"name\":\"Issue\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "a table-implemented workflow with short transition lists",
+      "registry": "core",
+      "input": "{\"name\": \"Ticket\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"implements\": true, \"config\": {\"states\": [\"open\", \"in_progress\", \"done\"], \"transitions\": [\n\t\t\t{\"from\": [\"open\", \"in_progress\"], \"to\": \"done\"}]}}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Ticket\":{\"behaviors\":[{\"config\":{\"states\":[\"open\",\"in_progress\",\"done\"],\"transitions\":[{\"from\":\"open\",\"to\":\"done\"},{\"from\":\"in_progress\",\"to\":\"done\"}]},\"implements\":true,\"name\":\"Workflow\"}],\"name\":\"Ticket\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "a workflow with an empty from transition list",
+      "registry": "core",
+      "input": "{\"name\": \"Issue\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"field\": \"status\", \"config\": {\"states\": [\"open\", \"done\"], \"transitions\": [{\"from\": [], \"to\": \"done\"}]}}]}",
+      "accept": false,
+      "error": "a workflow with an empty from transition list: type \"Issue\": behavior Workflow config: the transition from [] to \"done\" lists no state in from"
+    },
+    {
+      "name": "a workflow with duplicate entries in a transition list",
+      "registry": "core",
+      "input": "{\"name\": \"Issue\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"field\": \"status\", \"config\": {\"states\": [\"open\", \"done\"], \"transitions\": [{\"from\": [\"open\", \"open\"], \"to\": \"done\"}]}}]}",
+      "accept": false,
+      "error": "a workflow with duplicate entries in a transition list: type \"Issue\": behavior Workflow config: the transition from [\"open\", \"open\"] to \"done\" lists \"open\" twice in from"
+    },
+    {
+      "name": "a workflow with a self-only transition list",
+      "registry": "core",
+      "input": "{\"name\": \"Issue\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"field\": \"status\", \"config\": {\"states\": [\"open\", \"done\"], \"transitions\": [{\"from\": [\"open\"], \"to\": [\"open\"]}]}}]}",
+      "accept": false,
+      "error": "a workflow with a self-only transition list: type \"Issue\": behavior Workflow config: the transition from [\"open\"] to [\"open\"] makes no move: a state both lists hold moves to the others, and there are none"
+    },
+    {
+      "name": "a workflow with a move repeated by a transition list",
+      "registry": "core",
+      "input": "{\"name\": \"Issue\", \"role\": \"DBTable\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"field\": \"status\", \"config\": {\"states\": [\"backlog\", \"todo\", \"done\"], \"transitions\": [{\"from\": \"todo\", \"to\": \"done\"}, {\"from\": [\"backlog\", \"todo\"], \"to\": \"done\"}]}}]}",
+      "accept": false,
+      "error": "a workflow with a move repeated by a transition list: type \"Issue\": behavior Workflow config: the transition from \"todo\" to \"done\" is listed twice: by the transition from \"todo\" to \"done\", and by the transition from [\"backlog\", \"todo\"] to \"done\""
+    },
+    {
+      "name": "a general workflow behavior with short transition lists",
+      "registry": "core",
+      "input": "{\"name\": \"Document\", \"role\": \"EmbeddedStruct\", \"behaviors\": [\n\t\t{\"name\": \"Workflow\", \"config\": {\"states\": [\"open\", \"todo\", \"done\"], \"transitions\": [{\"from\": [\"open\", \"todo\"], \"to\": \"done\"}]}}]}",
+      "accept": false,
+      "error": "a general workflow behavior with short transition lists: type \"Document\": behavior Workflow config: jsonschema validation failed with 'superschematic://behaviors/Workflow/config.json#'\n- at '/transitions/0/from': got array, want string"
+    },
+    {
       "name": "implements that is not a boolean",
       "registry": "core",
       "input": "{\"name\": \"Ticket\", \"role\": \"DBTable\", \"behaviors\": [{\"name\": \"Timers\", \"implements\": \"yes\", \"config\": {\"deadlines\": {\"respond\": {\"start\": {\"create\": true}}}}}]}",
