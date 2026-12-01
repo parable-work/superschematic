@@ -25,6 +25,8 @@ tokio-postgres = ["dep:tokio-postgres"]
 # user does not compile SQLite; without it the adapter still builds, and a
 # caller implements sqlite::Client over another driver.
 rusqlite = ["dep:rusqlite"]
+# Alias for `rusqlite`, used by generated Rust APIs backed by SQLite.
+sqlite = ["rusqlite"]
 
 [dependencies]
 async-trait = "0.1.89"

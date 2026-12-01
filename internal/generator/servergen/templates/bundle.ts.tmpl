@@ -71,6 +71,15 @@ const WASM = 'superscalar_wasm_bg.wasm';
  */
 const RULES_WASM = 'superschematic_rules_wasm.wasm';
 {{- end }}
+{{- if .VersionGraphPool }}
+
+/**
+ * The version graph core's WebAssembly module (D138, #592), which
+ * @superschematic/versiongraph's workerd entry imports as
+ * ./superschematic_versiongraph.wasm, beside main.js in the Worker.
+ */
+const VERSIONGRAPH_WASM = 'superschematic_versiongraph.wasm';
+{{- end }}
 
 /**
  * What Bun's global becomes in the bundle, so that a use of it, which a
@@ -211,6 +220,10 @@ let wasm: string | undefined;
 /** The behaviors' core's WebAssembly module, where the bundle's import found it. */
 let rulesWasm: string | undefined;
 {{- end }}
+{{- if .VersionGraphPool }}
+/** The version graph core's WebAssembly module, where the bundle's import found it. */
+let versionGraphWasm: string | undefined;
+{{- end }}
 // The metafile names each input relative to the working directory.
 for (const [input, { imports = [] }] of Object.entries(result.metafile?.inputs ?? {})) {
 {{- if .NodeCompat }}
@@ -241,13 +254,31 @@ for (const [input, { imports = [] }] of Object.entries(result.metafile?.inputs ?
 {{- end }}
       problems.push(`${name} imports ${path}, which only Bun has`);
     } else if (path.endsWith('.wasm')) {
-{{- if .Rules }}
+{{- if and .Rules .VersionGraphPool }}
+      if (basename(path) === WASM && path.startsWith('.')) {
+        wasm = resolve(dirname(importer), path);
+      } else if (basename(path) === RULES_WASM && path.startsWith('.')) {
+        rulesWasm = resolve(dirname(importer), path);
+      } else if (basename(path) === VERSIONGRAPH_WASM && path.startsWith('.')) {
+        versionGraphWasm = resolve(dirname(importer), path);
+      } else {
+        problems.push(`${name} imports the WebAssembly module ${path}; a Worker carries superscalar's, the behaviors' core's and the version graph core's alone`);
+      }
+{{- else if .Rules }}
       if (basename(path) === WASM && path.startsWith('.')) {
         wasm = resolve(dirname(importer), path);
       } else if (basename(path) === RULES_WASM && path.startsWith('.')) {
         rulesWasm = resolve(dirname(importer), path);
       } else {
         problems.push(`${name} imports the WebAssembly module ${path}; a Worker carries superscalar's and the behaviors' core's alone`);
+      }
+{{- else if .VersionGraphPool }}
+      if (basename(path) === WASM && path.startsWith('.')) {
+        wasm = resolve(dirname(importer), path);
+      } else if (basename(path) === VERSIONGRAPH_WASM && path.startsWith('.')) {
+        versionGraphWasm = resolve(dirname(importer), path);
+      } else {
+        problems.push(`${name} imports the WebAssembly module ${path}; a Worker carries superscalar's and the version graph core's alone`);
       }
 {{- else }}
       if (basename(path) !== WASM || !path.startsWith('.')) {
@@ -281,12 +312,35 @@ if (rulesWasm === undefined) {
 } else {
   copyFileSync(rulesWasm, join(out, RULES_WASM));
 }
+{{- end }}
+{{- if .VersionGraphPool }}
+if (versionGraphWasm === undefined) {
+  problems.push(`nothing the bundle imports is ${VERSIONGRAPH_WASM}: @superschematic/versiongraph's workerd entry did not resolve, so the runtime would try to load the wasm file dynamically, which a Worker cannot`);
+} else {
+  copyFileSync(versionGraphWasm, join(out, VERSIONGRAPH_WASM));
+}
+{{- end }}
+{{- if and .Rules .VersionGraphPool }}
+const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM, RULES_WASM, VERSIONGRAPH_WASM].includes(file));
+if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP}, ${WASM}, ${RULES_WASM} and ${VERSIONGRAPH_WASM}`);
+if (problems.length > 0) fail([...new Set(problems)].sort().join('\n'));
+
+const kilobytes = (file: string): string => `${(statSync(join(out, file)).size / 1024).toFixed(1)} KiB`;
+console.log(`bundle ${check ? '(checked)' : out}: ${[MAIN, SOURCE_MAP, WASM, RULES_WASM, VERSIONGRAPH_WASM].map(file => `${file} ${kilobytes(file)}`).join(', ')}`);
+{{- else if .Rules }}
 const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM, RULES_WASM].includes(file));
 if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP}, ${WASM} and ${RULES_WASM}`);
 if (problems.length > 0) fail([...new Set(problems)].sort().join('\n'));
 
 const kilobytes = (file: string): string => `${(statSync(join(out, file)).size / 1024).toFixed(1)} KiB`;
 console.log(`bundle ${check ? '(checked)' : out}: ${[MAIN, SOURCE_MAP, WASM, RULES_WASM].map(file => `${file} ${kilobytes(file)}`).join(', ')}`);
+{{- else if .VersionGraphPool }}
+const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM, VERSIONGRAPH_WASM].includes(file));
+if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP}, ${WASM} and ${VERSIONGRAPH_WASM}`);
+if (problems.length > 0) fail([...new Set(problems)].sort().join('\n'));
+
+const kilobytes = (file: string): string => `${(statSync(join(out, file)).size / 1024).toFixed(1)} KiB`;
+console.log(`bundle ${check ? '(checked)' : out}: ${[MAIN, SOURCE_MAP, WASM, VERSIONGRAPH_WASM].map(file => `${file} ${kilobytes(file)}`).join(', ')}`);
 {{- else }}
 const extra = readdirSync(out).filter(file => ![MAIN, SOURCE_MAP, WASM].includes(file));
 if (extra.length > 0) problems.push(`Bun.build wrote ${extra.join(', ')} beside ${MAIN}; a Worker's bundle is ${MAIN}, ${SOURCE_MAP} and ${WASM}`);

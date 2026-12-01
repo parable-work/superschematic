@@ -47,14 +47,17 @@ const (
 // The files of a server's bundle, the names its bundle.ts writes and the
 // version's modules carry (section 18.5): the main module, its source map,
 // superscalar's WebAssembly module, which the main module imports as
-// `./superscalar_wasm_bg.wasm`, and when the deployable runs table behaviors
+// `./superscalar_wasm_bg.wasm`, when the deployable runs table behaviors
 // (D103, #600), the behaviors' core's WebAssembly module, imported as
-// `./superschematic_rules_wasm.wasm`.
+// `./superschematic_rules_wasm.wasm`, and when the deployable serves a
+// version graph (D138, #592), the version graph core's WebAssembly module,
+// imported as `./superschematic_versiongraph.wasm`.
 const (
-	MainModule      = "main.js"
-	SourceMap       = "main.js.map"
-	WasmModule      = "superscalar_wasm_bg.wasm"
-	RulesWasmModule = "superschematic_rules_wasm.wasm"
+	MainModule             = "main.js"
+	SourceMap              = "main.js.map"
+	WasmModule             = "superscalar_wasm_bg.wasm"
+	RulesWasmModule        = "superschematic_rules_wasm.wasm"
+	VersionGraphWasmModule = "superschematic_versiongraph.wasm"
 )
 
 // BundleModules are the files of a server's bundle, the main module first,
@@ -266,7 +269,7 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	modules := make([]any, 0, len(BundleModules)+1)
+	modules := make([]any, 0, len(BundleModules)+2)
 	for _, m := range BundleModules {
 		modules = append(modules, map[string]any{
 			"name":        m.Name,
@@ -279,6 +282,13 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 			"name":        RulesWasmModule,
 			"contentType": "application/wasm",
 			"contentFile": ir.BundlePath(d.Name, RulesWasmModule),
+		})
+	}
+	if d.VersionGraph {
+		modules = append(modules, map[string]any{
+			"name":        VersionGraphWasmModule,
+			"contentType": "application/wasm",
+			"contentFile": ir.BundlePath(d.Name, VersionGraphWasmModule),
 		})
 	}
 	date := settingString(d.Settings, "compatibilityDate", CompatibilityDate)

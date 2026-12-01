@@ -1,6 +1,8 @@
 package rustrestgen
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -80,10 +82,10 @@ func TestWriteRustAPIGoldenGraphOperations(t *testing.T) {
 	}
 }
 
-// TestGraphOperationsNeedAPostgresDatabase: the graph operations run
-// through the graph's facade in the database's Rust types, on its pool, so
-// Deps without the types, and a database on a SQLite file, are refused.
-func TestGraphOperationsNeedAPostgresDatabase(t *testing.T) {
+// TestGraphOperationsNeedDatabaseTypes: the graph operations run through
+// the graph's facade in the database's Rust types, on its database, so
+// Deps without the types, or bound to another database, are refused.
+func TestGraphOperationsNeedDatabaseTypes(t *testing.T) {
 	_, db, _ := graphFixture.load(t)
 	const prefix = "rustrestgen: fixture-graph-api serves the operations of a version graph of fixture-version-graph-db (D138), "
 	for name, tc := range map[string]struct {
@@ -91,7 +93,6 @@ func TestGraphOperationsNeedAPostgresDatabase(t *testing.T) {
 		want string
 	}{
 		"no Rust types": {DepsInfo{Database: graphFixture.db}, "whose facade is in its Rust types, and fixture-version-graph-db generates none; enable outputs.types.rust in fixture-version-graph-db's config"},
-		"sqlite":        {DepsInfo{Database: graphFixture.db, SQLite: true, DatabaseTypesCrate: "types"}, "which lists sqlite first, and the Rust server runs a graph's facade on Postgres alone so far"},
 		"another db":    {DepsInfo{Database: "shop-db", DatabaseTypesCrate: "types"}, "and its Deps hold shop-db's pool"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -100,5 +101,64 @@ func TestGraphOperationsNeedAPostgresDatabase(t *testing.T) {
 				t.Errorf("SetDeps = %v,\nwant %s", err, prefix+tc.want)
 			}
 		})
+	}
+}
+
+// TestGraphOperationsOnSQLite verifies that a Rust API whose graph database
+// lists sqlite first generates the SQLite fixed-layout facade backend and
+// enables the sqlite feature on superschematic-versiongraph-engine.
+func TestGraphOperationsOnSQLite(t *testing.T) {
+	_, db, _ := graphFixture.load(t)
+	output := graphFixture.generate(t, db)
+	if err := output.SetDeps(DepsInfo{
+		Database:           graphFixture.db,
+		SQLite:             true,
+		DatabaseTypesCrate: naming.Default().RustTypesCrate(graphFixture.db),
+		DatabaseTypesPath:  "../../types/rust/" + graphFixture.db,
+	}); err != nil {
+		t.Fatalf("set deps for sqlite: %v", err)
+	}
+	paths := naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust", ScalarRust: "/repo/third_party/superscalar/crates/core", VersionGraphRust: "/repo/runtime/versiongraph/rust-engine"}
+	if err := SetReplacePaths(output, paths, "/repo/schemas/dist/api/"+graphFixture.api); err != nil {
+		t.Fatalf("set replace paths: %v", err)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	generated := map[string]string{}
+	for _, file := range []string{"Cargo.toml", "src/graphs.rs", "src/deps.rs"} {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		generated[file] = string(data)
+	}
+	for file, wants := range map[string][]string{
+		"Cargo.toml": {
+			`superschematic-versiongraph-engine = { path = "../../../../runtime/versiongraph/rust-engine", features = ["sqlite"] }`,
+			`features = ["sqlite"]`,
+		},
+		"src/graphs.rs": {
+			"engine::sqlite::Adapter::new(",
+			"database_types::RECIPE_GRAPH_DESCRIPTOR",
+			"impl engine::sqlite::Client for GraphSqlite",
+			"pub fn new(db: Arc<Database>) -> Self",
+			"SELECT id, parent_ref_id FROM graph_ref WHERE graph = ?1",
+			"SELECT 1 FROM graph_commit WHERE graph = ?1 AND id = ?2 AND root_id = ?3 LIMIT 1",
+		},
+		"src/deps.rs": {
+			"pub db: Arc<Database>",
+			"graphs: crate::graphs::Graphs::new(db),",
+		},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(generated[file], want) {
+				t.Errorf("%s lacks %q:\n%s", file, want, generated[file])
+			}
+		}
+	}
+	if strings.Contains(generated["src/graphs.rs"], "GraphPool") {
+		t.Error("SQLite src/graphs.rs must not emit Postgres GraphPool")
 	}
 }

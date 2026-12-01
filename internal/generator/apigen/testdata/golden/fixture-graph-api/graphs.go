@@ -27,24 +27,31 @@ import (
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/engine"
 )
 
-// Graphs are the facades of the version graphs of fixture-version-graph-db whose
-// operations the API serves (D138), each of which runs them in a
+// Graphs are the ORM and facades of the version graphs of fixture-version-graph-db
+// whose operations the API serves (D138), each of which runs them in a
 // transaction of the ORM's pool. GraphsOf builds them from the ORM.
 type Graphs struct {
+	// DB is the ORM of fixture-version-graph-db, through which the graph
+	// operations read roots, refs and commits (D138).
+	DB orm.DatabaseInterface
 	// Recipe is the facade of the Recipe graph, which RecipeOperations serves:
 	// db.RecipeGraph().
 	Recipe *orm.RecipeGraph
 }
 
-// GraphsOf are the facades of db's version graphs the API serves.
+// GraphsOf are the ORM and facades of db's version graphs the API serves.
 func GraphsOf(db *orm.Database) Graphs {
 	return Graphs{
+		DB:     db,
 		Recipe: db.RecipeGraph(),
 	}
 }
 
-// validate checks that each facade is given.
+// validate checks that the ORM and each facade are given.
 func (g Graphs) validate() error {
+	if g.DB == nil {
+		return errors.New("Config.Graphs.DB is required: the ORM of fixture-version-graph-db, through which the graph operations read roots, refs and commits (D138)")
+	}
 	if g.Recipe == nil {
 		return errors.New("Config.Graphs.Recipe is required: the facade of the Recipe version graph, which runs the graph operations of RecipeOperations (D138)")
 	}
@@ -75,13 +82,15 @@ func graphWriting(ctx context.Context) (context.Context, error) {
 	return orm.WithUserID(ctx, caller), nil
 }
 
-// graphReading is ctx for a read of the graph, which records no actor: the
-// caller's, or the system's for a caller whose subject is no UUID.
+// graphReading is ctx for a read of the graph, which records no actor: it
+// preserves the caller context (including any per-record access principal)
+// and sets SystemActorID only when no UUID user ID is present so non-UUID
+// callers can read without escalating access privileges.
 func graphReading(ctx context.Context) context.Context {
 	if orm.HasUserID(ctx) {
 		return ctx
 	}
-	return orm.AsSystem(ctx)
+	return orm.WithUserID(ctx, orm.SystemActorID)
 }
 
 // graphLifted reports whether the request's caller holds override, the
@@ -152,12 +161,16 @@ type recipeOperationsRoutes struct {
 
 // root reads the Recipe row the path names: 404 for a key that holds no
 // live row.
-func (g *recipeOperationsRoutes) root(ctx context.Context, key types.IdentityUUID) error {
+func (g *recipeOperationsRoutes) root(ctx context.Context, key types.IdentityUUID, write bool) error {
 	_, err := g.db.GetRecipeRepository().FindOne(ctx, &orm.RecipeFilter{Id: &orm.UUIDFilter{Eq: &key}}, &orm.RecipeFindOptions{Fields: orm.RecipeFields{Id: true}})
 	if errors.Is(err, orm.ErrNotFound) {
 		return runtimegraphroutes.NotFound("Recipe not found")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	_ = write
+	return nil
 }
 
 // ref reads the live ref id of root: 404 for one that does not exist, a
@@ -315,7 +328,7 @@ func (g *recipeOperationsRoutes) resolutions(resolutions []runtimegraphroutes.Re
 
 // Materialize serves GET /api/recipes/{id}/commits/{commit}: Recipe's materialize (D138).
 func (g *recipeOperationsRoutes) Materialize(ctx context.Context, id types.IdentityUUID, commit types.IdentityUUID) (*types.RecipeGraphTree, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	if err := g.commit(ctx, id, commit); err != nil {
@@ -338,7 +351,7 @@ func (g *recipeOperationsRoutes) Materialize(ctx context.Context, id types.Ident
 
 // Diff serves GET /api/recipes/{id}/diff: Recipe's diff (D138).
 func (g *recipeOperationsRoutes) Diff(ctx context.Context, id types.IdentityUUID, from types.IdentityUUID, to types.IdentityUUID) ([]types.RecipeGraphChange, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	if err := g.commit(ctx, id, from); err != nil {
@@ -364,7 +377,7 @@ func (g *recipeOperationsRoutes) Diff(ctx context.Context, id types.IdentityUUID
 
 // EntityHistory serves GET /api/recipes/{id}/entities/{kind}/{key}/history: Recipe's entityHistory (D138).
 func (g *recipeOperationsRoutes) EntityHistory(ctx context.Context, id types.IdentityUUID, kind string, key types.IdentityUUID) ([]types.RecipeGraphEntityChange, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	if recipeOperationsGraph.Kind(kind) == nil {
@@ -391,7 +404,7 @@ func (g *recipeOperationsRoutes) EntityHistory(ctx context.Context, id types.Ide
 
 // Branch serves POST /api/recipes/{id}/refs: Recipe's branch (D138).
 func (g *recipeOperationsRoutes) Branch(ctx context.Context, id types.IdentityUUID, input *types.RecipeGraphBranchInput) (*types.RecipeGraphRef, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.BranchInput
@@ -446,7 +459,7 @@ func (g *recipeOperationsRoutes) Branch(ctx context.Context, id types.IdentityUU
 
 // Arrange serves POST /api/recipes/{id}/refs/{ref}/arrange: Recipe's arrange (D138).
 func (g *recipeOperationsRoutes) Arrange(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphArrangeInput) (*types.RecipeGraphSaveResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.ArrangeInput
@@ -485,7 +498,7 @@ func (g *recipeOperationsRoutes) Arrange(ctx context.Context, id types.IdentityU
 
 // Commit serves POST /api/recipes/{id}/refs/{ref}/commit: Recipe's commit (D138).
 func (g *recipeOperationsRoutes) Commit(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphCommitInput) (*types.RecipeGraphCommitResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.CommitInput
@@ -517,7 +530,7 @@ func (g *recipeOperationsRoutes) Commit(ctx context.Context, id types.IdentityUU
 
 // Discard serves POST /api/recipes/{id}/refs/{ref}/discard: Recipe's discard (D138).
 func (g *recipeOperationsRoutes) Discard(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphDiscardInput) (*bool, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.VersionInput
@@ -546,7 +559,7 @@ func (g *recipeOperationsRoutes) Discard(ctx context.Context, id types.IdentityU
 
 // Save serves PUT /api/recipes/{id}/refs/{ref}/edits: Recipe's save (D138).
 func (g *recipeOperationsRoutes) Save(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphSaveInput) (*types.RecipeGraphSaveResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.SaveInput
@@ -586,7 +599,7 @@ func (g *recipeOperationsRoutes) Save(ctx context.Context, id types.IdentityUUID
 
 // History serves GET /api/recipes/{id}/refs/{ref}/history: Recipe's history (D138).
 func (g *recipeOperationsRoutes) History(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID) ([]types.RecipeGraphCommit, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	row, err := g.ref(ctx, id, ref, false)
@@ -606,7 +619,7 @@ func (g *recipeOperationsRoutes) History(ctx context.Context, id types.IdentityU
 
 // Merge serves POST /api/recipes/{id}/refs/{ref}/merge: Recipe's merge (D138).
 func (g *recipeOperationsRoutes) Merge(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphMergeInput) (*types.RecipeGraphMergeResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.MergeInput
@@ -658,7 +671,7 @@ func (g *recipeOperationsRoutes) Merge(ctx context.Context, id types.IdentityUUI
 
 // Rebase serves POST /api/recipes/{id}/refs/{ref}/rebase: Recipe's rebase (D138).
 func (g *recipeOperationsRoutes) Rebase(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphRebaseInput) (*types.RecipeGraphMergeResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.RebaseInput
@@ -690,7 +703,7 @@ func (g *recipeOperationsRoutes) Rebase(ctx context.Context, id types.IdentityUU
 
 // Revert serves POST /api/recipes/{id}/refs/{ref}/revert: Recipe's revert (D138).
 func (g *recipeOperationsRoutes) Revert(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphRevertInput) (*types.RecipeGraphCommitResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.RevertInput
@@ -725,7 +738,7 @@ func (g *recipeOperationsRoutes) Revert(ctx context.Context, id types.IdentityUU
 
 // Seal serves POST /api/recipes/{id}/refs/{ref}/seal: Recipe's seal (D138).
 func (g *recipeOperationsRoutes) Seal(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID, input *types.RecipeGraphSealInput) (*types.RecipeGraphCommitResult, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.VersionInput
@@ -757,7 +770,7 @@ func (g *recipeOperationsRoutes) Seal(ctx context.Context, id types.IdentityUUID
 
 // Compose serves GET /api/recipes/{id}/refs/{ref}/tree: Recipe's compose (D138).
 func (g *recipeOperationsRoutes) Compose(ctx context.Context, id types.IdentityUUID, ref types.IdentityUUID) (*types.RecipeGraphTree, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	row, err := g.ref(ctx, id, ref, false)
@@ -781,7 +794,7 @@ func (g *recipeOperationsRoutes) Compose(ctx context.Context, id types.IdentityU
 
 // Release serves POST /api/recipes/{id}/release: Recipe's release (D138).
 func (g *recipeOperationsRoutes) Release(ctx context.Context, id types.IdentityUUID, input *types.RecipeGraphReleaseInput) (*types.RecipeGraphRelease, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, true); err != nil {
 		return nil, err
 	}
 	var body runtimegraphroutes.ReleaseInput
@@ -812,7 +825,7 @@ func (g *recipeOperationsRoutes) Release(ctx context.Context, id types.IdentityU
 
 // Released serves GET /api/recipes/{id}/released: Recipe's released (D138).
 func (g *recipeOperationsRoutes) Released(ctx context.Context, id types.IdentityUUID) (*types.RecipeGraphReleased, error) {
-	if err := g.root(ctx, id); err != nil {
+	if err := g.root(ctx, id, false); err != nil {
 		return nil, err
 	}
 	released, err := g.graph.Released(graphReading(ctx), id)

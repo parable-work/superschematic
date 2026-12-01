@@ -104,3 +104,62 @@ func TestGoServerOfGraphOperations(t *testing.T) {
 		t.Fatalf("Plan without a database = %v, want an error containing %q", err, want)
 	}
 }
+
+// TestGoServerOfPublicGraphAPIWithSeparateAuthDB verifies that servergen
+// plans and wires a public Go graph API whose auth database differs from
+// its graph database: Config.DB (and IdentityStore) receives the auth ORM
+// while Config.Graphs receives GraphsOf(graphORM).
+func TestGoServerOfPublicGraphAPIWithSeparateAuthDB(t *testing.T) {
+	for name, depsIsAuth := range map[string]bool{
+		"deps holds graph DB": false,
+		"deps holds auth DB":  true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoRoot := testpaths.TempDir(t)
+			paths := naming.LocalPaths{
+				ScalarGo:      filepath.Join(repoRoot, "third_party", "superscalar", "go"),
+				HTTPRuntimeGo: filepath.Join(repoRoot, "runtime", "http", "go"),
+			}
+			in := goGraphInput(repoRoot, paths)
+			n := naming.Default()
+			out := filepath.Join(repoRoot, "schemas", "dist")
+			o := in.APIs[0].Output
+			o.IsPublic = true
+			o.UpstreamSchema = "auth-db"
+			o.ORMModule = n.GoORMModule("auth-db")
+			o.Auth.Identity = true
+			if depsIsAuth {
+				o.Deps = apigen.DepsInfo{Database: "auth-db", ORMModule: n.GoORMModule("auth-db")}
+				o.EnvConfig.Derived = []envgen.DerivedField{
+					{Key: "AUTH_DB_DATABASE", GoName: "AuthDbDatabase", Kind: ir.EdgeSQL, Service: "auth-db"},
+					{Key: "FIXTURE_VERSION_GRAPH_DB_DATABASE", GoName: "FixtureVersionGraphDbDatabase", Kind: ir.EdgeSQL, Service: "fixture-version-graph-db"},
+				}
+			}
+			in.Modules = append(in.Modules,
+				servergen.Module{Path: n.GoORMModule("auth-db"), Dir: filepath.Join(out, "orm", "auth-db"), Direct: true},
+				servergen.Module{Path: n.GoTypesModule("auth-db"), Dir: filepath.Join(out, "types", "go", "auth-db")},
+			)
+			s, err := servergen.Plan(in)
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			if err := servergen.Write(s, in.Dir); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			mainBytes, err := os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			main := string(mainBytes)
+			for _, pat := range []string{
+				`fixturegraphapi\.NewIdentity\(authDbIdentityStore,`,
+				`DB: +authDb,`,
+				`Graphs: +fixturegraphapi\.GraphsOf\(fixtureVersionGraphDb\),`,
+			} {
+				if !regexp.MustCompile(pat).MatchString(main) {
+					t.Errorf("main.go lacks %q:\n%s", pat, main)
+				}
+			}
+		})
+	}
+}

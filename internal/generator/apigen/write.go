@@ -287,7 +287,7 @@ func SetReplacePaths(output *APIOutput, paths naming.LocalPaths, outputDir strin
 	if output.PtrReplacePath, err = naming.RelPath(outputDir, paths.Ptr); err != nil {
 		return fmt.Errorf("ptr replace path: %w", err)
 	}
-	if (output.IsPublic && output.UpstreamVersionGraph) || output.Deps.VersionGraph {
+	if (output.IsPublic && output.UpstreamVersionGraph) || output.Deps.VersionGraph || output.HasGraphEndpoints() {
 		if output.VersionGraphReplacePath, err = naming.RelPath(outputDir, paths.VersionGraphGo); err != nil {
 			return fmt.Errorf("version-graph binding replace path: %w", err)
 		}
@@ -310,7 +310,7 @@ func SetReplacePaths(output *APIOutput, paths naming.LocalPaths, outputDir strin
 func SetReleasePins(output *APIOutput, pins naming.Pins) {
 	n := output.Naming
 	modules := []string{n.HTTPRuntimeGoModule, n.SchemaRuntimeGoModule, n.SchemaIRGoModule, n.ScalarGoModule}
-	if (output.IsPublic && output.UpstreamVersionGraph) || output.Deps.VersionGraph {
+	if (output.IsPublic && output.UpstreamVersionGraph) || output.Deps.VersionGraph || output.HasGraphEndpoints() {
 		modules = append(modules, n.VersionGraphGoModule)
 	}
 	if output.Deps.Rules {

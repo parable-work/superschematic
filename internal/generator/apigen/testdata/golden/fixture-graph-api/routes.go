@@ -155,7 +155,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/commits/{commit}",
-			Handler: createRecipeMaterializeHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeMaterializeHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -164,7 +164,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/diff",
-			Handler: createRecipeDiffHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeDiffHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -173,7 +173,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/entities/{kind}/{key}/history",
-			Handler: createRecipeEntityHistoryHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeEntityHistoryHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -182,7 +182,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs",
-			Handler: createRecipeBranchHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeBranchHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -191,7 +191,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/arrange",
-			Handler: createRecipeArrangeHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeArrangeHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -200,7 +200,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/commit",
-			Handler: createRecipeCommitHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeCommitHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -209,7 +209,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/discard",
-			Handler: createRecipeDiscardHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeDiscardHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -218,7 +218,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "PUT",
 			Path:    "/recipes/{id}/refs/{ref}/edits",
-			Handler: createRecipeSaveHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeSaveHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -227,7 +227,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/refs/{ref}/history",
-			Handler: createRecipeHistoryHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeHistoryHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -236,7 +236,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/merge",
-			Handler: createRecipeMergeHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeMergeHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -245,7 +245,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/rebase",
-			Handler: createRecipeRebaseHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeRebaseHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -254,7 +254,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/revert",
-			Handler: createRecipeRevertHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeRevertHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -263,7 +263,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/refs/{ref}/seal",
-			Handler: createRecipeSealHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeSealHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -272,7 +272,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/refs/{ref}/tree",
-			Handler: createRecipeComposeHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeComposeHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},
@@ -281,7 +281,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/recipes/{id}/release",
-			Handler: createRecipeReleaseHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeReleaseHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.release"),
 			},
@@ -290,7 +290,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "GET",
 			Path:    "/recipes/{id}/released",
-			Handler: createRecipeReleasedHandler(&recipeOperationsRoutes{db: cfg.DB, graph: cfg.Graphs.Recipe}),
+			Handler: createRecipeReleasedHandler(&recipeOperationsRoutes{db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe}),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("recipes.write"),
 			},

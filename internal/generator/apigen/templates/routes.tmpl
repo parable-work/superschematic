@@ -625,7 +625,7 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 {{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB)
 {{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB))
 {{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB)
-{{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.DB, graph: cfg.Graphs.{{ .GraphMember }}})
+{{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}})
 {{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}})
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB})
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound})

@@ -24,8 +24,7 @@ const graphServerDatabaseEnv = "SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL"
 
 // graphOperationCases are the cases graphOperationsTest runs, by name: the
 // end-to-end scenario of D138 the TypeScript server's graph operations are
-// held to (tsrestgen's graphCases), but its MCP case, which a Go server of
-// fixture-graph-api has no endpoint for.
+// held to (tsrestgen's graphCases), including the MCP endpoint case.
 var graphOperationCases = []string{
 	"branch creates the primary line of a root that has none, and a change set of it",
 	"save writes rows with order keys, and the tree reads them back",
@@ -41,6 +40,7 @@ var graphOperationCases = []string{
 	"an input the core refuses is unprocessable",
 	"a root, a ref or a commit that is not this root's is not found",
 	"a caller without the route's permission is refused by the API's auth, and a write needs a caller who is a UUID",
+	"the MCP tools are listed, and calling one runs the operation",
 }
 
 // buildGraphFixture builds fixture-version-graph-db and fixture-graph-api
@@ -69,7 +69,7 @@ func buildGraphFixture(t *testing.T, outputRoot, language string) *Result {
 		}
 		rustTypes(cfg)
 		if service == "fixture-graph-api" {
-			cfg.Outputs["api"] = map[string]any{"enabled": true, "language": language}
+			cfg.Outputs["api"] = map[string]any{"enabled": true, "language": language, "mcp": true}
 		}
 		result, err = Run(schema, cfg, Options{
 			OutputRoot: outputRoot,
@@ -167,6 +167,7 @@ func TestGraphOperationsGoServerServesTheGraph(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"graphs.go":     {"func (g *recipeOperationsRoutes) EntityHistory(", "func GraphsOf(db *orm.Database) Graphs {"},
 		"interfaces.go": {"GetRecipe(ctx context.Context, id types.IdentityUUID) (*types.Recipe, error)"},
+		"mcp.go":        {"const mcpTools =", "func mcpEndpoint("},
 	} {
 		data, err := os.ReadFile(filepath.Join(apiDir, file))
 		if err != nil {
@@ -438,6 +439,49 @@ func (c client) do(method, path string, body any) reply {
 func (c client) get(path string) reply            { return c.do(http.MethodGet, path, nil) }
 func (c client) post(path string, body any) reply { return c.do(http.MethodPost, path, body) }
 func (c client) put(path string, body any) reply  { return c.do(http.MethodPut, path, body) }
+
+func (c client) mcp(method string, params any) map[string]any {
+	c.t.Helper()
+	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	if params != nil {
+		payload["params"] = params
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, c.base+"/api/mcp", bytes.NewReader(encoded))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		c.t.Fatalf("POST /api/mcp %s: status %d, body %s", method, response.StatusCode, raw)
+	}
+	text := string(raw)
+	if !strings.HasPrefix(text, "event: message\ndata: ") {
+		c.t.Fatalf("POST /api/mcp %s: expected SSE message frame, got %q", method, text)
+	}
+	frame := strings.TrimSuffix(strings.TrimPrefix(text, "event: message\ndata: "), "\n\n")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(frame), &out); err != nil {
+		c.t.Fatalf("POST /api/mcp %s: decode %q: %v", method, frame, err)
+	}
+	return out
+}
 
 // id is an ID's hyphenated text, whichever form the wire gave it in.
 func id(t *testing.T, value any) string {
@@ -958,6 +1002,101 @@ func TestGraphOperations(t *testing.T) {
 		refused(t, "sam's branch", samC.post("/recipes/"+recipe+"/refs", map[string]any{"name": "mine"}), 403, "no_actor", "")
 		if tree := samC.get("/recipes/" + recipe + "/refs/" + draft.id + "/tree").object(t); len(tree["part"].([]any)) != 3 {
 			t.Errorf("sam's read: %v", tree)
+		}
+	})
+
+	t.Run("the MCP tools are listed, and calling one runs the operation", func(t *testing.T) {
+		// A caller is listed the tools their permissions reach: pat may release.
+		patListed := patC.mcp("tools/list", nil)
+		patTools, _ := member(patListed, "result.tools").([]any)
+		annListed := annC.mcp("tools/list", nil)
+		annToolsRaw, _ := member(annListed, "result.tools").([]any)
+		var annNames []string
+		for _, item := range annToolsRaw {
+			if name, ok := member(item, "name").(string); ok {
+				annNames = append(annNames, name)
+			}
+		}
+		if !slices.Contains(annNames, "recipe_save") {
+			t.Errorf("ann's tools lack recipe_save: %v", annNames)
+		}
+		if slices.Contains(annNames, "recipe_release") {
+			t.Errorf("ann's tools include recipe_release: %v", annNames)
+		}
+		var names []string
+		var saveTool map[string]any
+		for _, item := range patTools {
+			tool, _ := item.(map[string]any)
+			name, _ := tool["name"].(string)
+			if strings.HasPrefix(name, "recipe_") {
+				names = append(names, name)
+			}
+			if name == "recipe_save" {
+				saveTool = tool
+			}
+		}
+		sort.Strings(names)
+		wantNames := []string{
+			"recipe_arrange",
+			"recipe_branch",
+			"recipe_commit",
+			"recipe_compose",
+			"recipe_diff",
+			"recipe_discard",
+			"recipe_entity_history",
+			"recipe_history",
+			"recipe_materialize",
+			"recipe_merge",
+			"recipe_rebase",
+			"recipe_release",
+			"recipe_released",
+			"recipe_revert",
+			"recipe_save",
+			"recipe_seal",
+		}
+		if !slices.Equal(names, wantNames) {
+			t.Errorf("pat's recipe tools = %v, want %v", names, wantNames)
+		}
+		if saveTool == nil {
+			t.Fatalf("pat's tools lack recipe_save: %v", patTools)
+		}
+		props, _ := member(saveTool, "inputSchema.properties").(map[string]any)
+		var propNames []string
+		for key := range props {
+			propNames = append(propNames, key)
+		}
+		sort.Strings(propNames)
+		if !slices.Equal(propNames, []string{"edits", "id", "ref", "version"}) {
+			t.Errorf("recipe_save inputSchema.properties = %v", propNames)
+		}
+
+		bread := newRecipe("Bread")
+		branched := annC.mcp("tools/call", map[string]any{
+			"name":      "recipe_branch",
+			"arguments": map[string]any{"id": bread, "name": "draft"},
+		})
+		branchResult, _ := branched["result"].(map[string]any)
+		if branchResult == nil || branchResult["isError"] == true {
+			t.Fatalf("recipe_branch via MCP failed: %v", branched)
+		}
+		branchContent, _ := branchResult["structuredContent"].(map[string]any)
+		if id(t, branchContent["root"]) != bread || branchContent["name"] != "draft" {
+			t.Errorf("recipe_branch structuredContent: %v", branchContent)
+		}
+		composed := annC.mcp("tools/call", map[string]any{
+			"name":      "recipe_compose",
+			"arguments": map[string]any{"id": bread, "ref": id(t, branchContent["id"])},
+		})
+		composeResult, _ := composed["result"].(map[string]any)
+		if composeResult == nil || composeResult["isError"] == true {
+			t.Fatalf("recipe_compose via MCP failed: %v", composed)
+		}
+		composeContent, _ := composeResult["structuredContent"].(map[string]any)
+		if parts, ok := composeContent["part"].([]any); !ok || len(parts) != 0 {
+			t.Errorf("recipe_compose part: %v", composeContent)
+		}
+		if findings, ok := composeContent["findings"].([]any); !ok || len(findings) != 0 {
+			t.Errorf("recipe_compose findings: %v", composeContent)
 		}
 	})
 }

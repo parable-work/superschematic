@@ -95,6 +95,9 @@ func (r *resolver) deriveEdges() {
 				if r.services[db] != nil && r.services[db].Rules {
 					d.res.Rules = true
 				}
+				if r.services[db] != nil && r.services[db].VersionGraph {
+					d.res.VersionGraph = true
+				}
 				// A server or worker whose API connects to a source database
 				// reads or writes the stack's search database (#740); addEdge
 				// deduplicates when the search database is already db.

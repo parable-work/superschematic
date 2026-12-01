@@ -568,6 +568,17 @@ type API struct {
 	// Database is the ORM Deps.DB holds, nil without one.
 	Database *Database
 
+	// AuthDatabase is the ORM of the API's auth schema when it differs from
+	// Database (a public API whose graph operations run on another database,
+	// D138); nil when they are the same database.
+	AuthDatabase *Database
+
+	// GraphDatabase is the ORM of the API's graph database when it differs
+	// from Database (a public API whose Deps.DB is its auth schema while its
+	// graph operations run on another database, D138); nil when they are the
+	// same database.
+	GraphDatabase *Database
+
 	// Calls are Deps' clients.
 	Calls []Call
 
@@ -619,6 +630,24 @@ type API struct {
 	MCP                  bool
 	MCPConfirmationKey   string
 	MCPConfirmationStore *MemoryStore
+}
+
+// ConfigDB is the database passed to Config.DB and the API's identity store:
+// AuthDatabase when the API's auth schema differs from Deps.DB, else Database.
+func (a *API) ConfigDB() *Database {
+	if a.AuthDatabase != nil {
+		return a.AuthDatabase
+	}
+	return a.Database
+}
+
+// GraphsDB is the database passed to GraphsOf: GraphDatabase when the API's
+// graph database differs from Deps.DB, else Database.
+func (a *API) GraphsDB() *Database {
+	if a.GraphDatabase != nil {
+		return a.GraphDatabase
+	}
+	return a.Database
 }
 
 // Call is a client in an API's Deps.
@@ -1003,8 +1032,33 @@ func Plan(in Input) (*Server, error) {
 				}
 			}
 		}
-		if o.IsPublic && o.Deps.Database != o.UpstreamSchema {
+		if o.IsPublic && o.Deps.Database != o.UpstreamSchema && !o.HasGraphEndpoints() {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, whose Deps database %q is not its auth database %q", in.Stack, in.Server, o.SchemaName, o.Deps.Database, o.UpstreamSchema)
+		}
+		openExtraDB := func(service, module string) *Database {
+			if d := databases[service]; d != nil {
+				return d
+			}
+			stem := taken.take(varStem(service))
+			d := &Database{
+				Service: service,
+				Var:     stem,
+				Package: taken.take(packageName(service) + "orm"),
+				Module:  module,
+			}
+			if goName, ok := derived[string(ir.EdgeSQL)+" "+service]; ok && api.Config {
+				d.Field = derived[string(ir.EdgeSQL)+" field "+service]
+				d.From = api.Var + "Config." + goName
+			} else {
+				d.Field = in.Naming.OrDefault().DerivedFields.FieldNames().Field(ir.EdgeSQL, service)
+				d.LoadFromEnv = true
+			}
+			databases[service] = d
+			s.Databases = append(s.Databases, d)
+			if slices.Contains(in.CloudSQL, service) && !slices.Contains(s.CloudSQL, service) {
+				s.CloudSQL = append(s.CloudSQL, service)
+			}
+			return d
 		}
 		if db := o.Deps.Database; db != "" {
 			d := databases[db]
@@ -1039,6 +1093,9 @@ func Plan(in Input) (*Server, error) {
 			}
 			api.Database = d
 		}
+		if o.IsPublic && o.HasGraphEndpoints() && o.UpstreamSchema != "" && o.Deps.Database != o.UpstreamSchema {
+			api.AuthDatabase = openExtraDB(o.UpstreamSchema, o.ORMModule)
+		}
 		if api.Behaviors && api.Database == nil {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, whose behavior operations run through the ORM of its database (D103), and it has no database", in.Stack, in.Server, o.SchemaName)
 		}
@@ -1055,8 +1112,13 @@ func Plan(in Input) (*Server, error) {
 				return nil, err
 			}
 		}
-		if api.Graphs && api.Database == nil {
-			return nil, fmt.Errorf("stack %s: server %s serves %s, whose graph operations run through the ORM of its database (D138), and it has no database", in.Stack, in.Server, o.SchemaName)
+		if api.Graphs {
+			if graphDB := o.GraphDatabase(); o.IsPublic && api.Database != nil && graphDB != "" && api.Database.Service != graphDB {
+				api.GraphDatabase = openExtraDB(graphDB, in.Naming.OrDefault().GoORMModule(graphDB))
+			}
+			if api.GraphsDB() == nil {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose graph operations run through the ORM of its database (D138), and it has no database", in.Stack, in.Server, o.SchemaName)
+			}
 		}
 		if api.Idempotent {
 			if api.Database == nil {
@@ -1065,7 +1127,7 @@ func Plan(in Input) (*Server, error) {
 			api.Database.Idempotency = true
 		}
 		if api.Identity {
-			d := api.Database
+			d := api.ConfigDB()
 			if d == nil {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime and has no database to build its identity store over", in.Stack, in.Server, o.SchemaName)
 			}

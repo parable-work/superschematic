@@ -211,6 +211,11 @@ type Service struct {
 	// core's WebAssembly module in Workers bundles.
 	Rules bool
 
+	// VersionGraph reports that a DB service declares a version graph
+	// (D138, #592), so deployables connected to it carry the version graph
+	// core's WebAssembly module in Workers bundles.
+	VersionGraph bool
+
 	// Subscribable reports that an API service declares at least one
 	// @subscribable read operation (#696), and MaxSubscriptionLifetimeSeconds
 	// holds the maximum effective maxLifetimeSeconds across them.

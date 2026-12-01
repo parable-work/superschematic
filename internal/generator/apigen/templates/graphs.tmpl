@@ -16,10 +16,16 @@ package {{ toPackageName .SchemaName }}
 import (
 	"context"
 	"errors"
+{{- if .Graphs.AccessHeld }}
+	"strings"
+{{- end }}
 
-	{{ .Graphs.DBTypes }} "{{ .Deps.DatabaseTypes }}"
-	orm "{{ .Deps.ORMModule }}"
+	{{ .Graphs.DBTypes }} "{{ .Graphs.DBTypesModule }}"
+	{{ .Graphs.ORM }} "{{ .Graphs.ORMModule }}"
 	types "{{ .TypesModule }}"
+{{- if .Graphs.AccessHeld }}
+	"github.com/jackc/pgx/v5"
+{{- end }}
 	runtimegraphroutes "{{ $.Naming.HTTPRuntimeGoModule }}/graphroutes"
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 	versiongraph "{{ $.Naming.VersionGraphGoModule }}"
@@ -27,28 +33,35 @@ import (
 	"{{ $.Naming.VersionGraphGoModule }}/engine"
 )
 
-// Graphs are the facades of the version graphs of {{ .Graphs.Database }} whose
-// operations the API serves (D138), each of which runs them in a
+// Graphs are the ORM and facades of the version graphs of {{ .Graphs.Database }}
+// whose operations the API serves (D138), each of which runs them in a
 // transaction of the ORM's pool. GraphsOf builds them from the ORM.
 type Graphs struct {
+	// DB is the ORM of {{ .Graphs.Database }}, through which the graph
+	// operations read roots, refs and commits (D138).
+	DB {{ .Graphs.ORM }}.DatabaseInterface
 {{- range .Graphs.Sets }}
 	// {{ .Member }} is the facade of the {{ .Graph }} graph, which {{ .Set }} serves:
 	// db.{{ .Facade }}().
-	{{ .Member }} *orm.{{ .Facade }}
+	{{ .Member }} *{{ $.Graphs.ORM }}.{{ .Facade }}
 {{- end }}
 }
 
-// GraphsOf are the facades of db's version graphs the API serves.
-func GraphsOf(db *orm.Database) Graphs {
+// GraphsOf are the ORM and facades of db's version graphs the API serves.
+func GraphsOf(db *{{ .Graphs.ORM }}.Database) Graphs {
 	return Graphs{
+		DB: db,
 {{- range .Graphs.Sets }}
 		{{ .Member }}: db.{{ .Facade }}(),
 {{- end }}
 	}
 }
 
-// validate checks that each facade is given.
+// validate checks that the ORM and each facade are given.
 func (g Graphs) validate() error {
+	if g.DB == nil {
+		return errors.New("Config.Graphs.DB is required: the ORM of {{ .Graphs.Database }}, through which the graph operations read roots, refs and commits (D138)")
+	}
 {{- range .Graphs.Sets }}
 	if g.{{ .Member }} == nil {
 		return errors.New("Config.Graphs.{{ .Member }} is required: the facade of the {{ .Graph }} version graph, which runs the graph operations of {{ .Set }} (D138)")
@@ -66,9 +79,21 @@ func graphCallerID(ctx context.Context) ({{ .Graphs.DBTypes }}.IdentityUUID, boo
 		var none {{ .Graphs.DBTypes }}.IdentityUUID
 		return none, false
 	}
-	id, err := orm.ParseUserID(subject)
+	id, err := {{ .Graphs.ORM }}.ParseUserID(subject)
 	return id, err == nil
 }
+{{- if .Graphs.SeparateDepsORM }}
+
+// graphCallerContext binds the request's caller onto the graph database's
+// ORM context when it differs from Deps.DB's ORM.
+func graphCallerContext(ctx context.Context) context.Context {
+{{- if .Graphs.Access }}
+	return {{ .Graphs.ORM }}.WithPrincipal(ctx, callerPrincipal(ctx))
+{{- else }}
+	return {{ .Graphs.ORM }}.WithCaller(ctx, callerPrincipal(ctx).Subject)
+{{- end }}
+}
+{{- end }}
 
 // graphWriting is ctx acting as the request's caller, whom the graph
 // records as a write's actor: 403 no_actor for a caller whose subject is
@@ -78,16 +103,18 @@ func graphWriting(ctx context.Context) (context.Context, error) {
 	if !ok {
 		return nil, runtimegraphroutes.NoActor()
 	}
-	return orm.WithUserID(ctx, caller), nil
+	return {{ .Graphs.ORM }}.WithUserID(ctx, caller), nil
 }
 
-// graphReading is ctx for a read of the graph, which records no actor: the
-// caller's, or the system's for a caller whose subject is no UUID.
+// graphReading is ctx for a read of the graph, which records no actor: it
+// preserves the caller context (including any per-record access principal)
+// and sets SystemActorID only when no UUID user ID is present so non-UUID
+// callers can read without escalating access privileges.
 func graphReading(ctx context.Context) context.Context {
-	if orm.HasUserID(ctx) {
+	if {{ .Graphs.ORM }}.HasUserID(ctx) {
 		return ctx
 	}
-	return orm.AsSystem(ctx)
+	return {{ .Graphs.ORM }}.WithUserID(ctx, {{ .Graphs.ORM }}.SystemActorID)
 }
 {{- if .Graphs.Lifts }}
 
@@ -114,7 +141,7 @@ func graphRefusal(err error) error {
 		message = core.Message
 	}
 	var findings any
-	var tree *orm.InvalidTreeError
+	var tree *{{ .Graphs.ORM }}.InvalidTreeError
 	if errors.As(err, &tree) {
 		findings = tree.Findings
 	}
@@ -153,18 +180,43 @@ var {{ .Var }} = &runtimegraphroutes.Set{
 // graph (D138): the root, its refs and its commits read through db, and
 // each operation run through graph.
 type {{ .Routes }} struct {
-	db    orm.DatabaseInterface
-	graph *orm.{{ .Facade }}
+	db    {{ $.Graphs.ORM }}.DatabaseInterface
+	graph *{{ $.Graphs.ORM }}.{{ .Facade }}
 }
 
 // root reads the {{ .Root }} row the path names: 404 for a key that holds no
-// live row.
-func (g *{{ .Routes }}) root(ctx context.Context, key types.IdentityUUID) error {
-	_, err := g.db.{{ .RootRepository }}().FindOne(ctx, &orm.{{ .Root }}Filter{ {{- .RootKeyGo }}: &orm.UUIDFilter{Eq: &key}}, &orm.{{ .Root }}FindOptions{Fields: orm.{{ .Root }}Fields{ {{- .RootKeyGo }}: true}})
-	if errors.Is(err, orm.ErrNotFound) {
+// live row{{ if $.Graphs.AccessHeld }} reachable by the caller (for read, or for write when write is true){{ end }}.
+func (g *{{ .Routes }}) root(ctx context.Context, key types.IdentityUUID, write bool) error {
+	_, err := g.db.{{ .RootRepository }}().FindOne(ctx, &{{ $.Graphs.ORM }}.{{ .Root }}Filter{ {{- .RootKeyGo }}: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &key}}, &{{ $.Graphs.ORM }}.{{ .Root }}FindOptions{Fields: {{ $.Graphs.ORM }}.{{ .Root }}Fields{ {{- .RootKeyGo }}: true}})
+	if errors.Is(err, {{ $.Graphs.ORM }}.ErrNotFound) {
 		return runtimegraphroutes.NotFound({{ printf "%q" (printf "%s not found" .Root) }})
 	}
-	return err
+	if err != nil {
+		return err
+	}
+{{- if $.Graphs.AccessHeld }}
+	if write {
+		args := []any{key.ToUUID()}
+		if conds := {{ $.Graphs.ORM }}.AccessConditions(ctx, {{ printf "%q" .Root }}, &args, 1, true); len(conds) > 0 {
+			q, ok := g.db.(interface {
+				QueryRow(context.Context, string, ...any) pgx.Row
+			})
+			if !ok {
+				return runtimegraphroutes.NotFound({{ printf "%q" (printf "%s not found" .Root) }})
+			}
+			var reachable bool
+			if err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+{{ printf "%q" .RootTableQuoted }}+" WHERE "+{{ printf "%q" (printf "%s = $1" .RootKeyQualified) }}{{ if .RootSoftDeleteQualified }}+" AND "+{{ printf "%q" (printf "%s IS NULL" .RootSoftDeleteQualified) }}{{ end }}+" AND "+strings.Join(conds, " AND ")+")", args...).Scan(&reachable); err != nil {
+				return err
+			}
+			if !reachable {
+				return runtimegraphroutes.NotFound({{ printf "%q" (printf "%s not found" .Root) }})
+			}
+		}
+	}
+{{- else }}
+	_ = write
+{{- end }}
+	return nil
 }
 
 // ref reads the live ref id of root: 404 for one that does not exist, a
@@ -174,16 +226,16 @@ func (g *{{ .Routes }}) root(ctx context.Context, key types.IdentityUUID) error 
 // the caller holds {{ if .Override }}{{ .Override }}{{ else }}no permission that lifts it{{ end }}.
 {{- end }}
 func (g *{{ .Routes }}) ref(ctx context.Context, root, id types.IdentityUUID, owned bool) (*{{ $.Graphs.DBTypes }}.{{ .Graph }}Ref, error) {
-	filter := &orm.{{ .Graph }}RefFilter{Id: &orm.UUIDFilter{Eq: &id}, RootID: &orm.UUIDFilter{Eq: &root}}
+	filter := &{{ $.Graphs.ORM }}.{{ .Graph }}RefFilter{Id: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &id}, RootID: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &root}}
 {{- if .ByMembers }}
 	if owned{{ if .Override }} && !graphLifted(ctx, {{ printf "%q" .Override }}){{ end }} {
 		caller, ok := graphCallerID(ctx)
 		if !ok {
 			return nil, runtimegraphroutes.NotFound("ref not found")
 		}
-		filter.AnyOf = []orm.{{ .Graph }}RefFilter{
+		filter.AnyOf = []{{ $.Graphs.ORM }}.{{ .Graph }}RefFilter{
 {{- range .ByMembers }}
-			{ {{- . }}: &orm.UUIDFilter{Eq: &caller}},
+			{ {{- . }}: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &caller}},
 {{- end }}
 		}
 	}
@@ -191,7 +243,7 @@ func (g *{{ .Routes }}) ref(ctx context.Context, root, id types.IdentityUUID, ow
 	_ = owned
 {{- end }}
 	row, err := g.db.{{ .RefRepository }}().FindOne(ctx, filter, nil)
-	if errors.Is(err, orm.ErrNotFound) {
+	if errors.Is(err, {{ $.Graphs.ORM }}.ErrNotFound) {
 		return nil, runtimegraphroutes.NotFound("ref not found")
 	}
 	return row, err
@@ -200,8 +252,8 @@ func (g *{{ .Routes }}) ref(ctx context.Context, root, id types.IdentityUUID, ow
 // primary reads root's primary line, nil for a root that has none.
 func (g *{{ .Routes }}) primary(ctx context.Context, root types.IdentityUUID) (*{{ $.Graphs.DBTypes }}.{{ .Graph }}Ref, error) {
 	none := true
-	row, err := g.db.{{ .RefRepository }}().FindOne(ctx, &orm.{{ .Graph }}RefFilter{RootID: &orm.UUIDFilter{Eq: &root}, ParentRefID: &orm.UUIDFilter{IsNull: &none}}, nil)
-	if errors.Is(err, orm.ErrNotFound) {
+	row, err := g.db.{{ .RefRepository }}().FindOne(ctx, &{{ $.Graphs.ORM }}.{{ .Graph }}RefFilter{RootID: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &root}, ParentRefID: &{{ $.Graphs.ORM }}.UUIDFilter{IsNull: &none}}, nil)
+	if errors.Is(err, {{ $.Graphs.ORM }}.ErrNotFound) {
 		return nil, nil
 	}
 	return row, err
@@ -210,8 +262,8 @@ func (g *{{ .Routes }}) primary(ctx context.Context, root types.IdentityUUID) (*
 // commit reads the commit id of root: 404 for one that does not exist and
 // one of another root.
 func (g *{{ .Routes }}) commit(ctx context.Context, root, id types.IdentityUUID) error {
-	_, err := g.db.{{ .CommitRepository }}().FindOne(ctx, &orm.{{ .Graph }}CommitFilter{Id: &orm.UUIDFilter{Eq: &id}, RootID: &orm.UUIDFilter{Eq: &root}}, &orm.{{ .Graph }}CommitFindOptions{Fields: orm.{{ .Graph }}CommitFields{Id: true}})
-	if errors.Is(err, orm.ErrNotFound) {
+	_, err := g.db.{{ .CommitRepository }}().FindOne(ctx, &{{ $.Graphs.ORM }}.{{ .Graph }}CommitFilter{Id: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &id}, RootID: &{{ $.Graphs.ORM }}.UUIDFilter{Eq: &root}}, &{{ $.Graphs.ORM }}.{{ .Graph }}CommitFindOptions{Fields: {{ $.Graphs.ORM }}.{{ .Graph }}CommitFields{Id: true}})
+	if errors.Is(err, {{ $.Graphs.ORM }}.ErrNotFound) {
 		return runtimegraphroutes.NotFound("commit not found")
 	}
 	return err
@@ -228,7 +280,7 @@ func (g *{{ .Routes }}) commits(ctx context.Context, rows []*{{ $.Graphs.DBTypes
 	}
 	snapshots := map[types.IdentityUUID]bool{}
 	if len(ids) > 0 {
-		found, _, err := g.db.{{ .CommitRepository }}().FindMany(ctx, &orm.{{ .Graph }}CommitFilter{Id: &orm.UUIDFilter{In: ids}, {{ .SnapshotFilter }}: &orm.ReferencedByFilter{Exists: true}}, &orm.{{ .Graph }}CommitFindOptions{Fields: orm.{{ .Graph }}CommitFields{Id: true}, Limit: len(ids), SkipCount: true})
+		found, _, err := g.db.{{ .CommitRepository }}().FindMany(ctx, &{{ $.Graphs.ORM }}.{{ .Graph }}CommitFilter{Id: &{{ $.Graphs.ORM }}.UUIDFilter{In: ids}, {{ .SnapshotFilter }}: &{{ $.Graphs.ORM }}.ReferencedByFilter{Exists: true}}, &{{ $.Graphs.ORM }}.{{ .Graph }}CommitFindOptions{Fields: {{ $.Graphs.ORM }}.{{ .Graph }}CommitFields{Id: true}, Limit: len(ids), SkipCount: true})
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +321,7 @@ func (g *{{ .Routes }}) commitResult(ctx context.Context, ref *{{ $.Graphs.DBTyp
 }
 
 // saveResult is a save's or an arrange's result as the API's type holds it.
-func (g *{{ .Routes }}) saveResult(saved *orm.{{ .Graph }}SaveResult) (runtimegraphroutes.Values, error) {
+func (g *{{ .Routes }}) saveResult(saved *{{ $.Graphs.ORM }}.{{ .Graph }}SaveResult) (runtimegraphroutes.Values, error) {
 	ref, err := runtimegraphroutes.RefView({{ .Var }}, saved.Ref)
 	if err != nil {
 		return nil, err
@@ -283,7 +335,7 @@ func (g *{{ .Routes }}) saveResult(saved *orm.{{ .Graph }}SaveResult) (runtimegr
 
 // mergeResult is a merge's or a rebase's result as the API's type holds
 // it: its conflicts, its ref and, unless none was written, its commit.
-func (g *{{ .Routes }}) mergeResult(ctx context.Context, merged *orm.{{ .Graph }}MergeResult) (runtimegraphroutes.Values, error) {
+func (g *{{ .Routes }}) mergeResult(ctx context.Context, merged *{{ $.Graphs.ORM }}.{{ .Graph }}MergeResult) (runtimegraphroutes.Values, error) {
 	out, err := g.commitResult(ctx, merged.Ref, merged.Commit)
 	if err != nil {
 		return nil, err
@@ -309,15 +361,15 @@ func (g *{{ .Routes }}) mergeResult(ctx context.Context, merged *orm.{{ .Graph }
 }
 
 // tree is a tree the facade returned as the API's tree type holds it.
-func (g *{{ .Routes }}) tree(tree *orm.{{ .Graph }}Tree) (runtimegraphroutes.Values, error) {
+func (g *{{ .Routes }}) tree(tree *{{ $.Graphs.ORM }}.{{ .Graph }}Tree) (runtimegraphroutes.Values, error) {
 	return runtimegraphroutes.Tree({{ .Var }}, tree, tree.ContentHash, tree.Findings)
 }
 
 // resolutions are the body's resolutions as the facade takes them.
-func (g *{{ .Routes }}) resolutions(resolutions []runtimegraphroutes.Resolution) []orm.{{ .Graph }}Resolution {
-	out := make([]orm.{{ .Graph }}Resolution, 0, len(resolutions))
+func (g *{{ .Routes }}) resolutions(resolutions []runtimegraphroutes.Resolution) []{{ $.Graphs.ORM }}.{{ .Graph }}Resolution {
+	out := make([]{{ $.Graphs.ORM }}.{{ .Graph }}Resolution, 0, len(resolutions))
 	for _, resolution := range resolutions {
-		out = append(out, orm.{{ .Graph }}Resolution{
+		out = append(out, {{ $.Graphs.ORM }}.{{ .Graph }}Resolution{
 			Kind:      {{ $.Graphs.DBTypes }}.{{ .Graph }}EntityKind(resolution.Kind),
 			EntityKey: resolution.EntityKey,
 			Path:      resolution.Path,
@@ -332,7 +384,10 @@ func (g *{{ .Routes }}) resolutions(resolutions []runtimegraphroutes.Resolution)
 
 // {{ .ShortImplName }} serves {{ .Method }} {{ .Path }}: {{ $set.Graph }}'s {{ $op }} (D138).
 func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- range .ArgQueryParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{- if .HasInput }}, input *types.{{ .InputType }}{{- end }}) ({{ .GoResultType }}, error) {
-	if err := g.root(ctx, {{ $set.RootKeyParam }}); err != nil {
+{{- if $.Graphs.SeparateDepsORM }}
+	ctx = graphCallerContext(ctx)
+{{- end }}
+	if err := g.root(ctx, {{ $set.RootKeyParam }}, {{ .GraphWrites }}); err != nil {
 		return nil, err
 	}
 {{- if .HasInput }}
@@ -391,7 +446,7 @@ func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .P
 	if err != nil {
 		return nil, err
 	}
-	var edits orm.{{ $set.Graph }}Edits
+	var edits {{ $.Graphs.ORM }}.{{ $set.Graph }}Edits
 	if err := runtimegraphroutes.Recode(raw, &edits); err != nil {
 		return nil, err
 	}
@@ -430,7 +485,7 @@ func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .P
 	if err != nil {
 		return nil, err
 	}
-	committed, err := g.graph.Commit(writing, *row.Id, body.Version, orm.{{ $set.Graph }}CommitOptions{Message: runtimegraphroutes.Message(body.Message), Tag: runtimegraphroutes.Tagged(body.Tag)})
+	committed, err := g.graph.Commit(writing, *row.Id, body.Version, {{ $.Graphs.ORM }}.{{ $set.Graph }}CommitOptions{Message: runtimegraphroutes.Message(body.Message), Tag: runtimegraphroutes.Tagged(body.Tag)})
 	if err != nil {
 		return nil, graphRefusal(err)
 	}
@@ -478,7 +533,7 @@ func (g *{{ $set.Routes }}) {{ .ShortImplName }}(ctx context.Context{{- range .P
 			return nil, err
 		}
 	}
-	merged, err := g.graph.Merge(writing, *source.Id, into, body.Version, g.resolutions(body.Resolutions), orm.{{ $set.Graph }}CommitOptions{Message: runtimegraphroutes.Message(body.Message), Tag: runtimegraphroutes.Tagged(body.Tag)})
+	merged, err := g.graph.Merge(writing, *source.Id, into, body.Version, g.resolutions(body.Resolutions), {{ $.Graphs.ORM }}.{{ $set.Graph }}CommitOptions{Message: runtimegraphroutes.Message(body.Message), Tag: runtimegraphroutes.Tagged(body.Tag)})
 	if err != nil {
 		return nil, graphRefusal(err)
 	}

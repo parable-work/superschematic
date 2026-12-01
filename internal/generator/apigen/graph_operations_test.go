@@ -143,16 +143,144 @@ func TestOpenAPIGraphOperations(t *testing.T) {
 	}
 }
 
-// TestGraphOperationsRefusedOverHeldRows: a Go server's graph operations
-// over a database whose rows keep to an audience or a grant's reach
-// (D156, D180) are refused, since the graph's facade reads the graph's
-// tables with no caller (D138).
-func TestGraphOperationsRefusedOverHeldRows(t *testing.T) {
+// TestGraphOperationsUnderPerRecordAccess verifies that a Go server's graph
+// operations run under per-record access (D138, D156, D180) without
+// escalating non-UUID callers via orm.AsSystem, check root read and write
+// reach via AccessConditions before invoking the version-graph facade, and
+// refuse any graph member table that itself carries @audience or
+// @accessGrants.
+func TestGraphOperationsUnderPerRecordAccess(t *testing.T) {
 	output, _ := generateGraphAPI(t)
 	output.Deps.Access, output.Deps.AccessHeld = true, true
-	_, err := apigen.ImplementedOutput(output)
-	if err == nil || !strings.Contains(err.Error(), "apigen: fixture-graph-api serves the operations of a version graph of fixture-version-graph-db, whose rows keep to an audience or a grant's reach (@audience, @accessGrants), and the Go server's graph operations do not keep to them yet") {
-		t.Fatalf("ImplementedOutput = %v, want the graph operations refused over held rows", err)
+	view, err := apigen.ImplementedOutput(output)
+	if err != nil {
+		t.Fatalf("ImplementedOutput under AccessHeld = %v, want success", err)
+	}
+	if view.Graphs == nil || !view.Graphs.AccessHeld {
+		t.Fatalf("Graphs = %+v, want AccessHeld=true", view.Graphs)
+	}
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI under AccessHeld: %v", err)
+	}
+	graphsGo, err := os.ReadFile(filepath.Join(outDir, "graphs.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(graphsGo)
+	if strings.Contains(src, "AsSystem(") {
+		t.Errorf("graphs.go must not escalate callers via AsSystem:\n%s", src)
+	}
+	for _, want := range []string{
+		"orm.WithUserID(ctx, orm.SystemActorID)",
+		`orm.AccessConditions(ctx, "Recipe", &args, 1, true)`,
+		"func (g *recipeOperationsRoutes) root(ctx context.Context, key types.IdentityUUID, write bool) error",
+		"if err := g.root(ctx, id, true); err != nil {",
+		"if err := g.root(ctx, id, false); err != nil {",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("graphs.go lacks %q", want)
+		}
+	}
+	goMod, err := os.ReadFile(filepath.Join(outDir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(goMod), "github.com/jackc/pgx/v5") {
+		t.Errorf("go.mod under AccessHeld lacks pgx/v5:\n%s", goMod)
+	}
+
+	// A member table that itself carries @audience or @accessGrants must be
+	// refused because the version-graph facade reads member rows without
+	// caller predicates.
+	for name, mark := range map[string]func(*ir.TypeDef){
+		"audience":     func(td *ir.TypeDef) { td.Audience = &ir.AudienceDef{} },
+		"accessGrants": func(td *ir.TypeDef) { td.AccessGrants = &ir.AccessGrantsDef{} },
+	} {
+		t.Run("refuses member table with "+name, func(t *testing.T) {
+			api, db := loadFixturePair(t, graphFixtures)
+			mark(db.Types["Step"])
+			out := generatePairAPI(t, graphFixtures, api, db)
+			_, err := apigen.ImplementedOutput(out)
+			if err == nil || !strings.Contains(err.Error(), "whose member table Step declares per-record access") {
+				t.Fatalf("ImplementedOutput with Step @%s = %v, want member table refusal", name, err)
+			}
+		})
+	}
+}
+
+// TestGraphOperationsPublicAPIWithSeparateAuthDB verifies that a public Go
+// API whose auth schema differs from its graph database imports the graph
+// ORM under a distinct alias (graphorm), stores the graph ORM on Graphs,
+// checks Graphs.DB in validate(), wires cfg.Graphs.DB in routes.go, and
+// requires/replaces both ORM modules in go.mod.
+func TestGraphOperationsPublicAPIWithSeparateAuthDB(t *testing.T) {
+	n := naming.Default()
+	for name, depsIsAuth := range map[string]bool{
+		"deps holds graph DB": false,
+		"deps holds auth DB":  true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			output, _ := generateGraphAPI(t)
+			output.IsPublic = true
+			output.UpstreamSchema = "auth-db"
+			output.ORMModule = n.GoORMModule("auth-db")
+			if depsIsAuth {
+				output.Deps.Database = "auth-db"
+				output.Deps.ORMModule = n.GoORMModule("auth-db")
+				output.Deps.DatabaseTypes = ""
+				output.Deps.DatabaseTypesAlias = ""
+			}
+			outDir := t.TempDir()
+			if err := apigen.WriteAPI(output, outDir); err != nil {
+				t.Fatalf("WriteAPI: %v", err)
+			}
+			graphsGo, err := os.ReadFile(filepath.Join(outDir, "graphs.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := string(graphsGo)
+			for _, want := range []string{
+				`graphorm "example.com/schemas/orm/fixture-version-graph-db"`,
+				"DB graphorm.DatabaseInterface",
+				"func GraphsOf(db *graphorm.Database) Graphs",
+				"DB:     db,",
+				`errors.New("Config.Graphs.DB is required:`,
+			} {
+				if !strings.Contains(src, want) {
+					t.Errorf("graphs.go lacks %q:\n%s", want, src)
+				}
+			}
+			if depsIsAuth && !strings.Contains(src, "func graphCallerContext(ctx context.Context) context.Context") {
+				t.Errorf("graphs.go lacks graphCallerContext when Deps.ORMModule != graph ORM")
+			}
+			routesGo, err := os.ReadFile(filepath.Join(outDir, "routes.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			routesSrc := string(routesGo)
+			if !strings.Contains(routesSrc, `orm "example.com/schemas/orm/auth-db"`) {
+				t.Errorf("routes.go does not import auth-db ORM as orm")
+			}
+			if !strings.Contains(routesSrc, "db: cfg.Graphs.DB, graph: cfg.Graphs.Recipe") {
+				t.Errorf("routes.go does not wire cfg.Graphs.DB into graph routes")
+			}
+			goMod, err := os.ReadFile(filepath.Join(outDir, "go.mod"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			modSrc := string(goMod)
+			for _, want := range []string{
+				"example.com/schemas/orm/auth-db",
+				"example.com/schemas/orm/fixture-version-graph-db",
+				"replace example.com/schemas/orm/auth-db => ../../orm/auth-db",
+				"replace example.com/schemas/orm/fixture-version-graph-db => ../../orm/fixture-version-graph-db",
+			} {
+				if !strings.Contains(modSrc, want) {
+					t.Errorf("go.mod lacks %q:\n%s", want, modSrc)
+				}
+			}
+		})
 	}
 }
 
