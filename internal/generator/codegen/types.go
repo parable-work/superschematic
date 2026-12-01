@@ -171,6 +171,15 @@ type FieldInfo struct {
 	// type's zero value, so a Go field keeps its pointer.
 	DistinctNull bool
 
+	// WriteNull, OmitEmpty and OrderedKeys are the field's wire rules
+	// (ir.FieldDef): a writer writes null for no value, leaves an empty
+	// list or map out, and writes a map's keys in order. The Go and Rust
+	// type generators carry them; TypeScript and Python generate no
+	// writer.
+	WriteNull   bool
+	OmitEmpty   bool
+	OrderedKeys bool
+
 	// InternalMetadata marks fields owned by superschematic rather than schema authors.
 	// These fields remain readable in generated types but are skipped by
 	// user-input validation paths.

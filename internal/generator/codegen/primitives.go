@@ -123,6 +123,24 @@ func (s GoOptionalShapes) IntegerScalarIsPointer(required, isArray, isMap bool, 
 	return GoOptionalIntegerScalarIsPointer(required, isArray, isMap, def)
 }
 
+// WriteNullNeedsPointer reports whether a single optional field of the
+// named type is a pointer in Go because it declares @writeNull, whatever
+// go.optional_zero says: a boolean, a number or text, whose value type has
+// no nil to write as null. Every other optional type has one already: a
+// scalar, an enum and an object are pointers, and a list, a map and a
+// union are nil when unset. A @writeNull field has no default (ir.Validate),
+// so no default's rule is in play.
+func WriteNullNeedsPointer(typeName string, isArray, isMap bool) bool {
+	if isArray || isMap {
+		return false
+	}
+	switch typeName {
+	case PrimitiveBoolean, PrimitiveNumber, PrimitiveString:
+		return true
+	}
+	return false
+}
+
 // primitiveDefaultIsZero reports whether a boolean, number or string
 // default is the Go zero value: false, 0 or "". A boolean or number
 // default that does not parse counts as zero, so the field keeps its
