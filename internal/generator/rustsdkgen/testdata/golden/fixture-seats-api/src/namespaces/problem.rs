@@ -48,13 +48,13 @@ impl ProblemSeatsOperations {
         input: types::ProblemSeatsLeaveSeatInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSeatsLeaveSeatResult, SDKError> {
-        let path = &format!("/api/problem/{}/seats/leave-seat", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/seats/leave-seat", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSeatsLeaveSeatInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Lists the subjects seated on the row, by seat in code point order, each seat's fromField subject first and then the others in the order they were seated; with seat, only its subjects.
@@ -69,13 +69,13 @@ impl ProblemSeatsOperations {
         input: types::ProblemSeatsListSeatsInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSeatsListSeatsResult, SDKError> {
-        let path = &format!("/api/problem/{}/seats/list-seats", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/seats/list-seats", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSeatsListSeatsInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Seats a subject in a seat: the caller, with the seat's take permission when it names one, or another, with its assign permission. A full seat refuses it, or unseats the subject seated longest when its onFull is displace. A subject seated already is answered unchanged.
@@ -90,13 +90,13 @@ impl ProblemSeatsOperations {
         input: types::ProblemSeatsTakeSeatInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSeatsTakeSeatResult, SDKError> {
-        let path = &format!("/api/problem/{}/seats/take-seat", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/seats/take-seat", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSeatsTakeSeatInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }
@@ -123,13 +123,13 @@ impl ProblemStatusOperations {
         input: types::ProblemStatusTransitionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemStatusTransitionResult, SDKError> {
-        let path = &format!("/api/problem/{}/status/transition", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/status/transition", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemStatusTransitionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }

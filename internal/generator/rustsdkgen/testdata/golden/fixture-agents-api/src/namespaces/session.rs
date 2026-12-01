@@ -47,10 +47,10 @@ impl SessionPresenceOperations {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::SessionPresenceBeatResult, SDKError> {
-        let path = &format!("/api/session/{}/presence/beat", runtime::path_segment(&id));
+        let path = format!("/api/session/{}/presence/beat", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
     /// Applies the miss of an instance past its deadline and not missed yet: sets missed, moves the status with onMissed when it is one of its from states, and expires the principal's leases on the releaseLeases schemas that were not renewed after its last beat, recording which in released. Any principal who may write the instance may call it; on any other instance it changes nothing. The engine's runner calls it every sweepMs.
@@ -64,10 +64,10 @@ impl SessionPresenceOperations {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::SessionPresenceMissResult, SDKError> {
-        let path = &format!("/api/session/{}/presence/miss", runtime::path_segment(&id));
+        let path = format!("/api/session/{}/presence/miss", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
 }
@@ -94,13 +94,13 @@ impl SessionStatusOperations {
         input: types::SessionStatusTransitionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::SessionStatusTransitionResult, SDKError> {
-        let path = &format!("/api/session/{}/status/transition", runtime::path_segment(&id));
+        let path = format!("/api/session/{}/status/transition", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("SessionStatusTransitionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }

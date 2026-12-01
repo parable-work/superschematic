@@ -48,13 +48,13 @@ impl SandboxObservedOperations {
         input: types::SandboxObservedObserveInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::SandboxObservedObserveResult, SDKError> {
-        let path = &format!("/api/sandbox/{}/observed/observe", runtime::path_segment(&id));
+        let path = format!("/api/sandbox/{}/observed/observe", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("SandboxObservedObserveInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }
@@ -81,13 +81,13 @@ impl SandboxStatusOperations {
         input: types::SandboxStatusTransitionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::SandboxStatusTransitionResult, SDKError> {
-        let path = &format!("/api/sandbox/{}/status/transition", runtime::path_segment(&id));
+        let path = format!("/api/sandbox/{}/status/transition", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("SandboxStatusTransitionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }

@@ -29,10 +29,10 @@ impl EventNamespace {
         id: String,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::EventReceipt, SDKError> {
-        let path = &format!("/api/events/{}", runtime::path_segment(&id));
+        let path = format!("/api/events/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
 }

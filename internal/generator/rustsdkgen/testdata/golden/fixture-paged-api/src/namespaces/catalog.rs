@@ -75,10 +75,10 @@ impl CatalogNamespace {
         item_id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ItemView, SDKError> {
-        let path = &format!("/api/items/{}", runtime::path_segment(&item_id));
+        let path = format!("/api/items/{}", runtime::path_segment(&item_id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// The items, two to a page unless the caller asks for up to five, by

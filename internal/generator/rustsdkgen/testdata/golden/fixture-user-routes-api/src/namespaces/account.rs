@@ -187,10 +187,10 @@ impl AccountNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
-        let path = &format!("/api/auth/keys/{}", runtime::path_segment(&id));
+        let path = format!("/api/auth/keys/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("DELETE", path, &query_params, None, options)
+            .request_json("DELETE", &path, &query_params, None, options)
             .await
     }
     /// Revokes a session of the caller's, which authenticates no request after. It answers true.

@@ -48,13 +48,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesCancelScheduleInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesCancelScheduleResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/cancel-schedule", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/cancel-schedule", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesCancelScheduleInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Lists the row's schedules by name in code point order, live and finished; with name, only that one.
@@ -69,13 +69,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesListSchedulesInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesListSchedulesResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/list-schedules", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/list-schedules", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesListSchedulesInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Pauses an active schedule: it keeps its next run and the retry of its latest one, and its deadline is cleared until it resumes. A paused one is answered unchanged.
@@ -90,13 +90,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesPauseScheduleInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesPauseScheduleResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/pause-schedule", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/pause-schedule", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesPauseScheduleInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Records the outcome of a schedule's latest run, one of the config's outcomes. The config's retry outcome tries the run again afterMs on, as its next attempt, unless the next regular run comes first; another outcome cancels a retry armed for it. A report of an older run, of a replaced schedule's latest run, or of an attempt other than the latest, or a repeat of the outcome recorded, is answered unchanged.
@@ -111,13 +111,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesReportRunInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesReportRunResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/report-run", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/report-run", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesReportRunInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Resumes a paused schedule, arming its next run, or the retry of its latest, again: one past its time falls due at once and fires once. An active one is answered unchanged; a row in a state endOn names resumes none.
@@ -132,13 +132,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesResumeScheduleInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesResumeScheduleResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/resume-schedule", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/resume-schedule", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesResumeScheduleInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Sets a schedule of the row by its name: exactly one of after, every and cron, of a kind the config's kinds take, within minMs and maxMs, a cron line read in timeZone. A live schedule of the name is replaced and its runs start again; one with the same kind, spec and time zone is answered unchanged. A new name needs room under max, and a row in a state endOn names takes none.
@@ -153,13 +153,13 @@ impl ProblemSchedulesOperations {
         input: types::ProblemSchedulesSetScheduleInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemSchedulesSetScheduleResult, SDKError> {
-        let path = &format!("/api/problem/{}/schedules/set-schedule", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/schedules/set-schedule", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemSchedulesSetScheduleInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }
@@ -186,13 +186,13 @@ impl ProblemStatusOperations {
         input: types::ProblemStatusTransitionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::ProblemStatusTransitionResult, SDKError> {
-        let path = &format!("/api/problem/{}/status/transition", runtime::path_segment(&id));
+        let path = format!("/api/problem/{}/status/transition", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("ProblemStatusTransitionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }

@@ -34,10 +34,10 @@ impl OrderNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::Order, SDKError> {
-        let path = &format!("/api/orders/{}", runtime::path_segment(&id));
+        let path = format!("/api/orders/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
 }
@@ -64,13 +64,13 @@ impl OrderStatusOperations {
         input: types::OrderStatusTransitionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::OrderStatusTransitionResult, SDKError> {
-        let path = &format!("/api/order/{}/status/transition", runtime::path_segment(&id));
+        let path = format!("/api/order/{}/status/transition", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("OrderStatusTransitionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }

@@ -32,13 +32,13 @@ impl TaskAdminNamespace {
         input: types::TaskAssignment,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::Task, SDKError> {
-        let path = &format!("/api/tasks/{}/assignment", runtime::path_segment(&id));
+        let path = format!("/api/tasks/{}/assignment", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("TaskAssignment", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("PATCH", path, &query_params, body, options)
+            .request_json("PATCH", &path, &query_params, body, options)
             .await
     }
 }

@@ -51,10 +51,10 @@ impl StepsNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::StepView, SDKError> {
-        let path = &format!("/api/steps/{}", runtime::path_segment(&id));
+        let path = format!("/api/steps/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
 }

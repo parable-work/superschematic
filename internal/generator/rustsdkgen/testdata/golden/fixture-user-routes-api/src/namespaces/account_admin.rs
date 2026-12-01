@@ -38,10 +38,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/approve", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}/approve", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
     /// Creates a role. The caller's own permissions must cover each permission it grants.
@@ -95,10 +95,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
-        let path = &format!("/api/auth/admin/roles/{}", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/roles/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("DELETE", path, &query_params, None, options)
+            .request_json("DELETE", &path, &query_params, None, options)
             .await
     }
     /// Disables a user, who can no longer sign in, and ends their sessions.
@@ -112,10 +112,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/disable", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}/disable", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
     /// Enables a disabled user.
@@ -129,10 +129,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/enable", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}/enable", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
     /// One user and the roles they hold.
@@ -146,10 +146,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Grants a user a role. The caller's own permissions must cover the role's.
@@ -164,10 +164,10 @@ impl AccountAdminNamespace {
         role_id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/roles/{}", runtime::path_segment(&id), runtime::path_segment(&role_id));
+        let path = format!("/api/auth/admin/users/{}/roles/{}", runtime::path_segment(&id), runtime::path_segment(&role_id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("PUT", path, &query_params, None, options)
+            .request_json("PUT", &path, &query_params, None, options)
             .await
     }
     /// Lists the roles and the permissions each grants.
@@ -197,10 +197,10 @@ impl AccountAdminNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<Vec<types::ApiKey>, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/keys", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}/keys", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Lists the users and the roles each holds.
@@ -236,10 +236,10 @@ impl AccountAdminNamespace {
         role_id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityUser, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/roles/{}", runtime::path_segment(&id), runtime::path_segment(&role_id));
+        let path = format!("/api/auth/admin/users/{}/roles/{}", runtime::path_segment(&id), runtime::path_segment(&role_id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("DELETE", path, &query_params, None, options)
+            .request_json("DELETE", &path, &query_params, None, options)
             .await
     }
     /// Revokes an API key of a user's, which authenticates no request after. It answers true.
@@ -254,10 +254,10 @@ impl AccountAdminNamespace {
         key_id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/keys/{}", runtime::path_segment(&id), runtime::path_segment(&key_id));
+        let path = format!("/api/auth/admin/users/{}/keys/{}", runtime::path_segment(&id), runtime::path_segment(&key_id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("DELETE", path, &query_params, None, options)
+            .request_json("DELETE", &path, &query_params, None, options)
             .await
     }
     /// Sets a user's password and ends their sessions. It answers true.
@@ -272,13 +272,13 @@ impl AccountAdminNamespace {
         input: types::SetPasswordInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<bool, SDKError> {
-        let path = &format!("/api/auth/admin/users/{}/password", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/users/{}/password", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("SetPasswordInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("PUT", path, &query_params, body, options)
+            .request_json("PUT", &path, &query_params, body, options)
             .await
     }
     /// Renames a role or replaces its permissions. The caller's own permissions must cover each permission given.
@@ -293,13 +293,13 @@ impl AccountAdminNamespace {
         input: types::RoleInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::IdentityRole, SDKError> {
-        let path = &format!("/api/auth/admin/roles/{}", runtime::path_segment(&id));
+        let path = format!("/api/auth/admin/roles/{}", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RoleInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("PUT", path, &query_params, body, options)
+            .request_json("PUT", &path, &query_params, body, options)
             .await
     }
 }

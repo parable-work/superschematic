@@ -38,13 +38,13 @@ impl NoteNamespace {
         input: types::RowReferenceInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowReference, SDKError> {
-        let path = &format!("/api/note/{}/references", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/references", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RowReferenceInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Lists the row's ready files, oldest first.
@@ -58,10 +58,10 @@ impl NoteNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<Vec<types::RowAttachment>, SDKError> {
-        let path = &format!("/api/note/{}/files", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/files", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.
@@ -78,7 +78,7 @@ impl NoteNamespace {
         query: Option<&BacklinksQueryParams>,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowBacklinks, SDKError> {
-        let path = &format!("/api/note/{}/backlinks", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/backlinks", runtime::path_segment(&id));
         let mut query_params: Vec<(String, String)> = Vec::new();
         if let Some(query) = query {
             if let Some(query_param_value) = &query.limit {
@@ -86,7 +86,7 @@ impl NoteNamespace {
             }
         }
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires.
@@ -101,13 +101,13 @@ impl NoteNamespace {
         input: types::RowAttachmentBeginInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachmentBegun, SDKError> {
-        let path = &format!("/api/note/{}/files", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/files", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RowAttachmentBeginInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Sets or clears the caption of one of the row's files.
@@ -123,13 +123,13 @@ impl NoteNamespace {
         input: types::RowAttachmentCaptionInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachment, SDKError> {
-        let path = &format!("/api/note/{}/files/{}/caption", runtime::path_segment(&id), runtime::path_segment(&file));
+        let path = format!("/api/note/{}/files/{}/caption", runtime::path_segment(&id), runtime::path_segment(&file));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RowAttachmentCaptionInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("PATCH", path, &query_params, body, options)
+            .request_json("PATCH", &path, &query_params, body, options)
             .await
     }
     /// Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed.
@@ -144,10 +144,10 @@ impl NoteNamespace {
         file: String,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachment, SDKError> {
-        let path = &format!("/api/note/{}/files/{}/complete", runtime::path_segment(&id), runtime::path_segment(&file));
+        let path = format!("/api/note/{}/files/{}/complete", runtime::path_segment(&id), runtime::path_segment(&file));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("POST", path, &query_params, None, options)
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
     /// Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.
@@ -162,10 +162,10 @@ impl NoteNamespace {
         file: String,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachmentDownload, SDKError> {
-        let path = &format!("/api/note/{}/files/{}", runtime::path_segment(&id), runtime::path_segment(&file));
+        let path = format!("/api/note/{}/files/{}", runtime::path_segment(&id), runtime::path_segment(&file));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.
@@ -181,13 +181,13 @@ impl NoteNamespace {
         input: types::RowAttachmentFileInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachment, SDKError> {
-        let path = &format!("/api/note/{}/files/{}/file", runtime::path_segment(&id), runtime::path_segment(&file));
+        let path = format!("/api/note/{}/files/{}/file", runtime::path_segment(&id), runtime::path_segment(&file));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RowAttachmentFileInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
     /// Lists the references the row holds, oldest first, each to a row the caller can read.
@@ -201,10 +201,10 @@ impl NoteNamespace {
         id: types::IdentityUUID,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<Vec<types::RowReference>, SDKError> {
-        let path = &format!("/api/note/{}/references", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/references", runtime::path_segment(&id));
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
-            .request_json("GET", path, &query_params, None, options)
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
     /// Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed.
@@ -219,13 +219,13 @@ impl NoteNamespace {
         input: types::RowReferenceInput,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowReferencesRemoved, SDKError> {
-        let path = &format!("/api/note/{}/references/remove", runtime::path_segment(&id));
+        let path = format!("/api/note/{}/references/remove", runtime::path_segment(&id));
         let input_value = serde_json::to_value(&input)?;
         runtime::validate_input("RowReferenceInput", &input_value)?;
         let query_params: Vec<(String, String)> = Vec::new();
         let body = Some(input_value);
         self.client
-            .request_json("POST", path, &query_params, body, options)
+            .request_json("POST", &path, &query_params, body, options)
             .await
     }
 }
