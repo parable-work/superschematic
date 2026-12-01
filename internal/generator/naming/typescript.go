@@ -1,0 +1,129 @@
+package naming
+
+import (
+	"fmt"
+	"regexp"
+)
+
+// honoVersionRE is the form of a release version: three numbers joined by
+// dots.
+var honoVersionRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// TypeScriptConfig is the [typescript] table of superschematic.toml: shapes
+// of the generated TypeScript packages beyond the core's. Its defaults are
+// the core's output. A project whose hand-written TypeScript code another
+// compiler's output shaped sets it, so that code compiles against the
+// core's output.
+type TypeScriptConfig struct {
+	// LimitConstants is "off" (default) or "on". "on" writes, after each
+	// type in types/types.ts, the constant <Type>Limits: an object with an
+	// entry for each field that declares a limit with Validate<T, {...}>,
+	// which holds each declared limit at the bound the validator checks:
+	// the field's limit merged with its scalar's (D160). It writes the
+	// FieldLimits interface the entries satisfy, and a module that aliases
+	// a dependency's type aliases its <Type>Limits too. It also writes
+	// <Namespace><Operation>ArgumentLimits for each operation whose
+	// arguments declare limits, at the bounds the router checks.
+	LimitConstants string `toml:"limit_constants"`
+
+	// UnionValidatorModules is "off" (default) or "on". The core writes
+	// every union's parser and validators in validators/unions.ts. "on"
+	// also writes validators/types/<union>.ts for each union, the union's
+	// name in lower case as a type's module is named, which exports the
+	// union's functions from validators/unions.ts, and lists it in
+	// validators/types/index.ts. An import of a union's functions by the
+	// path of a module of its own then resolves.
+	UnionValidatorModules string `toml:"union_validator_modules"`
+
+	// EnumTextConstants is "off" (default) or "on" (D165). "on" writes,
+	// after a TypeScript enum whose members' comments carry a `title:` or
+	// an `action:` line, the constant <Enum>Text: each member's two lines,
+	// "" for a line a member lacks. The comments keep the lines. It is the
+	// text go.enum_text_methods gives a Go enum as Title() and Action().
+	EnumTextConstants string `toml:"enum_text_constants"`
+
+	// SDKOperationPermissions is "off" (default) or "on". "on" writes
+	// permissions.ts in a TypeScript SDK, which the package exports as
+	// ./permissions: operationPermissions, the permissions each
+	// operation's route requires, keyed by its namespace and method, and
+	// the OperationName type of its keys. A client reads it to offer a
+	// control only when the route would admit the call.
+	SDKOperationPermissions string `toml:"sdk_operation_permissions"`
+
+	// HonoVersion is the version of Hono the generated TypeScript API
+	// package and server name in their package.json, and the API
+	// package's README states. Empty (default) is the version the core is
+	// checked against. A project whose workspace pins another release
+	// names it, so the workspace installs one Hono: two versions of it in
+	// one program do not share their types. It is a release version,
+	// three numbers joined by dots.
+	HonoVersion string `toml:"hono_version"`
+}
+
+// The values of the [typescript] keys.
+const (
+	TypeScriptOn  = "on"
+	TypeScriptOff = "off"
+)
+
+func defaultTypeScriptConfig() TypeScriptConfig {
+	return TypeScriptConfig{
+		LimitConstants:          TypeScriptOff,
+		UnionValidatorModules:   TypeScriptOff,
+		EnumTextConstants:       TypeScriptOff,
+		SDKOperationPermissions: TypeScriptOff,
+	}
+}
+
+// fill gives each empty key its default.
+func (c *TypeScriptConfig) fill(d TypeScriptConfig, fill func(dst *string, def string)) {
+	fill(&c.LimitConstants, d.LimitConstants)
+	fill(&c.UnionValidatorModules, d.UnionValidatorModules)
+	fill(&c.EnumTextConstants, d.EnumTextConstants)
+	fill(&c.SDKOperationPermissions, d.SDKOperationPermissions)
+}
+
+// check refuses a value the [typescript] table does not take.
+func (c TypeScriptConfig) check() error {
+	for _, kv := range [][2]string{
+		{"limit_constants", c.LimitConstants},
+		{"union_validator_modules", c.UnionValidatorModules},
+		{"enum_text_constants", c.EnumTextConstants},
+		{"sdk_operation_permissions", c.SDKOperationPermissions},
+	} {
+		if kv[1] != "" && kv[1] != TypeScriptOn && kv[1] != TypeScriptOff {
+			return fmt.Errorf("typescript.%s is %q: use %q or %q", kv[0], kv[1], TypeScriptOn, TypeScriptOff)
+		}
+	}
+	if c.HonoVersion != "" && !honoVersionRE.MatchString(c.HonoVersion) {
+		return fmt.Errorf("typescript.hono_version is %q: use a release version, three numbers joined by dots such as 4.13.8, or leave it out", c.HonoVersion)
+	}
+	return nil
+}
+
+// WritesLimitConstants reports whether limit_constants is "on".
+func (c TypeScriptConfig) WritesLimitConstants() bool { return c.LimitConstants == TypeScriptOn }
+
+// WritesUnionValidatorModules reports whether union_validator_modules is
+// "on".
+func (c TypeScriptConfig) WritesUnionValidatorModules() bool {
+	return c.UnionValidatorModules == TypeScriptOn
+}
+
+// WritesEnumTextConstants reports whether enum_text_constants is "on".
+func (c TypeScriptConfig) WritesEnumTextConstants() bool { return c.EnumTextConstants == TypeScriptOn }
+
+// WritesSDKOperationPermissions reports whether sdk_operation_permissions
+// is "on".
+func (c TypeScriptConfig) WritesSDKOperationPermissions() bool {
+	return c.SDKOperationPermissions == TypeScriptOn
+}
+
+// HonoVersionOr returns hono_version, or pinned, the version the core is
+// checked against, when the key is empty.
+func (c TypeScriptConfig) HonoVersionOr(pinned string) string {
+	if c.HonoVersion != "" {
+		return c.HonoVersion
+	}
+	return pinned
+}

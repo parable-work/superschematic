@@ -328,6 +328,11 @@ type SDKOutput struct {
 	// splits code carries them in a chunk of their own. The build sets it
 	// from the API's config.
 	LazyValidation bool
+
+	// OperationPermissions writes permissions.ts, the permissions each
+	// operation's route requires, which package.json exports as
+	// ./permissions (typescript.sdk_operation_permissions = "on").
+	OperationPermissions bool
 }
 
 // Generate generates TypeScript SDK from API output.
@@ -354,6 +359,8 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 		HasAuth:      hasAuth,
 		Timestamp:    clock.RFC3339(),
 		Version:      "1.0.0",
+
+		OperationPermissions: apiOutput.Naming.OrDefault().TypeScript.WritesSDKOperationPermissions(),
 	}
 
 	// Group endpoints by namespace
@@ -925,6 +932,17 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 		if err := generateFile(renderer, "namespace.tmpl", namespacePath, namespaceOutput, customFuncs); err != nil {
 			return fmt.Errorf("failed to generate namespace %s: %w", ns.Name, err)
 		}
+	}
+
+	// Generate permissions.ts (each operation's required permissions), or
+	// remove the one a build with the key on left.
+	permissionsPath := filepath.Join(outputDir, PermissionsFile)
+	if output.OperationPermissions {
+		if err := generateFile(renderer, "permissions.tmpl", permissionsPath, output, customFuncs); err != nil {
+			return fmt.Errorf("failed to generate %s: %w", PermissionsFile, err)
+		}
+	} else if err := os.Remove(permissionsPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove %s: %w", PermissionsFile, err)
 	}
 
 	// Generate main SDK file (index.ts)

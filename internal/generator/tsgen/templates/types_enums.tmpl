@@ -13,4 +13,17 @@ export enum {{.Name}} {
   {{.Name}} = "{{.Value}}",
 {{- end}}
 }
+{{- if and $.EnumText (enumHasText .)}}
+
+/**
+ * The `title:` and `action:` lines of each {{.Name}} member's schema comment.
+ * A member without a line has "" for it.
+ */
+export const {{.Name}}Text: Readonly<Record<{{.Name}}, { readonly title: string; readonly action: string }>> = {
+{{- $enumName := .Name}}
+{{- range .Values}}
+  [{{$enumName}}.{{.Name}}]: { title: {{jsonString .Title}}, action: {{jsonString .Action}} },
+{{- end}}
+};
+{{- end}}
 {{end -}}

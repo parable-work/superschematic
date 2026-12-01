@@ -31,6 +31,22 @@ import type {
 {{- range .TypeImports -}}
 import * as {{.Alias}} from '{{.Path}}';
 {{end}}
+{{- if .HasLimits}}
+/**
+ * FieldLimits holds one field's limits from its schema Validate<> rules.
+ * minLength and maxLength count Unicode code points, not UTF-16 units:
+ * compare them with a code point count such as [...value].length, not
+ * value.length.
+ */
+export interface FieldLimits {
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly min?: number;
+  readonly max?: number;
+  readonly listMin?: number;
+  readonly listMax?: number;
+}
+{{end}}
 {{- range .ImportedTypes}}
 {{if .Doc -}}
 /**
@@ -39,6 +55,8 @@ import * as {{.Alias}} from '{{.Path}}';
 {{end -}}
 export type {{.Name}} = {{.ImportAlias}}.{{.Name}};
 {{if .IsEnum}}export const {{.Name}} = {{.ImportAlias}}.{{.Name}};
+{{end}}
+{{- if .HasLimits}}export const {{.Name}}Limits = {{.ImportAlias}}.{{.Name}}Limits;
 {{end}}
 {{end}}
 {{- if .HasVersionedTypes}}
@@ -66,6 +84,20 @@ export interface {{.Name}} {
   {{.TSName}}{{if not .Required}}?{{end}}: {{.TSType}}{{if not .Required}} | null{{end}};
 {{- end}}
 }
+{{if .HasLimits}}
+/**
+ * {{.Name}}Limits holds the limits of {{.Name}} fields: each Validate<>
+ * limit merged with the field's scalar, as the validator checks it. A
+ * length counts Unicode code points, not UTF-16 units.
+ */
+export const {{.Name}}Limits = {
+{{- range .Fields}}
+{{- if .Limits}}
+  {{.TSName}}: { {{range $i, $limit := .Limits}}{{if $i}}, {{end}}{{$limit.Kind}}: {{$limit.Literal}}{{end}} },
+{{- end}}
+{{- end}}
+} as const satisfies { readonly [K in keyof {{.Name}}]?: FieldLimits };
+{{end}}
 {{if .HasDefaults}}
 /**
  * {{.Name}}Defaults holds @default values declared in the schema. Defaults
@@ -98,3 +130,16 @@ export function {{.FunctionName}}(): {{.Type}} {
   return JSON.parse({{.JSONLiteral}}) as {{.Type}};
 }
 {{end}}
+{{- range .ArgumentLimits}}
+
+/**
+ * {{.Name}} holds the limits of {{.Operation}} arguments: each bound an
+ * argument declares with Validate<>, as the generated router checks it. A
+ * length counts Unicode code points, not UTF-16 units.
+ */
+export const {{.Name}} = {
+{{- range .Arguments}}
+  {{.Name}}: { {{range $i, $limit := .Limits}}{{if $i}}, {{end}}{{$limit.Kind}}: {{$limit.Literal}}{{end}} },
+{{- end}}
+} as const satisfies { readonly [argument: string]: FieldLimits };
+{{- end}}

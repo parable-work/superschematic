@@ -39,6 +39,9 @@ type tsPackageCase struct {
 	// sqlite generates the package for a DB service that lists the sqlite
 	// dialect beside postgres: orm-sqlite.ts too (D182).
 	sqlite bool
+	// naming is the naming file the package is generated with; the zero
+	// value is the defaults.
+	naming naming.Naming
 }
 
 // buildTSPackages writes each case's TypeScript types package, wired
@@ -75,6 +78,7 @@ func buildTSPackages(t *testing.T, cases []tsPackageCase) (typesRoot, bunPath st
 			Registry:     tc.registry,
 			Clock:        fixedClock,
 			SQLite:       tc.sqlite,
+			Naming:       tc.naming,
 		})
 		if err != nil {
 			t.Fatalf("generate %s: %v", tc.name, err)

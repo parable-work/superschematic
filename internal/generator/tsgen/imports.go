@@ -94,6 +94,7 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 			isObject := false
 			isUnion := false
 			hasValidators := false
+			hasLimits := false
 			switch {
 			case depSchema.Enums[symbol] != nil:
 				enumDef := depSchema.Enums[symbol]
@@ -115,6 +116,7 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 				doc = codegen.DocText(typeDef.Description, typeDef.Comment)
 				isObject = true
 				hasValidators = slices.Contains(localObjectRoles, typeDef.Role) || typeDef.Role == ir.RoleAPIInput
+				hasLimits = hasValidators && opts.Naming.TypeScript.WritesLimitConstants() && typeDeclaresLimits(typeDef)
 			default:
 				return nil, fmt.Errorf("tsgen: imported symbol %q not found in dependency schema %q", symbol, depName)
 			}
@@ -128,6 +130,7 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 				IsObject:      isObject,
 				IsUnion:       isUnion,
 				HasValidators: hasValidators,
+				HasLimits:     hasLimits,
 			})
 			usedDep = true
 		}

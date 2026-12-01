@@ -1226,6 +1226,146 @@ fields `FileUploadData` has (`Filename`, `ContentType`, `Size`, `Data`,
 `ResetReader`). Empty, the API defines `FileUploadData` itself. A value
 that is not an exported Go identifier fails the load.
 
+## `[typescript]`
+
+Shapes of the generated TypeScript packages. The defaults are the core's
+output. A project whose hand-written TypeScript code another compiler's
+output shaped sets these keys, so that code compiles.
+
+### `typescript.limit_constants`
+
+Default: `off`
+
+`on` writes, after each type in `types/types.ts`, the constant
+`<Type>Limits`: an object with an entry for each field that declares a
+limit with `Validate<T, {...}>`, which holds each limit the field
+declares (`minLength`, `maxLength`, `min`, `max`, `listMin`, `listMax`):
+
+```ts
+export const OrderLimits = {
+  notes: { maxLength: 2000 },
+  lines: { listMin: 1, listMax: 50 },
+} as const satisfies { readonly [K in keyof Order]?: FieldLimits };
+```
+
+The value is the bound `validate<Type>` checks: the field's limit merged
+with its scalar's, the larger minimum and the smaller maximum, the bound
+[`go.limit_constants`](#golimit_constants) writes for Go. A length counts
+Unicode code points, so compare it with `[...value].length`, not
+`value.length`. A type none of whose fields declares a limit has no
+constant. `types/types.ts` also declares the `FieldLimits` interface each
+entry satisfies, and a package that aliases a dependency's type aliases
+its `<Type>Limits` beside it. `./types` and the package's root export
+them.
+
+It also writes `<Namespace><Operation>ArgumentLimits` for each operation
+whose arguments declare limits with `Validate<T, {...}>`, with an entry
+per argument. The name is the operation's handler name in the router
+without `Handler`: the `ids` argument of `CatalogQueries.listItems`,
+`Validate<Identity.UUID[], { listMin: 1; listMax: 100 }>`, gives
+`CatalogListItemsArgumentLimits.ids.listMax`, which is `100`. The value is
+the argument's own bound, the one the router checks. It is not merged with
+the scalar's.
+
+A constant with the name of a type, an enum, a union or another constant,
+or a schema that declares `FieldLimits` itself, fails the build. `off`
+writes none. Any other value fails the load.
+
+### `typescript.union_validator_modules`
+
+Default: `off`
+
+The core writes every union's `parse<Union>FromJSON`, `validate<Union>`
+and `parse<Union>Json` in `validators/unions.ts`, which `./validators`
+exports. `on` also writes `validators/types/<union>.ts` for each union,
+named by the union's name in lower case as a type's module is, which
+exports the union's functions from `validators/unions.ts`, a variant
+union's `validate<Union>By` and `parse<Union>FromJSONBy` among them, and
+lists it in `validators/types/index.ts`. An import by the path of a module
+of the union's own then resolves through the package's
+`./validators/types/*` export:
+
+```ts
+import { parsePaymentFromJSON } from '@schemas/shop-db-types/validators/types/payment';
+```
+
+The functions are the ones `./validators` exports, and
+`validators/unions.ts` is the same file under either value. A union whose
+module would take the file of a type's module, or of the directory's
+index, fails the build. `off` writes none. Any other value fails the
+load.
+
+### `typescript.enum_text_constants`
+
+Default: `off`
+
+`on` writes, after a TypeScript enum whose members' comments carry a
+`title:` or an `action:` line, the constant `<Enum>Text` in
+`types/enums.ts`: each member's two lines, `""` for a line a member
+lacks. It is the text
+[`go.enum_text_methods`](#goenum_text_methods) gives a Go enum as
+`Title()` and `Action()`, so the words a person reads for an error code
+have one source in both languages.
+
+```ts
+export const UploadErrorText: Readonly<Record<UploadError, { readonly title: string; readonly action: string }>> = {
+  [UploadError.TOO_LARGE]: { title: "The upload was refused", action: "Pick a smaller file and try again." },
+  [UploadError.UNKNOWN]: { title: "", action: "" },
+};
+```
+
+The comments keep the lines. An enum none of whose members carries a line
+has no constant, and neither has an enum a package aliases from a
+dependency: import its text from the package that declares it. A constant
+with the name of a type, an enum or a union fails the build. `off` writes
+none. Any other value fails the load.
+
+### `typescript.sdk_operation_permissions`
+
+Default: `off`
+
+`on` writes `permissions.ts` in a TypeScript SDK, which its `package.json`
+exports as `./permissions`: `operationPermissions`, the permissions each
+operation's route requires
+([`@requirePermission`](/superschematic/guides/auth-and-permissions/)),
+keyed by the operation's tool name, its namespace and method joined by a
+dot, and `OperationName`, the type of its keys.
+
+```ts
+import { operationPermissions } from '@schemas/shop-orders-sdk/permissions';
+
+const canPlace = operationPermissions['orders.placeOrder'].some((p) => held.has(p));
+```
+
+A caller holding any one of an operation's permissions is admitted, and
+an empty list means the route checks none. A client reads it to offer a
+control only when the route would admit the call. The module imports
+nothing, so reading it does not load the SDK. `off` writes no file, and a
+build removes the one a build with `on` left. Any other value fails the
+load.
+
+### `typescript.hono_version`
+
+Default: empty
+
+The version of Hono that a generated TypeScript API package names as its
+peer and development dependency and in its README, and that a generated
+TypeScript server depends on. Empty names the version the core is checked
+against, the one the HTTP runtime's own `package.json` names. A project
+whose workspace pins another release sets it, so the workspace installs
+one Hono: two versions of Hono in one program do not share their types,
+and a router built with one does not mount on an app of the other.
+
+```toml
+[typescript]
+hono_version = "4.13.22"
+```
+
+The HTTP runtime the project names
+([`http_runtime_npm_package`](#http_runtime_npm_package)) must accept the
+version as its peer. The value is a release version, three numbers joined
+by dots. A range, a tag or a prerelease fails the load.
+
 ## `[tasks.sections.<name>]`
 
 Registers a task section as data (D203). A section is a part of a Tasks

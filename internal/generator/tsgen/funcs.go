@@ -27,6 +27,7 @@ func customTemplateFuncs() template.FuncMap {
 		"ormPGTypesVersion":        func() string { return ORMPGTypesVersion },
 		"typescriptVersion":        func() string { return tsutil.TypeScriptVersion },
 		"tsDoc":                    tsDoc,
+		"enumHasText":              enumHasText,
 		"secretMaskValue":          secretMaskValue,
 		"hasStringValidator": func(s ScalarInfo) bool {
 			return s.TSType() == "string" && s.Primitive == ir.LanguageString

@@ -278,6 +278,20 @@ it, the member's errors nested under the field's path at each list level
 and key (`payment.number`, `shapes[1].radius`, `byName.a.radius`), as the
 Go types' `Validate` reports them.
 
+The naming file's
+[`[typescript]`](/superschematic/reference/naming/#typescript) table
+changes some of these shapes, for TypeScript code that another compiler's
+output shaped: a constant of each type's declared limits and of each
+operation's argument limits (`limit_constants`), a module of its own for
+each union's parser and validators, `validators/types/<union>.ts`
+(`union_validator_modules`), a constant of the `title:` and `action:`
+lines of an enum's members' comments (`enum_text_constants`), and an
+SDK's `./permissions` entry, the permissions each operation's route
+requires (`sdk_operation_permissions`). Its `hono_version` names the Hono release
+the generated API package and server depend on, for a workspace that pins
+another than the core's. Every key defaults to the output this page
+describes.
+
 ## Load environment variables
 
 A schema with an `@envVars` class gets its loader in the types package,

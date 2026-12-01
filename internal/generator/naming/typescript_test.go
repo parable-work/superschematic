@@ -1,0 +1,97 @@
+package naming
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestTheTypeScriptTable: a file without it, and a zero Naming filled by
+// OrDefault, carry the core's TypeScript output; a file sets each key; and
+// a value a key does not take fails the load, naming the key and its
+// values.
+func TestTheTypeScriptTable(t *testing.T) {
+	n, err := Parse([]byte("npm_scope = \"@x\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := TypeScriptConfig{LimitConstants: TypeScriptOff, UnionValidatorModules: TypeScriptOff, EnumTextConstants: TypeScriptOff, SDKOperationPermissions: TypeScriptOff}
+	for name, got := range map[string]Naming{"a parsed file": n, "a zero Naming": (Naming{}).OrDefault(), "Default()": Default()} {
+		if got.TypeScript != off {
+			t.Errorf("%s: [typescript] = %+v, want %+v", name, got.TypeScript, off)
+		}
+		if ts := got.TypeScript; ts.WritesLimitConstants() || ts.WritesUnionValidatorModules() || ts.WritesEnumTextConstants() || ts.WritesSDKOperationPermissions() {
+			t.Errorf("%s: WritesLimitConstants() %t, WritesUnionValidatorModules() %t, WritesEnumTextConstants() %t, WritesSDKOperationPermissions() %t; want all false",
+				name, ts.WritesLimitConstants(), ts.WritesUnionValidatorModules(), ts.WritesEnumTextConstants(), ts.WritesSDKOperationPermissions())
+		}
+		// No hono_version is the version the generator is checked against.
+		if version := got.TypeScript.HonoVersionOr("4.13.8"); version != "4.13.8" {
+			t.Errorf("%s: HonoVersionOr(4.13.8) = %q, want the generator's", name, version)
+		}
+	}
+
+	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\nunion_validator_modules = \"on\"\nenum_text_constants = \"on\"\nsdk_operation_permissions = \"on\"\nhono_version = \"4.13.22\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (TypeScriptConfig{LimitConstants: TypeScriptOn, UnionValidatorModules: TypeScriptOn, EnumTextConstants: TypeScriptOn, SDKOperationPermissions: TypeScriptOn, HonoVersion: "4.13.22"}); n.TypeScript != want {
+		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, want)
+	}
+	if ts := n.TypeScript; !ts.WritesLimitConstants() || !ts.WritesUnionValidatorModules() || !ts.WritesEnumTextConstants() || !ts.WritesSDKOperationPermissions() {
+		t.Errorf("WritesLimitConstants() %t, WritesUnionValidatorModules() %t, WritesEnumTextConstants() %t, WritesSDKOperationPermissions() %t; want all true",
+			ts.WritesLimitConstants(), ts.WritesUnionValidatorModules(), ts.WritesEnumTextConstants(), ts.WritesSDKOperationPermissions())
+	}
+	if version := n.TypeScript.HonoVersionOr("4.13.8"); version != "4.13.22" {
+		t.Errorf("HonoVersionOr(4.13.8) = %q, want the file's 4.13.22", version)
+	}
+	// One key set leaves the others at their defaults, and the [go] key of
+	// the same name is its own.
+	n, err = Parse([]byte("[typescript]\nlimit_constants = \"on\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts := n.TypeScript; !ts.WritesLimitConstants() || ts.WritesUnionValidatorModules() || ts.WritesEnumTextConstants() || ts.WritesSDKOperationPermissions() || n.Go.WritesLimitConstants() {
+		t.Errorf("[typescript] = %+v, go.limit_constants = %q; want limit_constants alone on", n.TypeScript, n.Go.LimitConstants)
+	}
+
+	for _, tc := range []struct{ file, want string }{
+		{"[typescript]\nlimit_constants = \"yes\"\n", `typescript.limit_constants is "yes": use "on" or "off"`},
+		{"[typescript]\nunion_validator_modules = \"true\"\n", `typescript.union_validator_modules is "true": use "on" or "off"`},
+		{"[typescript]\nenum_text_constants = \"always\"\n", `typescript.enum_text_constants is "always": use "on" or "off"`},
+		{"[typescript]\nsdk_operation_permissions = \"1\"\n", `typescript.sdk_operation_permissions is "1": use "on" or "off"`},
+		{"[typescript]\nunion_modules = \"on\"\n", "union_modules"},
+		// A range, a tag, a prerelease and a partial version are no release
+		// version.
+		{"[typescript]\nhono_version = \"^4.13.8\"\n", `typescript.hono_version is "^4.13.8": use a release version`},
+		{"[typescript]\nhono_version = \"latest\"\n", `typescript.hono_version is "latest"`},
+		{"[typescript]\nhono_version = \"4.13.8-rc.1\"\n", `typescript.hono_version is "4.13.8-rc.1"`},
+		{"[typescript]\nhono_version = \"4.13\"\n", `typescript.hono_version is "4.13"`},
+		{"[typescript]\nhono_version = \"04.13.8\"\n", `typescript.hono_version is "04.13.8"`},
+	} {
+		_, err := Parse([]byte(tc.file), "superschematic.toml")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want it to hold %q", tc.file, err, tc.want)
+		}
+	}
+}
+
+// TestTheDefaultFileWritesTheTypeScriptTable: the naming file at the
+// repository root, which lists every key at its default, lists the
+// [typescript] table's.
+func TestTheDefaultFileWritesTheTypeScriptTable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "\n[typescript]\nlimit_constants = \"off\"\nunion_validator_modules = \"off\"\nenum_text_constants = \"off\"\nsdk_operation_permissions = \"off\"\nhono_version = \"\"\n") {
+		t.Errorf("%s does not write the [typescript] table's keys at their defaults", FileName)
+	}
+	n, err := Parse(data, FileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.TypeScript != defaultTypeScriptConfig() {
+		t.Errorf("[typescript] = %+v, want %+v", n.TypeScript, defaultTypeScriptConfig())
+	}
+}

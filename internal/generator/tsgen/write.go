@@ -150,7 +150,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 	typesFiles := []codegen.ConditionalFile{
 		{Condition: hasScalars, Template: "types_scalars.tmpl", Filename: "scalars.ts"},
 		{Condition: hasEnums, Template: "types_enums.tmpl", Filename: "enums.ts"},
-		{Condition: hasTypes, Template: "types_types.tmpl", Filename: "types.ts"},
+		{Condition: hasTypes || len(output.ArgumentLimits) > 0, Template: "types_types.tmpl", Filename: "types.ts"},
 		{Condition: hasUnions, Template: "types_unions.tmpl", Filename: "unions.ts"},
 		{Condition: len(output.Behaviors) > 0, Template: "types_behaviors.tmpl", Filename: "behaviors.ts"},
 		{Condition: true, Template: "types_index.tmpl", Filename: "index.ts"},
@@ -248,6 +248,10 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		return err
 	}
 
+	if err := writeUnionModules(generator, output, validatorsDir); err != nil {
+		return err
+	}
+
 	hasPrimitiveHelpers := false
 	for i := range output.Types {
 		if len(typePrimitiveHelpers(&output.Types[i])) > 0 {
@@ -260,7 +264,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		{Condition: hasScalars, Template: "validators_scalars_index.tmpl", Filename: filepath.Join("scalars", "index.ts")},
 		{Condition: hasEnums, Template: "validator_enums.tmpl", Filename: "enums.ts"},
 		{Condition: hasUnions, Template: "validator_unions.tmpl", Filename: "unions.ts"},
-		{Condition: len(output.Types) > 0, Template: "validators_types_index.tmpl", Filename: filepath.Join("types", "index.ts")},
+		{Condition: len(output.Types) > 0 || output.UnionModules, Template: "validators_types_index.tmpl", Filename: filepath.Join("types", "index.ts")},
 		{Condition: len(output.Types) > 0, Template: "validator_errors.tmpl", Filename: "errors.ts"},
 		{Condition: true, Template: "validators_index.tmpl", Filename: "index.ts"},
 	}

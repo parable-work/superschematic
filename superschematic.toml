@@ -218,3 +218,22 @@ manual_route_constants = false
 body_arguments = "values"
 query_param_list_empty_item = ""
 file_upload_type = ""
+
+# Shapes of the generated TypeScript packages beyond the core's. A project
+# whose TypeScript code another compiler's output shaped sets them, so that
+# code compiles: limit_constants writes each type's Validate<> limits as
+# <Type>Limits and each operation's as <Operation>ArgumentLimits in
+# types/types.ts, and union_validator_modules also writes a union's
+# functions as a module of its own, validators/types/<union>.ts.
+# enum_text_constants writes <Enum>Text, the `title:` and `action:` lines
+# of an enum's members' comments, and sdk_operation_permissions writes a
+# TypeScript SDK's permissions.ts, the permissions each operation's route
+# requires. hono_version is the Hono release the generated API package and
+# server name in package.json, for a workspace that pins another than the
+# core's; empty names the core's.
+[typescript]
+limit_constants = "off"
+union_validator_modules = "off"
+enum_text_constants = "off"
+sdk_operation_permissions = "off"
+hono_version = ""

@@ -1896,7 +1896,7 @@ func (s *TypeScriptServer) ImportsPostgres() bool {
 func (s *TypeScriptServer) planPackage() {
 	deps := map[string]string{
 		s.Naming.HTTPRuntimeNpmPackage: "*",
-		"hono":                         tsrestgen.HonoVersion,
+		"hono":                         s.Naming.TypeScript.HonoVersionOr(tsrestgen.HonoVersion),
 	}
 	maps.Copy(deps, TelemetryPackages)
 	if s.Workers {

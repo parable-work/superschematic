@@ -238,6 +238,10 @@ type Naming struct {
 	// GoAPI is the [go_api] table: how the generated Go API routers answer
 	// a request they refuse, and the symbols they write beside the routes.
 	GoAPI GoAPIConfig `toml:"go_api"`
+	// TypeScript is the [typescript] table: shapes of the generated
+	// TypeScript types package that a project whose TypeScript code
+	// another compiler's output shaped can set.
+	TypeScript TypeScriptConfig `toml:"typescript"`
 
 	// TypeComments is how the TypeScript reader reads the comment of a
 	// declaration: a class, an interface, a type alias or an enum.
@@ -1015,7 +1019,8 @@ func Default() Naming {
 			StateGuardTerminal: DefaultGuardTerminal,
 			StateGuardRefused:  DefaultGuardRefused,
 		},
-		Go: defaultGoConfig(),
+		Go:         defaultGoConfig(),
+		TypeScript: defaultTypeScriptConfig(),
 		AuthoringPackages: []string{
 			"@superschematic/api",
 			"@superschematic/db",
@@ -1086,6 +1091,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.SQL.StateGuardTerminal, d.SQL.StateGuardTerminal)
 	fill(&n.SQL.StateGuardRefused, d.SQL.StateGuardRefused)
 	n.Go.fill(d.Go, fill)
+	n.TypeScript.fill(d.TypeScript, fill)
 	if len(n.AuthoringPackages) == 0 {
 		n.AuthoringPackages = append([]string(nil), d.AuthoringPackages...)
 		// The default list names the default scalar package; a fork that
@@ -1488,6 +1494,9 @@ func Parse(data []byte, name string) (Naming, error) {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.GoAPI.check(); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.TypeScript.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if err := n.Tasks.check(); err != nil {

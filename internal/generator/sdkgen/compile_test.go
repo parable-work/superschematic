@@ -131,6 +131,22 @@ func TestGeneratedSDKCompiles(t *testing.T) {
 	if err := CompileSDK(lazyDir, filepath.Join(tempRoot, "types", "typescript", "fixture-api")); err != nil {
 		t.Fatalf("the SDK with lazyValidation does not type-check: %v", err)
 	}
+
+	// The SDK with permissions.ts
+	// (typescript.sdk_operation_permissions = "on") type-checks with a file
+	// that holds each operation's name and permissions to their types.
+	sdkOutput.LazyValidation = false
+	sdkOutput.OperationPermissions = true
+	permissionsDir := filepath.Join(tempRoot, "sdk", "typescript-permissions", "fixture-api")
+	if err := WriteSDKWithTools(sdkOutput, apiOutput, permissionsDir, fixedClock); err != nil {
+		t.Fatalf("WriteSDKWithTools: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(permissionsDir, "permissions.check.ts"), []byte(permissionsCheck), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CompileSDK(permissionsDir, filepath.Join(tempRoot, "types", "typescript", "fixture-api")); err != nil {
+		t.Fatalf("the SDK with permissions.ts does not type-check: %v", err)
+	}
 }
 
 // requireToolsBuilt checks that the SDK package's own build (CompileSDK)

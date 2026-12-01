@@ -1189,8 +1189,10 @@ Also:
   and flag. A page this skill names (`guides/notifications/`) is a path
   under that address.
 - Code that must match another compiler's output (its DDL checks, Go
-  shapes, Go router refusals) sets the naming file's `[sql]`, `[go]` and
-  `[go_api]` tables (`reference/naming/`), not edits to generated files.
+  shapes, Go router refusals, TypeScript limit and enum text constants,
+  union modules and an SDK's permissions entry) sets the naming file's `[sql]`, `[go]`, `[go_api]` and
+  `[typescript]` tables (`reference/naming/`), not edits to generated
+  files.
 
 A binary older than the `catalog` command answers `unknown command
 "catalog"`; read the docs site's capability map, scalar and decorator
