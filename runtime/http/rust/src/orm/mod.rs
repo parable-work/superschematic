@@ -117,6 +117,10 @@ impl fmt::Display for Dialect {
 pub struct Definition {
     /// The dialect of every statement and clause.
     pub dialect: Dialect,
+    /// The database service name that qualifies queue wake keys
+    /// (`"<database>/<queue>"`, D145).
+    #[serde(default)]
+    pub database: Option<String>,
     /// The parts of statements written around a column.
     pub clauses: Clauses,
     /// The conditions of a JSON column's filter where they are not
@@ -213,6 +217,21 @@ impl Definition {
             .map_or(DEFAULT_SYSTEM_ACTOR, |actor| actor.id.as_str())
     }
 }
+
+/// Best-effort post-write wake for a `@searchable` indexing queue (D155, #604).
+#[cfg(feature = "postgres")]
+pub(crate) fn wake_search_queue(definition: &Definition, queue: Option<&str>) {
+    if let Some(queue) = queue.filter(|q| !q.is_empty()) {
+        crate::wake::enqueued(
+            &crate::wake::key(definition.database.as_deref(), queue),
+            std::time::Duration::ZERO,
+        );
+    }
+}
+
+/// No-op when the `postgres` feature (and its `wake` module) is not enabled.
+#[cfg(not(feature = "postgres"))]
+pub(crate) fn wake_search_queue(_definition: &Definition, _queue: Option<&str>) {}
 
 /// The parts of statements written around a column, `sqlutil.Clauses`:
 /// format strings whose first `%s` is the column.
@@ -415,6 +434,10 @@ pub struct Table {
     /// [`search_tables::index_search`] writes; Postgres alone (D188).
     #[serde(default)]
     pub searchable: Option<search_tables::SearchableDefinition>,
+    /// The indexing queue woken on writes to `@accessGrants` when the
+    /// database exports its search index to the environment (D155, #604).
+    #[serde(default)]
+    pub search_queue: Option<String>,
     /// The table's `@event` declarations (D153), which
     /// [`notify::Notifier::raise`] holds an event to and whose payload and
     /// title it reads; none for most tables, and on Postgres alone (D191).
@@ -695,6 +718,17 @@ impl Table {
                     .find(|many| many.name == name)
                     .map(|many| many.target.as_str())
             })
+    }
+
+    /// The indexing queue woken on writes to this table: a `@searchable`
+    /// table's own queue, or the first searchable table's queue for an
+    /// `@accessGrants` table on an environment-search database (D155, #604).
+    pub(crate) fn search_queue(&self) -> Option<&str> {
+        self.searchable
+            .as_ref()
+            .and_then(|s| s.queue.as_deref())
+            .or(self.search_queue.as_deref())
+            .filter(|q| !q.is_empty())
     }
 
     fn check(&self) -> Result<(), Error> {

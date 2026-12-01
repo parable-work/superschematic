@@ -25,6 +25,7 @@
 /// One message per file row deleted, naming its object (D154).
 pub const FILE_RELEASED_QUEUE: &str = r#"{
   "name": "FileReleased",
+  "database": "fixture-search-db",
   "table": "file_released_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -94,6 +95,7 @@ pub const FILE_RELEASED_QUEUE: &str = r#"{
 /// the row's table and key (D155).
 pub const SEARCH_INDEXING_QUEUE: &str = r#"{
   "name": "SearchIndexing",
+  "database": "fixture-search-db",
   "table": "search_indexing_queue",
   "retries": 5,
   "backoffSeconds": 30,

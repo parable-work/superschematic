@@ -73,6 +73,7 @@ type ormAttachmentsHolder struct {
 	MaxFiles     int      `json:"maxFiles"`
 	MediaTypes   []string `json:"mediaTypes,omitempty"`
 	Released     string   `json:"released"`
+	SearchQueue  string   `json:"searchQueue,omitempty"`
 }
 
 // ormAttachments is AttachmentsDefinition.
@@ -195,6 +196,10 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 			if queue == nil || queue.Queue == nil {
 				return "", "", fmt.Errorf("tsgen: @attachments on %s: %s is no queue", td.Name, td.Attachments.Released)
 			}
+			var searchQueue string
+			if td.Searchable != nil && td.Searchable.IndexesAttachments() {
+				searchQueue = td.Searchable.Queue
+			}
 			doc.Holders[td.Name] = ormAttachmentsHolder{
 				ormRowTable:  rt,
 				MaxFileBytes: td.Attachments.FileBytes(),
@@ -202,6 +207,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 				MaxFiles:     td.Attachments.Files(),
 				MediaTypes:   slices.Clone(td.Attachments.MediaTypes),
 				Released:     sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				SearchQueue:  searchQueue,
 			}
 		}
 		data, err := json.Marshal(doc)

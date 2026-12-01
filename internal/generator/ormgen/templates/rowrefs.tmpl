@@ -159,6 +159,10 @@ func (h rowFeaturesHost) Caller(ctx context.Context) (access.Principal, bool) {
 func (h rowFeaturesHost) NotFound(message string) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, message)
 }
+{{- if .Queues }}
+
+func (rowFeaturesHost) Wake(queue string) { wakeQueue(queue) }
+{{- end }}
 
 // rowKey is a key's wire form as a key of type K: a UUID or a text key
 // read from its quoted form, a number from its digits; false for one that
@@ -315,6 +319,10 @@ func (sqliteRowFeaturesHost) Caller(ctx context.Context) (access.Principal, bool
 func (sqliteRowFeaturesHost) NotFound(message string) error {
 	return rowFeaturesHost{}.NotFound(message)
 }
+{{- if .Queues }}
+
+func (sqliteRowFeaturesHost) Wake(queue string) { wakeQueue(queue) }
+{{- end }}
 {{- if .RowFeatures.References }}
 
 // References is the references of the database's rows on SQLite (D154,

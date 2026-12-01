@@ -55,7 +55,7 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx)}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue}
 }
 
 // The UUID the repositories' keys and relations hold.

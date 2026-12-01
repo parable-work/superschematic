@@ -218,3 +218,56 @@ func TestParseAndFromEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestNotifierDatabaseQualifiedLookupAndFallback (#596): QUEUE_WAKES keys
+// by "<database>/<queue>" so two databases with the same queue class wake
+// only their own workers, while falling back between qualified and bare keys
+// for backwards compatibility with older generated packages.
+func TestNotifierDatabaseQualifiedLookupAndFallback(t *testing.T) {
+	t.Run("exact qualified keys isolate same-named queues across databases", func(t *testing.T) {
+		f := newFake(t)
+		n := New(map[string][]Wake{
+			"shop-db/OrderPlaced":    f.list("shop-fulfil"),
+			"billing-db/OrderPlaced": f.list("billing-fulfil"),
+		}, nil)
+		n.Enqueued("shop-db/OrderPlaced")
+		n.Wait()
+		if got := f.sent(); !slices.Equal(got, []string{"/jobs/shop-fulfil:run"}) {
+			t.Fatalf("shop-db/OrderPlaced sent %v, want only shop-fulfil", got)
+		}
+		n.Enqueued("billing-db/OrderPlaced")
+		n.Wait()
+		if got := f.sent(); !slices.Equal(got, []string{"/jobs/shop-fulfil:run", "/jobs/billing-fulfil:run"}) {
+			t.Fatalf("billing-db/OrderPlaced sent %v, want billing-fulfil beside shop-fulfil", got)
+		}
+	})
+
+	t.Run("qualified caller falls back to legacy bare key", func(t *testing.T) {
+		f := newFake(t)
+		n := New(map[string][]Wake{
+			"OrderPlaced": f.list("legacy-fulfil"),
+		}, nil)
+		n.Enqueued("shop-db/OrderPlaced")
+		n.Enqueued("shop-db/OrderPlaced")
+		n.Wait()
+		if got := f.sent(); !slices.Equal(got, []string{"/jobs/legacy-fulfil:run"}) {
+			t.Fatalf("qualified lookup against bare map sent %v, want one wake of legacy-fulfil", got)
+		}
+	})
+
+	t.Run("bare caller falls back to database-qualified keys", func(t *testing.T) {
+		f := newFake(t)
+		n := New(map[string][]Wake{
+			"shop-db/OrderPlaced":    f.list("shop-fulfil"),
+			"billing-db/OrderPlaced": f.list("billing-fulfil"),
+			"shop-db/OtherQueue":     f.list("other"),
+		}, nil)
+		n.Enqueued("OrderPlaced")
+		n.Wait()
+		got := f.sent()
+		slices.Sort(got)
+		if !slices.Equal(got, []string{"/jobs/billing-fulfil:run", "/jobs/shop-fulfil:run"}) {
+			t.Fatalf("bare lookup against qualified map sent %v, want both matching databases", got)
+		}
+	})
+}

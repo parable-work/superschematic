@@ -28,7 +28,7 @@
 // @schemas/ts-shop-implementation, at typescript/ts-shop
 
 import { createLogger, serviceCredentialFor, type Database, type Service, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
-import { connectPostgres, postgresQueue } from '@superschematic/http-runtime/postgres';
+import { connectPostgres, postgresQueue, queueWakesSettled } from '@superschematic/http-runtime/postgres';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry, type Telemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
@@ -132,7 +132,9 @@ function main(): void {
   process.on('SIGINT', () => onSignal('SIGINT'));
   const pools: { end(): Promise<void> }[] = [];
   const end = (code: number): void => {
-    void Promise.allSettled(pools.map(pool => pool.end())).then(() => process.exit(code));
+    // The wakes its enqueues and its commands sent go out before it exits
+    // (D145, D151): only a queue on Postgres sends one.
+    void Promise.allSettled([queueWakesSettled(), ...pools.map(pool => pool.end())]).then(() => process.exit(code));
   };
   run(stop.signal, pools).then(
     () => {

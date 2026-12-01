@@ -1,4 +1,5 @@
 {
+  "database": "fixture-aliased-db",
   "types": {
     "Company": {
       "type": "Company",

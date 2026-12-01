@@ -75,6 +75,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -106,6 +108,7 @@ export interface QueueDefinition<M> {
  */
 export const recipeCommittedQueue: QueueDefinition<RecipeCommitted> = {
   name: "RecipeCommitted",
+  database: "fixture-version-graph-db",
   table: "recipe_committed_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -170,6 +173,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
  */
 export const recipePublishedQueue: QueueDefinition<RecipePublished> = {
   name: "RecipePublished",
+  database: "fixture-version-graph-db",
   table: "recipe_published_queue",
   retries: 5,
   backoffSeconds: 30,

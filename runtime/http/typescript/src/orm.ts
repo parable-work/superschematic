@@ -7,7 +7,7 @@ import { HOLDS } from './row-rule.js';
 import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
-import { wakeAfterEnqueue } from './queue-wake.js';
+import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import type { SearchableDefinition } from './search-tables.js';
 import { rowFeatureMembers, type AttachmentsDefinition, type RowFeatureHost, type RowReferencesDefinition } from './rowfeatures.js';
 import { likePattern, searchTerms } from './search.js';
@@ -487,6 +487,8 @@ export interface TableDefinition {
   readonly calendar?: readonly CalendarSourceDefinition[];
   /** A @searchable table's index (D155), which the search across tables ranks and indexSearch builds; absent for a table that is not @searchable. */
   readonly searchable?: SearchableDefinition;
+  /** The search indexing queue woken when writes to this table trigger search indexing (e.g. @accessGrants in a database with environment search, #604). */
+  readonly searchQueue?: string;
   /** What the table is to the notifier (D153): one of its parts, or the table of channel identities; absent for any other table. */
   readonly notifier?: 'inbox' | 'deliveries' | 'routes' | 'preferences' | 'subscriptions' | 'channelTrust' | 'replies' | 'channelIdentities';
   /** What the table is to the agent orchestration (D158): one of its parts; absent for any other table. */
@@ -676,6 +678,8 @@ export interface JsonClauses {
 
 /** What a database's ./orm entry gives ormOf beside its tables. */
 export interface OrmDefinition {
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /**
    * The dialect its statements are written in (D182): Postgres's unless
    * sqlite, whose definitions a types package's ./orm/sqlite entry holds and
@@ -2550,6 +2554,7 @@ class TableRepository implements PlainRepository<Values> {
     const { rows } = await run(this.runner, fill(s.insert, columns.join(', '), placeholders.join(', '), s.columns), args);
     const created = this.decode(rows[0]!);
     await this.requireCreatedReach(created);
+    this.wakeSearch(1);
     return created;
   }
 
@@ -2577,6 +2582,7 @@ class TableRepository implements PlainRepository<Values> {
     const result = await run(this.runner, fill(s.insertMany, columns.join(', '), tuples.join(', '), s.columns), args);
     const created = result.rows.map(row => this.decode(row));
     for (const row of created) await this.requireCreatedReach(row);
+    this.wakeSearch(created.length);
     return created;
   }
 
@@ -2590,6 +2596,7 @@ class TableRepository implements PlainRepository<Values> {
     });
     const created = (await runUnit(this.runner, statements)).map(result => this.decode(result.rows[0]!));
     for (const row of created) await this.requireCreatedReach(row);
+    this.wakeSearch(created.length);
     return created;
   }
 
@@ -2695,6 +2702,7 @@ class TableRepository implements PlainRepository<Values> {
     const text = fill(s.update, sets.join(', '), args.length) + s.live + s.returning;
     const { rows } = await run(this.runner, text, args);
     if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    this.wakeSearch(1);
     return this.decode(rows[0]!);
   }
 
@@ -2711,6 +2719,7 @@ class TableRepository implements PlainRepository<Values> {
     const where = this.liveWhere(this.whereOf(this.conditions(filter, args, args.length, true)), false);
     const { rowCount } = await run(this.runner, fill(this.def.statements.updateMany, sets.join(', '), where), args);
     this.wakeChanges(rowCount);
+    this.wakeSearch(rowCount);
     return rowCount;
   }
 
@@ -2725,7 +2734,17 @@ class TableRepository implements PlainRepository<Values> {
    */
   private wakeChanges(count: number): void {
     const queue = this.behaviors?.changes?.queue;
-    if (queue !== undefined && count > 0) wakeAfterEnqueue(queue);
+    if (queue !== undefined && count > 0) wakeAfterEnqueue(queueWakeKey(this.orm.database, queue));
+  }
+
+  /**
+   * Wakes the search indexing worker of a @searchable table (or of an
+   * @accessGrants table in a database with environment search, #604) after a
+   * write that touched count > 0 rows. Best-effort: never fails the write.
+   */
+  private wakeSearch(count: number): void {
+    const queue = this.def.searchable?.queue ?? this.def.searchQueue;
+    if (queue !== undefined && count > 0) wakeAfterEnqueue(queueWakeKey(this.orm.database, queue));
   }
 
   async upsertOne(input: Values, on: readonly string[], update: Values, options: UpsertOptions = {}): Promise<Values> {
@@ -2762,7 +2781,9 @@ class TableRepository implements PlainRepository<Values> {
     const write = async (repo: TableRepository): Promise<UpsertResult<Values>> => repo.upsertRow((await repo.upsertInputs([input]))[0]!, name, key, change, sealing, onlyIfChanged);
     // An update that sets no field reads back the row the key holds, which
     // the statement locked, in its transaction.
-    return this.behaviors || sealing.length > 0 || onlyIfChanged || !setsField(this.def.columns, change) ? this.atomically(write) : write(this);
+    const result = await (this.behaviors || sealing.length > 0 || onlyIfChanged || !setsField(this.def.columns, change) ? this.atomically(write) : write(this));
+    if (result.status === 'inserted' || (!this.behaviors && result.status === 'updated')) this.wakeSearch(1);
+    return result;
   }
 
   async upsertMany(inputs: readonly Values[], on: readonly string[], update: readonly string[], options: UpsertManyOptions = {}): Promise<UpsertResult<Values>[]> {
@@ -2797,10 +2818,14 @@ class TableRepository implements PlainRepository<Values> {
       }
       if (fields.some(c => c.encrypted)) this.refuseOnD1('an upsertMany that sets an Encrypted<T> field, which a second statement seals under the key of each row it updates,');
       const onSQLite = async (repo: TableRepository): Promise<UpsertResult<Values>[]> => repo.upsertBatchesOnSQLite(inputs, name, key, fields, batch, onlyIfChanged);
-      return fields.some(c => c.encrypted) ? this.atomically(onSQLite) : onSQLite(this);
+      const results = await (fields.some(c => c.encrypted) ? this.atomically(onSQLite) : onSQLite(this));
+      if (results.some(r => r.status !== 'unchanged')) this.wakeSearch(1);
+      return results;
     }
     const write = async (repo: TableRepository): Promise<UpsertResult<Values>[]> => repo.upsertBatches(await repo.upsertInputs(inputs), name, key, fields, batch, onlyIfChanged);
-    return this.behaviors || inputs.length > batch || onlyIfChanged || fields.length === 0 || fields.some(c => c.encrypted) ? this.atomically(write) : write(this);
+    const results = await (this.behaviors || inputs.length > batch || onlyIfChanged || fields.length === 0 || fields.some(c => c.encrypted) ? this.atomically(write) : write(this));
+    if (results.some(r => r.status === 'inserted' || (!this.behaviors && r.status === 'updated'))) this.wakeSearch(1);
+    return results;
   }
 
   /**
@@ -3316,6 +3341,7 @@ class TableRepository implements PlainRepository<Values> {
     const args = deletedBy ? [new Date(), this.encode(user, deletedBy, 'deletedBy'), key] : [new Date(), key];
     const { rowCount } = await run(this.runner, this.def.statements.softDelete, args);
     if (rowCount === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    this.wakeSearch(rowCount);
   }
 
   async deleteMany(filter: Values | null): Promise<number> {
@@ -3327,6 +3353,7 @@ class TableRepository implements PlainRepository<Values> {
       const where = this.liveWhere(this.whereOf(this.conditions(filter, args, args.length, true)), false);
       const { rowCount } = await run(this.runner, fill(s.softDeleteMany, where), args);
       this.wakeChanges(rowCount);
+      this.wakeSearch(rowCount);
       return rowCount;
     }
     const args: unknown[] = this.def.historyActor ? [this.actor()] : [];
@@ -3335,6 +3362,7 @@ class TableRepository implements PlainRepository<Values> {
     const { rowCount } = await run(this.runner, text, args);
     await this.clearActor();
     this.wakeChanges(rowCount);
+    this.wakeSearch(rowCount);
     return rowCount;
   }
 
@@ -3348,6 +3376,7 @@ class TableRepository implements PlainRepository<Values> {
     await this.clearActor();
     if (rowCount === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
     this.wakeChanges(rowCount);
+    this.wakeSearch(rowCount);
   }
 
   async mergeInto(input: { readonly from: unknown; readonly into: unknown }): Promise<MergeResult> {
@@ -3419,13 +3448,29 @@ class TableRepository implements PlainRepository<Values> {
       await repo.deleteOne(input.from);
       return { repointed, deleted };
     };
-    if (!this.runner.inTransaction) return this.atomically(fold);
+    const wakeMerged = (result: MergeResult): void => {
+      const woken = new Set<string>();
+      for (const source of new Set([...Object.keys(result.repointed), ...Object.keys(result.deleted)])) {
+        if ((result.repointed[source] ?? 0) <= 0 && (result.deleted[source] ?? 0) <= 0) continue;
+        const peer = Object.values(this.orm.tables).find(t => t.name === source);
+        const queue = peer?.searchable?.queue ?? peer?.searchQueue;
+        if (queue === undefined || woken.has(queue)) continue;
+        woken.add(queue);
+        wakeAfterEnqueue(queueWakeKey(this.orm.database, queue));
+      }
+    };
+    if (!this.runner.inTransaction) {
+      const result = await this.atomically(fold);
+      wakeMerged(result);
+      return result;
+    }
     // In a caller's transaction, a savepoint: a merge that is refused or
     // fails writes nothing there either, and leaves the transaction usable.
     await run(this.runner, 'SAVEPOINT merge_into', []);
     try {
       const result = await fold(this);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
+      wakeMerged(result);
       return result;
     } catch (error) {
       await run(this.runner, 'ROLLBACK TO SAVEPOINT merge_into', []);
@@ -4025,6 +4070,7 @@ function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, target: object): Row
   };
   return {
     dialect: orm.dialect ?? 'postgres',
+    ...(orm.database ? { database: orm.database } : {}),
     ...(orm.references ? { references: orm.references } : {}),
     ...(orm.attachments ? { attachments: orm.attachments } : {}),
     async query(text, values) {

@@ -597,6 +597,7 @@ fn uses_of(declared: &[Declared], type_def: &TranscriptType, table: &str) -> Vec
                             value: false,
                         })
                         .collect(),
+                    search_queue: None,
                 })
                 .collect();
             uses.push(Use {
@@ -978,6 +979,7 @@ impl<'s> Scenario<'s> {
             deadlines,
             changes: None,
             events,
+            search_queue: None,
             spec: spec
                 .cloned()
                 .or_else(|| type_def.and_then(|known| known.versions.first().cloned()))

@@ -352,6 +352,7 @@ export type FixtureSchedulesDbTx = OrmTx<FixtureSchedulesDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureSchedulesDbRules: RulesLayout = {
+  "database": "fixture-schedules-db",
   "types": {
     "Problem": {
       "type": "Problem",
@@ -641,6 +642,7 @@ export const fixtureSchedulesDbRules: RulesLayout = {
 
 /** The tables of fixture-schedules-db and the clauses their statements are written with. */
 export const fixtureSchedulesDbOrm: OrmDefinition = {
+  database: "fixture-schedules-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

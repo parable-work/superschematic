@@ -646,6 +646,7 @@ export type FixturePaymentsDbTx = OrmTx<FixturePaymentsDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixturePaymentsDbRules: RulesLayout = {
+  "database": "fixture-payments-db",
   "types": {
     "Order": {
       "type": "Order",
@@ -1947,6 +1948,7 @@ export const fixturePaymentsDbRules: RulesLayout = {
 
 /** The tables of fixture-payments-db and the clauses their statements are written with. */
 export const fixturePaymentsDbOrm: OrmDefinition = {
+  database: "fixture-payments-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

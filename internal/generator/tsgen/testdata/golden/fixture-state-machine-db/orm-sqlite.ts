@@ -89,6 +89,7 @@ export const ticketTable: TableDefinition = {
 
 /** The tables of fixture-state-machine-db on SQLite and the clauses their statements are written with. */
 export const fixtureStateMachineDbOrm: OrmDefinition = {
+  database: "fixture-state-machine-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

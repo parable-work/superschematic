@@ -1,4 +1,5 @@
 {
+  "database": "fixture-steps-db",
   "types": {
     "Batch": {
       "type": "Batch",

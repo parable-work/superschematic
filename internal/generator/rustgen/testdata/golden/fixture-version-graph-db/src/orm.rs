@@ -1494,6 +1494,7 @@ pub struct UtensilFilter {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-version-graph-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",

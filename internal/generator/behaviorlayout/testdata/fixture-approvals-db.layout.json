@@ -1,4 +1,5 @@
 {
+  "database": "fixture-approvals-db",
   "types": {
     "Note": {
       "type": "Note",

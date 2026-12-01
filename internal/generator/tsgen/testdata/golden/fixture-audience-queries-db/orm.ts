@@ -518,6 +518,7 @@ export type FixtureAudienceQueriesDbTx = OrmTx<FixtureAudienceQueriesDbRepositor
 
 /** The tables of fixture-audience-queries-db and the clauses their statements are written with. */
 export const fixtureAudienceQueriesDbOrm: OrmDefinition = {
+  database: "fixture-audience-queries-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

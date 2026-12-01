@@ -31,7 +31,7 @@
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
 {{- if .PostgresDatabases }}
-import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue{{ end }}, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 {{- end }}
 {{- if .SQLiteDatabases }}
 import { {{ if $db.SQLite }}claimsOver, {{ end }}openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';

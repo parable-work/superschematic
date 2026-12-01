@@ -105,6 +105,9 @@ pub struct SearchFiles {
 pub struct SearchableDefinition {
     pub index: String,
     pub document: String,
+    /// The indexing queue woken on writes to this table (D155, #604).
+    #[serde(default)]
+    pub queue: Option<String>,
     pub table: String,
     pub key: String,
     pub key_type: String,

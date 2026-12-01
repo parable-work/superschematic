@@ -156,7 +156,7 @@ export const contractTable: TableDefinition = {
     stale: "SELECT id, terms FROM contract WHERE terms NOT LIKE ?1 ORDER BY id LIMIT ?2",
     reseal: "UPDATE contract SET terms = ?1 WHERE id = ?2 AND terms IS NOT DISTINCT FROM ?3",
   },
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"contract","key":"id","keyType":"text","uuid":true,"title":"\"name\"","body":["summary"]},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"contract","key":"id","keyType":"text","uuid":true,"title":"\"name\"","body":["summary"]},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = contract.id", rows: "SELECT \"id\", \"name\", \"summary\", \"terms\" FROM contract WHERE (id) IN (VALUES %s)" },
   },
@@ -275,7 +275,7 @@ export const documentTable: TableDefinition = {
     deleteMany: "DELETE FROM document%s",
   },
   audience: { effective: "document.effective_audience", agents: "document.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"document","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"audience":{"effective":"effective_audience","agents":"effective_agents"}},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"document","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"audience":{"effective":"effective_audience","agents":"effective_agents"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = document.id", rows: "SELECT \"id\", \"folder_id\", \"title\", \"text\", \"created_at\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM document WHERE (id) IN (VALUES %s)" },
   },
@@ -335,7 +335,7 @@ export const folderTable: TableDefinition = {
     deleteMany: "DELETE FROM folder%s",
   },
   audience: { effective: "folder.effective_audience", agents: "folder.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"folder","key":"id","keyType":"text","uuid":true,"title":"\"name\"","audience":{"effective":"effective_audience","agents":"effective_agents"}},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"folder","key":"id","keyType":"text","uuid":true,"title":"\"name\"","audience":{"effective":"effective_audience","agents":"effective_agents"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = folder.id", rows: "SELECT \"id\", \"name\", \"owner\", \"created_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM folder WHERE (id) IN (VALUES %s)" },
   },
@@ -456,7 +456,7 @@ export const noteTable: TableDefinition = {
     deleteMany: "DELETE FROM note%s",
   },
   softDelete: true,
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"note","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"scope":"project","deletedAt":"deleted_at"},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"note","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"scope":"project","deletedAt":"deleted_at"},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"project\", \"title\", \"text\", \"deleted_at\" FROM note WHERE (id) IN (VALUES %s)" },
   },
@@ -764,7 +764,7 @@ export const requestTable: TableDefinition = {
     delete: "DELETE FROM request WHERE id = ?1",
     deleteMany: "DELETE FROM request%s",
   },
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"request","key":"id","keyType":"text","uuid":true,"title":"title","body":["details","resolution"],"scope":"unit_id"},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"request","key":"id","keyType":"text","uuid":true,"title":"title","body":["details","resolution"],"scope":"unit_id"},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = request.id", rows: "SELECT \"id\", \"unit_id\", \"title\", \"details\", \"resolution\" FROM request WHERE (id) IN (VALUES %s)" },
   },
@@ -934,7 +934,7 @@ export const unitTable: TableDefinition = {
     delete: "DELETE FROM unit WHERE id = ?1",
     deleteMany: "DELETE FROM unit%s",
   },
-  searchable: {"index":"search_index","document":"","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"unit","key":"id","keyType":"text","uuid":true,"title":"\"name\"","body":["notes"],"comments":{"table":"unit_comments_messages","row":"unit_id","body":"body","state":"state","order":"message"},"files":{"table":"unit_attachments","row":"unit_id","text":"extracted_text","state":"state"}},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"unit","key":"id","keyType":"text","uuid":true,"title":"\"name\"","body":["notes"],"comments":{"table":"unit_comments_messages","row":"unit_id","body":"body","state":"state","order":"message"},"files":{"table":"unit_attachments","row":"unit_id","text":"extracted_text","state":"state"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = unit.id", rows: "SELECT \"id\", \"name\", \"notes\", \"contract_id\", \"_version\" FROM unit WHERE (id) IN (VALUES %s)" },
   },
@@ -1121,6 +1121,7 @@ export const userRoleGrantTable: TableDefinition = {
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103), whose writes run through the core on SQLite as on Postgres. */
 export const fixtureSearchDbRules: RulesLayout = {
+  "database": "fixture-search-db",
   "types": {
     "Unit": {
       "type": "Unit",
@@ -1367,7 +1368,8 @@ export const fixtureSearchDbRules: RulesLayout = {
                   "type": "Temporal.DateTime",
                   "convert": "epochMillis"
                 }
-              ]
+              ],
+              "searchQueue": "SearchIndexing"
             },
             {
               "name": "drafts",
@@ -1703,6 +1705,7 @@ export const fixtureSearchDbRules: RulesLayout = {
           ]
         }
       ],
+      "searchQueue": "SearchIndexing",
       "spec": {
         "name": "Unit",
         "uses": [
@@ -1736,6 +1739,7 @@ export const fixtureSearchDbRules: RulesLayout = {
 
 /** The tables of fixture-search-db on SQLite and the clauses their statements are written with. */
 export const fixtureSearchDbOrm: OrmDefinition = {
+  database: "fixture-search-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",
@@ -1808,7 +1812,7 @@ export const fixtureSearchDbOrm: OrmDefinition = {
   },
   rules: fixtureSearchDbRules,
   references: {"holders":{},"targets":{"Account":{"member":"account","table":"account","key":"id","uuid":true},"Contract":{"member":"contract","table":"contract","key":"id","uuid":true},"ContractParty":{"member":"contractParty","table":"contract_party","key":"id","uuid":true},"Document":{"member":"document","table":"document","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience"},"Folder":{"member":"folder","table":"folder","key":"id","uuid":true,"owner":"\"owner\"","restricted":"effective_audience"},"Grant":{"member":"grant","table":"\"grant\"","key":"id","uuid":true},"Note":{"member":"note","table":"note","key":"id","uuid":true},"OAuthClient":{"member":"oAuthClient","table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"member":"oAuthCode","table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"member":"oAuthGrant","table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"member":"oAuthToken","table":"oauth_token","key":"id","uuid":true},"Request":{"member":"request","table":"request","key":"id","uuid":true},"Role":{"member":"role","table":"role","key":"id","uuid":true},"Session":{"member":"session","table":"\"session\"","key":"id","uuid":true},"Unit":{"member":"unit","table":"unit","key":"id","uuid":true},"UserApiKey":{"member":"userApiKey","table":"user_api_key","key":"id","uuid":true},"UserCredential":{"member":"userCredential","table":"user_credential","key":"id","uuid":true},"UserRoleGrant":{"member":"userRoleGrant","table":"user_role_grant","key":"id","uuid":true}},"comments":{"Unit":{"member":"unit","table":"unit_comments_messages","row":"unit_id","uuid":true,"blocks":"blocks","state":"state","id":"message"}}},
-  attachments: {"holders":{"Unit":{"member":"unit","table":"unit_attachments","row":"unit_id","uuid":true,"maxFileBytes":104857600,"maxRowBytes":1073741824,"maxFiles":100,"released":"file_released_queue"}}},
+  attachments: {"holders":{"Unit":{"member":"unit","table":"unit_attachments","row":"unit_id","uuid":true,"maxFileBytes":104857600,"maxRowBytes":1073741824,"maxFiles":100,"released":"file_released_queue","searchQueue":"SearchIndexing"}}},
 };
 
 /**

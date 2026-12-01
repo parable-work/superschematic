@@ -1,4 +1,5 @@
 {
+  "database": "fixture-approvals-identity-db",
   "types": {
     "Change": {
       "type": "Change",

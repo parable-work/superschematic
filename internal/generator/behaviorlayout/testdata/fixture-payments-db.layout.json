@@ -1,4 +1,5 @@
 {
+  "database": "fixture-payments-db",
   "types": {
     "Order": {
       "type": "Order",

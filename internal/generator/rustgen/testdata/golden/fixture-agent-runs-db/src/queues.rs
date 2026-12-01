@@ -25,6 +25,7 @@
 /// The deadlines AgentRun's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
 pub const AGENT_RUN_DEADLINE_QUEUE: &str = r#"{
   "name": "AgentRunDeadline",
+  "database": "fixture-agent-runs-db",
   "table": "agent_run_deadline_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -103,6 +104,7 @@ pub const AGENT_RUN_DEADLINE_QUEUE: &str = r#"{
 /// The dispatcher's queue (D158).
 pub const AGENT_RUN_REQUEST_QUEUE: &str = r#"{
   "name": "AgentRunRequest",
+  "database": "fixture-agent-runs-db",
   "table": "agent_run_request_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -226,6 +228,7 @@ pub const AGENT_RUN_REQUEST_QUEUE: &str = r#"{
 /// claim holds it for 60s unless extended. A done message stays 604800s.
 pub const NOTICE_WORK_QUEUE: &str = r#"{
   "name": "NoticeWork",
+  "database": "fixture-agent-runs-db",
   "table": "notice_work_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -309,6 +312,7 @@ pub const NOTICE_WORK_QUEUE: &str = r#"{
 /// claim holds it for 60s unless extended. A done message stays 604800s.
 pub const RUN_REQUEST_QUEUE: &str = r#"{
   "name": "RunRequest",
+  "database": "fixture-agent-runs-db",
   "table": "run_request_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -384,6 +388,7 @@ pub const RUN_REQUEST_QUEUE: &str = r#"{
 /// One message per row whose indexed text changed (D155).
 pub const SEARCH_INDEXING_QUEUE: &str = r#"{
   "name": "SearchIndexing",
+  "database": "fixture-agent-runs-db",
   "table": "search_indexing_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -451,6 +456,7 @@ pub const SEARCH_INDEXING_QUEUE: &str = r#"{
 /// The writes of Task's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
 pub const TASK_CHANGE_QUEUE: &str = r#"{
   "name": "TaskChange",
+  "database": "fixture-agent-runs-db",
   "table": "task_change_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -530,6 +536,7 @@ pub const TASK_CHANGE_QUEUE: &str = r#"{
 /// The deadlines Task's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
 pub const TASK_DEADLINE_QUEUE: &str = r#"{
   "name": "TaskDeadline",
+  "database": "fixture-agent-runs-db",
   "table": "task_deadline_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -608,6 +615,7 @@ pub const TASK_DEADLINE_QUEUE: &str = r#"{
 /// The events Task's behaviors emit about its rows, one message per event, written in the command's transaction, which a behavior worker hands to the project's handler (D104).
 pub const TASK_EVENT_QUEUE: &str = r#"{
   "name": "TaskEvent",
+  "database": "fixture-agent-runs-db",
   "table": "task_event_queue",
   "retries": 5,
   "backoffSeconds": 30,

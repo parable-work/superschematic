@@ -1,4 +1,5 @@
 {
+  "database": "fixture-numbering-db",
   "types": {
     "Invoice": {
       "type": "Invoice",

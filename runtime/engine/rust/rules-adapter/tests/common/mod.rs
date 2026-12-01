@@ -375,6 +375,7 @@ pub fn order_table(type_name: &str, table: &str) -> Table {
         deadlines: None,
         changes: None,
         events: None,
+        search_queue: None,
         spec: TypeSpec::new(type_name).with(UseSpec::on_field("status", "Workflow", flow())),
     }
 }
@@ -508,6 +509,7 @@ pub fn task_table() -> Table {
                 at("at"),
                 at("consumedAt"),
             ],
+            search_queue: None,
         }],
         ..implemented("Approvals")
     };
@@ -573,6 +575,7 @@ pub fn task_table() -> Table {
         deadlines: None,
         changes: None,
         events: None,
+        search_queue: None,
         spec,
     }
 }
@@ -696,6 +699,7 @@ pub fn job_table() -> Table {
                 sub_at("sentAt"),
                 sub_at("acknowledgedAt"),
             ],
+            search_queue: None,
         }],
     };
     let retries = Use {
@@ -731,6 +735,7 @@ pub fn job_table() -> Table {
                 sub("subject", "string"),
                 sub("keyedBy", "string"),
             ],
+            search_queue: None,
         }],
     };
     let finder = Use {
@@ -790,6 +795,7 @@ pub fn job_table() -> Table {
         deadlines: Some(deadlines_of("Job", "job")),
         changes: None,
         events: None,
+        search_queue: None,
         spec,
     }
 }
@@ -888,6 +894,7 @@ pub fn timers_use(table: &str, row: &str) -> Use {
                 at("firedAt"),
                 plain("outcome", "string"),
             ],
+            search_queue: None,
         }],
     }
 }
@@ -953,6 +960,7 @@ pub fn store_layout_in(room: &str) -> Layout {
         deadlines: None,
         changes: None,
         events: None,
+        search_queue: None,
         spec: TypeSpec::new("Booking").with(UseSpec::on_type("OneRoom", json!({"room": room}))),
     };
     let loud = Table {
@@ -1075,6 +1083,7 @@ pub fn probe_table() -> Table {
             after: "after".into(),
         }),
         events: None,
+        search_queue: None,
         spec: TypeSpec::new("Probe")
             .with(UseSpec::on_type("Echo", json!({})))
             .with(UseSpec::on_type(

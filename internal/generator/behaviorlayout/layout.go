@@ -158,7 +158,10 @@ func columnOf(field, column string, ref ir.TypeRef) Column {
 // uses), by its type's name. A table with none is not in it, and a schema
 // with none has no document.
 type Layout struct {
-	Types map[string]*Table `json:"types"`
+	// Database is the DB service name (schema.Name), prefixed onto queue wake
+	// keys ("<database>/<queue>", D145).
+	Database string            `json:"database,omitempty"`
+	Types    map[string]*Table `json:"types"`
 	// Declarations are the declaration files of the declarative behaviors
 	// (D103's step 5) the tables' uses name, by name: behaviors whose
 	// declarations state their rules, which no Rust implements. An adapter
@@ -239,6 +242,10 @@ type Table struct {
 	// Events is the queue the events its behaviors emit are messages of
 	// (D104); absent for a table whose behaviors emit none.
 	Events *Events `json:"events,omitempty"`
+
+	// SearchQueue is the indexing queue of a @searchable table (D155), woken
+	// after a command writes a row of this table; absent for any other table.
+	SearchQueue string `json:"searchQueue,omitempty"`
 
 	// Spec is the type as the core runs it.
 	Spec TypeSpec `json:"spec"`
@@ -438,6 +445,11 @@ type SubTable struct {
 	// Fields are its other declared fields and their columns, in the
 	// declaration's order.
 	Fields []OwnedField `json:"fields"`
+
+	// SearchQueue is the parent table's @searchable indexing queue when writes
+	// to this sub-table trigger search indexing (Comments messages on a
+	// @searchable table that indexes comments, D155); absent otherwise.
+	SearchQueue string `json:"searchQueue,omitempty"`
 }
 
 // OwnedField is a behavior's declared field and the column it takes.
@@ -686,7 +698,7 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 			return nil, err
 		}
 		if layout == nil {
-			layout = &Layout{Types: map[string]*Table{}}
+			layout = &Layout{Database: schema.Name, Types: map[string]*Table{}}
 		}
 		layout.Types[td.Name] = table
 	}
@@ -945,6 +957,9 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			return nil, err
 		}
 		t.Events = events
+	}
+	if td.Searchable != nil && td.Searchable.Queue != "" {
+		t.SearchQueue = td.Searchable.Queue
 	}
 	return t, nil
 }
@@ -1334,6 +1349,9 @@ func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared 
 		return SubTable{}, fmt.Errorf("behavior %s's table %s is the type %s, which is no table of the schema", ref.Name, declared.Name, sub.Name)
 	}
 	out := SubTable{Name: declared.Name, Table: model.Name, Fields: []OwnedField{}}
+	if ref.Name == "Comments" && declared.Name == "messages" && td.Searchable != nil && td.Searchable.IndexesComments() && td.Searchable.Queue != "" {
+		out.SearchQueue = td.Searchable.Queue
+	}
 	columns := map[string]string{}
 	for _, c := range model.Columns {
 		if c.Def == nil {

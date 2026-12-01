@@ -2121,6 +2121,7 @@ pub struct UnitCommentsListPinnedResult {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-search-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",
@@ -2434,6 +2435,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "contract",
         "key": "id",
@@ -2790,6 +2792,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "document",
         "key": "id",
@@ -3022,6 +3025,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "folder",
         "key": "id",
@@ -3451,6 +3455,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "note",
         "key": "id",
@@ -4607,6 +4612,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "request",
         "key": "id",
@@ -5107,6 +5113,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('search_unaccent'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "config": "search_unaccent",
         "table": "unit",
         "key": "id",
@@ -6292,6 +6299,7 @@ pub mod postgres {
 #[cfg(feature = "sqlite")]
 pub const SQLITE: &str = r#"{
   "dialect": "sqlite",
+  "database": "fixture-search-db",
   "clauses": {
     "eq": "%s = ?%d",
     "ne": "%s IS DISTINCT FROM ?%d",
@@ -6612,6 +6620,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "contract",
         "key": "id",
         "keyType": "text",
@@ -6968,6 +6977,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "document",
         "key": "id",
         "keyType": "text",
@@ -7200,6 +7210,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "folder",
         "key": "id",
         "keyType": "text",
@@ -7629,6 +7640,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "note",
         "key": "id",
         "keyType": "text",
@@ -8785,6 +8797,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "request",
         "key": "id",
         "keyType": "text",
@@ -9285,6 +9298,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "unit",
         "key": "id",
         "keyType": "text",

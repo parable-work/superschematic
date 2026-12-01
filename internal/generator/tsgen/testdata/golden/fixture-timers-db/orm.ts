@@ -415,6 +415,7 @@ export type FixtureTimersDbTx = OrmTx<FixtureTimersDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureTimersDbRules: RulesLayout = {
+  "database": "fixture-timers-db",
   "types": {
     "Invoice": {
       "type": "Invoice",
@@ -907,6 +908,7 @@ export const fixtureTimersDbRules: RulesLayout = {
 
 /** The tables of fixture-timers-db and the clauses their statements are written with. */
 export const fixtureTimersDbOrm: OrmDefinition = {
+  database: "fixture-timers-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

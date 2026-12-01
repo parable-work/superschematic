@@ -261,6 +261,7 @@ export const parcelTable: TableDefinition = {
 
 /** The tables of fixture-fenced-db on SQLite and the clauses their statements are written with. */
 export const fixtureFencedDbOrm: OrmDefinition = {
+  database: "fixture-fenced-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

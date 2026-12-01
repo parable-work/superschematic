@@ -13,7 +13,7 @@ import {
   type QueueField,
 } from './queue-core.js';
 import { sqliteEnqueueOf, sqliteQueue } from './queue-sqlite.js';
-import { wakeAfterEnqueue } from './queue-wake.js';
+import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { intervalText, pointText } from './pgtext.js';
 import type { WorkerMessage, WorkerQueue } from './worker.js';
 
@@ -108,7 +108,7 @@ export async function enqueue<M>(
   // that waits for it (D151): sent once the statement has run, awaited by
   // nothing, and never a failure of the enqueue. The due time is this
   // process's clock plus the delay, near the database's.
-  wakeAfterEnqueue(queue.name, delay > 0 ? Date.now() + delay * 1000 : undefined);
+  wakeAfterEnqueue(queueWakeKey(queue.database, queue.name), delay > 0 ? Date.now() + delay * 1000 : undefined);
 }
 
 /** The text and values of the statement that writes message into queue on Postgres, $1 the delay's seconds when it has one. */

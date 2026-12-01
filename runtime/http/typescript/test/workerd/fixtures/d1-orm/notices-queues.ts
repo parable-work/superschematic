@@ -82,6 +82,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -110,6 +112,7 @@ export interface QueueDefinition<M> {
  */
 export const noticeWorkQueue: QueueDefinition<NoticeWork> = {
   name: "NoticeWork",
+  database: "fixture-notifications-db",
   table: "notice_work_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -212,6 +215,7 @@ LIMIT 1`,
  */
 export const referenceClearedQueue: QueueDefinition<ReferenceCleared> = {
   name: "ReferenceCleared",
+  database: "fixture-notifications-db",
   table: "reference_cleared_queue",
   retries: 5,
   backoffSeconds: 30,

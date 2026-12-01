@@ -2538,6 +2538,7 @@ pub struct UserRoleGrantFilter {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-notifications-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",
@@ -7669,6 +7670,7 @@ pub mod postgres {
 #[cfg(feature = "sqlite")]
 pub const SQLITE: &str = r#"{
   "dialect": "sqlite",
+  "database": "fixture-notifications-db",
   "clauses": {
     "eq": "%s = ?%d",
     "ne": "%s IS DISTINCT FROM ?%d",

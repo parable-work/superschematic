@@ -207,6 +207,7 @@ type SearchFiles struct {
 type Searchable struct {
 	Index     string          `json:"index"`
 	Document  string          `json:"document"`
+	Queue     string          `json:"queue,omitempty"`
 	Table     string          `json:"table"`
 	Key       string          `json:"key"`
 	KeyType   string          `json:"keyType"`

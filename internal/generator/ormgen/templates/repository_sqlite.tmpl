@@ -730,6 +730,9 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) 
 		return nil, err
 	}
 	{{- end }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 	return rows[0], nil
 }
 {{- end }}
@@ -803,6 +806,11 @@ func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput 
 	if err != nil {
 		return nil, err
 	}
+	{{- if .SearchQueue }}
+	if len(out) > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 	return out, nil
 }
 {{- end }}
@@ -912,6 +920,9 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	if err != nil {
 		return nil, err
 	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 	return rows[0], nil
 }
 {{- end }}
@@ -935,6 +946,16 @@ func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
+	{{- if .ChangeQueue }}
+	if n > 0 {
+		wakeQueue({{ printf "%q" .ChangeQueue }})
+	}
+	{{- end }}
+	{{- if .SearchQueue }}
+	if n > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 	return n, nil
 }
 
@@ -979,7 +1000,15 @@ func (r *{{ $repo }}) deleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, v
 		return err
 	}
 	{{- end }}
+	{{- if .SearchQueue }}
+	if err := {{ $v }}.deleteOne(ctx, r.q(), key, by, version); err != nil {
+		return err
+	}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	return nil
+	{{- else }}
 	return {{ $v }}.deleteOne(ctx, r.q(), key, by, version)
+	{{- end }}
 }
 {{- end }}
 
@@ -990,10 +1019,30 @@ func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	if err != nil {
 		return 0, err
 	}
+	{{- if or .ChangeQueue .SearchQueue }}
+	{{- if $.HeldByAccess }}
+	n, err := {{ $v }}.deleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
+	{{- else }}
+	n, err := {{ $v }}.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	{{- end }}
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		{{- if .ChangeQueue }}
+		wakeQueue({{ printf "%q" .ChangeQueue }})
+		{{- end }}
+		{{- if .SearchQueue }}
+		wakeQueue({{ printf "%q" .SearchQueue }})
+		{{- end }}
+	}
+	return n, nil
+	{{- else }}
 	{{- if $.HeldByAccess }}
 	return {{ $v }}.deleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
 	{{- else }}
 	return {{ $v }}.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	{{- end }}
 	{{- end }}
 }
 {{- if .HasSoftDelete }}
@@ -1009,7 +1058,20 @@ func (r *{{ $repo }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 		return err
 	}
 	{{- end }}
+	{{- if or .ChangeQueue .SearchQueue }}
+	if err := {{ $v }}.hardDelete(ctx, r.q(), key); err != nil {
+		return err
+	}
+	{{- if .ChangeQueue }}
+	wakeQueue({{ printf "%q" .ChangeQueue }})
+	{{- end }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
+	return nil
+	{{- else }}
 	return {{ $v }}.hardDelete(ctx, r.q(), key)
+	{{- end }}
 }
 {{- end }}
 {{- if and (not .NoUpsert) (not .HasBehaviors) }}
@@ -1066,6 +1128,11 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 		out = UpsertResult[*types.{{ .TypeName }}]{Row: rows[0], Status: upserted.status}
 		return nil
 	})
+	{{- if .SearchQueue }}
+	if err == nil && out.Status != UpsertUnchanged {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 	return out, err
 }
 
@@ -1153,6 +1220,14 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 	if err != nil {
 		return nil, err
 	}
+	{{- if .SearchQueue }}
+	for _, item := range out {
+		if item.Status != UpsertUnchanged {
+			wakeQueue({{ printf "%q" .SearchQueue }})
+			break
+		}
+	}
+	{{- end }}
 	return out, nil
 }
 {{- end }}

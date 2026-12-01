@@ -26,6 +26,7 @@
 /// waits, and the worker handles one order's changes at a time.
 pub const ORDER_CHANGED_QUEUE: &str = r#"{
   "name": "OrderChanged",
+  "database": "fixture-queue-db",
   "table": "order_changed_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -100,6 +101,7 @@ pub const ORDER_CHANGED_QUEUE: &str = r#"{
 /// Placed when an order is: the worker that fulfils orders handles it.
 pub const ORDER_PLACED_QUEUE: &str = r#"{
   "name": "OrderPlaced",
+  "database": "fixture-queue-db",
   "table": "order_placed_queue",
   "retries": 3,
   "backoffSeconds": 60,
@@ -190,6 +192,7 @@ pub const ORDER_PLACED_QUEUE: &str = r#"{
 /// Sent when nobody asked for anything in particular.
 pub const PING_QUEUE: &str = r#"{
   "name": "Ping",
+  "database": "fixture-queue-db",
   "table": "ping_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -252,6 +255,7 @@ pub const PING_QUEUE: &str = r#"{
 /// while it waits adds nothing.
 pub const STOCK_CHECKED_QUEUE: &str = r#"{
   "name": "StockChecked",
+  "database": "fixture-queue-db",
   "table": "stock_checked_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -322,6 +326,7 @@ pub const STOCK_CHECKED_QUEUE: &str = r#"{
 /// waits beside it, and a worker holds one claim per warehouse and SKU.
 pub const STOCK_MOVED_QUEUE: &str = r#"{
   "name": "StockMoved",
+  "database": "fixture-queue-db",
   "table": "stock_moved_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -394,6 +399,7 @@ pub const STOCK_MOVED_QUEUE: &str = r#"{
 /// and the worker syncs one account at a time.
 pub const SYNC_REQUESTED_QUEUE: &str = r#"{
   "name": "SyncRequested",
+  "database": "fixture-queue-db",
   "table": "sync_requested_queue",
   "retries": 5,
   "backoffSeconds": 30,

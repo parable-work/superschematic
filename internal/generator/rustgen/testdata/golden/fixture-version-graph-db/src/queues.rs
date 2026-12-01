@@ -22,6 +22,7 @@
 /// it: a worker handles one recipe's commits at a time.
 pub const RECIPE_COMMITTED_QUEUE: &str = r#"{
   "name": "RecipeCommitted",
+  "database": "fixture-version-graph-db",
   "table": "recipe_committed_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -73,6 +74,7 @@ pub const RECIPE_COMMITTED_QUEUE: &str = r#"{
 /// Sent when a recipe's release moves to another commit.
 pub const RECIPE_PUBLISHED_QUEUE: &str = r#"{
   "name": "RecipePublished",
+  "database": "fixture-version-graph-db",
   "table": "recipe_published_queue",
   "retries": 5,
   "backoffSeconds": 30,

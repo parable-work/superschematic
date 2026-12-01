@@ -165,6 +165,7 @@ export type FixtureNestedArraysDbTx = OrmTx<FixtureNestedArraysDbRepositories>;
 
 /** The tables of fixture-nested-arrays-db and the clauses their statements are written with. */
 export const fixtureNestedArraysDbOrm: OrmDefinition = {
+  database: "fixture-nested-arrays-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

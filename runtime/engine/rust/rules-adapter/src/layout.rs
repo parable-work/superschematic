@@ -26,6 +26,10 @@ use superschematic_rules::{Refusal, TypeSpec};
 /// that refusal on every command on it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Layout {
+    /// The database service name that qualifies queue wake keys
+    /// (`"<database>/<queue>"`, D145).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
     pub types: BTreeMap<String, Table>,
     /// The declaration files of the declarative behaviors (D103's step 5)
     /// the tables' uses name, each whole: a host builds its core with them
@@ -80,6 +84,7 @@ impl Layout {
     /// A layout of tables, each by its type's name.
     pub fn new(tables: impl IntoIterator<Item = Table>) -> Self {
         Layout {
+            database: None,
             types: tables
                 .into_iter()
                 .map(|table| (table.type_name.clone(), table))
@@ -179,6 +184,14 @@ pub struct Table {
     /// of (D104); `None` for a table whose behaviors emit none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Events>,
+    /// The indexing queue of a `@searchable` table (D155, #604); `None` for
+    /// a table that is not `@searchable`.
+    #[serde(
+        default,
+        rename = "searchQueue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub search_queue: Option<String>,
     /// The type as the core runs it.
     pub spec: TypeSpec,
 }
@@ -424,6 +437,14 @@ pub struct SubTable {
     /// out.
     #[serde(default)]
     pub fields: Vec<OwnedField>,
+    /// The indexing queue of the parent `@searchable` table when writes to
+    /// this sub-table affect search indexing (Comments messages, D155, #604).
+    #[serde(
+        default,
+        rename = "searchQueue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub search_queue: Option<String>,
 }
 
 impl SubTable {

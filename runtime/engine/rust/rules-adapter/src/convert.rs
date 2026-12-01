@@ -622,6 +622,7 @@ mod tests {
             deadlines: None,
             changes: None,
             events: None,
+            search_queue: None,
             spec: superschematic_rules::TypeSpec::new("Order"),
         }
     }

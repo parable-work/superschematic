@@ -99,6 +99,9 @@ type mergeStep struct {
 	reachType string
 	reachRows string
 	{{- end }}
+	{{- if .HasMergeSearchWakes }}
+	searchQueue string
+	{{- end }}
 }
 {{- range .Repositories }}
 {{- if .Merge }}
@@ -131,6 +134,9 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
 		{{- end }}
+		{{- if $sq := $.SearchQueueOf .Source }}
+		searchQueue: {{ printf "%q" $sq }},
+		{{- end }}
 	},
 {{- end }}
 }
@@ -160,7 +166,11 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 	if HasUserID(ctx) {
 		actor = GetUserID(ctx)
 	}
+	{{- if $.HasMergeSearchWakesFor . }}
+	result, err := inTransaction(ctx, r.database(), r.tx, func(outer pgx.Tx) (result *MergeResult, err error) {
+	{{- else }}
 	return inTransaction(ctx, r.database(), r.tx, func(outer pgx.Tx) (result *MergeResult, err error) {
+	{{- end }}
 		// A savepoint of the transaction, so a merge that is refused or
 		// fails writes nothing in a caller's transaction either, and
 		// leaves it usable.
@@ -290,6 +300,22 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 		}
 		return result, nil
 	})
+	{{- if $.HasMergeSearchWakesFor . }}
+	if err != nil {
+		return nil, err
+	}
+	woken := map[string]bool{}
+	for _, step := range {{ lowerFirst .TypeName }}MergeSteps {
+		if step.searchQueue == "" || woken[step.searchQueue] {
+			continue
+		}
+		if result.Repointed[step.source] > 0 || result.Deleted[step.source] > 0 {
+			woken[step.searchQueue] = true
+			wakeQueue(step.searchQueue)
+		}
+	}
+	return result, nil
+	{{- end }}
 }
 {{- end }}
 {{- end }}

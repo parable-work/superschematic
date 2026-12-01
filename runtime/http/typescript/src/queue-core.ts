@@ -86,6 +86,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */

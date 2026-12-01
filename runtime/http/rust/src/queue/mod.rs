@@ -227,6 +227,10 @@ pub struct QueueStatements {
 pub struct QueueDefinition {
     /// The `@queue` class.
     pub name: String,
+    /// The DB service name, for keying `QUEUE_WAKES` by `<database>/<queue>`
+    /// (D145). Absent in descriptors written before this field existed.
+    #[serde(default)]
+    pub database: Option<String>,
     /// Its table, quoted for SQL where it must be.
     pub table: String,
     /// How many times a message whose handler fails is handled again
@@ -567,7 +571,8 @@ where
         .map_err(|err| QueueError::failed(&context(), &err))?;
     // The wake of the queue's drain worker, after the statement and before
     // the caller's transaction commits (D145): a hint that fails nothing.
-    crate::wake::enqueued(&queue.name, delay);
+    let key = crate::wake::key(queue.database.as_deref(), &queue.name);
+    crate::wake::enqueued(&key, delay);
     Ok(())
 }
 

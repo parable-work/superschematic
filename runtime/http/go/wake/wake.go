@@ -26,6 +26,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -127,36 +129,74 @@ func FromEnv(logger *zap.Logger) (*Notifier, error) {
 	return New(wakes, logger), nil
 }
 
-// Enqueued says a message was enqueued on the queue, named by its `@queue`
-// class. It returns at once: the queue's wakes, when it has any and none
-// was sent within Interval, go out in goroutines of their own, and a
-// failure is logged. It is safe on a nil Notifier, which sends nothing.
+type matchedWake struct {
+	key   string
+	wakes []Wake
+}
+
+// resolve looks up queue ("<database>/<queue>" or bare "<queue>") in n.wakes.
+// Exact matches win; a "<database>/<queue>" lookup falls back to bare "<queue>"
+// for older QUEUE_WAKES maps, and a bare "<queue>" lookup falls back to any
+// "<database>/<queue>" entries for older generated packages.
+func (n *Notifier) resolve(queue string) []matchedWake {
+	if list := n.wakes[queue]; len(list) > 0 {
+		return []matchedWake{{key: queue, wakes: list}}
+	}
+	if _, bare, ok := strings.Cut(queue, "/"); ok {
+		if list := n.wakes[bare]; len(list) > 0 {
+			return []matchedWake{{key: bare, wakes: list}}
+		}
+		return nil
+	}
+	suffix := "/" + queue
+	var keys []string
+	for k, list := range n.wakes {
+		if len(list) > 0 && strings.HasSuffix(k, suffix) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	out := make([]matchedWake, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, matchedWake{key: k, wakes: n.wakes[k]})
+	}
+	return out
+}
+
+// Enqueued says a message was enqueued on the queue, named as
+// "<database>/<queue>" or by its bare `@queue` class. It returns at once:
+// the queue's wakes, when it has any and none was sent within Interval, go
+// out in goroutines of their own, and a failure is logged. It is safe on a
+// nil Notifier, which sends nothing.
 func (n *Notifier) Enqueued(queue string) {
 	if n == nil {
 		return
 	}
-	wakes := n.wakes[queue]
-	if len(wakes) == 0 {
+	matches := n.resolve(queue)
+	if len(matches) == 0 {
 		return
 	}
 	now := n.now()
-	n.mu.Lock()
-	if sent, ok := n.last[queue]; ok && now.Sub(sent) < Interval {
+	for _, match := range matches {
+		n.mu.Lock()
+		if sent, ok := n.last[match.key]; ok && now.Sub(sent) < Interval {
+			n.mu.Unlock()
+			continue
+		}
+		n.last[match.key] = now
+		n.wg.Add(len(match.wakes))
 		n.mu.Unlock()
-		return
-	}
-	n.last[queue] = now
-	n.wg.Add(len(wakes))
-	n.mu.Unlock()
-	for _, w := range wakes {
-		go func() {
-			defer n.wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*timeout)
-			defer cancel()
-			if err := n.send(ctx, w); err != nil {
-				n.logger.Warn("the wake of a queue's worker failed: its tick finds the message", zap.String("queue", queue), zap.Error(err))
-			}
-		}()
+		for _, w := range match.wakes {
+			key := match.key
+			go func() {
+				defer n.wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 2*timeout)
+				defer cancel()
+				if err := n.send(ctx, w); err != nil {
+					n.logger.Warn("the wake of a queue's worker failed: its tick finds the message", zap.String("queue", key), zap.Error(err))
+				}
+			}()
+		}
 	}
 }
 

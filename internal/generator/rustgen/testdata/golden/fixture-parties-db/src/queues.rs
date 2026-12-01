@@ -25,6 +25,7 @@
 /// One message per file whose object may be released (D154).
 pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
   "name": "AttachmentReleased",
+  "database": "fixture-parties-db",
   "table": "attachment_released_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -91,6 +92,7 @@ pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
 /// claim holds it for 60s unless extended. A done message stays 604800s.
 pub const NOTICE_WORK_QUEUE: &str = r#"{
   "name": "NoticeWork",
+  "database": "fixture-parties-db",
   "table": "notice_work_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -176,6 +178,7 @@ pub const NOTICE_WORK_QUEUE: &str = r#"{
 /// One message per reference a target's delete cleared (D154).
 pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
   "name": "ReferenceCleared",
+  "database": "fixture-parties-db",
   "table": "reference_cleared_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -252,6 +255,7 @@ pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
 /// The run requests an inbound message from a party with a grant makes.
 pub const RUN_REQUEST_QUEUE: &str = r#"{
   "name": "RunRequest",
+  "database": "fixture-parties-db",
   "table": "run_request_queue",
   "retries": 5,
   "backoffSeconds": 30,

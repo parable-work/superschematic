@@ -88,6 +88,8 @@ export interface SearchableDefinition {
   /** The index table, quoted, and the expression of an index row's weighed words over it as si. */
   readonly index: string;
   readonly document: string;
+  /** The @queue class whose worker re-indexes rows written to this table (D155). */
+  readonly queue?: string;
   /** The table, quoted; its key column, quoted; the key's SQL type; and whether its wire form is base62. */
   readonly table: string;
   readonly key: string;

@@ -1538,6 +1538,7 @@ export type FixtureUserModelDbTx = OrmTx<FixtureUserModelDbRepositories>;
 
 /** The tables of fixture-user-model-db and the clauses their statements are written with. */
 export const fixtureUserModelDbOrm: OrmDefinition = {
+  database: "fixture-user-model-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

@@ -343,6 +343,7 @@ export type FixtureDbTx = OrmTx<FixtureDbRepositories>;
 
 /** The tables of fixture-db and the clauses their statements are written with. */
 export const fixtureDbOrm: OrmDefinition = {
+  database: "fixture-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

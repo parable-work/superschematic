@@ -83,17 +83,26 @@ func wakeBinding(worker string) string {
 	return b.String()
 }
 
+// wakeKey is the QUEUE_WAKES map key for a queue of database: "<database>/<queue>"
+// when database is set, or the bare queue class otherwise.
+func wakeKey(database, queue string) string {
+	if database == "" {
+		return queue
+	}
+	return database + "/" + queue
+}
+
 // addWakes adds to version, a deployable's version on Workers, the wakes of
 // the workers on the drainer platform its writes may leave a message for
 // (d.Wakes): a binding through which it wakes each worker, and QUEUE_WAKES,
-// a JSON object that gives each queue, by its `@queue` class, the bindings
-// of the workers that drain it, sorted. A server's or a job's binding is a
-// workflow binding to the worker's Workflow, and addWakes returns the IDs
-// of the Workflow nodes its version waits for; a drainer's (relayed) is a
-// service binding to the worker's wake relay, and it returns the IDs of
-// the relays' Worker nodes, which the drainer's Worker node waits for.
-// Both sorted; none for a deployable with no such wake. A wake of a worker
-// another platform runs is that platform's.
+// a JSON object that gives each queue, keyed by "<database>/<queue>", the
+// bindings of the workers that drain it, sorted. A server's or a job's
+// binding is a workflow binding to the worker's Workflow, and addWakes
+// returns the IDs of the Workflow nodes its version waits for; a drainer's
+// (relayed) is a service binding to the worker's wake relay, and it returns
+// the IDs of the relays' Worker nodes, which the drainer's Worker node waits
+// for. Both sorted; none for a deployable with no such wake. A wake of a
+// worker another platform runs is that platform's.
 func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) ([]string, error) {
 	byQueue := map[string][]string{}
 	workers := map[string]any{}
@@ -102,8 +111,9 @@ func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) ([]
 			continue
 		}
 		name := wakeBinding(wake.Worker)
-		if !slices.Contains(byQueue[wake.Queue], name) {
-			byQueue[wake.Queue] = append(byQueue[wake.Queue], name)
+		key := wakeKey(wake.Database, wake.Queue)
+		if !slices.Contains(byQueue[key], name) {
+			byQueue[key] = append(byQueue[key], name)
 		}
 		workers[wake.Worker] = wake.ResourceName
 	}

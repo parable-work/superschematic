@@ -1,4 +1,5 @@
 {
+  "database": "fixture-reactions-db",
   "types": {
     "Project": {
       "type": "Project",

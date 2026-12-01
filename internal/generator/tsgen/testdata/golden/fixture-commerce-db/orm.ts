@@ -525,6 +525,7 @@ export type FixtureCommerceDbTx = OrmTx<FixtureCommerceDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureCommerceDbRules: RulesLayout = {
+  "database": "fixture-commerce-db",
   "types": {
     "Checkout": {
       "type": "Checkout",
@@ -1076,6 +1077,7 @@ export const fixtureCommerceDbRules: RulesLayout = {
 
 /** The tables of fixture-commerce-db and the clauses their statements are written with. */
 export const fixtureCommerceDbOrm: OrmDefinition = {
+  database: "fixture-commerce-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

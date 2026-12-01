@@ -55,9 +55,11 @@ func ORMConst(service string) string {
 // ORMInfo is what orm.ts writes.
 type ORMInfo struct {
 	// Name is ORMTypeName of the service, Const the name of the ORM's
-	// definition, shopDbOrm.
-	Name  string
-	Const string
+	// definition, shopDbOrm, and Database the DB service name, for keying
+	// QUEUE_WAKES by "<database>/<queue>" (D145).
+	Name     string
+	Const    string
+	Database string
 
 	Tables []ORMTable
 
@@ -245,6 +247,10 @@ type ORMTable struct {
 	// JSON, which the runtime's search and indexing read; empty for a
 	// table that is not @searchable.
 	Searchable string
+	// SearchQueue is the search indexing queue woken when rows of a
+	// non-@searchable table trigger search indexing (the @accessGrants table
+	// of a database with outputs.sql.search.environment: true, #604).
+	SearchQueue string
 
 	// Notifier is the part of the notifier the table is (D153): inbox,
 	// deliveries, routes, preferences, subscriptions, channelTrust or
@@ -583,9 +589,14 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if err != nil {
 		return nil, err
 	}
+	dbName := opts.SchemaName
+	if dbName == "" {
+		dbName = schema.Name
+	}
 	clauses := sqlutil.PostgresClauses()
 	out := &ORMInfo{
 		Name:              ORMTypeName(opts.SchemaName),
+		Database:          dbName,
 		Clauses:           clauses.AllClauses(),
 		DefaultLimit:      sqlutil.DefaultLimit,
 		ManyLimit:         sqlutil.ManyLimit,
@@ -647,6 +658,11 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			table.Calendar = calendar
 			if table.Searchable, err = searchableOf(schema, td, tables); err != nil {
 				return nil, err
+			}
+			if schema.SearchesEnvironment() && td == schema.AccessGrantsTable() {
+				if searchables := schema.SearchableTables(); len(searchables) > 0 && searchables[0].Searchable != nil {
+					table.SearchQueue = searchables[0].Searchable.Queue
+				}
 			}
 			table.Notifier = notifierPartOf(td)
 			if td.Agents != nil {

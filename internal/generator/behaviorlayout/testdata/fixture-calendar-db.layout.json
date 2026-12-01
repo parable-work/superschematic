@@ -1,4 +1,5 @@
 {
+  "database": "fixture-calendar-db",
   "types": {
     "Booking": {
       "type": "Booking",

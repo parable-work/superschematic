@@ -86,6 +86,7 @@ pub(crate) fn order_table() -> Table {
         deadlines: None,
         changes: None,
         events: None,
+        search_queue: None,
         spec: TypeSpec::new("Order").with(UseSpec::on_field("status", "Workflow", flow())),
     }
 }
@@ -116,6 +117,7 @@ pub(crate) fn toy_table() -> Table {
                 row: "order_id".into(),
                 key: owned_field("key", "key", "key", "string"),
                 fields: vec![owned_field("body", "body", "body", "string"), at],
+                search_queue: None,
             }],
         }],
         deadlines: Some(Deadlines {
@@ -2663,6 +2665,7 @@ fn probe_table() -> Table {
                 row: "probe_id".into(),
                 key: owned_field("key", "key", "key", "string"),
                 fields: Vec::new(),
+                search_queue: None,
             }],
         }],
         deadlines: Some(Deadlines {
@@ -2684,6 +2687,7 @@ fn probe_table() -> Table {
             after: "after".into(),
         }),
         events: None,
+        search_queue: None,
         spec: TypeSpec::new("Probe").with(UseSpec::on_type("Toy", None)),
     }
 }
@@ -3665,4 +3669,69 @@ fn a_unit_that_applied_wakes_the_queues_of_its_events_its_near_deadlines_and_its
     ));
     assert!(refused.is_err());
     assert!(woken.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_unit_that_applied_wakes_search_queues_and_qualifies_with_database() {
+    let core = toy();
+    let mut table = toy_table();
+    table.events = Some(toy_events());
+    table.search_queue = Some("OrderSearch".into());
+    table.uses[0].tables[0].search_queue = Some("OrderCommentSearch".into());
+    let mut layout = Layout::new([table]);
+    layout.database = Some("orders-db".into());
+    let woken = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let saw = std::sync::Arc::clone(&woken);
+    let host = Host::new(&core, &layout)
+        .with_clock(|| 2000)
+        .with_wake(move |queue| saw.lock().unwrap().push(queue.to_string()));
+    let run = |operation: &str, params: Value| {
+        let store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()));
+        block(run::execute(
+            &host,
+            &store,
+            "Order",
+            toy_op(operation, params),
+            &ExecuteOptions::default(),
+        ))
+        .expect("applied");
+        std::mem::take(&mut *woken.lock().unwrap())
+    };
+    // Row write wakes Table.search_queue qualified with Layout.database.
+    assert_eq!(
+        run("emit", json!({"arm": true})),
+        [
+            "orders-db/OrderEvent",
+            "orders-db/OrderDeadline",
+            "orders-db/OrderSearch",
+        ]
+    );
+    // Sub-table write wakes both Table.search_queue and SubTable.search_queue
+    // qualified with Layout.database.
+    assert_eq!(
+        run("note", json!({"values": {"body": "hello"}})),
+        ["orders-db/OrderSearch", "orders-db/OrderCommentSearch"]
+    );
+    // When Table.search_queue and SubTable.search_queue name the same queue,
+    // it is woken once.
+    let mut shared = toy_table();
+    shared.search_queue = Some("OrderSearch".into());
+    shared.uses[0].tables[0].search_queue = Some("OrderSearch".into());
+    let mut shared_layout = Layout::new([shared]);
+    shared_layout.database = Some("orders-db".into());
+    let shared_woken = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let shared_saw = std::sync::Arc::clone(&shared_woken);
+    let shared_host = Host::new(&core, &shared_layout)
+        .with_clock(|| 2000)
+        .with_wake(move |queue| shared_saw.lock().unwrap().push(queue.to_string()));
+    let store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()));
+    block(run::execute(
+        &shared_host,
+        &store,
+        "Order",
+        toy_op("note", json!({"values": {"body": "dedup"}})),
+        &ExecuteOptions::default(),
+    ))
+    .expect("applied");
+    assert_eq!(*shared_woken.lock().unwrap(), ["orders-db/OrderSearch"]);
 }

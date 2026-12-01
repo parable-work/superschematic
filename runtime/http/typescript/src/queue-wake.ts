@@ -218,26 +218,45 @@ export function queueWaker(wakes: ReadonlyMap<string, readonly QueueWake[]>, hos
     told.set(name, recent);
     return recent.some(t => t.dueAt <= dueAt && dueAt <= t.dueAt + BINDING_WAKE_COVER_MS);
   };
+  const resolve = (queue: string): { readonly key: string; readonly list: readonly QueueWake[] }[] => {
+    const direct = wakes.get(queue);
+    if (direct !== undefined && direct.length > 0) return [{ key: queue, list: direct }];
+    const slash = queue.indexOf('/');
+    if (slash !== -1) {
+      const bare = queue.slice(slash + 1);
+      const fallback = wakes.get(bare);
+      return fallback !== undefined && fallback.length > 0 ? [{ key: bare, list: fallback }] : [];
+    }
+    const suffix = `/${queue}`;
+    const matches: { readonly key: string; readonly list: readonly QueueWake[] }[] = [];
+    for (const [key, list] of wakes) {
+      if (list.length > 0 && key.endsWith(suffix)) matches.push({ key, list });
+    }
+    matches.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return matches;
+  };
   return {
     async enqueued(queue, dueAt) {
-      const list = wakes.get(queue);
-      if (list === undefined || list.length === 0) return;
+      const matches = resolve(queue);
+      if (matches.length === 0) return;
       const now = host.now();
       const due = dueAt === undefined || !Number.isFinite(dueAt) || dueAt < now ? now : dueAt;
       const sends: Promise<void>[] = [];
-      const urls = list.filter((w): w is HttpWake => w.url !== undefined);
-      if (urls.length > 0 && due - now <= HTTP_WAKE_HORIZON_MS) {
-        const sent = last.get(queue);
-        if (sent === undefined || now - sent >= WAKE_INTERVAL_MS) {
-          last.set(queue, now);
-          for (const wake of urls) sends.push(post(queue, wake));
+      for (const { key, list } of matches) {
+        const urls = list.filter((w): w is HttpWake => w.url !== undefined);
+        if (urls.length > 0 && due - now <= HTTP_WAKE_HORIZON_MS) {
+          const sent = last.get(key);
+          if (sent === undefined || now - sent >= WAKE_INTERVAL_MS) {
+            last.set(key, now);
+            for (const wake of urls) sends.push(post(key, wake));
+          }
         }
-      }
-      if (due - now <= BINDING_WAKE_HORIZON_MS) {
-        for (const wake of list) {
-          if (wake.url !== undefined || wake.binding === undefined || covered(wake.binding, due, now)) continue;
-          told.get(wake.binding)?.push({ dueAt: due, sent: now });
-          sends.push(create(queue, wake.binding, due));
+        if (due - now <= BINDING_WAKE_HORIZON_MS) {
+          for (const wake of list) {
+            if (wake.url !== undefined || wake.binding === undefined || covered(wake.binding, due, now)) continue;
+            told.get(wake.binding)?.push({ dueAt: due, sent: now });
+            sends.push(create(key, wake.binding, due));
+          }
         }
       }
       if (sends.length === 0) return;
@@ -253,6 +272,14 @@ export function queueWaker(wakes: ReadonlyMap<string, readonly QueueWake[]>, hos
       while (inFlight.size > 0) await Promise.all([...inFlight]);
     },
   };
+}
+
+/**
+ * Formats the QUEUE_WAKES lookup key for a queue: "<database>/<queue>" when
+ * the database service name is known, or the bare queue name otherwise.
+ */
+export function queueWakeKey(database: string | undefined, queue: string): string {
+  return database && !queue.includes('/') ? `${database}/${queue}` : queue;
 }
 
 let processWaker: QueueWaker | undefined;

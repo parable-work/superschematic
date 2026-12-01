@@ -2318,6 +2318,7 @@ export type FixtureVersionGraphDbTx = OrmTx<FixtureVersionGraphDbRepositories>;
 
 /** The tables of fixture-version-graph-db and the clauses their statements are written with. */
 export const fixtureVersionGraphDbOrm: OrmDefinition = {
+  database: "fixture-version-graph-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

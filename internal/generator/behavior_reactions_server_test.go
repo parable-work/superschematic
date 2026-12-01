@@ -477,8 +477,8 @@ func TestReactions(t *testing.T) {
 		_, kColumn := task(t, "Tide", p)
 		// A create through the core wakes the change queue of the row it
 		// wrote, whose trigger writes the message (D145).
-		if got := heard(); !slices.Contains(got, "TaskChange") {
-			t.Fatalf("the creates woke %v, want TaskChange among them", got)
+		if got := heard(); !slices.Contains(got, "fixture-reactions-db/TaskChange") {
+			t.Fatalf("the creates woke %v, want fixture-reactions-db/TaskChange among them", got)
 		}
 		// mine is how many messages of this case's project and task wait.
 		mine := func() int {

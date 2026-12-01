@@ -1,4 +1,5 @@
 {
+  "database": "fixture-commerce-db",
   "types": {
     "Checkout": {
       "type": "Checkout",

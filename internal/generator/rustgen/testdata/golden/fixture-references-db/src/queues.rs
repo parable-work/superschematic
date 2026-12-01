@@ -26,6 +26,7 @@
 /// object, which the build fills.
 pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
   "name": "AttachmentReleased",
+  "database": "fixture-references-db",
   "table": "attachment_released_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -95,6 +96,7 @@ pub const ATTACHMENT_RELEASED_QUEUE: &str = r#"{
 /// fills: the row that held it, the row deleted and the role.
 pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
   "name": "ReferenceCleared",
+  "database": "fixture-references-db",
   "table": "reference_cleared_queue",
   "retries": 5,
   "backoffSeconds": 30,

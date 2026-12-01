@@ -218,6 +218,7 @@ pub struct TenantUserFilter {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",

@@ -359,6 +359,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Searchable}}
   searchable: {{.Searchable}},
 {{- end}}
+{{- if .SearchQueue}}
+  searchQueue: {{jsonString .SearchQueue}},
+{{- end}}
 {{- if .Access}}
   access: {{jsonString .Access}},
 {{- end}}
@@ -594,6 +597,9 @@ export const environmentSearch = {{.EnvironmentSearch}} as const;
 
 /** The tables of {{$.SchemaName}} and the clauses their statements are written with. */
 export const {{.Const}}: OrmDefinition = {
+{{- if .Database}}
+  database: {{jsonString .Database}},
+{{- end}}
   clauses: {
 {{- range .Clauses}}
     {{.Name}}: {{jsonString .SQL}},

@@ -393,6 +393,7 @@ export type FixtureLedgerDbTx = OrmTx<FixtureLedgerDbRepositories>;
 
 /** The tables of fixture-ledger-db and the clauses their statements are written with. */
 export const fixtureLedgerDbOrm: OrmDefinition = {
+  database: "fixture-ledger-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

@@ -1,4 +1,5 @@
 {
+  "database": "fixture-derived-provenance-db",
   "types": {
     "Article": {
       "type": "Article",

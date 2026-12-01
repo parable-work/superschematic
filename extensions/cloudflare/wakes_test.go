@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 )
 
@@ -77,11 +78,11 @@ func TestBehaviorWorkerOnWorkers(t *testing.T) {
 			t.Fatalf("%s's QUEUE_WAKES: %v", waker, err)
 		}
 		for queue, binding := range map[string]string{
-			"LineItemDeadline":   "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
-			"LineItemChange":     "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
-			"LineItemEvent":      "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
-			"PlaidSyncRequested": "WAKE_FINANCES_API_SYNC_PLAID_ITEM",
-			"EmbedLineItem":      "WAKE_FINANCES_API_EMBED_LINE_ITEMS",
+			"finances-db/LineItemDeadline":   "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
+			"finances-db/LineItemChange":     "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
+			"finances-db/LineItemEvent":      "WAKE_FINANCES_API_LINE_ITEM_TIMERS",
+			"finances-db/PlaidSyncRequested": "WAKE_FINANCES_API_SYNC_PLAID_ITEM",
+			"finances-db/EmbedLineItem":      "WAKE_FINANCES_API_EMBED_LINE_ITEMS",
 		} {
 			if got := wakes[queue]; len(got) != 1 || got[0].Binding != binding || got[0].URL != "" {
 				t.Errorf("%s wakes %s through %+v, want the binding %s", waker, queue, got, binding)
@@ -122,9 +123,9 @@ func TestADrainerWakesAnotherThroughItsRelay(t *testing.T) {
 		"finances-api-embed-line-items": "WAKE_FINANCES_API_EMBED_LINE_ITEMS",
 	}
 	queues := map[string][]string{
-		"finances-api-line-item-timers": {"LineItemDeadline", "LineItemChange", "LineItemEvent"},
-		"finances-api-sync-plaid-item":  {"PlaidSyncRequested"},
-		"finances-api-embed-line-items": {"EmbedLineItem"},
+		"finances-api-line-item-timers": {"finances-db/LineItemDeadline", "finances-db/LineItemChange", "finances-db/LineItemEvent"},
+		"finances-api-sync-plaid-item":  {"finances-db/PlaidSyncRequested"},
+		"finances-api-embed-line-items": {"finances-db/EmbedLineItem"},
 	}
 	for drainer := range drainers {
 		relay := drainer + ".wake-relay"
@@ -269,5 +270,59 @@ func TestBehaviorWorkerWindowFitsItsCPUTime(t *testing.T) {
 	_, errs = with(map[string]any{"drainSeconds": 25})
 	if errs == nil || !strings.Contains(errs.Error(), "behavior worker finances-api-line-item-timers claims for 25s and lets its handlers finish for 8s at each firing") || !strings.Contains(errs.Error(), "shorten drainSeconds to 22 or raise cpuMs") {
 		t.Errorf("a window past the CPU time resolved with %v", errs)
+	}
+}
+
+// TestWakesKeyedByDatabaseAndQueue (#596): when two databases declare a queue
+// of the same name and one Worker serves APIs over both, QUEUE_WAKES separates
+// their bindings under "<database>/<queue>" instead of colliding on the bare
+// name.
+func TestWakesKeyedByDatabaseAndQueue(t *testing.T) {
+	otherDB := ir.ServiceRef{Name: "billing-db", Kind: ir.SchemaKindDB}
+	billingAPI := ir.ServiceRef{Name: "billing-api", Kind: ir.SchemaKindAPI}
+	s := ledgerStack()
+	s.Deploy = append(s.Deploy, otherDB, billingAPI)
+	s.Deployables = []*ir.DeployableDecl{{
+		Name:   "combined",
+		Kind:   ir.DeployableServer,
+		Serves: []ir.ServiceRef{financesAPI, billingAPI},
+	}}
+	s.Expose = []ir.DeployableRef{{Deployable: "combined"}}
+	s.Environments[0].Settings = append(s.Environments[0].Settings,
+		&ir.DeployableSettings{Of: ir.DeployableRef{Service: &otherDB}, Values: map[string]any{"hyperdrive": productionHyperdrive}},
+	)
+	services := append(ledgerServices(),
+		stack.Service{
+			Name:      "billing-db",
+			Kind:      ir.SchemaKindDB,
+			Queues:    []string{"EmbedLineItem"},
+			QueueKeys: map[string][]string{"EmbedLineItem": {"line_item_id"}},
+		},
+		stack.Service{
+			Name:         "billing-api",
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageTypeScript,
+			Dependencies: []ir.ServiceRef{otherDB},
+			Operations:   []stack.Operation{{Name: "Billing.get"}},
+			Workers:      []ir.Worker{{Name: "EmbedBillingItems", Queue: "EmbedLineItem", Concurrency: 2}},
+		},
+	)
+	env, errs := resolveOver(t, assemble(t), s, services, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	b := versionBindings(t, node(t, env, "combined.version"))
+	var wakes map[string][]ir.QueueWake
+	if err := json.Unmarshal([]byte(b[ir.QueueWakesVariable]["text"].(string)), &wakes); err != nil {
+		t.Fatalf("combined QUEUE_WAKES: %v", err)
+	}
+	if got := wakes["finances-db/EmbedLineItem"]; len(got) != 1 || got[0].Binding != "WAKE_FINANCES_API_EMBED_LINE_ITEMS" {
+		t.Errorf("finances-db/EmbedLineItem wakes = %+v, want [WAKE_FINANCES_API_EMBED_LINE_ITEMS]", got)
+	}
+	if got := wakes["billing-db/EmbedLineItem"]; len(got) != 1 || got[0].Binding != "WAKE_BILLING_API_EMBED_BILLING_ITEMS" {
+		t.Errorf("billing-db/EmbedLineItem wakes = %+v, want [WAKE_BILLING_API_EMBED_BILLING_ITEMS]", got)
+	}
+	if _, bare := wakes["EmbedLineItem"]; bare {
+		t.Errorf("QUEUE_WAKES unexpectedly contains bare EmbedLineItem key: %+v", wakes)
 	}
 }

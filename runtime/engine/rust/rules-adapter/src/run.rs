@@ -513,10 +513,12 @@ async fn attempts<S: Store>(
 }
 
 /// Tells the host's wake of what a unit that applied left a behavior worker
-/// (D145, D151): each event, on its row's table's event queue; each
-/// deadline it armed due within [`crate::WAKE_HORIZON_MS`] of `now`, on its
-/// table's deadline queue; and each row it wrote, on its table's change
-/// queue, which the table's trigger writes. A queue is named once.
+/// (D145, D151) or a `@searchable` indexing worker (D155, #604): each event,
+/// on its row's table's event queue; each deadline it armed due within
+/// [`crate::WAKE_HORIZON_MS`] of `now`, on its table's deadline queue; each
+/// row it wrote, on its table's change queue and search queue; and each
+/// sub-table row it wrote, on its sub-table's search queue. A queue is named
+/// once, qualified with `layout.database` when set.
 fn wake_queues(host: &Host<'_>, changes: &ChangeSet, now: i64) {
     let table = |type_name: &str| host.layout.types.get(type_name);
     let mut queues: Vec<&str> = Vec::new();
@@ -540,14 +542,34 @@ fn wake_queues(host: &Host<'_>, changes: &ChangeSet, now: i64) {
         if matches!(row, RowWrite::Gone { .. }) {
             continue;
         }
-        if let Some(written) = table(row.type_name()).and_then(|t| t.changes.as_ref()) {
-            queues.push(&written.queue);
+        if let Some(t) = table(row.type_name()) {
+            if let Some(written) = &t.changes {
+                queues.push(&written.queue);
+            }
+            if let Some(search) = t.search_queue.as_deref().filter(|q| !q.is_empty()) {
+                queues.push(search);
+            }
         }
     }
+    for write in &changes.sub_rows {
+        if let Some(search) = table(&write.row.type_name)
+            .and_then(|t| t.uses.iter().find(|u| u.id == write.use_id))
+            .and_then(|u| u.table(&write.table))
+            .and_then(|sub| sub.search_queue.as_deref())
+            .filter(|q| !q.is_empty())
+        {
+            queues.push(search);
+        }
+    }
+    let db = host.layout.database.as_deref().filter(|s| !s.is_empty());
     let mut woken: Vec<&str> = Vec::new();
     for queue in queues {
         if !woken.contains(&queue) {
-            host.wake(queue);
+            if let Some(db) = db {
+                host.wake(&format!("{db}/{queue}"));
+            } else {
+                host.wake(queue);
+            }
             woken.push(queue);
         }
     }

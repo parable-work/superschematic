@@ -233,6 +233,7 @@ export type FixtureWorkflowPrincipalsDbTx = OrmTx<FixtureWorkflowPrincipalsDbRep
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureWorkflowPrincipalsDbRules: RulesLayout = {
+  "database": "fixture-workflow-principals-db",
   "types": {
     "Question": {
       "type": "Question",
@@ -408,6 +409,7 @@ export const fixtureWorkflowPrincipalsDbRules: RulesLayout = {
 
 /** The tables of fixture-workflow-principals-db and the clauses their statements are written with. */
 export const fixtureWorkflowPrincipalsDbOrm: OrmDefinition = {
+  database: "fixture-workflow-principals-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

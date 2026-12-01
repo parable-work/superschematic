@@ -418,7 +418,7 @@
             },
             {
               "name": "QUEUE_WAKES",
-              "text": "{\"PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
+              "text": "{\"finances-db/PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
               "type": "plain_text"
             },
             {
@@ -713,7 +713,7 @@
             },
             {
               "name": "QUEUE_WAKES",
-              "text": "{\"EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}],\"PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
+              "text": "{\"finances-db/EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}],\"finances-db/PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
               "type": "plain_text"
             },
             {
@@ -905,7 +905,7 @@
             },
             {
               "name": "QUEUE_WAKES",
-              "text": "{\"EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}]}",
+              "text": "{\"finances-db/EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}]}",
               "type": "plain_text"
             },
             {
@@ -1171,7 +1171,7 @@
             },
             {
               "name": "QUEUE_WAKES",
-              "text": "{\"EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}],\"PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
+              "text": "{\"finances-db/EmbedLineItem\":[{\"binding\":\"WAKE_FINANCES_API_EMBED_LINE_ITEMS\"}],\"finances-db/PlaidSyncRequested\":[{\"binding\":\"WAKE_FINANCES_API_SYNC_PLAID_ITEM\"}]}",
               "type": "plain_text"
             },
             {

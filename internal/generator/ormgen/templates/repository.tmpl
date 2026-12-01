@@ -2780,6 +2780,9 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	// Scan result
 	result := &types.{{ .TypeName }}{}
 	{{- if eq (len .OrderedMembers) 0 }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 	return result, nil
 	{{- else }}
 	// Create temporary variables for nullable fields that need pointer scanning
@@ -2829,6 +2832,9 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	if err := r.requireCreatedReach(ctx, result); err != nil {
 		return nil, err
 	}
+	{{- end }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
 	{{- end }}
 
 	return result, nil
@@ -2994,12 +3000,31 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *types.{{ .Type
 		}
 		return *result, nil
 	}
+	{{- if .SearchQueue }}
+	var out UpsertResult[*types.{{ .TypeName }}]
+	var err error
+	if {{ if .EncryptedFields }}{{ lowerFirst .TypeName }}SetsEncrypted(update) == "" && {{ end }}!opts.OnlyIfChanged && {{ lowerFirst .TypeName }}UpdateSetsField(update) {
+		out, err = write(r)
+	} else {
+		out, err = inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (UpsertResult[*types.{{ .TypeName }}], error) {
+			return write(&{{ .Name }}{tx: tx, txDB: r.database()})
+		})
+	}
+	if err != nil {
+		return none, err
+	}
+	if out.Status != UpsertUnchanged {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	return out, nil
+	{{- else }}
 	if {{ if .EncryptedFields }}{{ lowerFirst .TypeName }}SetsEncrypted(update) == "" && {{ end }}!opts.OnlyIfChanged && {{ lowerFirst .TypeName }}UpdateSetsField(update) {
 		return write(r)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (UpsertResult[*types.{{ .TypeName }}], error) {
 		return write(&{{ .Name }}{tx: tx, txDB: r.database()})
 	})
+	{{- end }}
 }
 
 // {{ lowerFirst .TypeName }}UpdateSetsField reports whether update sets a field, a value or a
@@ -3773,6 +3798,14 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 			results = append(results, *result)
 		}
 	}
+	{{- if .SearchQueue }}
+	for _, item := range results {
+		if item.Status == UpsertInserted{{ if not .UpsertsThroughCore }} || item.Status == UpsertUpdated{{ end }} {
+			wakeQueue({{ printf "%q" .SearchQueue }})
+			break
+		}
+	}
+	{{- end }}
 	return results, nil
 }
 
@@ -4041,6 +4074,11 @@ func (r *{{ .Name }}) createBatches(ctx context.Context, batch [][]batchInsertCe
 		return nil, err
 	}
 	{{- end }}
+	{{- if .SearchQueue }}
+	if len(results) > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 	return results, nil
 }
 
@@ -4277,6 +4315,9 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	// Scan result
 	result := &types.{{ .TypeName }}{}
 	{{- if eq (len .OrderedMembers) 0 }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 	return result, nil
 	{{- else }}
 	// Create temporary variables for nullable fields that need pointer scanning
@@ -4328,6 +4369,9 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	if err := r.open(result); err != nil {
 		return nil, err
 	}
+	{{- end }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
 	{{- end }}
 
 	return result, nil
@@ -4490,6 +4534,11 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		wakeQueue({{ printf "%q" .ChangeQueue }})
 	}
 	{{- end }}
+	{{- if .SearchQueue }}
+	if result.RowsAffected() > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 
 	return int(result.RowsAffected()), nil
 }
@@ -4532,6 +4581,9 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	if result.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 
 	return nil
 }
@@ -4574,6 +4626,9 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	if result.RowsAffected() == 0 {
 		return r.versionMiss(ctx, id)
 	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 
 	return nil
 }
@@ -4620,6 +4675,11 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		wakeQueue({{ printf "%q" .ChangeQueue }})
 	}
 	{{- end }}
+	{{- if .SearchQueue }}
+	if result.RowsAffected() > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	{{- end }}
 
 	return int(result.RowsAffected()), nil
 }
@@ -4663,6 +4723,9 @@ func (r *{{ .Name }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 	// The table's trigger wrote the row's change: it wakes the worker of
 	// {{ .ChangeQueue }} (D145).
 	wakeQueue({{ printf "%q" .ChangeQueue }})
+	{{- end }}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
 	{{- end }}
 
 	return nil
@@ -4713,6 +4776,9 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	if result.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 
 	return nil
 }
@@ -4756,6 +4822,9 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	if result.RowsAffected() == 0 {
 		return r.versionMiss(ctx, id)
 	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
 
 	return nil
 }
@@ -4802,6 +4871,11 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		// The table's trigger wrote a change of each row: they wake the
 		// worker of {{ .ChangeQueue }} (D145).
 		wakeQueue({{ printf "%q" .ChangeQueue }})
+	}
+	{{- end }}
+	{{- if .SearchQueue }}
+	if result.RowsAffected() > 0 {
+		wakeQueue({{ printf "%q" .SearchQueue }})
 	}
 	{{- end }}
 
@@ -5768,6 +5842,27 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *{{ .TypeName }
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
+	{{- if .SearchQueue }}
+	out, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (UpsertResult[*types.{{ .TypeName }}], error) {
+		repo := &{{ .Name }}{tx: tx, txDB: r.database()}
+		rows, err := repo.upsertInputs(ctx, []*{{ .TypeName }}Create{input})
+		if err != nil {
+			return none, err
+		}
+		result, err := repo.upsertRow(ctx, rows[0], on, update, opts.OnlyIfChanged)
+		if err != nil {
+			return none, err
+		}
+		return *result, nil
+	})
+	if err != nil {
+		return none, err
+	}
+	if out.Status == UpsertInserted {
+		wakeQueue({{ printf "%q" .SearchQueue }})
+	}
+	return out, nil
+	{{- else }}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (UpsertResult[*types.{{ .TypeName }}], error) {
 		repo := &{{ .Name }}{tx: tx, txDB: r.database()}
 		rows, err := repo.upsertInputs(ctx, []*{{ .TypeName }}Create{input})
@@ -5780,6 +5875,7 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *{{ .TypeName }
 		}
 		return *result, nil
 	})
+	{{- end }}
 }
 
 {{ docComment "" (printf "updateThroughCore is UpdateOne on the repository's transaction, for an upsert's update of the row id names, which its statement locked and left as it was (D104): update's own fields%s set through the behaviors' core, whose uses' guards hold them, as the caller WithBehaviorCaller names, with UpdateOne's stamps, and the row read back. It returns ErrNotFound when no live row holds id, and any other refusal of the core's as the *rules.Refusal it is." (or (and .EncryptedFields ", each encrypted one sealed for the row,") "")) }}

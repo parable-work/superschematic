@@ -138,15 +138,28 @@ func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string
 	if _, err := tx.Exec(ctx, sql, values...); err != nil {
 		return fmt.Errorf("enqueue on %s: %w", t.name, err)
 	}
-	wakeQueue(t.queue)
+	if delay <= wakeHorizon {
+		wakeQueue(t.queue)
+	}
 	return nil
 }
+
+// wakeHorizon is the furthest delay for which an enqueue wakes the queue's
+// worker (D145): a message due later than this is found by the worker's next
+// scheduled firing (matching worker.DrainHorizon, rules.WakeHorizon, Rust's
+// wake::HORIZON and TypeScript's HTTP_WAKE_HORIZON_MS).
+const wakeHorizon = 5 * time.Minute
+
+// wakeDatabase is the DB service name prefixed onto queue wake keys
+// ("<database>/<queue>", D145).
+const wakeDatabase = "fixture-naming-db"
 
 // onEnqueue is what OnEnqueue last gave, or nil.
 var onEnqueue atomic.Pointer[func(queue string)]
 
 // OnEnqueue has every enqueue of the package call f once its statement has
-// run, with the queue's `@queue` class (D145): an entrypoint gives the
+// run, with "<database>/<queue>" when the database name is known or the
+// queue's `@queue` class otherwise (D145): an entrypoint gives the
 // function that wakes the queue's worker where it runs in drain mode, the
 // HTTP runtime's wake.Notifier's Enqueued. f is called in the enqueue's
 // goroutine, before its transaction commits, so it returns at once and
@@ -160,13 +173,17 @@ func OnEnqueue(f func(queue string)) {
 	onEnqueue.Store(&f)
 }
 
-// wakeQueue calls what OnEnqueue last gave with queue, the `@queue` class,
-// when it gave one: after an enqueue's statement, after a command of the
-// behaviors' core that gave a behavior worker's queue a message (the rules
-// host's Wake, D151), and after a write past the core of a table whose
-// trigger writes its change queue (D145).
+// wakeQueue calls what OnEnqueue last gave with "<database>/<queue>" (or
+// bare queue when no database name is set), when it gave one: after an
+// enqueue's statement within wakeHorizon, after a command of the behaviors'
+// core that gave a behavior or search worker's queue a message (the rules
+// host's Wake, D151), and after a write of a table whose trigger writes its
+// change or search indexing queue (D145, D155).
 func wakeQueue(queue string) {
 	if f := onEnqueue.Load(); f != nil {
+		if wakeDatabase != "" && !strings.Contains(queue, "/") {
+			queue = wakeDatabase + "/" + queue
+		}
 		(*f)(queue)
 	}
 }

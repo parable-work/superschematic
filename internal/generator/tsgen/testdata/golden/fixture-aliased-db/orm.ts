@@ -516,6 +516,7 @@ export type FixtureAliasedDbTx = OrmTx<FixtureAliasedDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureAliasedDbRules: RulesLayout = {
+  "database": "fixture-aliased-db",
   "types": {
     "Company": {
       "type": "Company",
@@ -739,6 +740,7 @@ export const fixtureAliasedDbRules: RulesLayout = {
 
 /** The tables of fixture-aliased-db and the clauses their statements are written with. */
 export const fixtureAliasedDbOrm: OrmDefinition = {
+  database: "fixture-aliased-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

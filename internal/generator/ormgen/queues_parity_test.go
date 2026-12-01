@@ -1315,8 +1315,16 @@ func testDrainSlotsAndTheWakeHook(t *testing.T) {
 	if err := p.enqueue(&msg); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(woken) != "[OrderPlaced]" {
-		t.Errorf("OnEnqueue was told %v, want the queue's class once", woken)
+	if fmt.Sprint(woken) != "[fixture-queue-db/OrderPlaced]" {
+		t.Errorf("OnEnqueue was told %v, want fixture-queue-db/OrderPlaced once", woken)
+	}
+	// A delayed enqueue past the 5m wake horizon does not wake immediately (D145, #596).
+	far := order("e0000000-0000-4000-8000-000000000009")
+	if err := EnqueueOrderPlacedIn(p.ctx, p.db.pool, &far, 6*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if len(woken) != 1 {
+		t.Errorf("a 6m delayed enqueue woke OnEnqueue: %v", woken)
 	}
 	OnEnqueue(nil)
 	msg = order("e0000000-0000-4000-8000-000000000002")

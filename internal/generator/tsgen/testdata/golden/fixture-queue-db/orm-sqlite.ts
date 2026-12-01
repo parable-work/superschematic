@@ -198,6 +198,7 @@ export const productTable: TableDefinition = {
 
 /** The tables of fixture-queue-db on SQLite and the clauses their statements are written with. */
 export const fixtureQueueDbOrm: OrmDefinition = {
+  database: "fixture-queue-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

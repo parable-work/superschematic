@@ -85,6 +85,7 @@ export const stepTable: TableDefinition = {
 
 /** The tables of fixture-variant-field-db on SQLite and the clauses their statements are written with. */
 export const fixtureVariantFieldDbOrm: OrmDefinition = {
+  database: "fixture-variant-field-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

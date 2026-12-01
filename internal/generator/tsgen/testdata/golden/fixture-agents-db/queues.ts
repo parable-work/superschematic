@@ -75,6 +75,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -105,6 +107,7 @@ export interface QueueDefinition<M> {
  */
 export const jobDeadlineQueue: QueueDefinition<JobDeadline> = {
   name: "JobDeadline",
+  database: "fixture-agents-db",
   table: "job_deadline_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -168,6 +171,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
  */
 export const sessionDeadlineQueue: QueueDefinition<SessionDeadline> = {
   name: "SessionDeadline",
+  database: "fixture-agents-db",
   table: "session_deadline_queue",
   retries: 5,
   backoffSeconds: 30,

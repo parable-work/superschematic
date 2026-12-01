@@ -31,6 +31,10 @@ const (
 // writes it and a generated ORM embeds it: each table that composes
 // behaviors, by its type's name.
 type Layout struct {
+	// Database is the DB service name prefixed onto queue wake keys
+	// ("<database>/<queue>", D145); empty in layouts written before it existed.
+	Database string `json:"database,omitempty"`
+
 	Types map[string]*Table `json:"types"`
 
 	// Declarations are the declaration files of the declarative behaviors
@@ -124,6 +128,9 @@ type Table struct {
 	// Events is the queue the events its behaviors emit are messages of
 	// (D104); nil for a table whose behaviors emit none.
 	Events *Events `json:"events,omitempty"`
+	// SearchQueue is the indexing queue of a @searchable table (D155), woken
+	// after a command writes a row of this table; empty for any other table.
+	SearchQueue string `json:"searchQueue,omitempty"`
 }
 
 // Events is a table's event queue (D104): one message per event a
@@ -254,6 +261,10 @@ type SubTable struct {
 	// declared fields, in the declaration's order.
 	Key    OwnedField   `json:"key"`
 	Fields []OwnedField `json:"fields"`
+	// SearchQueue is the parent table's @searchable indexing queue when writes
+	// to this sub-table trigger search indexing (Comments messages, D155);
+	// empty otherwise.
+	SearchQueue string `json:"searchQueue,omitempty"`
 }
 
 // Operation is an operation a behavior declares on a row, or on the table

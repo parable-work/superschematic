@@ -151,6 +151,7 @@ export const ticketTable: TableDefinition = {
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103), whose writes run through the core on SQLite as on Postgres. */
 export const fixtureReferencesDbRules: RulesLayout = {
+  "database": "fixture-references-db",
   "types": {
     "Ticket": {
       "type": "Ticket",
@@ -752,6 +753,7 @@ export const fixtureReferencesDbRules: RulesLayout = {
 
 /** The tables of fixture-references-db on SQLite and the clauses their statements are written with. */
 export const fixtureReferencesDbOrm: OrmDefinition = {
+  database: "fixture-references-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

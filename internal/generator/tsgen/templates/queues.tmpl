@@ -92,6 +92,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -130,6 +132,9 @@ export interface QueueDefinition<M> {
  */
 export const {{.Const}}: QueueDefinition<{{.Name}}> = {
   name: {{jsonString .Name}},
+{{- if .Database}}
+  database: {{jsonString .Database}},
+{{- end}}
   table: {{jsonString .Table}},
   retries: {{.Retries}},
   backoffSeconds: {{.BackoffSeconds}},

@@ -415,6 +415,7 @@ export type FixtureBlueprintDbTx = OrmTx<FixtureBlueprintDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureBlueprintDbRules: RulesLayout = {
+  "database": "fixture-blueprint-db",
   "types": {
     "Batch": {
       "type": "Batch",
@@ -789,6 +790,7 @@ export const fixtureBlueprintDbRules: RulesLayout = {
 
 /** The tables of fixture-blueprint-db and the clauses their statements are written with. */
 export const fixtureBlueprintDbOrm: OrmDefinition = {
+  database: "fixture-blueprint-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

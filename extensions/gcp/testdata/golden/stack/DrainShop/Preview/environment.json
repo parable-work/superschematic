@@ -1000,7 +1000,7 @@
                     "name": "QUEUE_WAKES",
                     "value": {
                       "$concat": [
-                        "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
+                        "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
                         {
                           "$parameter": "pr"
                         },
@@ -1821,7 +1821,7 @@
                     "name": "QUEUE_WAKES",
                     "value": {
                       "$concat": [
-                        "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
+                        "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
                         {
                           "$parameter": "pr"
                         },
@@ -2844,7 +2844,7 @@
                       "name": "QUEUE_WAKES",
                       "value": {
                         "$concat": [
-                          "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
+                          "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",
                           {
                             "$parameter": "pr"
                           },

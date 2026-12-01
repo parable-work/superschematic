@@ -80,6 +80,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -111,6 +113,7 @@ export interface QueueDefinition<M> {
  */
 export const orderChangedQueue: QueueDefinition<OrderChanged> = {
   name: "OrderChanged",
+  database: "fixture-queue-db",
   table: "order_changed_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -219,6 +222,7 @@ LIMIT 1`,
  */
 export const orderPlacedQueue: QueueDefinition<OrderPlaced> = {
   name: "OrderPlaced",
+  database: "fixture-queue-db",
   table: "order_placed_queue",
   retries: 3,
   backoffSeconds: 60,
@@ -321,6 +325,7 @@ LIMIT 1`,
  */
 export const pingQueue: QueueDefinition<Ping> = {
   name: "Ping",
+  database: "fixture-queue-db",
   table: "ping_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -418,6 +423,7 @@ LIMIT 1`,
  */
 export const stockCheckedQueue: QueueDefinition<StockChecked> = {
   name: "StockChecked",
+  database: "fixture-queue-db",
   table: "stock_checked_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -522,6 +528,7 @@ LIMIT 1`,
  */
 export const stockMovedQueue: QueueDefinition<StockMoved> = {
   name: "StockMoved",
+  database: "fixture-queue-db",
   table: "stock_moved_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -631,6 +638,7 @@ LIMIT 1`,
  */
 export const syncRequestedQueue: QueueDefinition<SyncRequested> = {
   name: "SyncRequested",
+  database: "fixture-queue-db",
   table: "sync_requested_queue",
   retries: 5,
   backoffSeconds: 30,

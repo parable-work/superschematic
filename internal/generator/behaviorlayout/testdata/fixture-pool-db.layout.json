@@ -1,4 +1,5 @@
 {
+  "database": "fixture-pool-db",
   "types": {
     "Account": {
       "type": "Account",

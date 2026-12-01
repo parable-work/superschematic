@@ -28,6 +28,7 @@ use superschematic_rules_adapter::{
 /// columns of each, its uses' sub-tables and its deadline queue, where the
 /// core's names live.
 pub const RULES_LAYOUT: &str = r#"{
+  "database": "fixture-derived-provenance-db",
   "types": {
     "Article": {
       "type": "Article",

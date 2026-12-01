@@ -233,3 +233,81 @@ fn the_variable_holds_lists_of_wakes_by_queue() {
         Err("QUEUE_WAKES: a wake of queue Ping names a token with no url".to_string())
     );
 }
+
+#[tokio::test]
+async fn database_qualified_lookup_isolates_databases_and_falls_back_to_bare_keys() {
+    assert_eq!(key(Some("shop-db"), "OrderPlaced"), "shop-db/OrderPlaced");
+    assert_eq!(key(None, "OrderPlaced"), "OrderPlaced");
+    assert_eq!(key(Some(""), "OrderPlaced"), "OrderPlaced");
+    assert_eq!(
+        key(Some("shop-db"), "billing-db/OrderPlaced"),
+        "billing-db/OrderPlaced"
+    );
+
+    // Exact "<database>/<queue>" keys isolate queues of the same name across databases.
+    let platform = Platform::default();
+    let base = platform.serve().await;
+    let waker = Waker::new(HashMap::from([
+        (
+            "shop-db/OrderPlaced".to_string(),
+            vec![wake(format!("{base}/jobs/shop-fulfil:run"), None)],
+        ),
+        (
+            "billing-db/OrderPlaced".to_string(),
+            vec![wake(format!("{base}/jobs/billing-fulfil:run"), None)],
+        ),
+    ]));
+    waker.enqueued("shop-db/OrderPlaced", Duration::ZERO);
+    waker.settled().await;
+    assert_eq!(platform.woken(), [("shop-fulfil:run".to_string(), None)]);
+    waker.enqueued("billing-db/OrderPlaced", Duration::ZERO);
+    waker.settled().await;
+    assert_eq!(
+        platform.woken(),
+        [
+            ("shop-fulfil:run".to_string(), None),
+            ("billing-fulfil:run".to_string(), None),
+        ]
+    );
+
+    // Qualified caller falls back to a legacy bare key in QUEUE_WAKES.
+    let legacy = Platform::default();
+    let legacy_base = legacy.serve().await;
+    let legacy_waker = Waker::new(HashMap::from([(
+        "OrderPlaced".to_string(),
+        vec![wake(format!("{legacy_base}/jobs/legacy-fulfil:run"), None)],
+    )]));
+    legacy_waker.enqueued("shop-db/OrderPlaced", Duration::ZERO);
+    legacy_waker.enqueued("shop-db/OrderPlaced", Duration::ZERO);
+    legacy_waker.settled().await;
+    assert_eq!(legacy.woken(), [("legacy-fulfil:run".to_string(), None)]);
+
+    // Legacy bare caller falls back to "<database>/<queue>" entries in QUEUE_WAKES.
+    let bare = Platform::default();
+    let bare_base = bare.serve().await;
+    let bare_waker = Waker::new(HashMap::from([
+        (
+            "shop-db/OrderPlaced".to_string(),
+            vec![wake(format!("{bare_base}/jobs/shop-fulfil:run"), None)],
+        ),
+        (
+            "billing-db/OrderPlaced".to_string(),
+            vec![wake(format!("{bare_base}/jobs/billing-fulfil:run"), None)],
+        ),
+        (
+            "shop-db/Other".to_string(),
+            vec![wake(format!("{bare_base}/jobs/other:run"), None)],
+        ),
+    ]));
+    bare_waker.enqueued("OrderPlaced", Duration::ZERO);
+    bare_waker.settled().await;
+    let mut woken = bare.woken();
+    woken.sort();
+    assert_eq!(
+        woken,
+        [
+            ("billing-fulfil:run".to_string(), None),
+            ("shop-fulfil:run".to_string(), None),
+        ]
+    );
+}

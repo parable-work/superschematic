@@ -25,6 +25,7 @@
 /// The writes of Filing's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
 pub const FILING_CHANGE_QUEUE: &str = r#"{
   "name": "FilingChange",
+  "database": "fixture-recurrence-db",
   "table": "filing_change_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -104,6 +105,7 @@ pub const FILING_CHANGE_QUEUE: &str = r#"{
 /// The deadlines Filing's behaviors arm, one message per row, use and deadline, due when it falls due (D103).
 pub const FILING_DEADLINE_QUEUE: &str = r#"{
   "name": "FilingDeadline",
+  "database": "fixture-recurrence-db",
   "table": "filing_deadline_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -182,6 +184,7 @@ pub const FILING_DEADLINE_QUEUE: &str = r#"{
 /// The events Filing's behaviors emit about its rows, one message per event, written in the command's transaction, which a behavior worker hands to the project's handler (D104).
 pub const FILING_EVENT_QUEUE: &str = r#"{
   "name": "FilingEvent",
+  "database": "fixture-recurrence-db",
   "table": "filing_event_queue",
   "retries": 5,
   "backoffSeconds": 30,

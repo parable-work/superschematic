@@ -75,6 +75,8 @@ export interface QueueStatements {
 export interface QueueDefinition<M> {
   /** The @queue class. */
   readonly name: string;
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   /** Its table, quoted for SQL where it must be. */
   readonly table: string;
   /** How many times a message whose handler fails is handled again before it is dead. */
@@ -105,6 +107,7 @@ export interface QueueDefinition<M> {
  */
 export const invoiceChangeQueue: QueueDefinition<InvoiceChange> = {
   name: "InvoiceChange",
+  database: "fixture-timers-db",
   table: "invoice_change_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -170,6 +173,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
  */
 export const invoiceDeadlineQueue: QueueDefinition<InvoiceDeadline> = {
   name: "InvoiceDeadline",
+  database: "fixture-timers-db",
   table: "invoice_deadline_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -233,6 +237,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
  */
 export const ticketChangeQueue: QueueDefinition<TicketChange> = {
   name: "TicketChange",
+  database: "fixture-timers-db",
   table: "ticket_change_queue",
   retries: 5,
   backoffSeconds: 30,
@@ -298,6 +303,7 @@ WHERE id = $1::uuid AND claim_token = $2::uuid AND state = 'claimed'`,
  */
 export const ticketDeadlineQueue: QueueDefinition<TicketDeadline> = {
   name: "TicketDeadline",
+  database: "fixture-timers-db",
   table: "ticket_deadline_queue",
   retries: 5,
   backoffSeconds: 30,

@@ -1250,6 +1250,7 @@ export const userRoleGrantTable: TableDefinition = {
 
 /** The tables of fixture-notifications-db on SQLite and the clauses their statements are written with. */
 export const fixtureNotificationsDbOrm: OrmDefinition = {
+  database: "fixture-notifications-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

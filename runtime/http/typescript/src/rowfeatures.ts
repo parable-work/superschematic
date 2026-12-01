@@ -1,5 +1,6 @@
 import { ObjectNotFoundError, type Bucket } from './bucket.js';
 import type { AccessCaller } from './caller.js';
+import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { sha256Stream } from './sha256.js';
 import { sqlitePlaceholders } from './sql-text.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -91,6 +92,8 @@ export interface AttachmentsHolderDefinition extends RowTableDefinition {
   readonly maxFiles: number;
   readonly mediaTypes?: readonly string[];
   readonly released: string;
+  /** The holder table's @searchable indexing queue when attachments are indexed (D155). */
+  readonly searchQueue?: string;
 }
 
 /** The attachments of a database, by holder type (D154). */
@@ -297,6 +300,8 @@ interface KeyReader {
 export interface RowFeatureHost {
   /** The dialect of the database the host's statements run on (D182); Postgres unless sqlite. */
   readonly dialect?: 'postgres' | 'sqlite';
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   readonly references?: RowReferencesDefinition;
   readonly attachments?: AttachmentsDefinition;
   /** Runs a statement as written, reading every row. */
@@ -819,6 +824,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         )
       ).rows[0];
       if (!row) throw new RowFeatureError('not_pending', `file ${ref.id} is no longer an upload under way`);
+      if (holder.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
       return attachment(ref.table, holder, row);
     },
 
@@ -865,13 +871,16 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
 
     async detach(ref) {
       const { holder, file } = await read(host, ref);
-      await host.query(`DELETE FROM ${holder.table} WHERE id = $1`, [uuidToDb(file.id)]);
+      const { rowCount } = await host.query(`DELETE FROM ${holder.table} WHERE id = $1`, [uuidToDb(file.id)]);
+      if (rowCount > 0 && holder.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
     },
 
     async file(input) {
       const to = holderOf(input.to.table);
-      return host.transaction(async h => {
+      let fromQueue: string | undefined;
+      const filed = await host.transaction(async h => {
         const { holder: from, file } = await read(h, input, sql.forShare);
+        fromQueue = from.searchQueue;
         if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${input.id} is still being uploaded`);
         await mustSee(h, to, input.to);
         await admit(h, to, input.to, file.mediaType, file.size);
@@ -900,6 +909,9 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         }
         return attachment(input.to.table, to, row);
       });
+      if (to.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, to.searchQueue));
+      if (input.move && fromQueue && fromQueue !== to.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, fromQueue));
+      return filed;
     },
 
     async release(message, options) {
@@ -953,8 +965,14 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       }
       if (sets.length === 0) return 0;
       let n = 0;
+      const woken = new Set<string>();
       for (const holder of Object.values(definition.holders)) {
-        n += (await host.query(`UPDATE ${holder.table} SET ${sets.join(', ')} WHERE "object_key" = $1`, values)).rowCount;
+        const touched = (await host.query(`UPDATE ${holder.table} SET ${sets.join(', ')} WHERE "object_key" = $1`, values)).rowCount;
+        n += touched;
+        if (touched > 0 && holder.searchQueue && !woken.has(holder.searchQueue)) {
+          woken.add(holder.searchQueue);
+          wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
+        }
       }
       return n;
     },

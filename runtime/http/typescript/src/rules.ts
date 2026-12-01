@@ -2,7 +2,7 @@ import type { SqlDatabase, SqlValue } from './d1.js';
 import type { OrmOptions, OrmQueryable } from './orm.js';
 import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
 import { HttpProblem } from './problem.js';
-import { wakeAfterEnqueue } from './queue-wake.js';
+import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { readPermissions } from './rules-permissions.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -538,6 +538,8 @@ export interface RulesSubTable {
   readonly key: RulesOwnedField;
   /** The declared fields but the key, in the declaration's order. */
   readonly fields: readonly RulesOwnedField[];
+  /** The parent table's @searchable indexing queue when writes to this sub-table trigger search indexing (Comments messages, D155); absent otherwise. */
+  readonly searchQueue?: string;
 }
 
 /**
@@ -694,12 +696,16 @@ export interface RulesTable {
   readonly changes?: RulesChanges;
   /** The queue the events its behaviors emit are messages of (D104); absent for a table whose behaviors emit none. */
   readonly events?: RulesEvents;
+  /** The indexing queue of a @searchable table (D155), woken after a command writes a row of this table; absent for any other table. */
+  readonly searchQueue?: string;
   /** The type as the core runs it. */
   readonly spec: CoreTypeSpec;
 }
 
 /** A database's layout document: each table that composes behaviors, by its type's name. */
 export interface RulesLayout {
+  /** The DB service name, for keying QUEUE_WAKES by "<database>/<queue>" (D145). */
+  readonly database?: string;
   readonly types: Readonly<Record<string, RulesTable>>;
   /** The declaration files of the declarative behaviors (D103's step 5) the tables' uses name, each whole, which the adapter hands its core (RulesCore.declare) before it checks the layout's specs; absent for none. */
   readonly declarations?: readonly object[];
@@ -1196,22 +1202,35 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
  */
 function wakeQueues(host: RulesHost, changes: CoreChangeSet): void {
   if (host.wakes === false) return;
+  const database = host.layout.database;
   for (const event of changes.events ?? []) {
     const queue = host.layout.types[event.row.type]?.events?.queue;
-    if (queue !== undefined) wakeAfterEnqueue(queue);
+    if (queue !== undefined) wakeAfterEnqueue(queueWakeKey(database, queue));
   }
   for (const change of changes.deadlines ?? []) {
     if (change.kind !== 'arm') continue;
     const queue = host.layout.types[change.row.type]?.deadlines?.queue;
-    if (queue !== undefined) wakeAfterEnqueue(queue, change.at);
+    if (queue !== undefined) wakeAfterEnqueue(queueWakeKey(database, queue), change.at);
   }
   const written = new Set<string>();
+  const wakeWritten = (queue: string | undefined): void => {
+    if (queue === undefined) return;
+    const key = queueWakeKey(database, queue);
+    if (written.has(key)) return;
+    written.add(key);
+    wakeAfterEnqueue(key);
+  };
   for (const row of changes.rows ?? []) {
     if (row.kind === 'gone') continue;
-    const queue = host.layout.types[row.type]?.changes?.queue;
-    if (queue === undefined || written.has(queue)) continue;
-    written.add(queue);
-    wakeAfterEnqueue(queue);
+    const table = host.layout.types[row.type];
+    wakeWritten(table?.changes?.queue);
+    wakeWritten(table?.searchQueue);
+  }
+  for (const write of changes.subRows ?? []) {
+    const table = host.layout.types[write.row.type];
+    const use = table?.uses.find(u => u.id === write.useId);
+    const sub = use?.tables?.find(t => t.name === write.table);
+    wakeWritten(sub?.searchQueue);
   }
 }
 

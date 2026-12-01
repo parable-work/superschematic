@@ -30,6 +30,10 @@ type QueueInfo struct {
 	Name  string
 	Const string
 
+	// Database is the DB service name (schema.Name), carried on the queue
+	// definition so wakes key QUEUE_WAKES by "<database>/<queue>" (D145).
+	Database string
+
 	// DocLines are the lines of the class's comment.
 	DocLines []string
 
@@ -135,6 +139,7 @@ func TypeScriptQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 		q := QueueInfo{
 			Name:              td.Name,
 			Const:             QueueConst(td.Name),
+			Database:          schema.Name,
 			DocLines:          queueDocLines(codegen.DocText(td.Description, td.Comment)),
 			Table:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(td)),
 			Retries:           settings.Retries,

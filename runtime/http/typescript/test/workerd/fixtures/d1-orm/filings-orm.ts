@@ -215,6 +215,7 @@ export const holidayTable: TableDefinition = {
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103), whose writes run through the core on SQLite as on Postgres. */
 export const fixtureRecurrenceDbRules: RulesLayout = {
+  "database": "fixture-recurrence-db",
   "types": {
     "Contract": {
       "type": "Contract",
@@ -598,6 +599,7 @@ export const fixtureRecurrenceDbRules: RulesLayout = {
 
 /** The tables of fixture-recurrence-db on SQLite and the clauses their statements are written with. */
 export const fixtureRecurrenceDbOrm: OrmDefinition = {
+  database: "fixture-recurrence-db",
   dialect: 'sqlite',
   clauses: {
     eq: "%s = ?%d",

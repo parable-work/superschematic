@@ -138,6 +138,7 @@ pub struct TicketFilter {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-state-machine-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",
@@ -460,6 +461,7 @@ pub mod postgres {
 #[cfg(feature = "sqlite")]
 pub const SQLITE: &str = r#"{
   "dialect": "sqlite",
+  "database": "fixture-state-machine-db",
   "clauses": {
     "eq": "%s = ?%d",
     "ne": "%s IS DISTINCT FROM ?%d",

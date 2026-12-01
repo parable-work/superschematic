@@ -1,4 +1,5 @@
 {
+  "database": "fixture-seats-db",
   "types": {
     "Problem": {
       "type": "Problem",

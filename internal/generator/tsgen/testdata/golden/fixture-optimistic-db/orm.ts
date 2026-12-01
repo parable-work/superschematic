@@ -314,6 +314,7 @@ export type FixtureOptimisticDbTx = OrmTx<FixtureOptimisticDbRepositories>;
 
 /** The tables of fixture-optimistic-db and the clauses their statements are written with. */
 export const fixtureOptimisticDbOrm: OrmDefinition = {
+  database: "fixture-optimistic-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

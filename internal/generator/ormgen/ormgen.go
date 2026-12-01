@@ -35,7 +35,10 @@ var templatesFS embed.FS
 
 // ORMOutput contains all generated ORM code.
 type ORMOutput struct {
-	SchemaName               string
+	SchemaName string
+	// WakeDatabase is the DB service name prefixed onto queue wake keys
+	// ("<database>/<queue>", D145): SchemaName, or schema.Name when unset.
+	WakeDatabase             string
 	ModulePath               string
 	TypesModule              string
 	ModuleDependencyReplaces []ModuleDependencyReplace
@@ -260,6 +263,43 @@ type ORMOutput struct {
 	// no notifier: it writes orchestration.go, and go.mod requires the
 	// schema runtime, whose orchestration package holds the host.
 	Orchestration *OrchestrationModel
+}
+
+// SearchQueueOf returns the SearchQueue of the repository for typeName, or ""
+// if none. Used by merge.tmpl to wake searchable tables whose rows a merge
+// repointed or deleted.
+func (o *ORMOutput) SearchQueueOf(typeName string) string {
+	for _, repo := range o.Repositories {
+		if repo.TypeName == typeName {
+			return repo.SearchQueue
+		}
+	}
+	return ""
+}
+
+// HasMergeSearchWakes reports whether any merge step in the schema targets a
+// table with a SearchQueue.
+func (o *ORMOutput) HasMergeSearchWakes() bool {
+	for _, repo := range o.Repositories {
+		if o.HasMergeSearchWakesFor(repo) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasMergeSearchWakesFor reports whether any merge step of repo targets a
+// table with a SearchQueue.
+func (o *ORMOutput) HasMergeSearchWakesFor(repo Repository) bool {
+	if repo.Merge == nil {
+		return false
+	}
+	for _, step := range repo.Merge.Steps {
+		if o.SearchQueueOf(step.Source) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // TxStatements are sqlutil's statements of a transaction of options and a
@@ -505,6 +545,11 @@ type Repository struct {
 	// claimed message and runs the project's handler in one transaction;
 	// "" for any other table.
 	EventQueue string
+
+	// SearchQueue is the indexing queue of a @searchable table (D155), or of
+	// an @accessGrants table in a database with environment search (#604),
+	// woken after writes that affect at least one row; "" for any other table.
+	SearchQueue string
 
 	// SQLite is the table on SQLite, for a database whose DB service lists
 	// the sqlite dialect (D116); nil for any other. sqliteTargets are the
@@ -1234,6 +1279,17 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			repo.PathRelations[j].GoField += opts.Naming.Go.ORMRelationFilterSuffix
 		}
 		repo.OwnSelection = opts.Naming.Go.ReadsOwnByDefault()
+		var searchQueue string
+		if typeDef.Searchable != nil && typeDef.Searchable.Queue != "" {
+			searchQueue = typeDef.Searchable.Queue
+		} else if schema.SearchesEnvironment() && typeDef == schema.AccessGrantsTable() {
+			if searchables := schema.SearchableTables(); len(searchables) > 0 && searchables[0].Searchable != nil {
+				searchQueue = searchables[0].Searchable.Queue
+			}
+		}
+		if searchQueue != "" && schema.Types[searchQueue] != nil && schema.Types[searchQueue].Queue != nil {
+			repo.SearchQueue = searchQueue
+		}
 		repositories = append(repositories, repo)
 	}
 
@@ -1405,8 +1461,13 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	}
 	sort.Slice(geoPointListTypes, func(i, j int) bool { return geoPointListTypes[i].Symbol < geoPointListTypes[j].Symbol })
 
+	wakeDatabase := opts.SchemaName
+	if wakeDatabase == "" && schema != nil {
+		wakeDatabase = schema.Name
+	}
 	output := &ORMOutput{
 		SchemaName:               opts.SchemaName,
+		WakeDatabase:             wakeDatabase,
 		ModulePath:               opts.ModulePath,
 		TypesModule:              opts.TypesModule,
 		ModuleDependencyReplaces: dependencyTypeModuleReplaces(opts.Naming, opts.Dependencies, opts.ModuleClosure),

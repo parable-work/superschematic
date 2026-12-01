@@ -110,6 +110,23 @@ type AttachmentsHolder struct {
 	MaxFiles     int      `json:"maxFiles"`
 	MediaTypes   []string `json:"mediaTypes,omitempty"`
 	Released     string   `json:"released"`
+	SearchQueue  string   `json:"searchQueue,omitempty"`
+}
+
+// WakeHost is implemented by hosts that wake a queue's worker after a
+// mutation (D145, D155). Optional so hosts that do not wake queues need not
+// implement it.
+type WakeHost interface {
+	Wake(queue string)
+}
+
+func wakeSearch(host Host, queue string) {
+	if queue == "" {
+		return
+	}
+	if w, ok := host.(WakeHost); ok {
+		w.Wake(queue)
+	}
 }
 
 // AttachmentsDefinition is the attachments of a database, by holder type

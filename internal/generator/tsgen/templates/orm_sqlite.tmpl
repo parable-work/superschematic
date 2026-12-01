@@ -150,6 +150,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Searchable}}
   searchable: {{.Searchable}},
 {{- end}}
+{{- if .SearchQueue}}
+  searchQueue: {{jsonString .SearchQueue}},
+{{- end}}
 {{- if .Access}}
   access: {{jsonString .Access}},
 {{- end}}
@@ -213,6 +216,9 @@ export const {{.RulesConst}}: RulesLayout = {{.RulesLayout}};
 
 /** The tables of {{$.SchemaName}} on SQLite and the clauses their statements are written with. */
 export const {{.Const}}: OrmDefinition = {
+{{- if .Database}}
+  database: {{jsonString .Database}},
+{{- end}}
   dialect: 'sqlite',
   clauses: {
 {{- range .SQLite.Clauses}}

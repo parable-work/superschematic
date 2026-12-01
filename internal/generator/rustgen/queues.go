@@ -64,6 +64,10 @@ type QueueDescriptor struct {
 	// Name is the @queue class.
 	Name string `json:"name"`
 
+	// Database is the DB service name (schema.Name), carried on the queue
+	// descriptor so wakes key QUEUE_WAKES by "<database>/<queue>" (D145).
+	Database string `json:"database,omitempty"`
+
 	// Table is the queue's table, quoted for SQL where it must be.
 	Table string `json:"table"`
 
@@ -215,6 +219,7 @@ func RustQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 			DocLines: queueDocLines(codegen.DocText(td.Description, td.Comment)),
 			Descriptor: QueueDescriptor{
 				Name:              td.Name,
+				Database:          schema.Name,
 				Table:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(td)),
 				Retries:           settings.Retries,
 				BackoffSeconds:    settings.BackoffSeconds,

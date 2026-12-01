@@ -75,3 +75,48 @@ func TestAUnitThatAppliedWakesTheQueuesOfItsEventsItsNearDeadlinesAndItsWrittenR
 		}
 	})
 }
+
+// TestWakeQueuesSearchAndDatabaseQualification (#596, #604): Layout.Database
+// prefixes every woken queue with "<database>/", Table.SearchQueue wakes on
+// row writes, and SubTable.SearchQueue wakes on sub-table writes (such as
+// Comments messages), deduplicated.
+func TestWakeQueuesSearchAndDatabaseQualification(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createTicketEvents(t, db)
+		insertTicket(t, db, uuidColumn, "Leak")
+		layout := wakeTicketLayout()
+		layout.Database = "tickets-db"
+		layout.Types["Ticket"].SearchQueue = "TicketSearch"
+		layout.Types["Ticket"].Uses[0].Tables[0].SearchQueue = "TicketCommentSearch"
+		run := func(core rules.Core) ([]string, error) {
+			var woken []string
+			host := rules.Host{Core: core, Layout: layout, Wake: func(queue string) { woken = append(woken, queue) }}
+			err := inTx(t, db, host, nil, func(host rules.Host, _ *rulestest.Tx) error {
+				_, err := rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+				return err
+			})
+			return woken, err
+		}
+		// Row write + sub-table write wakes both Table.SearchQueue and
+		// SubTable.SearchQueue qualified by Layout.Database.
+		woken, err := run(script(t, changed(`{"rows":[`+touched(1)+`],`+
+			`"subRows":[{"row":`+ticketRef()+`,"useId":"Timers","table":"deadlines","key":"respond","change":{"kind":"insert","values":{"fired":false}}}]}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"tickets-db/TicketChange", "tickets-db/TicketSearch", "tickets-db/TicketCommentSearch"}; !slices.Equal(woken, want) {
+			t.Errorf("woken %v, want %v", woken, want)
+		}
+
+		// Sub-table write alone wakes only SubTable.SearchQueue.
+		layout.Types["Ticket"].Uses[0].Tables[0].SearchQueue = "TicketSearch"
+		woken, err = run(script(t, changed(`{"rows":[`+touched(2)+`],`+
+			`"subRows":[{"row":`+ticketRef()+`,"useId":"Timers","table":"deadlines","key":"respond","change":{"kind":"update","values":{"fired":true}}}]}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"tickets-db/TicketChange", "tickets-db/TicketSearch"}; !slices.Equal(woken, want) {
+			t.Errorf("deduplicated search wake: woken %v, want %v", woken, want)
+		}
+	})
+}

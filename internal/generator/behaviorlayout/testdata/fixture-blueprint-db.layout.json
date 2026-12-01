@@ -1,4 +1,5 @@
 {
+  "database": "fixture-blueprint-db",
   "types": {
     "Batch": {
       "type": "Batch",

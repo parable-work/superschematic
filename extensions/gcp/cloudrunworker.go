@@ -315,22 +315,33 @@ const (
 	metadataFlavorValue = "Google"
 )
 
+// wakeKey is the QUEUE_WAKES map key for a queue of database: "<database>/<queue>"
+// when database is set, or the bare queue class otherwise.
+func wakeKey(database, queue string) string {
+	if database == "" {
+		return queue
+	}
+	return database + "/" + queue
+}
+
 // wakesEnv is the environment variable that gives a deployable the wakes
 // of the drain workers its enqueues may leave a message for,
-// ir.QueueWakesVariable: a JSON object that gives each queue the list of
-// its wakes. The job is named by the worker's resource name, not by its
-// node's output, so the deployable's Cloud Run resource does not wait for
-// the worker's job, which may itself wait for the deployable when the
-// worker calls its API. The right to run the job is the worker's node
-// (wakerNodes). It returns nil for a deployable with no wake on this
-// platform: a worker another target runs is left to its own tick.
+// ir.QueueWakesVariable: a JSON object that gives each queue, keyed by
+// "<database>/<queue>", the list of its wakes. The job is named by the
+// worker's resource name, not by its node's output, so the deployable's
+// Cloud Run resource does not wait for the worker's job, which may itself
+// wait for the deployable when the worker calls its API. The right to run
+// the job is the worker's node (wakerNodes). It returns nil for a
+// deployable with no wake on this platform: a worker another target runs
+// is left to its own tick.
 func wakesEnv(v values, d ir.ResolvedDeployable) map[string]any {
 	byQueue := map[string][]any{}
 	for _, wake := range d.Wakes {
 		if wake.Platform != CloudRunWorker {
 			continue
 		}
-		byQueue[wake.Queue] = append(byQueue[wake.Queue], wake.ResourceName)
+		key := wakeKey(wake.Database, wake.Queue)
+		byQueue[key] = append(byQueue[key], wake.ResourceName)
 	}
 	if len(byQueue) == 0 {
 		return nil

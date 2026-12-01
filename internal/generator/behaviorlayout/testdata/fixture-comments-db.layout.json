@@ -1,4 +1,5 @@
 {
+  "database": "fixture-comments-db",
   "types": {
     "Review": {
       "type": "Review",

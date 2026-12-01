@@ -321,6 +321,9 @@ impl<C: Client> Runner<'_, C> {
                 })?
         };
         self.require_created_reach(&created).await?;
+        if self.table.behaviors.is_none() {
+            self.wake_search();
+        }
         Ok(created)
     }
 
@@ -340,6 +343,9 @@ impl<C: Client> Runner<'_, C> {
             rows.extend(self.query(&statement).await?);
         }
         self.require_created_reach_many(&rows).await?;
+        if !rows.is_empty() {
+            self.wake_search();
+        }
         Ok(rows)
     }
 
@@ -363,7 +369,10 @@ impl<C: Client> Runner<'_, C> {
             .query(&self.plan.update_one(key, update, options)?)
             .await?;
         match rows.into_iter().next() {
-            Some(row) => Ok(row),
+            Some(row) => {
+                self.wake_search();
+                Ok(row)
+            }
             None => Err(self.miss(key, options).await?),
         }
     }
@@ -377,7 +386,11 @@ impl<C: Client> Runner<'_, C> {
         // whatever the table.
         let statement = self.plan.update_many(filter, update)?;
         if self.table.behaviors.is_none() {
-            return self.execute(&statement).await;
+            let updated = self.execute(&statement).await?;
+            if updated > 0 {
+                self.wake_search();
+            }
+            return Ok(updated);
         }
         // A table that composes behaviors: the core's update of each live
         // row the filter finds, in the key's order, so each use's guards
@@ -458,7 +471,11 @@ impl<C: Client> Runner<'_, C> {
                 }
             }
         };
-        self.resealed(upserted, update, &plan.sealing).await
+        let result = self.resealed(upserted, update, &plan.sealing).await?;
+        if result.status != UpsertStatus::Unchanged {
+            self.wake_search();
+        }
+        Ok(result)
     }
 
     /// An upsert of many rows (D89, `Plan::upsert_many`), batch by batch in
@@ -594,7 +611,11 @@ impl<C: Client> Runner<'_, C> {
                     Some(self.resealed(upserted, &Values::new(), &sealing).await?);
             }
         }
-        Ok(results.into_iter().flatten().collect())
+        let out: Vec<Upserted<Values>> = results.into_iter().flatten().collect();
+        if out.iter().any(|u| u.status != UpsertStatus::Unchanged) {
+            self.wake_search();
+        }
+        Ok(out)
     }
 
     pub(crate) async fn delete_one(
@@ -612,7 +633,10 @@ impl<C: Client> Runner<'_, C> {
         self.clear(&delete).await?;
         match removed {
             0 => Err(self.miss(key, options).await?),
-            _ => Ok(()),
+            _ => {
+                self.wake_search();
+                Ok(())
+            }
         }
     }
 
@@ -813,6 +837,22 @@ impl<C: Client> Runner<'_, C> {
             Ok(result) => {
                 self.execute(&savepoint("RELEASE SAVEPOINT merge_into"))
                     .await?;
+                let mut woken: Vec<&str> = Vec::new();
+                for step in &merge.steps {
+                    let changed = result.repointed.get(&step.source).copied().unwrap_or(0) > 0
+                        || result.deleted.get(&step.source).copied().unwrap_or(0) > 0;
+                    if !changed {
+                        continue;
+                    }
+                    if let Ok(source) = self.plan.definition.table(&step.source) {
+                        if let Some(queue) = source.search_queue() {
+                            if !woken.contains(&queue) {
+                                woken.push(queue);
+                                super::wake_search_queue(self.plan.definition, Some(queue));
+                            }
+                        }
+                    }
+                }
                 Ok(result)
             }
             Err(err) => {
@@ -964,7 +1004,10 @@ impl<C: Client> Runner<'_, C> {
         self.clear(&delete).await?;
         match removed {
             0 => Err(self.not_found(key)),
-            _ => Ok(()),
+            _ => {
+                self.wake_search();
+                Ok(())
+            }
         }
     }
 
@@ -1193,6 +1236,12 @@ impl<C: Client> Runner<'_, C> {
     async fn count(&self, statement: &Statement) -> Result<u64, Error> {
         let n = self.scalar(statement).await?.unwrap_or(0);
         Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Best-effort post-write wake for a `@searchable` indexing queue
+    /// (D155, #604).
+    fn wake_search(&self) {
+        super::wake_search_queue(self.plan.definition, self.table.search_queue());
     }
 }
 

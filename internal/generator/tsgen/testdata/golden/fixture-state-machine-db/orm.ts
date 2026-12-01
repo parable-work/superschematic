@@ -186,6 +186,7 @@ export type FixtureStateMachineDbTx = OrmTx<FixtureStateMachineDbRepositories>;
 
 /** The tables of fixture-state-machine-db and the clauses their statements are written with. */
 export const fixtureStateMachineDbOrm: OrmDefinition = {
+  database: "fixture-state-machine-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

@@ -810,7 +810,7 @@
                   },
                   {
                     "name": "QUEUE_WAKES",
-                    "value": "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
+                    "value": "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
                   }
                 ],
                 "image": "us-east1-docker.pkg.dev/acme-staging/drain-shop/orders",
@@ -1463,7 +1463,7 @@
                   },
                   {
                     "name": "QUEUE_WAKES",
-                    "value": "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
+                    "value": "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
                   }
                 ],
                 "image": "us-east1-docker.pkg.dev/acme-staging/drain-shop/shop-api",
@@ -2373,7 +2373,7 @@
                     },
                     {
                       "name": "QUEUE_WAKES",
-                      "value": "{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
+                      "value": "{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"
                     }
                   ],
                   "image": "us-east1-docker.pkg.dev/acme-staging/drain-shop/shop-orders-ship-orders",

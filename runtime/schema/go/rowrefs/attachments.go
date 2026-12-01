@@ -526,6 +526,7 @@ func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) 
 	if len(rows) == 0 {
 		return Attachment{}, refuse(CodeNotPending, nil, "file %s is no longer an upload under way", ref.ID)
 	}
+	wakeSearch(a.host, holder.SearchQueue)
 	return attachmentOf(ref.Table, holder, rows[0]), nil
 }
 
@@ -634,7 +635,10 @@ func (a *Attachments) Detach(ctx context.Context, ref FileRef) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, holder.Table), UUIDToDB(file.ID))
+	removed, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, holder.Table), UUIDToDB(file.ID))
+	if err == nil && removed > 0 {
+		wakeSearch(a.host, holder.SearchQueue)
+	}
 	return err
 }
 
@@ -656,12 +660,14 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		return Attachment{}, err
 	}
 	var out Attachment
+	var fromQueue string
 	err = a.host.Transaction(ctx, func(h Host) error {
 		w := wordsOf(h)
 		from, file, err := a.read(ctx, h, in.FileRef, w.forShare())
 		if err != nil {
 			return err
 		}
+		fromQueue = from.SearchQueue
 		if file.State != StateReady {
 			return refuse(CodeNotReady, nil, "file %s is still being uploaded", in.ID)
 		}
@@ -722,6 +728,12 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		out = attachmentOf(in.To.Table, to, rows[0])
 		return nil
 	})
+	if err == nil {
+		wakeSearch(a.host, to.SearchQueue)
+		if in.Move && fromQueue != "" && fromQueue != to.SearchQueue {
+			wakeSearch(a.host, fromQueue)
+		}
+	}
 	return out, err
 }
 
@@ -833,12 +845,18 @@ func (a *Attachments) Processed(ctx context.Context, in ProcessedInput) (int64, 
 		return 0, nil
 	}
 	var n int64
+	woken := map[string]bool{}
 	for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
-		touched, err := a.host.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "object_key" = $1`, a.def.Holders[table].Table, strings.Join(sets, ", ")), args...)
+		holder := a.def.Holders[table]
+		touched, err := a.host.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "object_key" = $1`, holder.Table, strings.Join(sets, ", ")), args...)
 		if err != nil {
 			return n, err
 		}
 		n += touched
+		if touched > 0 && holder.SearchQueue != "" && !woken[holder.SearchQueue] {
+			woken[holder.SearchQueue] = true
+			wakeSearch(a.host, holder.SearchQueue)
+		}
 	}
 	return n, nil
 }

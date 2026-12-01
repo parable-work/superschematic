@@ -33,6 +33,7 @@ one transaction, so the handler's writes and the completion commit together.
 // behaviors (D103, internal/generator/behaviorlayout): where the core's
 // logical names of their rows, sub-tables and deadlines live.
 const rulesLayoutJSON = `{
+  "database": "fixture-pool-db",
   "types": {
     "Account": {
       "type": "Account",

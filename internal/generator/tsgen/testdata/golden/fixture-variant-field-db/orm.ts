@@ -163,6 +163,7 @@ export type FixtureVariantFieldDbTx = OrmTx<FixtureVariantFieldDbRepositories>;
 
 /** The tables of fixture-variant-field-db and the clauses their statements are written with. */
 export const fixtureVariantFieldDbOrm: OrmDefinition = {
+  database: "fixture-variant-field-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

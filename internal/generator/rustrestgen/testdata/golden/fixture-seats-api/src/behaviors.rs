@@ -39,6 +39,7 @@ use crate::database_types::{SandboxDeadline, SANDBOX_DEADLINE_QUEUE};
 /// columns of each, its uses' sub-tables and its deadline queue, where the
 /// core's names live.
 pub const RULES_LAYOUT: &str = r#"{
+  "database": "fixture-seats-db",
   "types": {
     "Problem": {
       "type": "Problem",

@@ -344,19 +344,28 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 }
 
 // wakeQueues tells the host's Wake of what a unit that applied left a
-// behavior worker (D145, D151): each event, on its row's table's event
-// queue; each deadline it armed due within WakeHorizon of now, on its
-// table's deadline queue; and each row it wrote, on its table's change
-// queue, which the table's trigger writes. A queue is named once.
+// behavior or search worker (D145, D151, D155): each event, on its row's
+// table's event queue; each deadline it armed due within WakeHorizon of now,
+// on its table's deadline queue; each row it wrote, on its table's change
+// queue and search indexing queue; and each sub-table row it wrote whose
+// sub-table carries a search indexing queue (Comments messages). Each queue
+// is qualified with "<database>/<queue>" when the layout names a database,
+// and named once.
 func wakeQueues(host Host, changes *ChangeSet, now int64) {
 	if host.Wake == nil {
 		return
 	}
 	table := func(typeName string) *Table { return host.Layout.Types[typeName] }
+	qualify := func(queue string) string {
+		if host.Layout.Database != "" && !strings.Contains(queue, "/") {
+			return host.Layout.Database + "/" + queue
+		}
+		return queue
+	}
 	var queues []string
 	for _, event := range changes.Events {
 		if t := table(event.Row.Type); t != nil && t.Events != nil {
-			queues = append(queues, t.Events.Queue)
+			queues = append(queues, qualify(t.Events.Queue))
 		}
 	}
 	for _, deadline := range changes.Deadlines {
@@ -364,15 +373,36 @@ func wakeQueues(host Host, changes *ChangeSet, now int64) {
 			continue
 		}
 		if t := table(deadline.Row.Type); t != nil && t.Deadlines != nil {
-			queues = append(queues, t.Deadlines.Queue)
+			queues = append(queues, qualify(t.Deadlines.Queue))
 		}
 	}
 	for _, row := range changes.Rows {
 		if row.Kind == RowGone {
 			continue
 		}
-		if t := table(row.Type); t != nil && t.Changes != nil {
-			queues = append(queues, t.Changes.Queue)
+		if t := table(row.Type); t != nil {
+			if t.Changes != nil {
+				queues = append(queues, qualify(t.Changes.Queue))
+			}
+			if t.SearchQueue != "" {
+				queues = append(queues, qualify(t.SearchQueue))
+			}
+		}
+	}
+	for _, sub := range changes.SubRows {
+		t := table(sub.Row.Type)
+		if t == nil {
+			continue
+		}
+		for i := range t.Uses {
+			if t.Uses[i].ID != sub.UseID {
+				continue
+			}
+			for j := range t.Uses[i].Tables {
+				if t.Uses[i].Tables[j].Name == sub.Table && t.Uses[i].Tables[j].SearchQueue != "" {
+					queues = append(queues, qualify(t.Uses[i].Tables[j].SearchQueue))
+				}
+			}
 		}
 	}
 	var woken []string

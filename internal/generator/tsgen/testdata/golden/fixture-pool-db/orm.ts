@@ -375,6 +375,7 @@ export type FixturePoolDbTx = OrmTx<FixturePoolDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixturePoolDbRules: RulesLayout = {
+  "database": "fixture-pool-db",
   "types": {
     "Account": {
       "type": "Account",
@@ -746,6 +747,7 @@ export const fixturePoolDbRules: RulesLayout = {
 
 /** The tables of fixture-pool-db and the clauses their statements are written with. */
 export const fixturePoolDbOrm: OrmDefinition = {
+  database: "fixture-pool-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

@@ -197,8 +197,9 @@ type ORMMember struct {
 // runtime's orm::Definition: the members of the TypeScript OrmDefinition
 // the Rust repositories read.
 type ormDefinition struct {
-	Dialect string         `json:"dialect"`
-	Clauses orderedStrings `json:"clauses"`
+	Dialect  string         `json:"dialect"`
+	Database string         `json:"database,omitempty"`
+	Clauses  orderedStrings `json:"clauses"`
 	// JSONClauses are the conditions of a Generic.JSON column's filter
 	// where they are not Clauses' (sqlutil.SQLiteJSONClauses); absent on
 	// Postgres, whose JSONB column compares its values itself.
@@ -261,6 +262,10 @@ type ormTable struct {
 	// search read on Postgres (D188) and on SQLite (#615).
 	Calendar   []rustCalendarSource `json:"calendar,omitempty"`
 	Searchable *rustSearchable      `json:"searchable,omitempty"`
+	// SearchQueue is the indexing queue woken on writes to @accessGrants
+	// when the database exports its search index to the environment
+	// (D155, #604).
+	SearchQueue string `json:"searchQueue,omitempty"`
 	// Events are the table's @event declarations, and Notifier what the
 	// table is to the notifier (D153), which the runtime's notify module
 	// reads (D191); on Postgres alone.
@@ -588,8 +593,12 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 		}
 	}
 	info := &ORMInfo{}
-	postgres := ormDefinition{Dialect: "postgres", Clauses: named(sqlutil.PostgresClauses().AllClauses(), ormClauses), DefaultLimit: sqlutil.DefaultLimit, MaxParameters: sqlutil.MaxParameters, RequireUpdatedBy: opts.Actor.RequireUpdatedBy}
-	sqlite := ormDefinition{Dialect: "sqlite", Clauses: named(sqlutil.SQLiteClauses().AllClauses(), ormClauses), JSONClauses: sqlutil.SQLiteJSONClauses().AllJSONClauses(), DefaultLimit: sqlutil.DefaultLimit, MaxParameters: sqlutil.SQLiteMaxParameters, RequireUpdatedBy: opts.Actor.RequireUpdatedBy}
+	database := opts.SchemaName
+	if database == "" {
+		database = schema.Name
+	}
+	postgres := ormDefinition{Dialect: "postgres", Database: database, Clauses: named(sqlutil.PostgresClauses().AllClauses(), ormClauses), DefaultLimit: sqlutil.DefaultLimit, MaxParameters: sqlutil.MaxParameters, RequireUpdatedBy: opts.Actor.RequireUpdatedBy}
+	sqlite := ormDefinition{Dialect: "sqlite", Database: database, Clauses: named(sqlutil.SQLiteClauses().AllClauses(), ormClauses), JSONClauses: sqlutil.SQLiteJSONClauses().AllJSONClauses(), DefaultLimit: sqlutil.DefaultLimit, MaxParameters: sqlutil.SQLiteMaxParameters, RequireUpdatedBy: opts.Actor.RequireUpdatedBy}
 	if opts.Actor.SystemSet {
 		actor := &ormActor{ID: opts.Actor.SystemID, Name: opts.Actor.SystemName}
 		postgres.SystemActor, sqlite.SystemActor = actor, actor
@@ -626,6 +635,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 		}
 		if t.Search {
 			table.Search = t.SearchColumn
+		}
+		if schema.SearchesEnvironment() && schema.Types[t.Type] == schema.AccessGrantsTable() {
+			if searchables := schema.SearchableTables(); len(searchables) > 0 && searchables[0].Searchable != nil {
+				table.SearchQueue = searchables[0].Searchable.Queue
+			}
 		}
 		for _, fence := range t.Fences {
 			table.Fences = append(table.Fences, ormFence{Column: fence.Column, Covers: fence.Covers, Bump: fence.Bump})

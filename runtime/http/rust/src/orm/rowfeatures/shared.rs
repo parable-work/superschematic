@@ -1236,7 +1236,9 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     Value::Null,
                 )
             })?;
-        Ok(Self::attachment(&file.table, holder, &row))
+        let attachment = Self::attachment(&file.table, holder, &row);
+        self.wake_search(&file.table);
+        Ok(attachment)
     }
 
     #[cfg(feature = "postgres")]
@@ -1366,12 +1368,16 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
 
     pub(super) async fn detach(&self, file: &FileRef) -> Result<(), Error> {
         let (holder, found) = self.read(file, "").await?;
-        self.host
+        let removed = self
+            .host
             .execute(
                 &format!("DELETE FROM {} WHERE id = $1", holder.table),
                 &[Value::from(hyphenated(&found.id))],
             )
             .await?;
+        if removed > 0 {
+            self.wake_search(&file.table);
+        }
         Ok(())
     }
 
@@ -1462,7 +1468,12 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     .await?;
             }
         }
-        Ok(Self::attachment(&input.to.table, to, &row))
+        let attachment = Self::attachment(&input.to.table, to, &row);
+        self.wake_search(&input.to.table);
+        if input.r#move && input.file.table != input.to.table {
+            self.wake_search(&input.file.table);
+        }
+        Ok(attachment)
     }
 
     /// The database's half of `release`: the uploads never completed that
@@ -1586,8 +1597,9 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             return Ok(0);
         }
         let mut n = 0;
-        for holder in self.definition.holders.values() {
-            n += self
+        let mut woken: Vec<String> = Vec::new();
+        for (table, holder) in &self.definition.holders {
+            let touched = self
                 .host
                 .execute(
                     &format!(
@@ -1598,8 +1610,30 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     &args,
                 )
                 .await?;
+            n += touched;
+            if touched > 0 {
+                if let Some(queue) = self.search_queue_for(table) {
+                    if !woken.iter().any(|q| q == queue) {
+                        woken.push(queue.to_owned());
+                        crate::orm::wake_search_queue(self.host.inner.definition(), Some(queue));
+                    }
+                }
+            }
         }
         Ok(n)
+    }
+
+    fn search_queue_for(&self, table: &str) -> Option<&str> {
+        let def = self.host.inner.definition();
+        let searchable = def.table(table).ok()?.searchable.as_ref()?;
+        searchable.files.as_ref()?;
+        searchable.queue.as_deref().filter(|q| !q.is_empty())
+    }
+
+    fn wake_search(&self, table: &str) {
+        if let Some(queue) = self.search_queue_for(table) {
+            crate::orm::wake_search_queue(self.host.inner.definition(), Some(queue));
+        }
     }
 }
 

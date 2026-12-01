@@ -23,6 +23,7 @@
 /// claim holds it for 60s unless extended. A done message stays 604800s.
 pub const NOTICE_WORK_QUEUE: &str = r#"{
   "name": "NoticeWork",
+  "database": "fixture-notifications-db",
   "table": "notice_work_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -109,6 +110,7 @@ pub const NOTICE_WORK_QUEUE: &str = r#"{
 /// fills (D154); the notifier raises reference.cleared on the holder.
 pub const REFERENCE_CLEARED_QUEUE: &str = r#"{
   "name": "ReferenceCleared",
+  "database": "fixture-notifications-db",
   "table": "reference_cleared_queue",
   "retries": 5,
   "backoffSeconds": 30,

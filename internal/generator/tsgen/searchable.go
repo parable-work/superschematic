@@ -26,6 +26,9 @@ type ormSearchable struct {
 	// index row's weighed words over it as searchIndexAlias.
 	Index    string `json:"index"`
 	Document string `json:"document"`
+	// Queue is the @queue class whose worker re-indexes rows written to this
+	// table (D155), woken after ORM writes that affect at least one row.
+	Queue string `json:"queue,omitempty"`
 	// Config is the text search configuration the index's words are in
 	// on Postgres, when it is not simple: search_unaccent, which folds
 	// diacritics (#740).
@@ -122,6 +125,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 	out := ormSearchable{
 		Index:    index.Quoted,
 		Document: ir.SearchDocumentIn(schema.SearchConfig(), searchIndexAlias),
+		Queue:    s.Queue,
 		Config:   searchConfigOf(schema),
 		Table:    table.Quoted,
 		Key:      key.Quoted,

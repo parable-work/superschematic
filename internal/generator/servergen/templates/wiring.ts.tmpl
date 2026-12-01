@@ -403,7 +403,7 @@ function main(): void {
   const started = Date.now();
 {{- end }}
   const end = (code: number): void => {
-{{- if and (or .Job (and .Worker .Worker.Behavior)) .PostgresDatabases }}
+{{- if and (or .Job .Worker) .PostgresDatabases }}
     // The wakes its enqueues and its commands sent go out before it exits
     // (D145, D151): only a queue on Postgres sends one.
     void Promise.allSettled([queueWakesSettled(), ...pools.map(pool => pool.end())]).then(() => process.exit(code));

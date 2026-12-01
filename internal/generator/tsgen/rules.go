@@ -68,6 +68,7 @@ var repositoryMembers = []string{
 	"clearActor", "runDeadline", "runChange", "runEvent", "refusePreconditions",
 	"viewer", "sees", "held", "accessConditions", "filterConditions", "reachFilter", "requireReach", "requireCreatedReach", "refuseHeldUpsert",
 	"wakeChanges",
+	"wakeSearch",
 	// A merge's rows and a table operation's answer under per-record
 	// access (D147, D156).
 	"peerOfType", "keepAnsweredRow",

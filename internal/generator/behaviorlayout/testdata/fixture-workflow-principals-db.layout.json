@@ -1,4 +1,5 @@
 {
+  "database": "fixture-workflow-principals-db",
   "types": {
     "Question": {
       "type": "Question",

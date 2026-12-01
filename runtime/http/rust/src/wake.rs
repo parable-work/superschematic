@@ -120,6 +120,15 @@ impl std::fmt::Debug for Waker {
     }
 }
 
+/// Formats the [`VARIABLE`] lookup key for a queue: `<database>/<queue>` when
+/// the database service name is known, or the bare `@queue` class otherwise.
+pub fn key(database: Option<&str>, queue: &str) -> String {
+    match database {
+        Some(db) if !db.is_empty() && !queue.contains('/') => format!("{db}/{queue}"),
+        _ => queue.to_string(),
+    }
+}
+
 impl Waker {
     /// A waker of `wakes`.
     pub fn new(wakes: HashMap<String, Vec<Wake>>) -> Self {
@@ -156,47 +165,77 @@ impl Waker {
         self
     }
 
-    /// Says a message was enqueued on `queue`, named by its `@queue` class,
-    /// due after `delay`. It returns at once: the queue's wakes, when it has
-    /// any, its message is due within [`HORIZON`] and none was sent within
-    /// the interval, go out in tasks of their own, and a failure is logged.
-    /// Outside a tokio runtime it sends none.
+    /// Looks up `queue` (`<database>/<queue>` or bare `<queue>`) in
+    /// `self.wakes`. Exact matches win; a `<database>/<queue>` lookup falls
+    /// back to bare `<queue>` for older `QUEUE_WAKES` maps, and a bare
+    /// `<queue>` lookup falls back to any `<database>/<queue>` entries for
+    /// older generated packages.
+    fn resolve<'a>(&'a self, queue: &str) -> Vec<(&'a str, &'a [Wake])> {
+        if let Some((k, list)) = self.wakes.get_key_value(queue) {
+            if !list.is_empty() {
+                return vec![(k.as_str(), list.as_slice())];
+            }
+        }
+        if let Some((_, bare)) = queue.split_once('/') {
+            if let Some((k, list)) = self.wakes.get_key_value(bare) {
+                if !list.is_empty() {
+                    return vec![(k.as_str(), list.as_slice())];
+                }
+            }
+            return Vec::new();
+        }
+        let suffix = format!("/{queue}");
+        let mut matches: Vec<(&str, &[Wake])> = self
+            .wakes
+            .iter()
+            .filter(|(k, list)| !list.is_empty() && k.ends_with(&suffix))
+            .map(|(k, list)| (k.as_str(), list.as_slice()))
+            .collect();
+        matches.sort_by_key(|(k, _)| *k);
+        matches
+    }
+
+    /// Says a message was enqueued on `queue`, named as `<database>/<queue>` or
+    /// by its bare `@queue` class, due after `delay`. It returns at once: the
+    /// queue's wakes, when it has any, its message is due within [`HORIZON`]
+    /// and none was sent within the interval, go out in tasks of their own, and
+    /// a failure is logged. Outside a tokio runtime it sends none.
     pub fn enqueued(&self, queue: &str, delay: Duration) {
-        let Some(wakes) = self.wakes.get(queue).filter(|wakes| !wakes.is_empty()) else {
-            return;
-        };
-        if delay > HORIZON {
+        let matches = self.resolve(queue);
+        if matches.is_empty() || delay > HORIZON {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let now = Instant::now();
-        {
-            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-            if last
-                .get(queue)
-                .is_some_and(|sent| now.duration_since(*sent) < self.interval)
+        for (matched_key, wakes) in matches {
             {
-                return;
+                let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+                if last
+                    .get(matched_key)
+                    .is_some_and(|sent| now.duration_since(*sent) < self.interval)
+                {
+                    continue;
+                }
+                last.insert(matched_key.to_string(), now);
             }
-            last.insert(queue.to_string(), now);
-        }
-        for wake in wakes {
-            let (wake, queue) = (wake.clone(), queue.to_string());
-            let (client, tokens) = (self.client.clone(), Arc::clone(&self.tokens));
-            self.tracker.spawn_on(
-                async move {
-                    if let Err(err) = send(client, &tokens, &wake).await {
-                        tracing::warn!(
-                            queue = queue.as_str(),
-                            error = err.as_str(),
-                            "the wake of a queue's worker failed: its tick finds the message"
-                        );
-                    }
-                },
-                &runtime,
-            );
+            for wake in wakes {
+                let (wake, queue) = (wake.clone(), matched_key.to_string());
+                let (client, tokens) = (self.client.clone(), Arc::clone(&self.tokens));
+                self.tracker.spawn_on(
+                    async move {
+                        if let Err(err) = send(client, &tokens, &wake).await {
+                            tracing::warn!(
+                                queue = queue.as_str(),
+                                error = err.as_str(),
+                                "the wake of a queue's worker failed: its tick finds the message"
+                            );
+                        }
+                    },
+                    &runtime,
+                );
+            }
         }
     }
 

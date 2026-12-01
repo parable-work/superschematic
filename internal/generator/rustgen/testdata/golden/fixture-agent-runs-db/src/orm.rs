@@ -5647,6 +5647,7 @@ pub struct TaskCommentsListPinnedResult {
 #[cfg(feature = "postgres")]
 pub const POSTGRES: &str = r#"{
   "dialect": "postgres",
+  "database": "fixture-agent-runs-db",
   "clauses": {
     "eq": "%s = $%d",
     "ne": "%s IS DISTINCT FROM $%d",
@@ -12849,6 +12850,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('simple'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "table": "task",
         "key": "id",
         "keyType": "uuid",
@@ -12965,6 +12967,7 @@ pub const POSTGRES: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "(setweight(to_tsvector('simple'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.files, '')), 'D'))",
+        "queue": "SearchIndexing",
         "table": "task_note",
         "key": "id",
         "keyType": "uuid",
@@ -14763,6 +14766,7 @@ pub mod postgres {
 #[cfg(feature = "sqlite")]
 pub const SQLITE: &str = r#"{
   "dialect": "sqlite",
+  "database": "fixture-agent-runs-db",
   "clauses": {
     "eq": "%s = ?%d",
     "ne": "%s IS DISTINCT FROM ?%d",
@@ -21972,6 +21976,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "task",
         "key": "id",
         "keyType": "text",
@@ -22089,6 +22094,7 @@ pub const SQLITE: &str = r#"{
       "searchable": {
         "index": "search_index",
         "document": "",
+        "queue": "SearchIndexing",
         "table": "task_note",
         "key": "id",
         "keyType": "text",

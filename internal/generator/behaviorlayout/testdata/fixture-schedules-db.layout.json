@@ -1,4 +1,5 @@
 {
+  "database": "fixture-schedules-db",
   "types": {
     "Problem": {
       "type": "Problem",

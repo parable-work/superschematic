@@ -223,10 +223,22 @@ pub mod rules {
                 orm::Error::Definition(format!("the behaviors' layout, RULES_LAYOUT: {err}"))
             })
     }
+{{- if .ORM.SQLite}}
 
-    /// What a command runs with: the core and the layout.
+    /// What a command on SQLite runs with: the core and the layout.
+    #[cfg(feature = "sqlite")]
     pub(super) fn host() -> Result<adapter::Host<'static>, orm::Error> {
         Ok(adapter::Host::new(core(), layout()?))
+    }
+{{- end}}
+
+    /// What a command on Postgres runs with: the core, the layout and the
+    /// wake of the queues its writes touch (D145, D151).
+    #[cfg(feature = "postgres")]
+    pub(super) fn postgres_host() -> Result<adapter::Host<'static>, orm::Error> {
+        Ok(adapter::Host::new(core(), layout()?).with_wake(|queue| {
+            {{.HTTPRuntimeIdent}}::wake::enqueued(queue, std::time::Duration::ZERO)
+        }))
     }
 
     /// The fields of a command on `table` as the core reads them: the
@@ -519,7 +531,7 @@ pub mod postgres {
                     },
                 };
                 let own = rules::own(table, &create.fields)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(create.caller);
                 adapter::postgres::run_create(&host, transaction, &table.name, own, caller, &options)
                     .await
@@ -543,7 +555,7 @@ pub mod postgres {
                     ..Default::default()
                 };
                 let patch = rules::own(table, &update.fields)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(update.caller);
                 adapter::postgres::run_update(
                     &host,
@@ -576,7 +588,7 @@ pub mod postgres {
                     preconditions: delete.preconditions.cloned().unwrap_or_default(),
                     ..Default::default()
                 };
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(delete.caller);
                 adapter::postgres::run_delete(&host, transaction, &table.name, &delete.key, caller, &options)
                     .await
@@ -600,7 +612,7 @@ pub mod postgres {
                     ..Default::default()
                 };
                 let use_id = rules::use_of(table, operation.member, operation.operation, false)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(operation.caller);
                 adapter::postgres::run_operation_with(
                     &host,
@@ -627,7 +639,7 @@ pub mod postgres {
                 let table = operation.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
                 let use_id = rules::use_of(table, operation.member, operation.operation, true)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(operation.caller);
                 adapter::postgres::run_table_operation(
                     &host,
@@ -654,7 +666,7 @@ pub mod postgres {
                 let table = read.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
                 let use_id = rules::use_id_of(table, read.member)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(read.caller);
                 adapter::postgres::run_read(&host, transaction, &table.name, &read.key, caller)
                     .await
@@ -673,7 +685,7 @@ pub mod postgres {
             Box::pin(async move {
                 let table = deadline.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
-                let host = rules::host()?;
+                let host = rules::postgres_host()?;
                 let caller = rules::caller(deadline.caller);
                 let claim = deadline.claim.map(|claim| adapter::Claim {
                     id: claim.id,

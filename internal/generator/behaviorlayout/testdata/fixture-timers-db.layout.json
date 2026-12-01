@@ -1,4 +1,5 @@
 {
+  "database": "fixture-timers-db",
   "types": {
     "Invoice": {
       "type": "Invoice",

@@ -27,6 +27,7 @@ sub-table (Tx.Exec) is never refused.
 // behaviors (D103, internal/generator/behaviorlayout): where the core's
 // logical names of their rows, sub-tables and deadlines live.
 const rulesLayoutJSON = `{
+  "database": "fixture-agents-db",
   "types": {
     "Account": {
       "type": "Account",

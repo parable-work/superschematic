@@ -458,6 +458,7 @@ export type FixtureApprovalsDbTx = OrmTx<FixtureApprovalsDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const fixtureApprovalsDbRules: RulesLayout = {
+  "database": "fixture-approvals-db",
   "types": {
     "Note": {
       "type": "Note",
@@ -1007,6 +1008,7 @@ export const fixtureApprovalsDbRules: RulesLayout = {
 
 /** The tables of fixture-approvals-db and the clauses their statements are written with. */
 export const fixtureApprovalsDbOrm: OrmDefinition = {
+  database: "fixture-approvals-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",

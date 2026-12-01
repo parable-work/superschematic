@@ -109,7 +109,7 @@ func TestDrainWorker(t *testing.T) {
 // worker's job, which rolls out after the servers it calls.
 func TestDrainWorkerWakes(t *testing.T) {
 	env := resolve(t, assemble(t), drainShop(), stacktest.AcmeShop(), "Staging")
-	const wakes = `{"OrderPlaced":[{"url":"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run",` +
+	const wakes = `{"shop-db/OrderPlaced":[{"url":"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run",` +
 		`"token":{"url":"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token","headers":{"Metadata-Flavor":"Google"}}}]}`
 	containerOf := map[string]func(*ir.Resource) map[string]any{
 		"shop-api.service": func(r *ir.Resource) map[string]any { return r.Properties["template"].(map[string]any) },
@@ -144,7 +144,7 @@ func TestDrainWorkerWakes(t *testing.T) {
 	for _, v := range container["envs"].([]any) {
 		if v.(map[string]any)["name"] == ir.QueueWakesVariable {
 			wantJSON(t, "a member's QUEUE_WAKES", v.(map[string]any)["value"],
-				`{"$concat":["{\"OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",{"$parameter":"pr"},`+
+				`{"$concat":["{\"shop-db/OrderPlaced\":[{\"url\":\"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders-pr",{"$parameter":"pr"},`+
 					`":run\",\"token\":{\"url\":\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\",\"headers\":{\"Metadata-Flavor\":\"Google\"}}}]}"]}`)
 		}
 	}
@@ -344,10 +344,67 @@ func TestABehaviorWorkerDrainsAsAJob(t *testing.T) {
 		t.Fatalf("shop-api's QUEUE_WAKES %q: %v", wakes, err)
 	}
 	const run = "https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/" + timers + ":run"
-	for _, queue := range []string{"OrderDeadline", "OrderChange", "OrderEvent"} {
+	for _, queue := range []string{"shop-db/OrderDeadline", "shop-db/OrderChange", "shop-db/OrderEvent"} {
 		if got := byQueue[queue]; len(got) != 1 || got[0].URL != run {
 			t.Errorf("shop-api's wakes of %s are %+v, want the behavior worker's job", queue, got)
 		}
 	}
 	node(t, env, timers+".woken-by.shop-api")
+}
+
+// TestDrainWakesKeyedByDatabaseAndQueue (#596): when two databases declare a
+// queue of the same name and one server deployable serves APIs over both,
+// QUEUE_WAKES separates their targets under "<database>/<queue>" instead of
+// merging them under a bare queue name.
+func TestDrainWakesKeyedByDatabaseAndQueue(t *testing.T) {
+	s := drainShop()
+	otherDB := ir.ServiceRef{Name: "billing-db", Kind: ir.SchemaKindDB}
+	billingAPI := ir.ServiceRef{Name: "billing-orders", Kind: ir.SchemaKindAPI}
+	s.Deploy = append(s.Deploy, otherDB, billingAPI)
+	s.Deployables = append(s.Deployables, &ir.DeployableDecl{
+		Name:   "combined",
+		Kind:   ir.DeployableServer,
+		Serves: []ir.ServiceRef{stacktest.ShopAPI, billingAPI},
+	})
+	s.Expose = []ir.DeployableRef{{Deployable: "combined"}}
+	s.Environment("Staging").Settings = append(
+		s.Environment("Staging").Settings,
+		&ir.DeployableSettings{Of: stacktest.WorkerOf(billingAPI, "FulfilBilling"), Mode: ir.WorkerModeDrain},
+	)
+	services := append(stacktest.AcmeShop(),
+		stack.Service{Name: "billing-db", Kind: ir.SchemaKindDB, Queues: []string{"OrderPlaced"}},
+		stack.Service{
+			Name:         "billing-orders",
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageGo,
+			Dependencies: []ir.ServiceRef{otherDB},
+			Operations:   []stack.Operation{{Name: "Billing.get"}},
+			Workers:      []ir.Worker{{Name: "FulfilBilling", Queue: "OrderPlaced", Concurrency: 1, Grace: "5s"}},
+		},
+	)
+	env := resolve(t, assemble(t), s, services, "Staging")
+	var wakes string
+	service := node(t, env, "combined.service").Properties["template"].(map[string]any)
+	for _, v := range service["containers"].([]any)[0].(map[string]any)["envs"].([]any) {
+		if v.(map[string]any)["name"] == ir.QueueWakesVariable {
+			wakes = v.(map[string]any)["value"].(string)
+		}
+	}
+	var byQueue map[string][]struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(wakes), &byQueue); err != nil {
+		t.Fatalf("combined's QUEUE_WAKES %q: %v", wakes, err)
+	}
+	wantShop := "https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-orders-fulfil-orders:run"
+	wantBilling := "https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/billing-orders-fulfil-billing:run"
+	if got := byQueue["shop-db/OrderPlaced"]; len(got) != 1 || got[0].URL != wantShop {
+		t.Errorf("shop-db/OrderPlaced wakes = %+v, want [%s]", got, wantShop)
+	}
+	if got := byQueue["billing-db/OrderPlaced"]; len(got) != 1 || got[0].URL != wantBilling {
+		t.Errorf("billing-db/OrderPlaced wakes = %+v, want [%s]", got, wantBilling)
+	}
+	if _, bare := byQueue["OrderPlaced"]; bare {
+		t.Errorf("QUEUE_WAKES unexpectedly contains bare OrderPlaced key: %+v", byQueue)
+	}
 }

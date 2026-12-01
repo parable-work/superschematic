@@ -124,6 +124,9 @@ const searchIndexAlias = "si"
 type rustSearchable struct {
 	Index    string `json:"index"`
 	Document string `json:"document"`
+	// Queue is the indexing queue that re-indexes rows of this table on
+	// writes (D155, #604).
+	Queue string `json:"queue,omitempty"`
 	// Config is the text search configuration the index's words are in
 	// on Postgres, when it is not simple: search_unaccent, which folds
 	// diacritics (#740).
@@ -218,6 +221,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 	out := &rustSearchable{
 		Index:    index.Quoted,
 		Document: ir.SearchDocumentIn(schema.SearchConfig(), searchIndexAlias),
+		Queue:    s.Queue,
 		Config:   searchConfigOf(schema),
 		Table:    table.Quoted,
 		Key:      key.Quoted,

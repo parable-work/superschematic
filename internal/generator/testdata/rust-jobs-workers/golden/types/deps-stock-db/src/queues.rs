@@ -22,6 +22,7 @@
 /// handles.
 pub const RECOUNT_QUEUE: &str = r#"{
   "name": "Recount",
+  "database": "deps-stock-db",
   "table": "recount_queue",
   "retries": 5,
   "backoffSeconds": 30,
@@ -60,6 +61,7 @@ pub const RECOUNT_QUEUE: &str = r#"{
 /// optional field. deps-rust-stock's worker ReorderStock handles it.
 pub const STOCK_LOW_QUEUE: &str = r#"{
   "name": "StockLow",
+  "database": "deps-stock-db",
   "table": "stock_low_queue",
   "retries": 3,
   "backoffSeconds": 60,

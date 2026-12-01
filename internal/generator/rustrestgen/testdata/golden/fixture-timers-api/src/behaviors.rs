@@ -43,6 +43,7 @@ use crate::database_types::{
 /// columns of each, its uses' sub-tables and its deadline queue, where the
 /// core's names live.
 pub const RULES_LAYOUT: &str = r#"{
+  "database": "fixture-timers-db",
   "types": {
     "Invoice": {
       "type": "Invoice",

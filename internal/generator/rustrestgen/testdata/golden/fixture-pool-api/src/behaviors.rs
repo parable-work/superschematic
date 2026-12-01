@@ -47,6 +47,7 @@ use crate::database_types::{
 /// columns of each, its uses' sub-tables and its deadline queue, where the
 /// core's names live.
 pub const RULES_LAYOUT: &str = r#"{
+  "database": "fixture-pool-db",
   "types": {
     "Account": {
       "type": "Account",
