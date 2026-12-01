@@ -87,6 +87,19 @@ type FieldInfo struct {
 	// default reconstructs the member field during deserialization.
 	SkipSerializing bool
 
+	// WriteNull writes the optional field's None as null (@writeNull): the
+	// field has no skip_serializing_if.
+	WriteNull bool
+
+	// SkipIfEmpty is the is_empty function that leaves the required list or
+	// map out of the JSON when it is empty (@omitEmpty), such as
+	// "Vec::is_empty". Empty for every other field.
+	SkipIfEmpty string
+
+	// OrderedKeys holds the map in a BTreeMap (@orderedKeys), whose keys
+	// serde writes in order.
+	OrderedKeys bool
+
 	// HasDefault is true when @default was declared on the field and a
 	// Rust literal could be produced for it.
 	HasDefault bool
@@ -287,8 +300,17 @@ type ModuleOutput struct {
 	Naming naming.Naming
 
 	// UsesHashMap is true when any field is a map type; types.rs imports
-	// std::collections::HashMap for it.
+	// std::collections::HashMap for it. A crate whose maps are all
+	// @orderedKeys names no HashMap, unless one holds Generic.JSON values.
 	UsesHashMap bool
+
+	// UsesBTreeMap is true when any field is an @orderedKeys map; types.rs
+	// imports std::collections::BTreeMap for it.
+	UsesBTreeMap bool
+
+	// UsesOrderedJSONMap is true when an @orderedKeys map holds Generic.JSON
+	// values; types.rs then defines OrderedJSONMapAdapter.
+	UsesOrderedJSONMap bool
 
 	// UsesUnions is true when any struct field references a union type;
 	// types.rs imports crate::unions only in that case to avoid an
@@ -585,7 +607,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if err := checkOperationNames(output); err != nil {
 		return nil, err
 	}
-	output.UsesHashMap = hasMapFields(output.Types)
+	output.UsesHashMap, output.UsesBTreeMap, output.UsesOrderedJSONMap = mapUse(output.Types)
 	output.UsesUnions = hasUnionFields(output.Types)
 	output.HasOptionalJSONFields = hasOptionalJSONFields(output.Types)
 	for _, t := range output.Types {
@@ -946,6 +968,9 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 			// A struct that holds itself inline, directly or through
 			// another struct that holds it back, has no finite size.
 			rustType := f.TargetType
+			if f.OrderedKeys && f.IsMap {
+				rustType = orderedMapType(rustType)
+			}
 			if rustType == t.Name || reachesInline(contains, rustType, t.Name) {
 				rustType = "Box<" + rustType + ">"
 			}
@@ -977,6 +1002,8 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 				IsVersion:    f.Name == "_version" && f.InternalMetadata,
 				Rules:        validateRules(f),
 				Limits:       f.DeclaredLimits(),
+				WriteNull:    f.WriteNull && !required,
+				OrderedKeys:  f.OrderedKeys && f.IsMap,
 			}
 			field.KeepsJSONNull = field.PreserveJSON && !required && !f.IsArray && !f.IsMap
 			if f.IsScalar {
@@ -1000,6 +1027,11 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 			// to populate on deserialize.
 			if field.HasDefault && discriminators[t.Name] == f.Name {
 				field.SkipSerializing = true
+			}
+			// @omitEmpty skips only a field whose default resolved: the
+			// default is what reads the absent key back as empty.
+			if f.OmitEmpty && required && field.HasDefault {
+				field.SkipIfEmpty = emptyCheckPath(rustType)
 			}
 
 			types[i].Fields[j] = field
@@ -1068,7 +1100,7 @@ func reachesInline(contains map[string][]string, from, to string) bool {
 
 // rustTypeHasDefault reports whether the given Rust type expression is known
 // to implement Default. Only Rust primitives, String, Option<T>, Vec<T>,
-// HashMap<K,V>, and Box<T> are considered safe; generated struct / enum types
+// HashMap<K,V>, BTreeMap<K,V> and Box<T> are considered safe; generated struct / enum types
 // are excluded because the codegen pipeline does not derive Default on them.
 func rustTypeHasDefault(rustType string) bool {
 	rustType = strings.TrimSpace(rustType)
@@ -1081,7 +1113,7 @@ func rustTypeHasDefault(rustType string) bool {
 	if strings.HasPrefix(rustType, "Vec<") {
 		return true
 	}
-	if strings.HasPrefix(rustType, "HashMap<") {
+	if strings.HasPrefix(rustType, "HashMap<") || strings.HasPrefix(rustType, "BTreeMap<") {
 		return true
 	}
 	if strings.HasPrefix(rustType, "Box<") {
@@ -1233,17 +1265,6 @@ func toRustFieldName(name string) string {
 		fieldName = "_" + fieldName
 	}
 	return rustutil.EscapeKeyword(fieldName)
-}
-
-func hasMapFields(types []TypeInfo) bool {
-	for _, typ := range types {
-		for _, field := range typ.Fields {
-			if field.IsMap {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // HasUntaggedUnions reports whether unions.rs decodes a union by member

@@ -168,10 +168,16 @@ type structFieldsData struct {
 	Fields                   []FieldInfo
 	JSONFieldAdapter         string
 	OptionalJSONFieldAdapter string
+	OrderedJSONMapAdapter    string
 }
 
 // structFields pairs a struct's fields with the module's JSON adapters, so
 // a type and its variant wire struct (D149) render their fields alike.
 func structFields(module *ModuleOutput, fields []FieldInfo) structFieldsData {
-	return structFieldsData{Fields: fields, JSONFieldAdapter: module.JSONFieldAdapter(), OptionalJSONFieldAdapter: module.OptionalJSONFieldAdapter()}
+	return structFieldsData{
+		Fields:                   fields,
+		JSONFieldAdapter:         module.JSONFieldAdapter(),
+		OptionalJSONFieldAdapter: module.OptionalJSONFieldAdapter(),
+		OrderedJSONMapAdapter:    module.OrderedJSONMapAdapter(),
+	}
 }

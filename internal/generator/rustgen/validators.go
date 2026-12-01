@@ -214,6 +214,10 @@ type FieldValidator struct {
 	Required, InternalMetadata      bool
 	IsArray, IsArrayOfArrays, IsMap bool
 
+	// OmitEmpty is a required list or map a writer leaves out when it is
+	// empty (@omitEmpty): its checks run only when the key is there.
+	OmitEmpty bool
+
 	// Check is the validator a scalar or enum value runs, and Nested the
 	// type validator of a nested object; both are Rust paths without the
 	// _required suffix.
@@ -379,6 +383,7 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				IsArray:          f.IsArray,
 				IsArrayOfArrays:  f.IsArrayOfArrays,
 				IsMap:            f.IsMap,
+				OmitEmpty:        f.OmitEmpty && f.Required && (f.IsArray || f.IsMap),
 			}
 			switch {
 			case f.IsScalar && scalarFns[f.Type] != "":

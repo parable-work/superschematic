@@ -163,12 +163,12 @@ func declaredName(output *ModuleOutput, name string) string {
 }
 
 // leafBase returns the Rust type of a field's values, after Option, Box,
-// Vec and HashMap, with a scalar's alias resolved: i64 for
+// Vec and a map, with a scalar's alias resolved: i64 for
 // Option<Vec<GenericInt64>>.
 func (ctx *validateContext) leafBase(rustType string) string {
 	for {
 		unwrapped := false
-		for _, prefix := range []string{"Option<", "Box<", "Vec<", "HashMap<String, "} {
+		for _, prefix := range append([]string{"Option<", "Box<", "Vec<"}, rustMapPrefixes...) {
 			if inner, ok := unwrapRustType(rustType, prefix); ok {
 				rustType, unwrapped = inner, true
 				break
@@ -233,7 +233,7 @@ func (ctx *validateContext) sizeChecks(b *strings.Builder, field FieldInfo, path
 		rustType, expr, indent = inner, "sized", indent+1
 	}
 	_, isList := unwrapRustType(rustType, "Vec<")
-	_, isMap := unwrapRustType(rustType, "HashMap<String, ")
+	_, isMap := unwrapRustMap(rustType)
 	if !isList && !isMap {
 		return
 	}
@@ -270,7 +270,7 @@ func (ctx *validateContext) sizeChecks(b *strings.Builder, field FieldInfo, path
 	}
 }
 
-// leafChecks walks Option, Box, Vec and HashMap down to the field's values
+// leafChecks walks Option, Box, Vec and a map down to the field's values
 // and emits the value rules and the nested validate() call there. expr is a
 // reference to a value of rustType; path is a &str expression for its key.
 func (ctx *validateContext) leafChecks(b *strings.Builder, field FieldInfo, rustType, expr, path string, indent, depth int) {
@@ -303,7 +303,7 @@ func (ctx *validateContext) leafChecks(b *strings.Builder, field FieldInfo, rust
 		writeLine(b, indent, "}")
 		return
 	}
-	if inner, ok := unwrapRustType(rustType, "HashMap<String, "); ok {
+	if inner, ok := unwrapRustMap(rustType); ok {
 		key, item, itemPath := fmt.Sprintf("key%d", depth), fmt.Sprintf("item%d", depth), fmt.Sprintf("path%d", depth)
 		var body strings.Builder
 		ctx.leafChecks(&body, field, inner, item, "&"+itemPath, indent+1, depth+1)
@@ -406,6 +406,20 @@ func unwrapRustType(rustType, prefix string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(rustType[len(prefix) : len(rustType)-1]), true
+}
+
+// rustMapPrefixes open the two types a map field has: a HashMap, and the
+// BTreeMap of an @orderedKeys map. validate() walks both alike.
+var rustMapPrefixes = []string{"HashMap<String, ", "BTreeMap<String, "}
+
+// unwrapRustMap returns T when rustType is a map of String to T.
+func unwrapRustMap(rustType string) (string, bool) {
+	for _, prefix := range rustMapPrefixes {
+		if inner, ok := unwrapRustType(rustType, prefix); ok {
+			return inner, true
+		}
+	}
+	return "", false
 }
 
 func writeLine(b *strings.Builder, indent int, line string) {

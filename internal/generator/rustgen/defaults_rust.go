@@ -82,8 +82,13 @@ func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldIn
 		}
 		return "", false
 	case codegen.DefaultLiteralEmptyMap:
-		if strings.HasPrefix(innerRustType(field.RustType), "HashMap<") {
+		inner := innerRustType(field.RustType)
+		if strings.HasPrefix(inner, "HashMap<") {
 			return "HashMap::new()", true
+		}
+		// An @orderedKeys map.
+		if strings.HasPrefix(inner, "BTreeMap<") {
+			return "BTreeMap::new()", true
 		}
 		return "", false
 	}
