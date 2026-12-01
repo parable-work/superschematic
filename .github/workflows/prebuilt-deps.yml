@@ -1,14 +1,17 @@
 name: prebuilt-deps
 
-# The prebuilt dependencies a checkout without Rust stages (D82): the two
+# The prebuilt dependencies a checkout without Rust stages (D82): the three
 # families of Rust build products scripts/prebuilt_deps.py describes,
 # superscalar's Go binding with its static archive and its TypeScript
 # binding with the napi addon and the browser and workerd builds over its
 # WebAssembly core, keyed by the commit in superscalar.pin and the Rust and
-# wasm-pack versions in tools.env; and the version-graph core's static
+# wasm-pack versions in tools.env; the version-graph core's static
 # archive and wasm32 module, keyed by the core's sources and the Rust
-# version. superscalar is a repository of its own whose release process
-# this one does not drive, so this repository publishes them.
+# version; and the behaviors' core's wasm32 module (rules), keyed by the
+# engine workspace sources and declarations that build
+# superschematic-rules-wasm and the Rust version. superscalar is a
+# repository of its own whose release process this one does not drive, so
+# this repository publishes them.
 #
 #   plan -> build [linux-x64, linux-arm64, darwin-arm64, darwin-x64] -> publish
 #
@@ -16,15 +19,15 @@ name: prebuilt-deps
 # prerelease, prebuilt-<family>-<key>; a family that has one is done. build
 # builds every family from source on each platform's runner, as
 # scripts/superscalar-dep.sh and scripts/versiongraph-archive.sh do for a
-# checkout, the wasm32 module on linux-x64 alone since it is one file for
+# checkout, the wasm32 modules on linux-x64 alone since each is one file for
 # every platform, links the core CLI against the archive and runs it, and
 # packs the tarballs. publish writes each missing family's manifest.json over
 # its tarballs and attaches them to a new prerelease on the commit, and
 # prints the prebuilt.pin lines: a maintainer runs `scripts/prebuilt_deps.py
-# pin superscalar versiongraph` and opens a pull request with the file, after
-# which `scripts/superscalar-dep.sh --prebuilt`, or any build with no cargo on
-# PATH, stages them. Until it merges, a checkout without Rust is refused with
-# that instruction.
+# pin superscalar versiongraph rules` and opens a pull request with the file,
+# after which `scripts/superscalar-dep.sh --prebuilt`, or any build with no
+# cargo on PATH, stages them. Until it merges, a checkout without Rust is
+# refused with that instruction.
 #
 # The prerelease tags are not v*, so release.yml and go-module-tag.yml do not
 # start on them. Every action is pinned to a commit SHA; tool versions come
@@ -39,6 +42,15 @@ on:
       - runtime/versiongraph/rust/Cargo.toml
       - runtime/versiongraph/rust/Cargo.lock
       - runtime/versiongraph/rust/src/**
+      - runtime/engine/rust/Cargo.toml
+      - runtime/engine/rust/Cargo.lock
+      - runtime/engine/rust/rules/Cargo.toml
+      - runtime/engine/rust/rules/src/**
+      - runtime/engine/rust/rules-behaviors/Cargo.toml
+      - runtime/engine/rust/rules-behaviors/declarations/**
+      - runtime/engine/rust/rules-behaviors/src/**
+      - runtime/engine/rust/rules-wasm/Cargo.toml
+      - runtime/engine/rust/rules-wasm/src/**
       - scripts/prebuilt_deps.py
       - scripts/superscalar-dep.sh
       - scripts/versiongraph-archive.sh
@@ -72,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=""
-          for family in superscalar versiongraph; do
+          for family in superscalar versiongraph rules; do
             tag="$(python3 scripts/prebuilt_deps.py tag "$family")"
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               echo "$family: $tag is published"
@@ -132,8 +144,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Rust toolchain
-        # With the wasm32 target, for superscalar's WebAssembly core and the
-        # version-graph module; both scripts build with this toolchain.
+        # With the wasm32 target, for superscalar's WebAssembly core, the
+        # version-graph module and the rules module; every script builds with
+        # this toolchain.
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
           rustup default "$RUST_VERSION"
@@ -151,6 +164,10 @@ jobs:
       - name: Build the version-graph wasm32 module
         if: matrix.wasm
         run: cd runtime/versiongraph/rust && cargo build --release --target wasm32-unknown-unknown
+
+      - name: Build the rules wasm32 module
+        if: matrix.wasm
+        run: cd runtime/engine/rust && cargo build --locked --profile dist --target wasm32-unknown-unknown -p superschematic-rules-wasm
 
       - name: Link check (the core CLI over the archive, on this platform)
         env:
@@ -212,7 +229,7 @@ jobs:
             {
               echo "The prebuilt $family dependencies for key \`${tag##*-}\`, built from \`$GITHUB_SHA\` by the prebuilt-deps workflow (D82)."
               echo "\`manifest.json\` lists each tarball's SHA-256; its own is \`$digest\`, which prebuilt.pin pins."
-              echo "\`scripts/superscalar-dep.sh --prebuilt\` and \`scripts/versiongraph-archive.sh --prebuilt\` stage them in a checkout without Rust."
+              echo "\`scripts/superscalar-dep.sh --prebuilt\`, \`scripts/versiongraph-archive.sh --prebuilt\` and \`runtime/rules/typescript/scripts/build-wasm.mjs\` stage them in a checkout without Rust."
             } > notes.md
             gh release create "$tag" \
               --repo "$GITHUB_REPOSITORY" \
@@ -227,5 +244,5 @@ jobs:
           done
           {
             echo
-            echo "Pin them: \`scripts/prebuilt_deps.py pin superscalar versiongraph\`, then open a pull request with \`prebuilt.pin\`."
+            echo "Pin them: \`scripts/prebuilt_deps.py pin superscalar versiongraph rules\`, then open a pull request with \`prebuilt.pin\`."
           } >> "$GITHUB_STEP_SUMMARY"

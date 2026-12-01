@@ -127,7 +127,7 @@ func TestTypeScriptBehaviorOperationsServerGolden(t *testing.T) {
 		}
 	}
 	ignore := strings.Split(read(servergen.DockerIgnoreFile), "\n")
-	for _, want := range []string{"!runtime/rules/typescript", "!runtime/engine/rust", "!third_party/superscalar/crates", "runtime/rules/typescript/dist"} {
+	for _, want := range []string{"!runtime/rules/typescript", "!runtime/engine/rust", "!third_party/superscalar/crates", "runtime/rules/typescript/dist", "runtime/rules/typescript/prebuilt"} {
 		if !slices.Contains(ignore, want) {
 			t.Errorf("the build context has no %s:\n%s", want, strings.Join(ignore, "\n"))
 		}

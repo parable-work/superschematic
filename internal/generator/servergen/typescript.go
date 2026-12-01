@@ -2118,7 +2118,7 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	// What a checkout builds, which the image builds again.
 	d.Exclude = []string{d.ScalarTypeScript + "/dist", d.ScalarTypeScript + "/native", d.HTTPRuntime + "/dist"}
 	if d.Rules != nil {
-		d.Exclude = append(d.Exclude, d.Rules.TypeScript+"/dist")
+		d.Exclude = append(d.Exclude, d.Rules.TypeScript+"/dist", d.Rules.TypeScript+"/prebuilt")
 	}
 	if d.VersionGraph != nil {
 		d.Exclude = append(d.Exclude, d.VersionGraph.TypeScript+"/dist", d.VersionGraph.TypeScript+"/prebuilt")

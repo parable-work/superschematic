@@ -27,6 +27,7 @@ third_party/superscalar/bindings/typescript/dist
 third_party/superscalar/bindings/typescript/native
 runtime/http/typescript/dist
 runtime/rules/typescript/dist
+runtime/rules/typescript/prebuilt
 **/node_modules
 **/target
 **/.git

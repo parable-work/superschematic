@@ -179,14 +179,17 @@ page.
 
 A checkout without Rust builds the CLI and runs a TypeScript project
 (D82): Go, Bun, Node and Docker are enough. The Rust build products come
-prebuilt, in two families that `scripts/prebuilt_deps.py` describes:
+prebuilt, in three families that `scripts/prebuilt_deps.py` describes:
 superscalar's Go binding with its static archive and its TypeScript
 binding with its builds, keyed by `superscalar.pin` and `tools.env`'s Rust
-and wasm-pack; and the version-graph core's archive and wasm32 module,
-keyed by its sources and Rust. With no `cargo` on `PATH`,
-`scripts/superscalar-dep.sh`, `scripts/versiongraph-archive.sh` and the
-version-graph package's wasm build stage them in place of a build (each
-script takes `--prebuilt` to do so with cargo present):
+and wasm-pack; the version-graph core's archive and wasm32 module, keyed by
+its sources and Rust; and the behaviors' core's wasm32 module (`rules`),
+keyed by the engine workspace sources and declarations that build
+`superschematic-rules-wasm` and Rust. With no `cargo` on `PATH`,
+`scripts/superscalar-dep.sh`, `scripts/versiongraph-archive.sh`, the
+version-graph package's wasm build, and the rules package's wasm build stage
+them in place of a build (each shell script takes `--prebuilt` to do so with
+cargo present):
 
 ```
 scripts/superscalar-dep.sh --prebuilt
@@ -209,7 +212,7 @@ workflow publishes a new key, a maintainer pins it and opens a pull
 request with the file:
 
 ```
-scripts/prebuilt_deps.py pin superscalar versiongraph
+scripts/prebuilt_deps.py pin superscalar versiongraph rules
 ```
 
 Until it merges, a checkout without Rust is refused with that

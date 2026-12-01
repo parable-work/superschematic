@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The prebuilt dependencies a checkout without Rust stages (D82).
 
-Two families of build products come from Rust, and a checkout builds them
+Three families of build products come from Rust, and a checkout builds them
 from source with the Rust toolchain tools.env pins:
 
   superscalar   superscalar's Go binding with its static archive, which the
@@ -16,6 +16,11 @@ from source with the Rust toolchain tools.env pins:
                 and its wasm32 module, which @superschematic/versiongraph
                 ships (runtime/versiongraph/typescript). Keyed by the
                 digest of the core's sources and RUST_VERSION.
+  rules         the behaviors' core's wasm32 module, which
+                @superschematic/rules ships (runtime/rules/typescript).
+                Keyed by the digest of the workspace sources and
+                declarations that build superschematic-rules-wasm and
+                RUST_VERSION.
 
 The prebuilt-deps workflow (.github/workflows/prebuilt-deps.yml) builds
 each family for linux-x64, linux-arm64, darwin-arm64 and darwin-x64 and
@@ -37,7 +42,7 @@ Usage:
 
 pack packs this host's built products under <out>/<tag>/, after a build
 from source (scripts/superscalar-dep.sh, scripts/versiongraph-archive.sh,
-and with --wasm the core's wasm32 build). manifest writes
+and with --wasm the version-graph and rules wasm32 builds). manifest writes
 <out>/<tag>/manifest.json over the tarballs of every platform there. pin
 writes prebuilt.pin from the published manifests.
 
@@ -121,11 +126,14 @@ def tree_digest(base: Path, members: List[str]) -> str:
     removal changes it. In a git checkout the files are the ones git does
     not ignore, so a build's output or an editor's file changes nothing."""
     names: List[str] = []
-    listed = subprocess.run(
-        ["git", "-C", str(base), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *members],
-        capture_output=True,
-    )
-    if listed.returncode == 0:
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(base), "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *members],
+            capture_output=True,
+        )
+    except OSError:
+        listed = None
+    if listed is not None and listed.returncode == 0:
         names = [n for n in listed.stdout.decode().split("\0") if n and (base / n).is_file()]
     else:
         for member in members:
@@ -211,6 +219,18 @@ class Family:
 
 VERSIONGRAPH_SOURCES = ["Cargo.toml", "Cargo.lock", "src"]
 WASM = "superschematic_versiongraph.wasm"
+RULES_SOURCES = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rules/Cargo.toml",
+    "rules/src",
+    "rules-behaviors/Cargo.toml",
+    "rules-behaviors/declarations",
+    "rules-behaviors/src",
+    "rules-wasm/Cargo.toml",
+    "rules-wasm/src",
+]
+RULES_WASM = "superschematic_rules_wasm.wasm"
 
 FAMILIES = {
     "superscalar": Family(
@@ -267,11 +287,30 @@ FAMILIES = {
             ),
         ],
     ),
+    "rules": Family(
+        "rules",
+        lambda: {
+            "sources": tree_digest(ROOT / "runtime/engine/rust", RULES_SOURCES),
+            "rust": tools_env("RUST_VERSION"),
+        },
+        [
+            # Built where cargo writes it with the workspace's dist profile;
+            # staged where build-wasm.mjs reads a prebuilt module.
+            Artifact(
+                "rules-wasm", "runtime/rules/typescript/prebuilt", False,
+                lambda p: [RULES_WASM], allowed=lambda p: [RULES_WASM], replace=lambda p: [], required=lambda p: [RULES_WASM],
+                stamp=".prebuilt-rules-wasm",
+            ),
+        ],
+    ),
 }
 
 # Where `pack` reads an artifact's files when the build leaves them
 # somewhere other than where `fetch` stages them.
-PACK_SOURCES = {"versiongraph-wasm": "runtime/versiongraph/rust/target/wasm32-unknown-unknown/release"}
+PACK_SOURCES = {
+    "versiongraph-wasm": "runtime/versiongraph/rust/target/wasm32-unknown-unknown/release",
+    "rules-wasm": "runtime/engine/rust/target/wasm32-unknown-unknown/dist",
+}
 
 
 def family(name: str) -> Family:
@@ -309,11 +348,12 @@ def pack(platform: str, out: Path, wasm: bool) -> List[Path]:
         raise PrebuiltError(f"no platform {platform}; the platforms are {', '.join(PLATFORMS)}")
     written = []
     for fam in FAMILIES.values():
+        artifacts = [art for art in fam.artifacts if art.per_platform or wasm]
+        if not artifacts:
+            continue
         dest = out / fam.tag()
         dest.mkdir(parents=True, exist_ok=True)
-        for art in fam.artifacts:
-            if not art.per_platform and not wasm:
-                continue
+        for art in artifacts:
             source = ROOT / PACK_SOURCES.get(art.name, art.base)
             tarball = dest / art.file(platform if art.per_platform else None)
             write_tarball(tarball, source, art.pack(platform))
@@ -579,7 +619,7 @@ def write_pin(names: List[str]) -> None:
         "# artifacts were built from and the SHA-256 of the manifest.json of the",
         "# prerelease prebuilt-<family>-<key>, which lists each tarball's digest.",
         "# The prebuilt-deps workflow publishes the prerelease;",
-        "# `scripts/prebuilt_deps.py pin superscalar versiongraph` writes this file.",
+        "# `scripts/prebuilt_deps.py pin superscalar versiongraph rules` writes this file.",
     ]
     for name in FAMILIES:
         lines.append(f"{name}_key={pin.get(f'{name}_key', '')}")

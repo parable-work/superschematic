@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "prebuilt_deps.py"
+RULES_BUILD_WASM = Path(__file__).resolve().parent.parent / "runtime/rules/typescript/scripts/build-wasm.mjs"
 PLATFORM = "linux-x64"
 
 # The stand-ins for a build's products, by path in the checkout.
@@ -43,6 +44,7 @@ BUILT = {
     "third_party/superscalar/bindings/typescript/native/superscalar-napi.linux-x64-gnu.node": "addon\n",
     "runtime/versiongraph/go/lib/linux_amd64/libsuperschematic_versiongraph.a": "version graph archive\n",
     "runtime/versiongraph/rust/target/wasm32-unknown-unknown/release/superschematic_versiongraph.wasm": "\0asm wasm\n",
+    "runtime/engine/rust/target/wasm32-unknown-unknown/dist/superschematic_rules_wasm.wasm": "\0asm rules wasm\n",
 }
 
 # The sources a key reads.
@@ -52,6 +54,15 @@ SOURCES = {
     "runtime/versiongraph/rust/Cargo.toml": "[package]\nname = \"superschematic-versiongraph\"\n",
     "runtime/versiongraph/rust/Cargo.lock": "version = 4\n",
     "runtime/versiongraph/rust/src/lib.rs": "pub fn compose() {}\n",
+    "runtime/engine/rust/Cargo.toml": "[workspace]\nmembers = [\"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
+    "runtime/engine/rust/Cargo.lock": "version = 4\n",
+    "runtime/engine/rust/rules/Cargo.toml": "[package]\nname = \"superschematic-rules\"\n",
+    "runtime/engine/rust/rules/src/lib.rs": "pub fn run() {}\n",
+    "runtime/engine/rust/rules-behaviors/Cargo.toml": "[package]\nname = \"superschematic-rules-behaviors\"\n",
+    "runtime/engine/rust/rules-behaviors/declarations/Workflow.behavior.json": "{\"name\":\"Workflow\"}\n",
+    "runtime/engine/rust/rules-behaviors/src/lib.rs": "pub fn core() {}\n",
+    "runtime/engine/rust/rules-wasm/Cargo.toml": "[package]\nname = \"superschematic-rules-wasm\"\n",
+    "runtime/engine/rust/rules-wasm/src/lib.rs": "pub extern \"C\" fn rules_alloc() {}\n",
 }
 
 
@@ -91,11 +102,11 @@ class PrebuiltDepsTest(unittest.TestCase):
         return result
 
     def publish(self):
-        """Packs every built product for PLATFORM, writes both manifests, and
+        """Packs every built product for PLATFORM, writes each manifest, and
         removes what the build left, as a checkout without Rust has it."""
         self.run_script("pack", PLATFORM, str(self.releases), "--wasm")
         digests = {}
-        for family in ("superscalar", "versiongraph"):
+        for family in ("superscalar", "versiongraph", "rules"):
             manifest = Path(self.run_script("manifest", str(self.releases), family, "--platforms", PLATFORM).stdout.strip())
             digests[family] = sha256(manifest)
         for name in BUILT:
@@ -113,12 +124,15 @@ class PrebuiltDepsTest(unittest.TestCase):
         self.trust(self.publish())
         self.run_script("fetch", "superscalar")
         self.run_script("fetch", "versiongraph")
+        self.run_script("fetch", "rules")
         for name, content in BUILT.items():
             if name.endswith("_test.go"):
                 self.assertFalse((self.repo / name).exists(), f"{name} is staged, but no test ships")
                 continue
             if name.startswith("runtime/versiongraph/rust/target/"):
                 name = "runtime/versiongraph/typescript/prebuilt/superschematic_versiongraph.wasm"
+            elif name.startswith("runtime/engine/rust/target/"):
+                name = "runtime/rules/typescript/prebuilt/superschematic_rules_wasm.wasm"
             self.assertEqual((self.repo / name).read_text(), content, name)
         stamp = (self.repo / "runtime/versiongraph/go/archive_stamp_linux_amd64.go").read_text()
         archive = self.repo / "runtime/versiongraph/go/lib/linux_amd64/libsuperschematic_versiongraph.a"
@@ -126,6 +140,8 @@ class PrebuiltDepsTest(unittest.TestCase):
         # A second fetch finds each staged and downloads no tarball.
         again = self.run_script("fetch", "superscalar")
         self.assertIn("staged already", again.stderr)
+        again_rules = self.run_script("fetch", "rules", "--only", "rules-wasm")
+        self.assertIn("staged already", again_rules.stderr)
 
     def test_fetch_alone_stages_the_go_binding(self):
         self.trust(self.publish())
@@ -158,10 +174,13 @@ class PrebuiltDepsTest(unittest.TestCase):
         self.publish()
         result = self.run_script("fetch", "superscalar", check=False)
         self.assertIn("prebuilt.pin pins no prebuilt superscalar yet", result.stderr)
-        self.run_script("pin", "superscalar", "versiongraph")
+        self.run_script("pin", "superscalar", "versiongraph", "rules")
         pin = (self.repo / "prebuilt.pin").read_text()
+        self.assertIn("pin superscalar versiongraph rules", pin)
         self.assertIn("superscalar_key=" + self.run_script("key", "superscalar").stdout.strip(), pin)
+        self.assertIn("rules_key=" + self.run_script("key", "rules").stdout.strip(), pin)
         self.run_script("fetch", "superscalar")
+        self.run_script("fetch", "rules")
         # Another superscalar commit is another key, which the pin does not
         # name.
         (self.repo / "superscalar.pin").write_text("commit=0000000000000000000000000000000000000000\n")
@@ -171,6 +190,26 @@ class PrebuiltDepsTest(unittest.TestCase):
         # An edit of the version graph's sources is another key too.
         (self.repo / "runtime/versiongraph/rust/src/lib.rs").write_text("pub fn compose() { todo!() }\n")
         result = self.run_script("fetch", "versiongraph", check=False)
+        self.assertIn("but this checkout's inputs give", result.stderr)
+        # An edit of a rules source file or a behavior declaration changes the
+        # rules key as well, while an unrelated file under the engine workspace
+        # does not.
+        rules_key_before = self.run_script("key", "rules").stdout.strip()
+        unrelated = self.repo / "runtime/engine/rust/rules/README.md"
+        unrelated.write_text("# docs\n")
+        self.assertEqual(self.run_script("key", "rules").stdout.strip(), rules_key_before)
+        rules_src = self.repo / "runtime/engine/rust/rules/src/lib.rs"
+        orig_rules_src = rules_src.read_text()
+        rules_src.write_text("pub fn run() { todo!() }\n")
+        result = self.run_script("fetch", "rules", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("but this checkout's inputs give", result.stderr)
+        rules_src.write_text(orig_rules_src)
+        self.assertEqual(self.run_script("key", "rules").stdout.strip(), rules_key_before)
+        decl = self.repo / "runtime/engine/rust/rules-behaviors/declarations/Workflow.behavior.json"
+        decl.write_text('{"name":"Workflow","changed":true}\n')
+        result = self.run_script("fetch", "rules", check=False)
+        self.assertEqual(result.returncode, 1)
         self.assertIn("but this checkout's inputs give", result.stderr)
 
     def test_a_tarball_that_leaves_its_directory_is_refused(self):
@@ -200,6 +239,91 @@ class PrebuiltDepsTest(unittest.TestCase):
         result = self.run_script("manifest", str(self.releases), "superscalar", check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("superscalar-go_linux-arm64.tar.gz is missing", result.stderr)
+
+    def test_rules_pack_without_wasm_skips_empty_dir_and_manifest_reads_wasm_only(self):
+        self.run_script("pack", PLATFORM, str(self.releases))
+        rules_dir = self.releases / self.tag("rules")
+        self.assertFalse(rules_dir.exists(), "non---wasm pack must not leave an empty rules dir")
+        result = self.run_script("manifest", str(self.releases), "rules", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("rules-wasm.tar.gz is missing", result.stderr)
+        # Packing with --wasm populates only the platform-independent rules
+        # tarball, which manifest accepts across all release platforms.
+        self.run_script("pack", PLATFORM, str(self.releases), "--wasm")
+        self.assertTrue((rules_dir / "rules-wasm.tar.gz").is_file())
+        manifest = Path(self.run_script("manifest", str(self.releases), "rules").stdout.strip())
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["family"], "rules")
+        self.assertEqual([a["file"] for a in data["artifacts"]], ["rules-wasm.tar.gz"])
+
+    def test_rules_build_wasm_stages_prebuilt_without_cargo(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not on PATH")
+        build_wasm = self.repo / "runtime/rules/typescript/scripts/build-wasm.mjs"
+        build_wasm.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(RULES_BUILD_WASM, build_wasm)
+        self.publish()
+        self.run_script("pin", "rules")
+        # Build a PATH with node, python3, and git (if present), and no cargo.
+        bin_dir = self.tmp / "bin-no-cargo"
+        bin_dir.mkdir()
+        (bin_dir / "node").symlink_to(node)
+        (bin_dir / "python3").symlink_to(sys.executable)
+        git = shutil.which("git")
+        if git is not None:
+            (bin_dir / "git").symlink_to(git)
+        env = dict(self.env)
+        env["PATH"] = str(bin_dir)
+        self.assertIsNone(shutil.which("cargo", path=env["PATH"]))
+
+        first = subprocess.run(
+            [str(bin_dir / "node"), str(build_wasm)],
+            cwd=self.repo / "runtime/rules/typescript",
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if first.returncode != 0:
+            self.fail(f"build-wasm.mjs failed: {first.returncode}\n{first.stdout}{first.stderr}")
+        self.assertIn("cargo is not on PATH", first.stderr)
+        want = BUILT["runtime/engine/rust/target/wasm32-unknown-unknown/dist/superschematic_rules_wasm.wasm"]
+        prebuilt_file = self.repo / "runtime/rules/typescript/prebuilt/superschematic_rules_wasm.wasm"
+        dist_file = self.repo / "runtime/rules/typescript/dist/superschematic_rules_wasm.wasm"
+        self.assertEqual(prebuilt_file.read_text(), want)
+        self.assertEqual(dist_file.read_text(), want)
+        self.assertEqual([p.name for p in dist_file.parent.iterdir()], ["superschematic_rules_wasm.wasm"])
+
+        # A second run with identical bytes leaves dist/ untouched (same inode and mtime).
+        os.utime(dist_file, (1_700_000_000, 1_700_000_000))
+        before = dist_file.stat()
+        second = subprocess.run(
+            [str(bin_dir / "node"), str(build_wasm)],
+            cwd=self.repo / "runtime/rules/typescript",
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if second.returncode != 0:
+            self.fail(f"build-wasm.mjs second run failed: {second.returncode}\n{second.stdout}{second.stderr}")
+        after = dist_file.stat()
+        self.assertEqual(after.st_ino, before.st_ino)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+
+        # If dist/ holds stale bytes, build-wasm.mjs replaces it atomically
+        # without leaving any temporary file behind.
+        dist_file.write_text("stale wasm\n")
+        third = subprocess.run(
+            [str(bin_dir / "node"), str(build_wasm)],
+            cwd=self.repo / "runtime/rules/typescript",
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if third.returncode != 0:
+            self.fail(f"build-wasm.mjs third run failed: {third.returncode}\n{third.stdout}{third.stderr}")
+        self.assertEqual(dist_file.read_text(), want)
+        self.assertEqual([p.name for p in dist_file.parent.iterdir()], ["superschematic_rules_wasm.wasm"])
 
 
 if __name__ == "__main__":

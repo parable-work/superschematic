@@ -26,9 +26,10 @@ the `tsconfig` paths.
 
 A project whose servers, jobs and sites are all TypeScript needs Go, Bun,
 Node and Docker, and no Rust (D82). The Rust build products a checkout
-takes, superscalar's static archive and TypeScript binding and the
-version-graph core, come prebuilt for linux and darwin on x64 and arm64,
-built from the commits the checkout pins by its prebuilt-deps workflow:
+takes, superscalar's static archive and TypeScript binding, the
+version-graph core, and the behaviors' core wasm32 module, come prebuilt for
+linux and darwin on x64 and arm64, built from the commits the checkout pins
+by its prebuilt-deps workflow:
 
 ```
 git clone https://github.com/parable-work/superschematic && cd superschematic
@@ -62,7 +63,10 @@ A schema with a [version graph](/superschematic/reference/version-graphs/)
 takes the version-graph core too: `bun run build` in
 `runtime/versiongraph/typescript` stages its prebuilt wasm32 module when
 `cargo` is missing, and `scripts/versiongraph-archive.sh --prebuilt`
-stages its static archive for a Go binary. An API's
+stages its static archive for a Go binary. A schema whose tables compose
+behaviors takes `@superschematic/rules` too: `bun run build` in
+`runtime/rules/typescript` stages its prebuilt wasm32 module when `cargo` is
+missing. An API's
 [app](/superschematic/guides/stacks/#apps) is the project's own Rust program,
 which `stack dev` builds with cargo, so a project with one needs Rust too:
 no prebuilt stands in for the project's code.

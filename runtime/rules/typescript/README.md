@@ -107,8 +107,10 @@ bun run test    # build, typecheck the tests, bun test test, node test/node.mjs
 
 `scripts/build-wasm.mjs` builds `superschematic-rules-wasm` with the engine
 workspace's `dist` profile, with the toolchain `tools.env` names and the
-`wasm32-unknown-unknown` target, and copies the module into `dist/`. No
-prebuilt module is published yet (D82), so the build needs cargo.
+`wasm32-unknown-unknown` target, and copies the module into `dist/`. Without
+`cargo` on `PATH`, it stages the prebuilt module in `prebuilt/` via
+`scripts/prebuilt_deps.py fetch rules --only rules-wasm` (verified against
+`prebuilt.pin`, D82) and copies it into `dist/`.
 `test/contract.test.ts` holds `src/contract.ts` to the module's real JSON,
 `test/load.test.ts` every source `init` and `initSync` take, and
 `test/node.mjs` that the package loads in Node and its entry imports
