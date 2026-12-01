@@ -118,6 +118,12 @@ type FieldInfo struct {
 	// TypeScript literal could be produced for it.
 	HasDefault bool
 
+	// OmitEmpty is a required list or map with the empty default that a
+	// Go or Rust writer leaves out when it is empty (@omitEmpty). The
+	// TypeScript type does not change; parse<Type>FromJSON reads its
+	// absent key as empty.
+	OmitEmpty bool
+
 	// DefaultLiteral is the TypeScript expression for the field's @default.
 	DefaultLiteral string
 
@@ -865,6 +871,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 					}
 					field.HasDefault = true
 					field.DefaultLiteral = literal
+					field.OmitEmpty = f.OmitEmpty && f.Required && (kind == codegen.DefaultLiteralEmptyArray || kind == codegen.DefaultLiteralEmptyMap)
 				}
 			}
 		}

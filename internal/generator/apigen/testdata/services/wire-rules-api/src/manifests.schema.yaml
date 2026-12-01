@@ -1,0 +1,81 @@
+# An operation's result and its input with the wire rules: @writeNull on
+# optional text and an optional list, @omitEmpty on a list and a map with
+# the empty default, and @orderedKeys on maps. sealManifest takes the input
+# type and answers a manifest; stampManifest takes a manifest as a body
+# argument and answers it. The Go and the Rust SDK and router round trips
+# load it: each side reads and writes the types through its types package.
+name: wire-rules-api
+kind: API
+types:
+  # A shipment's manifest.
+  Manifest:
+    name: Manifest
+    role: EmbeddedStruct
+    fields:
+      - name: label
+        typeRef: { name: string }
+        required: true
+      # Null when nobody wrote one.
+      - name: note
+        typeRef: { name: string }
+        writeNull: true
+      - name: tags
+        typeRef: { name: string, isArray: true }
+        writeNull: true
+      - name: names
+        typeRef: { name: string, isArray: true }
+        required: true
+        default: "[]"
+        omitEmpty: true
+      - name: labels
+        typeRef: { name: string, isMap: true }
+        required: true
+        default: "{}"
+        omitEmpty: true
+        orderedKeys: true
+      - name: digests
+        typeRef: { name: string, isMap: true }
+        required: true
+        orderedKeys: true
+  # What a dock sends to seal a manifest.
+  DispatchInput:
+    name: DispatchInput
+    role: APIInput
+    fields:
+      - name: dock
+        typeRef: { name: string }
+        required: true
+      - name: names
+        typeRef: { name: string, isArray: true }
+        required: true
+        default: "[]"
+        omitEmpty: true
+      - name: labels
+        typeRef: { name: string, isMap: true }
+        required: true
+        default: "{}"
+        omitEmpty: true
+        orderedKeys: true
+operationSets:
+  - name: ManifestMutations
+    operations:
+      # Seal a dock's manifest; returns it.
+      - name: sealManifest
+        typeRef: { name: Manifest }
+        required: true
+        httpMethod: POST
+        restPath: "manifests"
+        arguments:
+          - name: dispatch
+            typeRef: { name: DispatchInput }
+            required: true
+      # Stamp a manifest; returns it as received.
+      - name: stampManifest
+        typeRef: { name: Manifest }
+        required: true
+        httpMethod: PUT
+        restPath: "manifests/stamp"
+        arguments:
+          - name: manifest
+            typeRef: { name: Manifest }
+            required: true
