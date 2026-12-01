@@ -190,6 +190,7 @@ env_number_scalars = "parse"
 orm_relation_filter_suffix = ""
 orm_default_selection = "all"
 enum_text_methods = "off"
+enums_package = "off"
 
 # The Go types of a DB schema can write two functions that return the
 # SELECT behind each @projection view that reads only one setting, and the

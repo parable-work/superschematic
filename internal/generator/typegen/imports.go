@@ -75,6 +75,10 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	}
 
 	usedAliases := map[string]struct{}{}
+	if opts.Naming.Go.WritesEnumsPackage() {
+		// enums.go imports the module's enums package under this name.
+		usedAliases[enumsPackageAlias] = struct{}{}
+	}
 	aliasByDep := map[string]string{}
 	localSymbols := codegen.LocalSchemaSymbols(schema)
 	seenEnums := map[string]struct{}{}

@@ -65,6 +65,18 @@ type GoConfig struct {
 	// "" for a member without one. The comments keep the lines.
 	EnumTextMethods string `toml:"enum_text_methods"`
 
+	// EnumsPackage is "off" (default) or "on". "on" declares the schema's
+	// own enums in a package of the Go types module that has no cgo,
+	// <module>/enums, so a Go program that needs only the enums links no
+	// scalar archive. The package imports the standard library and the
+	// scalar library's validation package (ScalarGoValidationPackage),
+	// nothing else. The types package declares each enum and each member
+	// as an alias of the package's, so code that names them through the
+	// types package compiles unchanged. The key needs a scalar library
+	// whose Go module has that validation package, with no cgo, and whose
+	// own ValidationError is an alias of the package's.
+	EnumsPackage string `toml:"enums_package"`
+
 	// ProjectionCapture is the [go.projection_capture] table (D168). Unset,
 	// the Go types write no capture functions.
 	ProjectionCapture GoProjectionCapture `toml:"projection_capture"`
@@ -145,6 +157,7 @@ func defaultGoConfig() GoConfig {
 		EnvNumberScalars:    GoEnvParse,
 		ORMDefaultSelection: GoSelectAll,
 		EnumTextMethods:     GoOff,
+		EnumsPackage:        GoOff,
 	}
 }
 
@@ -155,11 +168,12 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.EnvNumberScalars, d.EnvNumberScalars)
 	fill(&c.ORMDefaultSelection, d.ORMDefaultSelection)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
+	fill(&c.EnumsPackage, d.EnumsPackage)
 }
 
 // check refuses a value the [go] table does not take.
 func (c GoConfig) check() error {
-	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}} {
+	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}, {"enums_package", c.EnumsPackage}} {
 		if kv[1] != "" && kv[1] != GoOn && kv[1] != GoOff {
 			return fmt.Errorf("go.%s is %q: use %q or %q", kv[0], kv[1], GoOn, GoOff)
 		}
@@ -194,3 +208,13 @@ func (c GoConfig) ReadsOwnByDefault() bool { return c.ORMDefaultSelection == GoS
 
 // WritesEnumTextMethods reports whether enum_text_methods is "on".
 func (c GoConfig) WritesEnumTextMethods() bool { return c.EnumTextMethods == GoOn }
+
+// WritesEnumsPackage reports whether enums_package is "on".
+func (c GoConfig) WritesEnumsPackage() bool { return c.EnumsPackage == GoOn }
+
+// ScalarGoValidationPackage is the import path of the scalar library's
+// validation package, which the enums package of go.enums_package takes
+// ValidationError from: the package validation of ScalarGoModule.
+func (n Naming) ScalarGoValidationPackage() string {
+	return n.ScalarGoModule + "/validation"
+}

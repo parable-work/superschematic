@@ -1028,6 +1028,55 @@ enum with no such line gets neither method. The member's `@title` tag
 (D48) is a separate label, which the methods do not read. `off` writes
 neither method. Any other value fails the load.
 
+### `go.enums_package`
+
+Default: `off`
+
+`on` declares a schema's own enums in a second package of its Go types
+module, `enums`, at `<module>/enums` (the file `enums/enums.go`). The
+package holds each enum's type, its members and its methods, and imports
+the standard library and the scalar library's `validation` package,
+nothing else. It has no cgo, so a Go program that needs only a schema's
+enums imports it and links no scalar archive:
+
+```go
+import orders "example.com/schemas/types/go/orders/enums"
+
+const paid = string(orders.OrderStatus_Paid)
+```
+
+`enums.go` of the types package then declares each enum and each member
+as an alias of the `enums` package's, so `types.OrderStatus` and
+`enums.OrderStatus` are one type and code that names the enum through
+the types package compiles unchanged:
+
+```go
+type OrderStatus = localenums.OrderStatus
+
+const OrderStatus_Paid OrderStatus = localenums.OrderStatus_Paid
+```
+
+An enum the schema imports stays an alias of the dependency's types
+package, which aliases the dependency's own `enums` package. The methods
+[`go.enum_text_methods`](#goenum_text_methods) writes are methods of the
+type, so they are in the `enums` package too. A schema with no enum of
+its own gets no `enums` package, and `go.mod` does not change. A types
+package that has no `scalars.go`, which is a schema of enums alone, also
+takes `ValidationError` from the `validation` package and has no cgo
+either.
+
+The key needs a scalar library whose Go module has a `validation`
+package, `<scalar_go_module>/validation`, that has no cgo and declares
+`ValidationError`, and whose own `ValidationError` is an alias of it. An
+enum's `Validate()` returns that type, and the types package's
+validators take it. With a scalar library that has no such package the
+generated module does not compile. A decoder's refusal of a string that
+is not a member names the type `enums.OrderStatus`, where it names
+`types.OrderStatus` without the key.
+
+`off` declares the enums in `enums.go` of the types package and writes no
+`enums` package. Any other value fails the load.
+
 ### `[go.projection_capture]`
 
 Default: unset

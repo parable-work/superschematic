@@ -291,7 +291,10 @@ Go gets `type Currency string` with a constant per member, `IsValid()` and
 `Values()`, and, with the naming file's
 [`go.enum_text_methods = "on"`](/superschematic/reference/naming/#goenum_text_methods),
 `Title()` and `Action()` from the `title:` and `action:` lines of each
-member's comment. TypeScript gets the same `enum`, Python a `str` `Enum`
+member's comment. With
+[`go.enums_package = "on"`](/superschematic/reference/naming/#goenums_package)
+the enum is declared in a package of the module that has no cgo, and the
+types package aliases it. TypeScript gets the same `enum`, Python a `str` `Enum`
 and Rust an `enum` with one serde rename per member. A value outside the
 enum fails validation with the `enum` rule, and a DB table's column of
 the enum has a `CHECK` that its members' values hold it to.

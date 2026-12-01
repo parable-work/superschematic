@@ -41,7 +41,14 @@ if errors.HasErrors() {
 | `scalars.go` | Scalar type aliases onto the scalar library |
 {{- end}}
 {{- if or .Enums .ImportedEnums}}
+{{- if .WritesEnumsPackage}}
+| `enums.go` | Aliases of the enums: a dependency's, and the schema's own in `enums/enums.go` |
+{{- else}}
 | `enums.go` | Enum types with validation |
+{{- end}}
+{{- end}}
+{{- if .WritesEnumsPackage}}
+| `enums/enums.go` | The schema's own enum types with validation, in a package with no cgo |
 {{- end}}
 {{- if or .Types .ImportedTypes .ImportedUnions}}
 | `types.go` | Object/input structs with validators and codecs |
