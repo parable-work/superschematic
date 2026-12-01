@@ -718,7 +718,7 @@ func TestOAuthAccessTokenResolution(t *testing.T) {
 		var clientDB string
 		redirectsExpr := "?"
 		if db.dialect == identity.Postgres {
-			redirectsExpr = "ARRAY(SELECT e FROM json_array_elements_text(CAST(? AS json)))"
+			redirectsExpr = "ARRAY(SELECT e FROM json_array_elements_text(CAST(? AS json)) WITH ORDINALITY AS p(e, n) ORDER BY n)"
 		}
 		if err := db.db.QueryRow(db.placeholders(
 			`INSERT INTO "oauth_client" ("client_id", "kind", "name", "redirect_uris", "created_at") VALUES (?, 'registered', 'Claude', `+redirectsExpr+`, ?) RETURNING "id"`),
