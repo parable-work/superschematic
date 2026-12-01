@@ -1,0 +1,43 @@
+{
+  "dialect": "postgres",
+  "expanded": "357986e62ea9bba8abbb2df70f82e46996a402cca28db7bafeb87716466fb44b",
+  "from": "67d15e04039fb342b26e13a6a69860abbf37a3d179e848fe43d832e2b6269dc3",
+  "hash": "b86fba97e4594b22911b58137e789ec05bb31c7675593fb2d8607143082d75b8",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "setDefault",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ALTER COLUMN product_id SET DEFAULT '00000000-0000-4000-8000-000000000001'"
+      ],
+      "subject": "table/order_line/column/product_id",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "replaceForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_product_id",
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_product_id FOREIGN KEY (product_id) REFERENCES product (id) ON DELETE SET DEFAULT NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_product_id",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_product_id"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_product_id",
+      "transactional": true
+    }
+  ],
+  "to": "2aac76d348f8523cd1eb99a3e7d122268a7e016abc34dc7154074bbe8425acc4",
+  "toModel": null,
+  "version": 1
+}

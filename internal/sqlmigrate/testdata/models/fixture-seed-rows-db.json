@@ -51,6 +51,15 @@
   "service": "fixture-seed-rows-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "code",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_region_code",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "name": "code",
@@ -75,6 +84,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "lead_minutes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_reminder_lead_minutes"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -118,6 +135,21 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "seats",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_tier_seats"
+        },
+        {
+          "column": "slug",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_tier_slug",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

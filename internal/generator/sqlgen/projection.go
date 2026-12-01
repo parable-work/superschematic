@@ -151,6 +151,17 @@ func lookupEnum(schema *ir.Schema, deps map[string]*ir.Schema, name string) *ir.
 	return nil
 }
 
+// lookupScalar finds a scalar by name in the schema or a dependency schema,
+// in the same deterministic scope order as lookupEnum.
+func lookupScalar(schema *ir.Schema, deps map[string]*ir.Schema, name string) *ir.ScalarDef {
+	for _, scope := range ir.LookupScopes(schema, deps, name) {
+		if scalar := scope.Schema.Scalars[name]; scalar != nil {
+			return scalar
+		}
+	}
+	return nil
+}
+
 // enumSerializedValues lists the wire values of an enum's members.
 func enumSerializedValues(enum *ir.EnumDef) []string {
 	values := make([]string, 0, len(enum.Values))

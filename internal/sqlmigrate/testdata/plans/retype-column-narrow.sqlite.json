@@ -1,10 +1,46 @@
 {
   "dialect": "sqlite",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "ecf323bd8d67340e43a76a7788197718e72550f3f56765c89140c717d88a4820",
+  "expanded": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "6ad1c9f420837a8adaf4a2188598595a699ceb8ec290cfc6d7125e9ce9a64bd8",
   "service": "shop-db",
-  "steps": [],
-  "to": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 16 characters.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot add a check on sku, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL CHECK (length(\"sku\") \u003c= 16),\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "0200ae39dfd9fa0c3fe3e4c61f3f2cb2eabdf88ba33e474bb155af54aab56bc8",
   "toModel": null,
   "version": 1
 }

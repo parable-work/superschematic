@@ -165,7 +165,7 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 		expr = e.fileUploadExpr(fd.FileUpload)
 	}
 
-	if fd.Default != nil {
+	if fd.Default != nil && fd.Relation == nil {
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, e.defaultLiteral(fd, owner))
 	}
 	if cfg := validateConfigExpr(fd); cfg != "" {
@@ -201,6 +201,9 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 			expr = fmt.Sprintf("%s<%s, { onDelete: %q }>", e.use("Relation"), expr, fd.Relation.OnDelete)
 		} else {
 			expr = fmt.Sprintf("%s<%s>", e.use("Relation"), expr)
+		}
+		if fd.Default != nil {
+			expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, e.relationDefaultLiteral(fd))
 		}
 	case fd.HasMany && fd.ManyToMany:
 		e.failf("%s: a field cannot be both hasMany and manyToMany", owner)
@@ -366,6 +369,39 @@ func (e *emitter) defaultLiteral(fd *ir.FieldDef, owner string) string {
 	}
 
 	e.failf("%s: a default on type %q has no TypeScript authoring form (Default's value must be a literal of the base type)", owner, base)
+	return quote(value)
+}
+
+// relationDefaultLiteral renders the V in Default<Relation<T, ...>, V>:
+// bare numeric literal when the target table's key field is numeric and V
+// parses as a number, otherwise a quoted string literal (UUID or text key).
+func (e *emitter) relationDefaultLiteral(fd *ir.FieldDef) string {
+	value := *fd.Default
+	if target := e.doc.Types[fd.TypeRef.Name]; target != nil {
+		var keyField *ir.FieldDef
+		for _, f := range target.Fields {
+			if f.Key {
+				keyField = f
+				break
+			}
+		}
+		if keyField == nil {
+			for _, f := range target.Fields {
+				if f.Name == "id" {
+					keyField = f
+					break
+				}
+			}
+		}
+		if keyField != nil {
+			switch keyField.TypeRef.Name {
+			case "number", "int", "float", "Generic.Int64", "Generic.Float64":
+				if _, err := strconv.ParseFloat(value, 64); err == nil {
+					return value
+				}
+			}
+		}
+	}
 	return quote(value)
 }
 

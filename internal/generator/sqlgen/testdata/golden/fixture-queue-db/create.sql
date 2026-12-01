@@ -21,7 +21,8 @@ CREATE TABLE order_line (
   order_id UUID NOT NULL,
   product_id UUID,
   quantity BIGINT NOT NULL,
-  note TEXT
+  note TEXT,
+  CONSTRAINT ck_order_line_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
 );
 
 COMMENT ON TABLE order_line IS 'A line of an order. Whatever writes it, a change to its product or its
@@ -72,6 +73,7 @@ CREATE TABLE order_placed_queue (
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_order_placed_queue_priority CHECK (priority IN ('low', 'high')),
+  CONSTRAINT ck_order_placed_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
   CONSTRAINT ck_order_placed_queue_note CHECK (length(note) <= 200)
 );
 
@@ -103,7 +105,8 @@ CREATE TABLE stock_checked_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_stock_checked_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
 );
 
 COMMENT ON TABLE stock_checked_queue IS 'Sent when a stock count is asked for: one waits per SKU, and a later ask
@@ -121,7 +124,8 @@ CREATE TABLE stock_moved_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_stock_moved_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
 );
 
 COMMENT ON TABLE stock_moved_queue IS 'Sent when stock moves within a warehouse: one waits per warehouse and SKU

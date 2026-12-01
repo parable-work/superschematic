@@ -36,7 +36,10 @@ func (d *differ) steps() ([]*Step, error) {
 				changes = append(changes, c)
 			}
 		}
-		rebuilds := d.rebuilds(phase, changes)
+		rebuilds, err := d.rebuilds(phase, changes)
+		if err != nil {
+			return nil, err
+		}
 		for _, c := range changes {
 			var r rendered
 			var hazards []*Hazard
@@ -119,7 +122,7 @@ func (d *differ) rawSQLAfterRebuilds(phase Phase, rebuilds map[string]*tableRebu
 // cannot make, so a table is copied at most once per phase. The step makes
 // every change the phase makes to its tables but the renames of the tables
 // and their columns, including the drop of a table that contract drops.
-func (d *differ) rebuilds(phase Phase, changes []*change) map[string]*tableRebuild {
+func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebuild, error) {
 	first := map[string]*change{}
 	for _, c := range changes {
 		if d.existing(c) && first[c.table] == nil && !d.dialect.canAlter(c) {
@@ -127,7 +130,7 @@ func (d *differ) rebuilds(phase Phase, changes []*change) map[string]*tableRebui
 		}
 	}
 	if len(first) == 0 {
-		return nil
+		return nil, nil
 	}
 	tables := d.phaseTableSet(phase)
 	names := make([]string, 0, len(tables))
@@ -211,6 +214,117 @@ func (d *differ) rebuilds(phase Phase, changes []*change) map[string]*tableRebui
 			rb.triggers = map[string][]*Trigger{}
 		}
 		rb.triggers[name] = d.phaseTriggers(phase, name)
+	}
+
+	// Collect dependent raw SQL pieces to take down before each rebuild.
+	var uniqueRebuilds []*tableRebuild
+	seenRB := map[*tableRebuild]bool{}
+	for _, c := range changes {
+		if rb := d.rebuildOf(c, out); rb != nil && rb.at == c && !seenRB[rb] {
+			seenRB[rb] = true
+			uniqueRebuilds = append(uniqueRebuilds, rb)
+		}
+	}
+	droppedInPhase := map[string]bool{}
+	for _, rb := range uniqueRebuilds {
+		activeRaw := d.phaseRawSQL(phase, rb.at)
+		activeIdx := make(map[string]int, len(activeRaw))
+		activeChildren := map[string][]*RawSQL{}
+		for idx, p := range activeRaw {
+			activeIdx[p.ID] = idx
+			if p.After != "" {
+				activeChildren[p.After] = append(activeChildren[p.After], p)
+			}
+		}
+		fromIdx := make(map[string]int, len(d.from.RawSQL))
+		for idx, p := range d.from.RawSQL {
+			fromIdx[p.ID] = idx
+		}
+
+		rbDrops := map[string]*RawSQL{}
+		for _, c := range rb.changes {
+			if c.alter == nil {
+				continue
+			}
+			for _, p := range c.alter.dropRawSQL {
+				rbDrops[p.ID] = p
+			}
+		}
+		if d.dialect.name() == SQLite {
+			rebuiltSet := map[string]bool{}
+			var rebuiltNames []string
+			for _, rt := range rb.tables {
+				rebuiltSet[rt.name] = true
+				rebuiltNames = append(rebuiltNames, rt.name)
+				if phase == Expand {
+					rebuiltSet[d.renames.prevTable(rt.name)] = true
+				}
+			}
+			sort.Strings(rebuiltNames)
+			modelTables := d.from.Tables
+			if phase == Contract {
+				modelTables = d.to.Tables
+			}
+			for _, p := range activeRaw {
+				if !rawSQLBlocksSQLiteRebuild(p, modelTables, rebuiltSet) {
+					continue
+				}
+				if len(p.Down) == 0 {
+					return nil, fmt.Errorf(
+						"sqlmigrate: cannot rebuild %s: raw SQL %s (%s) references it in a SQLite view or external trigger and has no down; add down to @rawSql %q",
+						joinAnd(rebuiltNames), p.ID, p.Origin, p.ID,
+					)
+				}
+				for _, dep := range append([]*RawSQL{p}, rawSQLDescendants(p.ID, activeChildren)...) {
+					rbDrops[dep.ID] = dep
+				}
+			}
+		}
+		if len(rbDrops) == 0 {
+			continue
+		}
+		var drops []*RawSQL
+		for _, p := range rbDrops {
+			if droppedInPhase[p.ID] {
+				continue
+			}
+			droppedInPhase[p.ID] = true
+			drops = append(drops, p)
+		}
+		orderOf := func(id string) int {
+			if idx, ok := activeIdx[id]; ok {
+				return idx
+			}
+			if idx, ok := fromIdx[id]; ok {
+				return idx
+			}
+			return 0
+		}
+		sort.Slice(drops, func(i, j int) bool { return orderOf(drops[i].ID) > orderOf(drops[j].ID) })
+		rb.dropRawSQL = drops
+	}
+	return out, nil
+}
+
+// phaseRawSQL returns the raw SQL pieces present in the database when at runs
+// in phase, in run order.
+func (d *differ) phaseRawSQL(phase Phase, at *change) []*RawSQL {
+	if phase == Expand {
+		return d.from.RawSQL
+	}
+	out := append([]*RawSQL(nil), d.to.RawSQL...)
+	if at != nil && rankOf(at) < rank[opUndoRawSQL]*10+5 {
+		undo := map[string]bool{}
+		for _, c := range d.changes {
+			if c.phase == Contract && c.op == opUndoRawSQL {
+				undo[c.oldRaw.ID] = true
+			}
+		}
+		for _, p := range d.from.RawSQL {
+			if undo[p.ID] {
+				out = append(out, p)
+			}
+		}
 	}
 	return out
 }

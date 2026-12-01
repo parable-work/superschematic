@@ -1,9 +1,19 @@
 {
   "dialect": "postgres",
-  "from": "c59ea33be6e47b57b41253e246ab1dd87b759cc49842e485c0fb68615eb48926",
-  "hash": "1e75fec37f825fc19050266f9e618a58c77d3e0c91338ffe9dad615f117ff106",
+  "from": "2bab92a04475966504ec16e58af9e388f2015557f123e2ebeb699967145845d1",
+  "hash": "1b49a28679805e1e1590ed82167a4f6625e743d678cc7059e550bc0444c1c976",
   "service": "shop-db",
   "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_total"
+      ],
+      "subject": "table/order/constraint/ck_order_total",
+      "transactional": true
+    },
     {
       "hazards": [
         {
@@ -38,7 +48,7 @@
           "subject": "table/order/column/total"
         }
       ],
-      "index": 1,
+      "index": 2,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
@@ -51,7 +61,7 @@
       "transactional": true
     }
   ],
-  "to": "84619486daab4bd36ee83bb37ef78d0c5ec3828a7fb24258a283138e6b767947",
+  "to": "0545fb74cea5a77fa18b1383e57abe39724c075c9d82d03ea038b65af8e83c39",
   "toModel": null,
   "version": 1
 }

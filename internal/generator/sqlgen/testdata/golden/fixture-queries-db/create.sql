@@ -11,7 +11,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE account (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-  "name" VARCHAR(80) NOT NULL
+  "name" VARCHAR(80) NOT NULL,
+  CONSTRAINT ck_account_name CHECK (length("name") >= 2 AND length("name") <= 80)
 );
 
 COMMENT ON TABLE account IS 'An account a line is booked to.';
@@ -21,7 +22,8 @@ CREATE TABLE category (
   "name" VARCHAR(80) NOT NULL,
   parent_id UUID,
   budget NUMERIC(12,2),
-  budget_since DATE
+  budget_since DATE,
+  CONSTRAINT ck_category_name CHECK (length("name") >= 2 AND length("name") <= 80)
 );
 
 COMMENT ON TABLE category IS 'A category, which may sit under a parent; the dashboard rolls a
@@ -34,7 +36,8 @@ CREATE TABLE line_item (
   amount BIGINT NOT NULL,
   account_id UUID NOT NULL,
   category_id UUID,
-  transfer_group_id UUID
+  transfer_group_id UUID,
+  CONSTRAINT ck_line_item_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991)
 );
 
 COMMENT ON TABLE line_item IS 'A line of the ledger: a signed amount in minor units, a debit negative.';

@@ -286,7 +286,7 @@ func formsSchema() *Model {
 			}},
 			{ID: "body", Origin: "Child", Position: "indexes", Checksum: "2", Statements: []string{"create index if not exists main.child_body on child (body)"}},
 			// The file's view of this name selects another list.
-			{ID: "titles", Origin: "Child", Position: "indexes", Checksum: "3", Statements: []string{"CREATE VIEW IF NOT EXISTS child_titles AS SELECT id FROM child"}},
+			{ID: "titles", Origin: "Child", Position: "indexes", Checksum: "3", Statements: []string{"CREATE VIEW IF NOT EXISTS child_titles AS SELECT id FROM child"}, Down: []string{"DROP VIEW IF EXISTS child_titles"}},
 			// A piece that creates nothing shows no sign of having run.
 			{ID: "seed", Origin: "Child", Position: "indexes", Checksum: "4", Statements: []string{"INSERT OR IGNORE INTO kv (k, v) VALUES ('a', 'b')"}},
 		},
@@ -601,15 +601,18 @@ func TestSQLiteDeclaredAffinity(t *testing.T) {
 // its rule, however it is spaced, cased or quoted; any other reads as
 // none.
 func TestParseSQLiteCheck(t *testing.T) {
-	columns := []string{"state", "rating", "title"}
+	columns := []string{"state", "rating", "title", "tags"}
 	for expr, want := range map[string]string{
-		`"state" IN ('a', 'b')`:                           `{"name":"","column":"state","in":["a","b"]}`,
-		"(STATE in('it''s'))":                             `{"name":"","column":"state","in":["it's"]}`,
-		`"rating" >= 1 AND "rating" <= 5`:                 `{"name":"","column":"rating","min":1,"max":5}`,
-		"rating>=-1.5":                                    `{"name":"","column":"rating","min":-1.5}`,
-		"(rating <= 5) and (rating >= 0)":                 `{"name":"","column":"rating","min":0,"max":5}`,
-		`length("title") >= 1 AND length("title") <= 100`: `{"name":"","column":"title","minLength":1,"maxLength":100}`,
-		"/* short */ LENGTH(title) <= 9 -- chars":         `{"name":"","column":"title","maxLength":9}`,
+		`"state" IN ('a', 'b')`:                                             `{"name":"","column":"state","in":["a","b"]}`,
+		"(STATE in('it''s'))":                                               `{"name":"","column":"state","in":["it's"]}`,
+		`"rating" >= 1 AND "rating" <= 5`:                                   `{"name":"","column":"rating","min":1,"max":5}`,
+		"rating>=-1.5":                                                      `{"name":"","column":"rating","min":-1.5}`,
+		"(rating <= 5) and (rating >= 0)":                                   `{"name":"","column":"rating","min":0,"max":5}`,
+		`length("title") >= 1 AND length("title") <= 100`:                   `{"name":"","column":"title","minLength":1,"maxLength":100}`,
+		"/* short */ LENGTH(title) <= 9 -- chars":                           `{"name":"","column":"title","maxLength":9}`,
+		`json_array_length("tags") >= 1`:                                    `{"name":"","column":"tags","listMin":1}`,
+		`json_array_length("tags") >= 1 AND json_array_length("tags") <= 5`: `{"name":"","column":"tags","listMin":1,"listMax":5}`,
+		`JSON_ARRAY_LENGTH(tags) <= 10`:                                     `{"name":"","column":"tags","listMax":10}`,
 	} {
 		check, ok := parseSQLiteCheck(expr, columns)
 		if got := compactJSONOf(check); !ok || got != want {
@@ -620,6 +623,8 @@ func TestParseSQLiteCheck(t *testing.T) {
 		"rating > 1", "rating >= 1 OR rating <= 5", "rating >= 1 AND title <= 5", "rating >= 1 AND rating >= 2",
 		"state IN (1, 2)", "state IN ('a') AND rating >= 1", "other >= 1", "rating BETWEEN 1 AND 5", "length(title) >= 1.5",
 		"rating >= 1 + 1", "state NOT IN ('a')", "",
+		"json_array_length(tags) >= 1.5", "json_array_length(tags) >= 1 AND json_array_length(tags) >= 2",
+		"length(tags) >= 1 AND json_array_length(tags) <= 5", "rating >= 1 AND length(rating) <= 5",
 	} {
 		if check, ok := parseSQLiteCheck(expr, columns); ok {
 			t.Errorf("parseSQLiteCheck(%s) = %s, want none", expr, compactJSONOf(check))

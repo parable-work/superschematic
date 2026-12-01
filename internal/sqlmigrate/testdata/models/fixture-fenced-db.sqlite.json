@@ -27,6 +27,26 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_attempts"
+        },
+        {
+          "column": "plan_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_plan_version"
+        },
+        {
+          "column": "run_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_run_version"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -106,6 +126,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "capacity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_depot_capacity"
+        },
+        {
+          "column": "revision",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_depot_revision"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -147,6 +181,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_parcel_version"
+        },
+        {
+          "column": "weight_grams",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_parcel_weight_grams"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",

@@ -29,7 +29,8 @@ CREATE TABLE step (
   batch_id UUID NOT NULL,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_step_estimate CHECK (estimate >= -9007199254740991 AND estimate <= 9007199254740991)
 );
 
 COMMENT ON TABLE step IS 'One step of a batch (D104''s step 4): blocked by the steps it comes after,

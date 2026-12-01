@@ -80,6 +80,10 @@ type tableRebuild struct {
 	// keeps, by table, which a dialect whose drop of a table drops its
 	// triggers creates again (D80).
 	triggers map[string][]*Trigger
+	// dropRawSQL are the dependent raw SQL pieces whose Down statements must
+	// run before dropping and renaming the rebuilt tables, in reverse run
+	// order (D83).
+	dropRawSQL []*RawSQL
 }
 
 // rebuiltTable is one table of a tableRebuild.

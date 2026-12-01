@@ -28,7 +28,8 @@ CREATE TABLE stock (
   shelf_id UUID NOT NULL,
   ingredient TEXT NOT NULL,
   quantity BIGINT NOT NULL,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_stock_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
 );
 
 COMMENT ON TABLE stock IS 'How much of one ingredient a shelf holds. A delete removes the row.';

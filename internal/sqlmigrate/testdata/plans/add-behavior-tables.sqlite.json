@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "7e7e116d2df26c74f136585bb897bfbd51801278676fb6211e011c5260c4fbcf",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "2150a76d259c7ab4d3cdc1c4e6d9f883787f466b1aaa7222692d0ca7a3082ed2",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"product_change_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"row_key\" TEXT NOT NULL,\n  \"write\" TEXT NOT NULL,\n  \"at\" INTEGER NOT NULL,\n  \"before\" TEXT,\n  \"after\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
+        "CREATE TABLE \"product_change_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"row_key\" TEXT NOT NULL,\n  \"write\" TEXT NOT NULL,\n  \"at\" INTEGER NOT NULL CHECK (\"at\" \u003e= -9007199254740991 AND \"at\" \u003c= 9007199254740991),\n  \"before\" TEXT,\n  \"after\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
       ],
       "subject": "table/product_change_queue",
       "transactional": true
@@ -19,7 +19,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"product_deadline_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"row_key\" TEXT NOT NULL,\n  \"use_id\" TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  \"at\" INTEGER NOT NULL,\n  \"payload\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
+        "CREATE TABLE \"product_deadline_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"row_key\" TEXT NOT NULL,\n  \"use_id\" TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  \"at\" INTEGER NOT NULL CHECK (\"at\" \u003e= -9007199254740991 AND \"at\" \u003c= 9007199254740991),\n  \"payload\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
       ],
       "subject": "table/product_deadline_queue",
       "transactional": true
@@ -195,7 +195,7 @@
       "transactional": true
     }
   ],
-  "to": "e70677a781532b3b0c40a1e2af6149371a5ed3a0127dbb867a3e00ba173818f6",
+  "to": "a2981602d1dbabfe8343a0a7f0218f476dc23ad7db1974d9fd0eb1e3fb926a7b",
   "toModel": null,
   "version": 1
 }

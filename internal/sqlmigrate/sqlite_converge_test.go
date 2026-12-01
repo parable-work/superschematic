@@ -315,6 +315,16 @@ var sqliteSeeds = seeds{
 		}
 		return literal(raw)
 	},
+	checkedList: func(_ *Column, items []string, number bool) string {
+		if len(items) == 0 {
+			return "'[]'"
+		}
+		if number {
+			return literal("[" + strings.Join(items, ",") + "]")
+		}
+		b, _ := json.Marshal(items)
+		return literal(string(b))
+	},
 	same: "IS",
 }
 

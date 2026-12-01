@@ -855,6 +855,7 @@ export interface RawSQLDef {
   dialects?: string[];
   down?: string;
   id: string;
+  reads?: string[];
   up: string;
 }
 

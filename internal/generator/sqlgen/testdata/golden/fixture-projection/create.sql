@@ -16,7 +16,9 @@ CREATE TABLE channel (
   updated_at TIMESTAMPTZ,
   account UUID NOT NULL,
   "name" VARCHAR(80) NOT NULL,
-  handle CITEXT NOT NULL
+  handle CITEXT NOT NULL,
+  CONSTRAINT ck_channel_name CHECK (length("name") >= 2 AND length("name") <= 80),
+  CONSTRAINT ck_channel_handle CHECK (length(handle) >= 1 AND length(handle) <= 255 AND handle ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')
 );
 
 COMMENT ON TABLE channel IS 'A release channel of an app: the line a preference row resolves against.';
@@ -38,7 +40,9 @@ CREATE TABLE preference (
   tags CITEXT[] DEFAULT '{}' NOT NULL,
   archived_at TIMESTAMPTZ,
   hidden BOOLEAN DEFAULT false NOT NULL,
-  CONSTRAINT ck_preference_scope CHECK (scope IN ('app', 'team', 'user'))
+  CONSTRAINT ck_preference_scope CHECK (scope IN ('app', 'team', 'user')),
+  CONSTRAINT ck_preference_handle CHECK (length(handle) >= 1 AND length(handle) <= 255 AND handle ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'),
+  CONSTRAINT ck_preference_revision CHECK (revision >= -9007199254740991 AND revision <= 9007199254740991)
 );
 
 COMMENT ON TABLE preference IS 'One stored preference value for a slot, scoped to an app, a team, or a

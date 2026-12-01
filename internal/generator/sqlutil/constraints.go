@@ -3,8 +3,10 @@ package sqlutil
 import (
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -78,9 +80,12 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 //
 // An enum is text, so its member's value is a quoted literal. V "now" on
 // a date, time or timestamp (codegen.DefaultNow, D88) is the time of the
-// insert, NowDefault.
+// insert, NowDefault. A relation with onDelete "SET DEFAULT" carries its
+// Default even when nullable, and a relation targeting a UUID key accepts
+// a canonical hyphenated UUID literal.
 func ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
-	if field.Default == nil || !field.Required || field.Key || !scalarColumn(field, columnType) {
+	isSetDefaultRel := field.Relation != nil && field.Relation.OnDelete == "SET DEFAULT"
+	if field.Default == nil || (!field.Required && !isSetDefaultRel) || field.Key || !scalarColumn(field, columnType) {
 		return "", false
 	}
 	v := *field.Default
@@ -91,6 +96,10 @@ func ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
 	switch {
 	case IsTextType(columnType):
 		return QuoteLiteral(v), true
+	case field.Relation != nil && sqlTypeBase(columnType) == "UUID":
+		if uuidLiteral.MatchString(v) {
+			return QuoteLiteral(strings.ToLower(v)), true
+		}
 	case sqlTypeBase(columnType) == "BOOLEAN":
 		if v == "true" || v == "false" {
 			return v, true
@@ -110,6 +119,9 @@ func ColumnDefault(field *ir.FieldDef, columnType string) (string, bool) {
 
 // numberLiteral is a number as SQL and JSON both write it.
 var numberLiteral = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$`)
+
+// uuidLiteral is a canonical hyphenated UUID literal.
+var uuidLiteral = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // QuoteLiteral renders s as a SQL string literal.
 func QuoteLiteral(s string) string {
@@ -134,22 +146,42 @@ func Unquote(s string) string {
 	return strings.ReplaceAll(s[1:len(s)-1], quote+quote, quote)
 }
 
+// isListColumn reports whether field's column holds a 1D non-JSONB, non-map,
+// non-encrypted list (a native Postgres array and a SQLite JSON array).
+func isListColumn(field *ir.FieldDef, columnType string) bool {
+	return !field.EncryptedAtRest && !field.JsonField && !field.TypeRef.IsMap &&
+		field.TypeRef.IsArray && !field.TypeRef.IsArrayOfArrays &&
+		strings.HasSuffix(strings.TrimSpace(columnType), "[]") && sqlTypeBase(columnType) != "JSONB"
+}
+
 // Check is the CHECK constraint a field gives its column (D83): the values
-// its enum allows, or the bounds of its Validate rules. A field has at most
-// one; its rules are ANDed. NULL passes every check, so a nullable column
-// stays nullable.
+// its enum allows, the bounds and pattern of its Validate rules and scalar,
+// or a 1D list's length and enum-element rules. A field has at most one; its
+// rules are ANDed. NULL passes every check, so a nullable column stays
+// nullable.
 type Check struct {
 	// Column is the column's name.
 	Column string
-	// In lists the serialized values of the enum's members, in declaration
-	// order.
+	// In lists the serialized values of a scalar enum's members, in
+	// declaration order.
 	In []string
-	// Min and Max bound a number column (Validate min and max).
+	// ElementsIn lists the serialized values of a 1D enum list's members,
+	// in declaration order (Postgres only: col <@ ARRAY[...]::text[]).
+	ElementsIn []string
+	// Min and Max bound a number column (Validate min/max intersected with
+	// the scalar's Minimum/Maximum).
 	Min, Max *float64
 	// MinLength and MaxLength bound a text column's length in characters,
 	// code points as every validator counts them (Validate minLength and
-	// maxLength).
+	// maxLength intersected with the scalar's MinLength/MaxLength).
 	MinLength, MaxLength *int
+	// Pattern holds a text column to a Postgres regular expression
+	// (Validate pattern or the scalar's Pattern, when Postgres accepts it;
+	// omitted on SQLite, which has no built-in REGEXP function).
+	Pattern string
+	// ListMin and ListMax bound a 1D list column's element count (Validate
+	// listMin and listMax).
+	ListMin, ListMax *int
 	// Variant holds a variant field's JSON column to the member its sibling
 	// column names (D149); its predicate differs by dialect.
 	Variant *VariantCheck
@@ -157,11 +189,25 @@ type Check struct {
 
 // ColumnCheck returns the check of field's column, named column and of
 // type columnType: a scalar enum column's members (enum is the field's
-// enum, nil when its type is none), or a scalar number or text column's
-// Validate bounds. ok is false when the column has none: a list, a map, a
-// JSON value or an Encrypted<T> field, a pattern (which the dialects'
-// regular expressions do not read alike), and any other rule.
-func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef) (Check, bool) {
+// enum, nil when its type is none), a scalar number column's bounds
+// (Validate intersected with scalar.Minimum/Maximum), a scalar text
+// column's length bounds and Postgres-safe pattern (Validate intersected
+// with scalar.MinLength/MaxLength and scalar.Pattern), or a 1D non-JSONB
+// list column's listMin/listMax and enum-element membership. ok is false
+// when the column has none: a nested list, a map, a JSONB value, an
+// Encrypted<T> field, or a column with no expressible rules.
+func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef) (Check, bool) {
+	if isListColumn(field, columnType) {
+		c := Check{
+			Column:  column,
+			ListMin: copyIntPtr(field.ValidateListMin),
+			ListMax: copyIntPtr(field.ValidateListMax),
+		}
+		if enum != nil && IsTextType(columnType) {
+			c.ElementsIn = EnumValues(enum)
+		}
+		return c, c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0
+	}
 	if !scalarColumn(field, columnType) {
 		return Check{}, false
 	}
@@ -171,13 +217,347 @@ func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef
 		c.In = EnumValues(enum)
 		return c, len(c.In) > 0
 	case IsNumberType(columnType):
-		c.Min, c.Max = field.ValidateMin, field.ValidateMax
+		var sMin, sMax *int64
+		if scalar != nil {
+			sMin, sMax = scalar.Minimum, scalar.Maximum
+		}
+		c.Min = tighterMinFloat(field.ValidateMin, sMin)
+		c.Max = tighterMaxFloat(field.ValidateMax, sMax)
 		return c, c.Min != nil || c.Max != nil
 	case IsTextType(columnType):
-		c.MinLength, c.MaxLength = field.ValidateMinLength, field.ValidateMaxLength
-		return c, c.MinLength != nil || c.MaxLength != nil
+		var sMinL, sMaxL int
+		if scalar != nil {
+			sMinL, sMaxL = scalar.MinLength, scalar.MaxLength
+		}
+		c.MinLength = tighterMinInt(field.ValidateMinLength, sMinL)
+		c.MaxLength = tighterMaxInt(field.ValidateMaxLength, sMaxL)
+		c.Pattern = checkPattern(field, scalar)
+		return c, c.MinLength != nil || c.MaxLength != nil || c.Pattern != ""
 	}
 	return Check{}, false
+}
+
+func copyIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func tighterMinFloat(field *float64, scalar *int64) *float64 {
+	switch {
+	case field == nil && scalar == nil:
+		return nil
+	case field == nil:
+		v := float64(*scalar)
+		return &v
+	case scalar == nil:
+		v := *field
+		return &v
+	default:
+		v := *field
+		if s := float64(*scalar); s > v {
+			v = s
+		}
+		return &v
+	}
+}
+
+func tighterMaxFloat(field *float64, scalar *int64) *float64 {
+	switch {
+	case field == nil && scalar == nil:
+		return nil
+	case field == nil:
+		v := float64(*scalar)
+		return &v
+	case scalar == nil:
+		v := *field
+		return &v
+	default:
+		v := *field
+		if s := float64(*scalar); s < v {
+			v = s
+		}
+		return &v
+	}
+}
+
+func tighterMinInt(field *int, scalar int) *int {
+	switch {
+	case field == nil && scalar <= 0:
+		return nil
+	case field == nil:
+		v := scalar
+		return &v
+	case scalar <= 0:
+		v := *field
+		return &v
+	default:
+		v := *field
+		if scalar > v {
+			v = scalar
+		}
+		return &v
+	}
+}
+
+func tighterMaxInt(field *int, scalar int) *int {
+	switch {
+	case field == nil && scalar <= 0:
+		return nil
+	case field == nil:
+		v := scalar
+		return &v
+	case scalar <= 0:
+		v := *field
+		return &v
+	default:
+		v := *field
+		if scalar < v {
+			v = scalar
+		}
+		return &v
+	}
+}
+
+func checkPattern(field *ir.FieldDef, scalar *ir.ScalarDef) string {
+	if field.ValidatePattern != "" && PostgresPatternOK(field.ValidatePattern) {
+		return field.ValidatePattern
+	}
+	if scalar != nil && scalar.Pattern != "" && PostgresPatternOK(scalar.Pattern) {
+		return scalar.Pattern
+	}
+	return ""
+}
+
+// PostgresPatternOK reports whether pattern is a regular expression that
+// Postgres's ~ operator compiles and evaluates with the same meaning as
+// RE2/ECMAScript validators. It rejects malformed patterns, lookarounds,
+// backreferences, possessive quantifiers, atomic/named groups, inline flag
+// modifiers, escapes Postgres rejects or interprets differently (such as
+// \b/\B, \p/\P, \z/\Z, \Q/\E, \x{...}, \u{...}, octal/backref digits),
+// and unescaped hyphens inside bracket expressions that Postgres refuses
+// as invalid character ranges (such as [A-Za-z0-9-_]).
+func PostgresPatternOK(pattern string) bool {
+	if pattern == "" || strings.IndexByte(pattern, 0) >= 0 {
+		return false
+	}
+	// Go's RE2 syntax parser rejects unbalanced delimiters, invalid
+	// quantifiers, lookarounds, backreferences, atomic groups, possessive
+	// quantifiers, and JS (?<name>...) groups.
+	if _, err := syntax.Parse(pattern, syntax.Perl); err != nil {
+		return false
+	}
+
+	const (
+		classItemNone = iota
+		classItemChar
+		classItemRange
+		classItemMulti
+	)
+
+	inClass := false
+	classStart := false
+	prevKind := classItemNone
+	pendingRange := false
+
+	for i := 0; i < len(pattern); {
+		ch := pattern[i]
+		if !inClass {
+			switch ch {
+			case '\\':
+				next, _, ok := postgresEscapeOK(pattern, i, false)
+				if !ok {
+					return false
+				}
+				i = next
+			case '(':
+				if i+1 < len(pattern) && pattern[i+1] == '?' {
+					// Allow non-capturing groups (?:...) only; reject
+					// inline flags, named groups, lookarounds, etc.
+					if i+2 >= len(pattern) || pattern[i+2] != ':' {
+						return false
+					}
+					i += 3
+				} else {
+					i++
+				}
+			case '[':
+				inClass = true
+				classStart = true
+				prevKind = classItemNone
+				pendingRange = false
+				i++
+				if i < len(pattern) && pattern[i] == '^' {
+					i++
+				}
+			case '{':
+				next, ok := postgresRepetitionOK(pattern, i)
+				if !ok {
+					return false
+				}
+				i = next
+			default:
+				_, size := utf8.DecodeRuneInString(pattern[i:])
+				i += size
+			}
+			continue
+		}
+
+		// Inside a bracket expression [...].
+		switch {
+		case ch == ']' && !classStart:
+			if pendingRange {
+				return false
+			}
+			inClass = false
+			i++
+		case ch == '[' && i+1 < len(pattern) && (pattern[i+1] == ':' || pattern[i+1] == '.' || pattern[i+1] == '='):
+			if pendingRange {
+				return false
+			}
+			delim := pattern[i+1]
+			closeSeq := string([]byte{delim, ']'})
+			end := strings.Index(pattern[i+2:], closeSeq)
+			if end < 0 {
+				return false
+			}
+			i += 2 + end + 2
+			classStart = false
+			prevKind = classItemMulti
+		case ch == '\\':
+			next, kind, ok := postgresEscapeOK(pattern, i, true)
+			if !ok {
+				return false
+			}
+			if pendingRange {
+				if kind != classItemChar {
+					return false
+				}
+				pendingRange = false
+				prevKind = classItemRange
+			} else {
+				prevKind = kind
+			}
+			classStart = false
+			i = next
+		case ch == '-':
+			if classStart || (i+1 < len(pattern) && pattern[i+1] == ']') {
+				if pendingRange {
+					return false
+				}
+				prevKind = classItemChar
+				classStart = false
+				i++
+				continue
+			}
+			// Range operator: requires a single character before it, not a
+			// completed range (e.g. [0-9-_]) or shorthand class (e.g. [\w-_]).
+			if pendingRange || prevKind != classItemChar {
+				return false
+			}
+			pendingRange = true
+			i++
+		default:
+			_, size := utf8.DecodeRuneInString(pattern[i:])
+			if pendingRange {
+				pendingRange = false
+				prevKind = classItemRange
+			} else {
+				prevKind = classItemChar
+			}
+			classStart = false
+			i += size
+		}
+	}
+	return !inClass
+}
+
+func postgresEscapeOK(pattern string, i int, inClass bool) (next int, kind int, ok bool) {
+	const (
+		classItemChar  = 1
+		classItemMulti = 3
+	)
+	if i+1 >= len(pattern) {
+		return 0, 0, false
+	}
+	c := pattern[i+1]
+	switch c {
+	case 'd', 'D', 'w', 'W', 's', 'S':
+		return i + 2, classItemMulti, true
+	case 't', 'n', 'r', 'f', 'v', 'a':
+		return i + 2, classItemChar, true
+	case 'A':
+		if inClass {
+			return 0, 0, false
+		}
+		return i + 2, classItemMulti, true
+	case 'x':
+		// Postgres \x consumes all following hex digits, unlike RE2/JS \xHH.
+		if i+3 < len(pattern) && isHexByte(pattern[i+2]) && isHexByte(pattern[i+3]) &&
+			(i+4 >= len(pattern) || !isHexByte(pattern[i+4])) {
+			return i + 4, classItemChar, true
+		}
+		return 0, 0, false
+	case 'u':
+		if i+5 < len(pattern) && isHexByte(pattern[i+2]) && isHexByte(pattern[i+3]) && isHexByte(pattern[i+4]) && isHexByte(pattern[i+5]) {
+			return i + 6, classItemChar, true
+		}
+		return 0, 0, false
+	}
+	if isASCIIPunct(c) {
+		return i + 2, classItemChar, true
+	}
+	return 0, 0, false
+}
+
+// postgresRepetitionOK checks a '{' outside a bracket expression. If it
+// opens a {m}, {m,} or {m,n} quantifier, Postgres rejects counts above 255
+// (DUPMAX). A literal '{' that is not a quantifier advances by one byte.
+func postgresRepetitionOK(pattern string, i int) (int, bool) {
+	j := i + 1
+	start1 := j
+	for j < len(pattern) && pattern[j] >= '0' && pattern[j] <= '9' {
+		j++
+	}
+	if j == start1 {
+		return i + 1, true
+	}
+	if j < len(pattern) && pattern[j] == '}' {
+		n, err := strconv.Atoi(pattern[start1:j])
+		return j + 1, err == nil && n <= 255
+	}
+	if j >= len(pattern) || pattern[j] != ',' {
+		return i + 1, true
+	}
+	n1, err := strconv.Atoi(pattern[start1:j])
+	if err != nil || n1 > 255 {
+		return 0, false
+	}
+	j++
+	start2 := j
+	for j < len(pattern) && pattern[j] >= '0' && pattern[j] <= '9' {
+		j++
+	}
+	if j >= len(pattern) || pattern[j] != '}' {
+		return i + 1, true
+	}
+	if j > start2 {
+		n2, err := strconv.Atoi(pattern[start2:j])
+		if err != nil || n2 > 255 {
+			return 0, false
+		}
+	}
+	return j + 1, true
+}
+
+func isHexByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+}
+
+func isASCIIPunct(b byte) bool {
+	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') || (b >= '[' && b <= '`') || (b >= '{' && b <= '~')
 }
 
 // EnumValues lists the serialized values of an enum's members, in
@@ -194,10 +574,11 @@ func EnumValues(enum *ir.EnumDef) []string {
 	return values
 }
 
-// Expression renders the check's predicate, without CHECK and its
-// parentheses, with the column quoted by quote: `status IN ('a', 'b')`,
-// `rating >= 1 AND rating <= 5`, `length(title) <= 100`. length() counts
-// characters in Postgres and SQLite alike.
+// Expression renders the check's predicate for Postgres, without CHECK and
+// its parentheses, with the column quoted by quote: `status IN ('a', 'b')`,
+// `rating >= 1 AND rating <= 5`, `length(title) <= 100`, `code ~ '^[a-z]+$'`,
+// `cardinality(tags) >= 1 AND tags <@ ARRAY['a', 'b']::text[]`. length()
+// counts characters in Postgres and SQLite alike.
 func (c Check) Expression(quote func(string) string) string {
 	if c.Variant != nil {
 		return c.Variant.expression(postgresVariant, c.Column, quote)
@@ -224,17 +605,63 @@ func (c Check) Expression(quote func(string) string) string {
 	if c.MaxLength != nil {
 		terms = append(terms, "length("+col+") <= "+strconv.Itoa(*c.MaxLength))
 	}
+	if c.Pattern != "" {
+		terms = append(terms, col+" ~ "+QuoteLiteral(c.Pattern))
+	}
+	if c.ListMin != nil {
+		terms = append(terms, "cardinality("+col+") >= "+strconv.Itoa(*c.ListMin))
+	}
+	if c.ListMax != nil {
+		terms = append(terms, "cardinality("+col+") <= "+strconv.Itoa(*c.ListMax))
+	}
+	if len(c.ElementsIn) > 0 {
+		values := make([]string, len(c.ElementsIn))
+		for i, v := range c.ElementsIn {
+			values[i] = QuoteLiteral(v)
+		}
+		terms = append(terms, col+" <@ ARRAY["+strings.Join(values, ", ")+"]::text[]")
+	}
 	return strings.Join(terms, " AND ")
 }
 
-// SQLiteExpression is Expression on SQLite: the same predicate, but a
-// variant's (D149), which asks its JSON column through SQLite's json_type
-// and json_extract in place of Postgres's jsonb operators.
+// SQLiteExpression is Expression on SQLite: the same scalar bounds and enum
+// predicate, json_array_length() for 1D list length bounds, and SQLite's
+// json_type/json_extract for a variant (D149). Patterns and enum-list
+// membership are omitted (SQLite has no built-in REGEXP function and forbids
+// subqueries in CHECK), so SQLiteExpression returns "" when only those apply.
 func (c Check) SQLiteExpression(quote func(string) string) string {
 	if c.Variant != nil {
 		return c.Variant.expression(sqliteVariant, c.Column, quote)
 	}
-	return c.Expression(quote)
+	col := quote(c.Column)
+	if len(c.In) > 0 {
+		values := make([]string, len(c.In))
+		for i, v := range c.In {
+			values[i] = QuoteLiteral(v)
+		}
+		return col + " IN (" + strings.Join(values, ", ") + ")"
+	}
+	var terms []string
+	number := func(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+	if c.Min != nil {
+		terms = append(terms, col+" >= "+number(*c.Min))
+	}
+	if c.Max != nil {
+		terms = append(terms, col+" <= "+number(*c.Max))
+	}
+	if c.MinLength != nil {
+		terms = append(terms, "length("+col+") >= "+strconv.Itoa(*c.MinLength))
+	}
+	if c.MaxLength != nil {
+		terms = append(terms, "length("+col+") <= "+strconv.Itoa(*c.MaxLength))
+	}
+	if c.ListMin != nil {
+		terms = append(terms, "json_array_length("+col+") >= "+strconv.Itoa(*c.ListMin))
+	}
+	if c.ListMax != nil {
+		terms = append(terms, "json_array_length("+col+") <= "+strconv.Itoa(*c.ListMax))
+	}
+	return strings.Join(terms, " AND ")
 }
 
 // CheckName is the name of the check on table's column: ck_<table>_<column>,

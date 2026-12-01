@@ -29,6 +29,9 @@ type RawSQL struct {
 	// semicolon.
 	Statements []string
 	Down       []string
+	// Reads lists any explicit "table.column" dependencies declared on the
+	// piece.
+	Reads []string
 	// Checksum is the lowercase hex SHA-256 of the statements, each ended by
 	// a semicolon and a newline: a plan runs the piece again when it
 	// changes.
@@ -95,6 +98,12 @@ func CheckRawSQL(schema *ir.Schema) []error {
 		for _, d := range p.def.Dialects {
 			if !containsString(RawSQLDialects, d) {
 				fail(p, "names the dialect %q; a piece runs on postgres, sqlite or both", d)
+			}
+		}
+		for _, r := range p.def.Reads {
+			table, col, ok := strings.Cut(r, ".")
+			if !ok || table == "" || col == "" || strings.Contains(col, ".") || strings.ContainsAny(r, " \t\r\n") {
+				fail(p, "reads %q, which must name a table and column as \"table.column\"", r)
 			}
 		}
 		for _, part := range []struct{ name, sql string }{{"up", p.def.Up}, {"down", p.def.Down}} {
@@ -215,7 +224,7 @@ func resolveRawSQL(p rawSQLPiece, position string) (RawSQL, error) {
 	if err != nil {
 		return RawSQL{}, fmt.Errorf("%s: @rawSql %s down: %w", p.origin, quoteID(p.def.ID), err)
 	}
-	piece := RawSQL{ID: p.def.ID, Origin: p.origin, Position: position, Statements: up, Down: down}
+	piece := RawSQL{ID: p.def.ID, Origin: p.origin, Position: position, Statements: up, Down: down, Reads: append([]string(nil), p.def.Reads...)}
 	switch p.def.After {
 	case "", ir.RawSQLAfterTables, ir.RawSQLAfterIndexes:
 	default:

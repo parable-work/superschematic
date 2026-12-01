@@ -31,7 +31,8 @@ CREATE TABLE account_budget_buckets (
   bucket TEXT NOT NULL,
   meter TEXT,
   starts_at TIMESTAMPTZ,
-  used BIGINT
+  used BIGINT,
+  CONSTRAINT ck_account_budget_buckets_used CHECK (used >= -9007199254740991 AND used <= 9007199254740991)
 );
 
 COMMENT ON TABLE account_budget_buckets IS 'A rolling meter''s usage, a sixtieth of its period each, keyed by the meter and the bucket''s start; a write deletes the ones that left the window.';
@@ -43,7 +44,8 @@ CREATE TABLE account_budget_holds (
   meter TEXT,
   inner_type TEXT,
   inner_key TEXT,
-  amount BIGINT
+  amount BIGINT,
+  CONSTRAINT ck_account_budget_holds_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991)
 );
 
 COMMENT ON TABLE account_budget_holds IS 'What the row, a scope, holds of a meter for each row inside it, keyed by the meter, that row''s type and its key.';
@@ -64,7 +66,15 @@ CREATE TABLE account_budget_meters (
   observed BIGINT,
   observed_limit BIGINT,
   observed_at TIMESTAMPTZ,
-  observed_until TIMESTAMPTZ
+  observed_until TIMESTAMPTZ,
+  CONSTRAINT ck_account_budget_meters_used CHECK (used >= -9007199254740991 AND used <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_reserved CHECK (reserved >= -9007199254740991 AND reserved <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_limit_value CHECK (limit_value >= -9007199254740991 AND limit_value <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_reservation CHECK (reservation >= -9007199254740991 AND reservation <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_token CHECK (token >= -9007199254740991 AND token <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_directed CHECK (directed >= -9007199254740991 AND directed <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_observed CHECK (observed >= -9007199254740991 AND observed <= 9007199254740991),
+  CONSTRAINT ck_account_budget_meters_observed_limit CHECK (observed_limit >= -9007199254740991 AND observed_limit <= 9007199254740991)
 );
 
 COMMENT ON TABLE account_budget_meters IS 'One row per meter the row has written, keyed by the meter''s name: what it has used in its current period, what it has reserved (its own reservation and what it holds for the rows inside it), the limit setLimit gave it, the start of the period its used counts from, its own reservation with the lease token it was made under, the token onExceeded last directed under, the scope that holds its reservation, and the usage a provider last reported, with its limit, when, and until when it holds.';
@@ -90,7 +100,11 @@ CREATE TABLE job (
   retries_keyed_by TEXT,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_job_revision CHECK (revision >= -9007199254740991 AND revision <= 9007199254740991),
+  CONSTRAINT ck_job_lease_token CHECK (lease_token >= -9007199254740991 AND lease_token <= 9007199254740991),
+  CONSTRAINT ck_job_lease_expiries CHECK (lease_expiries >= -9007199254740991 AND lease_expiries <= 9007199254740991),
+  CONSTRAINT ck_job_retries_total CHECK (retries_total >= -9007199254740991 AND retries_total <= 9007199254740991)
 );
 
 COMMENT ON TABLE job IS 'A job a worker takes (D104). The worker leases it with a fencing token and
@@ -114,7 +128,8 @@ CREATE TABLE job_lease_directives (
   dedupe_key TEXT,
   sent_by TEXT,
   sent_at TIMESTAMPTZ,
-  acknowledged_at TIMESTAMPTZ
+  acknowledged_at TIMESTAMPTZ,
+  CONSTRAINT ck_job_lease_directives_token CHECK (token >= -9007199254740991 AND token <= 9007199254740991)
 );
 
 COMMENT ON TABLE job_lease_directives IS 'One row per directive sent to the holder of the row''s lease, keyed by its number in the lease: the token it was sent under, what it asks, its data, the dedupeKey it was sent with, who sent it and when, and when the holder acknowledged it. Every end of a lease deletes its directives, so none reaches the next holder.';
@@ -171,7 +186,8 @@ CREATE TABLE workspace_budget_buckets (
   bucket TEXT NOT NULL,
   meter TEXT,
   starts_at TIMESTAMPTZ,
-  used BIGINT
+  used BIGINT,
+  CONSTRAINT ck_workspace_budget_buckets_used CHECK (used >= -9007199254740991 AND used <= 9007199254740991)
 );
 
 COMMENT ON TABLE workspace_budget_buckets IS 'A rolling meter''s usage, a sixtieth of its period each, keyed by the meter and the bucket''s start; a write deletes the ones that left the window.';
@@ -183,7 +199,8 @@ CREATE TABLE workspace_budget_holds (
   meter TEXT,
   inner_type TEXT,
   inner_key TEXT,
-  amount BIGINT
+  amount BIGINT,
+  CONSTRAINT ck_workspace_budget_holds_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991)
 );
 
 COMMENT ON TABLE workspace_budget_holds IS 'What the row, a scope, holds of a meter for each row inside it, keyed by the meter, that row''s type and its key.';
@@ -204,7 +221,15 @@ CREATE TABLE workspace_budget_meters (
   observed BIGINT,
   observed_limit BIGINT,
   observed_at TIMESTAMPTZ,
-  observed_until TIMESTAMPTZ
+  observed_until TIMESTAMPTZ,
+  CONSTRAINT ck_workspace_budget_meters_used CHECK (used >= -9007199254740991 AND used <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_reserved CHECK (reserved >= -9007199254740991 AND reserved <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_limit_value CHECK (limit_value >= -9007199254740991 AND limit_value <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_reservation CHECK (reservation >= -9007199254740991 AND reservation <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_token CHECK (token >= -9007199254740991 AND token <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_directed CHECK (directed >= -9007199254740991 AND directed <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_observed CHECK (observed >= -9007199254740991 AND observed <= 9007199254740991),
+  CONSTRAINT ck_workspace_budget_meters_observed_limit CHECK (observed_limit >= -9007199254740991 AND observed_limit <= 9007199254740991)
 );
 
 COMMENT ON TABLE workspace_budget_meters IS 'One row per meter the row has written, keyed by the meter''s name: what it has used in its current period, what it has reserved (its own reservation and what it holds for the rows inside it), the limit setLimit gave it, the start of the period its used counts from, its own reservation with the lease token it was made under, the token onExceeded last directed under, the scope that holds its reservation, and the usage a provider last reported, with its limit, when, and until when it holds.';
@@ -223,7 +248,8 @@ CREATE TABLE job_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_job_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE job_deadline_queue IS 'The deadlines Job''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
@@ -242,7 +268,8 @@ CREATE TABLE session_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_session_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE session_deadline_queue IS 'The deadlines Session''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';

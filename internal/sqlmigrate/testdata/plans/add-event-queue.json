@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "98de35a969b194b1200f9095fc83b6cd9590fa94a11523f4e0915b6accc6f963",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "b14d1311860dedc41e046a95272f991c062c44d0d598075920d9e32d0cb1433f",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE product_change_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  write TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  before JSONB,\n  \"after\" JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_change_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_change_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_change_queue IS 'The writes of Product''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).'"
       ],
       "subject": "table/product_change_queue",
@@ -20,7 +20,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_deadline_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_deadline_queue_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE product_deadline_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  \"name\" TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_deadline_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_deadline_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_deadline_queue IS 'The deadlines Product''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).'"
       ],
       "subject": "table/product_deadline_queue",
@@ -31,7 +31,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_event_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_event_queue_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE product_event_queue (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  row_key UUID NOT NULL,\n  use_id TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  at BIGINT NOT NULL,\n  payload JSONB,\n  state TEXT DEFAULT 'ready' NOT NULL,\n  attempts INTEGER DEFAULT 0 NOT NULL,\n  due_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  claim_expires_at TIMESTAMPTZ,\n  claim_token UUID,\n  last_error TEXT,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT product_event_queue_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_event_queue_at CHECK (at \u003e= -9007199254740991 AND at \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE product_event_queue IS 'The events Product''s behaviors emit about its rows, one message per event, written in the command''s transaction, which a behavior worker hands to the project''s handler (D104).'"
       ],
       "subject": "table/product_event_queue",
@@ -42,7 +42,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product_schedules_schedules (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  product_id UUID NOT NULL,\n  \"name\" TEXT NOT NULL,\n  kind TEXT,\n  spec TEXT,\n  time_zone VARCHAR(100),\n  state TEXT,\n  set_at TIMESTAMPTZ,\n  next_at TIMESTAMPTZ,\n  retry_at TIMESTAMPTZ,\n  runs BIGINT,\n  attempt BIGINT,\n  last_at TIMESTAMPTZ,\n  last_outcome TEXT,\n  finished_at TIMESTAMPTZ,\n  ended_by TEXT,\n  CONSTRAINT product_schedules_schedules_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE product_schedules_schedules (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  product_id UUID NOT NULL,\n  \"name\" TEXT NOT NULL,\n  kind TEXT,\n  spec TEXT,\n  time_zone VARCHAR(100),\n  state TEXT,\n  set_at TIMESTAMPTZ,\n  next_at TIMESTAMPTZ,\n  retry_at TIMESTAMPTZ,\n  runs BIGINT,\n  attempt BIGINT,\n  last_at TIMESTAMPTZ,\n  last_outcome TEXT,\n  finished_at TIMESTAMPTZ,\n  ended_by TEXT,\n  CONSTRAINT product_schedules_schedules_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_schedules_schedules_attempt CHECK (attempt \u003e= -9007199254740991 AND attempt \u003c= 9007199254740991),\n  CONSTRAINT ck_product_schedules_schedules_runs CHECK (runs \u003e= -9007199254740991 AND runs \u003c= 9007199254740991),\n  CONSTRAINT ck_product_schedules_schedules_time_zone CHECK (length(time_zone) \u003c= 100 AND time_zone ~ '^(?:UTC|GMT|[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z][A-Za-z0-9_+-]*)+)$')\n)",
         "COMMENT ON TABLE product_schedules_schedules IS 'One row per schedule of the row, keyed by its name: its kind and spec, its time zone, its state, when it was set, its next run and the retry of its latest one, how many runs it has had and which attempt of the latest fired last and when, the outcome reported of it, and when and why it finished. A finished schedule stays until its name is set again, or until the row keeps more than max finished ones, when those finished longest ago go.'"
       ],
       "subject": "table/product_schedules_schedules",
@@ -269,7 +269,7 @@
       "transactional": true
     }
   ],
-  "to": "c254d0e04d854395383db9bc3b7139d6f903b9d1248b7886e509ec7ff9a77ae5",
+  "to": "407f916e39328966da5f8314df9025cc683c217cb9da0d884b5de3e7a7798289",
   "toModel": null,
   "version": 1
 }

@@ -923,6 +923,13 @@ func rawSQLArgs(raw ir.RawSQLDef) string {
 		}
 		parts = append(parts, "dialects: ["+strings.Join(dialects, ", ")+"]")
 	}
+	if len(raw.Reads) > 0 {
+		reads := make([]string, len(raw.Reads))
+		for i, r := range raw.Reads {
+			reads[i] = quote(r)
+		}
+		parts = append(parts, "reads: ["+strings.Join(reads, ", ")+"]")
+	}
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 

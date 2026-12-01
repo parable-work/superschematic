@@ -53,6 +53,26 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_attempts"
+        },
+        {
+          "column": "plan_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_plan_version"
+        },
+        {
+          "column": "run_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_run_version"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -133,6 +153,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "capacity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_depot_capacity"
+        },
+        {
+          "column": "revision",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_depot_revision"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -175,6 +209,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_parcel_version"
+        },
+        {
+          "column": "weight_grams",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_parcel_weight_grams"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

@@ -276,20 +276,29 @@ type Index struct {
 }
 
 // Check is a CHECK constraint over one column (D83): the values an enum
-// column holds, or the bounds of a Validate rule, ANDed. The dialect
-// renders its predicate (sqlutil.Check.Expression).
+// column holds, the bounds and pattern of a scalar or Validate rule, or a
+// 1D list's length and enum-element rules, ANDed. The dialect renders its
+// predicate (sqlutil.Check.Expression / SQLiteExpression).
 type Check struct {
 	Name   string `json:"name"`
 	Column string `json:"column"`
 	// In lists the values an enum column holds, in declaration order. A
 	// plan widens an enum's check in expand and narrows it in contract.
 	In []string `json:"in,omitempty"`
+	// ElementsIn lists the values a 1D enum list column holds, in
+	// declaration order (Postgres only).
+	ElementsIn []string `json:"elementsIn,omitempty"`
 	// Min and Max bound a number column, MinLength and MaxLength a text
-	// column's length in characters.
+	// column's length in characters, and Pattern a text column's Postgres
+	// regular expression (omitted on SQLite).
 	Min       *float64 `json:"min,omitempty"`
 	Max       *float64 `json:"max,omitempty"`
 	MinLength *int     `json:"minLength,omitempty"`
 	MaxLength *int     `json:"maxLength,omitempty"`
+	Pattern   string   `json:"pattern,omitempty"`
+	// ListMin and ListMax bound a 1D list column's element count.
+	ListMin *int `json:"listMin,omitempty"`
+	ListMax *int `json:"listMax,omitempty"`
 	// Variant holds a variant field's JSON column to the member its
 	// sibling column names (D149), which each dialect renders its own way.
 	Variant *sqlutil.VariantCheck `json:"variant,omitempty"`
@@ -297,7 +306,11 @@ type Check struct {
 
 // spec is the check's rule as sqlutil renders it.
 func (c *Check) spec() sqlutil.Check {
-	return sqlutil.Check{Column: c.Column, In: c.In, Min: c.Min, Max: c.Max, MinLength: c.MinLength, MaxLength: c.MaxLength, Variant: c.Variant}
+	return sqlutil.Check{
+		Column: c.Column, In: c.In, ElementsIn: c.ElementsIn,
+		Min: c.Min, Max: c.Max, MinLength: c.MinLength, MaxLength: c.MaxLength,
+		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, Variant: c.Variant,
+	}
 }
 
 // sameRule reports whether two checks hold their columns to the same rule,
@@ -305,7 +318,11 @@ func (c *Check) spec() sqlutil.Check {
 func sameRule(a, b *Check) bool {
 	eqF := func(x, y *float64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
 	eqI := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
-	return slices.Equal(a.In, b.In) && eqF(a.Min, b.Min) && eqF(a.Max, b.Max) && eqI(a.MinLength, b.MinLength) && eqI(a.MaxLength, b.MaxLength) &&
+	return slices.Equal(a.In, b.In) && slices.Equal(a.ElementsIn, b.ElementsIn) &&
+		eqF(a.Min, b.Min) && eqF(a.Max, b.Max) &&
+		eqI(a.MinLength, b.MinLength) && eqI(a.MaxLength, b.MaxLength) &&
+		a.Pattern == b.Pattern &&
+		eqI(a.ListMin, b.ListMin) && eqI(a.ListMax, b.ListMax) &&
 		reflect.DeepEqual(a.Variant, b.Variant)
 }
 
@@ -325,6 +342,9 @@ type RawSQL struct {
 	// without its semicolon.
 	Statements []string `json:"statements"`
 	Down       []string `json:"down,omitempty"`
+	// Reads are the table columns the piece depends on (explicit reads
+	// unioned with references scanned from Statements), sorted.
+	Reads []*ColumnRef `json:"reads,omitempty"`
 	// Checksum is the SHA-256 of the statements (sqlutil.StatementsChecksum).
 	Checksum string `json:"checksum"`
 }

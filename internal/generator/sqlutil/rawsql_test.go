@@ -148,6 +148,7 @@ func TestCheckRawSQL(t *testing.T) {
 			{ID: "everywhere", After: "pg", Up: "CREATE OR REPLACE VIEW e AS SELECT 1"},
 			{ID: "mysql", Dialects: []string{"mysql"}, Up: "CREATE OR REPLACE VIEW m AS SELECT 1"},
 			{ID: "bad_down", Up: "CREATE OR REPLACE VIEW d AS SELECT 1", Down: "DROP VIEW d"},
+			{ID: "bad_reads", Up: "CREATE OR REPLACE VIEW r AS SELECT 1", Reads: []string{"no_dot", "a.b.c", "a. b"}},
 		},
 	})
 	var msgs []string
@@ -158,6 +159,9 @@ func TestCheckRawSQL(t *testing.T) {
 	for _, want := range []string{
 		`T: @rawSql "Bad-Id" needs an id that is a lowercase identifier`,
 		`T: @rawSql "dup" has the id of another piece, on T`,
+		`T: @rawSql "bad_reads" reads "no_dot"`,
+		`T: @rawSql "bad_reads" reads "a.b.c"`,
+		`T: @rawSql "bad_reads" reads "a. b"`,
 		`T: @rawSql "empty" has no statement in its up`,
 		`T: @rawSql "plain" up statement 2 cannot run again over what it made, which a plan does when the piece changes; write it as CREATE OR REPLACE, CREATE ... IF NOT EXISTS`,
 		`T: @rawSql "unclosed" up: a string is not closed`,

@@ -3,6 +3,7 @@ package tsreader
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,10 +21,12 @@ func TestRelationOnDeleteParses(t *testing.T) {
 		t.Fatal("Child not loaded")
 	}
 	want := map[string]string{
-		"parentBare":     "",
-		"parentRestrict": "RESTRICT",
-		"parentNoAction": "NO ACTION",
-		"parentSetNull":  "SET NULL",
+		"parentBare":               "",
+		"parentRestrict":           "RESTRICT",
+		"parentNoAction":           "NO ACTION",
+		"parentSetNull":            "SET NULL",
+		"parentSetDefault":         "SET DEFAULT",
+		"parentSetDefaultNullable": "SET DEFAULT",
 	}
 	seen := map[string]bool{}
 	for _, fd := range child.Fields {
@@ -37,6 +40,14 @@ func TestRelationOnDeleteParses(t *testing.T) {
 		}
 		if fd.Relation.OnDelete != exp {
 			t.Errorf("field %q: OnDelete = %q, want %q", fd.Name, fd.Relation.OnDelete, exp)
+		}
+		if fd.Name == "parentSetDefault" {
+			if fd.Default == nil || *fd.Default != "00000000-0000-4000-8000-000000000001" {
+				t.Errorf("field %q: Default = %v, want UUID literal", fd.Name, fd.Default)
+			}
+			if !fd.Required {
+				t.Errorf("field %q: expected Required = true", fd.Name)
+			}
 		}
 	}
 	for name := range want {
@@ -95,5 +106,68 @@ func TestRelationOnDeleteUnknownKeyFails(t *testing.T) {
 	msg := err.Error()
 	if !strings.Contains(msg, "unsupported Relation config key") || !strings.Contains(msg, "onDlete") {
 		t.Errorf("error must name the unsupported key onDlete; got: %s", msg)
+	}
+}
+
+// TestRelationOnDeleteSetDefaultNeedsDefault: SET DEFAULT on a required
+// relation without Default<...> fails validation with an actionable message.
+func TestRelationOnDeleteSetDefaultNeedsDefault(t *testing.T) {
+	dir := decoratorTestService(t, "DB", map[string]string{
+		"src/test.schema.ts": `
+import { Identity } from "superscalar";
+import { AutoGenerate, Relation, key } from "@superschematic/db";
+
+export abstract class Parent {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}
+
+export abstract class Child {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  parent: Relation<Parent, { onDelete: "SET DEFAULT" }>;
+}
+`,
+	})
+	_, _, err := LoadService(dir)
+	if err == nil {
+		t.Fatal("expected schema error for required SET DEFAULT without Default")
+	}
+	want := `Child.parent relation onDelete "SET DEFAULT" needs a default on a required relation`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestRawSQLReadsParses: @rawSql accepts the optional reads list and loads
+// it onto RawSQLDef.Reads.
+func TestRawSQLReadsParses(t *testing.T) {
+	dir := decoratorTestService(t, "DB", map[string]string{
+		"src/test.schema.ts": `
+import { Identity } from "superscalar";
+import { AutoGenerate, key, rawSql } from "@superschematic/db";
+
+@rawSql({
+  id: "item_summary",
+  up: "CREATE OR REPLACE VIEW item_summary AS SELECT id FROM item",
+  down: "DROP VIEW IF EXISTS item_summary",
+  reads: ["item.id"],
+})
+export abstract class Item {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}
+`,
+	})
+	schema, _, err := LoadService(dir)
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	item := schema.Types["Item"]
+	if item == nil || len(item.RawSQL) != 1 {
+		t.Fatalf("Item RawSQL = %+v", item)
+	}
+	if !slices.Equal(item.RawSQL[0].Reads, []string{"item.id"}) {
+		t.Errorf("Reads = %v, want [item.id]", item.RawSQL[0].Reads)
 	}
 }

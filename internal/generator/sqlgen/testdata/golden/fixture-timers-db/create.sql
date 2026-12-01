@@ -78,7 +78,8 @@ CREATE TABLE invoice_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_invoice_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE invoice_change_queue IS 'The writes of Invoice''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -97,7 +98,8 @@ CREATE TABLE invoice_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_invoice_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE invoice_deadline_queue IS 'The deadlines Invoice''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
@@ -116,7 +118,8 @@ CREATE TABLE ticket_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_ticket_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_change_queue IS 'The writes of Ticket''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -135,7 +138,8 @@ CREATE TABLE ticket_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_ticket_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_deadline_queue IS 'The deadlines Ticket''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';

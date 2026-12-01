@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +88,61 @@ func TestGenerateForeignKeyOnDelete(t *testing.T) {
 		if got[name] != action {
 			t.Errorf("constraint %s: ON DELETE = %q, want %q\ncreate.sql:\n%s", name, got[name], action, createSQL)
 		}
+	}
+}
+
+// TestOnDeleteSetDefaultEmitsDefaultAndConstraint verifies that ON DELETE SET
+// DEFAULT wires the FK column's DEFAULT (including UUID keys and nullable
+// relations with or without defaults) and refuses a required SET DEFAULT
+// without a usable column DEFAULT.
+func TestOnDeleteSetDefaultEmitsDefaultAndConstraint(t *testing.T) {
+	defUUID := "00000000-0000-4000-8000-000000000001"
+	schema := ir.NewSchema("set-default", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{
+		Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString,
+		TypeMappings: map[string]string{"sql": "UUID"},
+	}
+	schema.Types["Category"] = &ir.TypeDef{
+		Name: "Category", Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	schema.Types["Item"] = &ir.TypeDef{
+		Name: "Item", Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "category", TypeRef: ir.TypeRef{Name: "Category"}, Required: true, Default: &defUUID, Relation: &ir.RelationDef{Type: "Category", OnDelete: "SET DEFAULT"}},
+			{Name: "backupCategory", TypeRef: ir.TypeRef{Name: "Category"}, Required: false, Relation: &ir.RelationDef{Type: "Category", OnDelete: "SET DEFAULT"}},
+		},
+	}
+	out, err := Generate(schema, Options{SchemaName: "set-default", Clock: codegen.FixedClock(time.Unix(0, 0).UTC())})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	dir := t.TempDir()
+	if err := WriteDDL(out, dir); err != nil {
+		t.Fatalf("WriteDDL: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := string(raw)
+	for _, want := range []string{
+		`category_id UUID DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL`,
+		"backup_category_id UUID\n",
+		"ADD CONSTRAINT fk_item_category_id\n  FOREIGN KEY (category_id)\n  REFERENCES category(id)\n  ON DELETE SET DEFAULT;",
+		"ADD CONSTRAINT fk_item_backup_category_id\n  FOREIGN KEY (backup_category_id)\n  REFERENCES category(id)\n  ON DELETE SET DEFAULT;",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create.sql lacks %q:\n%s", want, create)
+		}
+	}
+
+	// Required SET DEFAULT without a usable DEFAULT must fail Generate.
+	schema.Types["Item"].Fields[1].Default = nil
+	if _, err := Generate(schema, Options{SchemaName: "set-default"}); err == nil || !strings.Contains(err.Error(), `requires a column DEFAULT`) {
+		t.Errorf("Generate without default = %v, want column DEFAULT error", err)
 	}
 }

@@ -774,6 +774,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "sequence",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_part_released_sequence"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -909,6 +917,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "schema_epoch",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_commit_schema_epoch"
+        },
+        {
+          "column": "sequence",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_commit_sequence"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -1024,6 +1046,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "sequence",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_committed_queue_sequence"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -1167,6 +1197,12 @@
           "name": "ck_recipe_patch_entity_kind"
         },
         {
+          "column": "entity_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_patch_entity_version"
+        },
+        {
           "column": "operation",
           "in": [
             "ADD",
@@ -1259,6 +1295,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "sequence",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_published_queue_sequence"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -1756,6 +1800,12 @@
             "utensil"
           ],
           "name": "ck_recipe_snapshot_entry_entity_kind"
+        },
+        {
+          "column": "entity_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_recipe_snapshot_entry_entity_version"
         }
       ],
       "columns": [
@@ -1836,6 +1886,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "position",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_step_position"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -2032,6 +2090,12 @@
     },
     {
       "checks": [
+        {
+          "column": "servings",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_tasting_servings"
+        },
         {
           "column": "verdict",
           "in": [

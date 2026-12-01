@@ -59,6 +59,21 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ledger_line_amount"
+        },
+        {
+          "column": "currency",
+          "maxLength": 3,
+          "minLength": 3,
+          "name": "ck_ledger_line_currency",
+          "pattern": "^[A-Z]{3}$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

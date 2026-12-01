@@ -24,6 +24,9 @@ CREATE TABLE tenant (
   metadata JSONB NOT NULL,
   _version BIGINT DEFAULT 1 NOT NULL,
   UNIQUE (slug),
+  CONSTRAINT ck_tenant_name CHECK (length("name") >= 2 AND length("name") <= 80),
+  CONSTRAINT ck_tenant_slug CHECK (length(slug) >= 1 AND length(slug) <= 255 AND slug ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'),
+  CONSTRAINT ck_tenant_email CHECK (email ~ '@'),
   CONSTRAINT ck_tenant_status CHECK (status IN ('active', 'suspended'))
 );
 

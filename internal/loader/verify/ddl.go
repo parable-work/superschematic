@@ -220,3 +220,48 @@ func checkRawSQL(schema *ir.Schema, r *Result) {
 		r.errorf("", "%s", err)
 	}
 }
+
+// checkRelationSetDefault refuses a required relation with onDelete "SET
+// DEFAULT" whose default the FK column's DDL cannot carry (D83): either the
+// default literal does not match the referenced key's SQL type (for example
+// a non-UUID default for a UUID key) or column_defaults is off in the
+// naming policy.
+func checkRelationSetDefault(schema *ir.Schema, in Input, r *Result) {
+	scalarTypes := sqlutil.ScalarSQLTypes(schema)
+	policy := sqlutil.DDLPolicyOf(in.Naming.OrDefault())
+	for _, td := range sqlutil.TableTypes(schema) {
+		for _, f := range td.Fields {
+			if f.Relation == nil || f.Relation.OnDelete != "SET DEFAULT" || !f.Required || f.Default == nil {
+				continue
+			}
+			if f.JsonField || f.TypeRef.IsMap || f.TypeRef.IsArray {
+				continue
+			}
+			colType := relationColumnSQLType(schema, f, scalarTypes)
+			if _, ok := policy.ColumnDefault(f, colType); !ok {
+				if policy.NoColumnDefaults {
+					r.errorf(td.Owner, `%s.%s relation onDelete "SET DEFAULT" on a required relation needs a column DEFAULT, but sql.column_defaults is off`, td.Name, f.Name)
+				} else {
+					r.errorf(td.Owner, `%s.%s relation onDelete "SET DEFAULT" default %q cannot be written as a SQL DEFAULT for foreign key type %s`, td.Name, f.Name, *f.Default, colType)
+				}
+			}
+		}
+	}
+}
+
+func relationColumnSQLType(schema *ir.Schema, f *ir.FieldDef, scalarTypes map[string]string) string {
+	if target := schema.Types[f.TypeRef.Name]; target != nil && !target.JsonField && target.Role == ir.RoleDBTable {
+		for _, kf := range target.Fields {
+			if kf.Key {
+				return sqlutil.ColumnType(schema, kf, scalarTypes)
+			}
+		}
+		for _, kf := range target.Fields {
+			if kf.Name == "id" {
+				return sqlutil.ColumnType(schema, kf, scalarTypes)
+			}
+		}
+		return "UUID"
+	}
+	return sqlutil.ColumnType(schema, f, scalarTypes)
+}

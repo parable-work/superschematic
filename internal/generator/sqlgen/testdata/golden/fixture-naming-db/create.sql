@@ -31,7 +31,8 @@ CREATE TABLE "lineItem" (
   "categoryId" UUID,
   "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   "updatedAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  "deletedAt" TIMESTAMPTZ
+  "deletedAt" TIMESTAMPTZ,
+  CONSTRAINT "ck_lineItem_amountCents" CHECK ("amountCents" >= -9007199254740991 AND "amountCents" <= 9007199254740991)
 );
 
 -- Add search_text generated column for trigram search
@@ -69,7 +70,8 @@ CREATE TABLE "linePosted" (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT "ck_linePosted_amountCents" CHECK ("amountCents" >= -9007199254740991 AND "amountCents" <= 9007199254740991)
 );
 
 COMMENT ON TABLE "linePosted" IS 'Sent when a line from the bank is posted or its amount changes, in the

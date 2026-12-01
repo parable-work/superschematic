@@ -1,10 +1,39 @@
 {
   "dialect": "sqlite",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "ecf323bd8d67340e43a76a7788197718e72550f3f56765c89140c717d88a4820",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "6bc6866c6dc5ec09db896ff00c7e661cb6391f2c655aaf2ec485250b41b9be53",
   "service": "shop-db",
-  "steps": [],
-  "to": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product",
+          "reason": "Copying product holds the database's write lock for time that grows with the table.",
+          "subject": "table/product"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/product",
+          "reason": "SQLite's ALTER TABLE cannot drop the check on title, so the step rebuilds product: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/product"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_product\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"title\" TEXT NOT NULL,\n  \"price\" INTEGER NOT NULL CHECK (\"price\" \u003e= -9007199254740991 AND \"price\" \u003c= 9007199254740991),\n  \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL,\n  PRIMARY KEY (\"id\")\n)",
+        "INSERT INTO \"_new_product\" (\"id\", \"title\", \"price\")\nSELECT \"id\", \"title\", \"price\"\nFROM \"product\"",
+        "DROP TABLE \"product\"",
+        "ALTER TABLE \"_new_product\" RENAME TO \"product\""
+      ],
+      "subject": "table/product",
+      "transactional": true
+    }
+  ],
+  "to": "bb9807ce370f05a364032bd49bd0eb005b37f62f5f526de002ef70a05484ddd1",
   "toModel": null,
   "version": 1
 }

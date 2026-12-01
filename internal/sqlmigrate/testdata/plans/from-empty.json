@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "",
-  "hash": "435ee6ae5f91383cdbb035905521e095842a31e941b8cd7e98a048023f436abc",
+  "hash": "b7ccfaf4b94ea0f709c945208386a2be22addb585ef612e4713d83ccaf4af59f",
   "service": "shop-db",
   "steps": [
     {
@@ -49,7 +49,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE customer (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" VARCHAR(80) NOT NULL,\n  email CITEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  referrer_id UUID,\n  CONSTRAINT customer_pkey PRIMARY KEY (id),\n  CONSTRAINT customer_email_key UNIQUE (email)\n)",
+        "CREATE TABLE customer (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" VARCHAR(80) NOT NULL,\n  email CITEXT NOT NULL,\n  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  referrer_id UUID,\n  CONSTRAINT customer_pkey PRIMARY KEY (id),\n  CONSTRAINT customer_email_key UNIQUE (email),\n  CONSTRAINT ck_customer_email CHECK (length(email) \u003c= 255),\n  CONSTRAINT ck_customer_name CHECK (length(\"name\") \u003e= 2 AND length(\"name\") \u003c= 80)\n)",
         "COMMENT ON TABLE customer IS 'A customer of the shop.'"
       ],
       "subject": "table/customer",
@@ -60,7 +60,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE label (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" CITEXT NOT NULL,\n  CONSTRAINT label_pkey PRIMARY KEY (id),\n  CONSTRAINT label_name_key UNIQUE (\"name\")\n)",
+        "CREATE TABLE label (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" CITEXT NOT NULL,\n  CONSTRAINT label_pkey PRIMARY KEY (id),\n  CONSTRAINT label_name_key UNIQUE (\"name\"),\n  CONSTRAINT ck_label_name CHECK (length(\"name\") \u003e= 1 AND length(\"name\") \u003c= 255 AND \"name\" ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')\n)",
         "COMMENT ON TABLE label IS 'A label an order can carry.'"
       ],
       "subject": "table/label",
@@ -71,7 +71,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"order\" (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  code VARCHAR(80) NOT NULL,\n  customer_id UUID NOT NULL,\n  total BIGINT NOT NULL,\n  reference TEXT,\n  note TEXT,\n  placed_at TIMESTAMPTZ NOT NULL,\n  CONSTRAINT order_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE \"order\" (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  code VARCHAR(80) NOT NULL,\n  customer_id UUID NOT NULL,\n  total BIGINT NOT NULL,\n  reference TEXT,\n  note TEXT,\n  placed_at TIMESTAMPTZ NOT NULL,\n  CONSTRAINT order_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_order_code CHECK (length(code) \u003e= 2 AND length(code) \u003c= 80),\n  CONSTRAINT ck_order_total CHECK (total \u003e= -9007199254740991 AND total \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE \"order\" IS 'An order a customer placed.'"
       ],
       "subject": "table/order",
@@ -93,7 +93,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE order_line (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  sku TEXT NOT NULL,\n  quantity BIGINT NOT NULL,\n  order_id UUID NOT NULL,\n  CONSTRAINT order_line_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE order_line (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  sku TEXT NOT NULL,\n  quantity BIGINT NOT NULL,\n  order_id UUID NOT NULL,\n  CONSTRAINT order_line_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_order_line_quantity CHECK (quantity \u003e= -9007199254740991 AND quantity \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE order_line IS 'One line of an order.'"
       ],
       "subject": "table/order_line",
@@ -104,7 +104,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE product (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  title VARCHAR(80) NOT NULL,\n  price BIGINT NOT NULL,\n  search_text TEXT GENERATED ALWAYS AS (COALESCE(title, '')) STORED,\n  CONSTRAINT product_pkey PRIMARY KEY (id)\n)",
+        "CREATE TABLE product (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  title VARCHAR(80) NOT NULL,\n  price BIGINT NOT NULL,\n  search_text TEXT GENERATED ALWAYS AS (COALESCE(title, '')) STORED,\n  CONSTRAINT product_pkey PRIMARY KEY (id),\n  CONSTRAINT ck_product_price CHECK (price \u003e= -9007199254740991 AND price \u003c= 9007199254740991),\n  CONSTRAINT ck_product_title CHECK (length(title) \u003e= 2 AND length(title) \u003c= 80)\n)",
         "COMMENT ON TABLE product IS 'A product in the catalog, searchable by title.'"
       ],
       "subject": "table/product",
@@ -182,7 +182,7 @@
       "transactional": true
     }
   ],
-  "to": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
+  "to": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
   "toModel": null,
   "version": 1
 }

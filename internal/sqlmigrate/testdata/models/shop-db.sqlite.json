@@ -3,6 +3,19 @@
   "service": "shop-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_customer_email"
+        },
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_customer_name"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -52,6 +65,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_label_name"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -84,6 +105,20 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_order_code"
+        },
+        {
+          "column": "total",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_total"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -204,6 +239,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_line_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -251,6 +294,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "price",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_product_price"
+        },
+        {
+          "column": "title",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_product_title"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",

@@ -162,8 +162,12 @@ func (d *differ) diff() error {
 	d.diffGraphs()
 	d.diffFunctions()
 	d.diffTriggers()
-	d.diffViews(d.groupAlterations())
-	d.diffRawSQL()
+	droppedViews, createdViews, droppedRaw, ranRaw, err := d.groupAlterations()
+	if err != nil {
+		return err
+	}
+	d.diffViews(droppedViews, createdViews)
+	d.diffRawSQL(droppedRaw, ranRaw)
 	d.diffRoles()
 	if err := d.diffRows(); err != nil {
 		return err

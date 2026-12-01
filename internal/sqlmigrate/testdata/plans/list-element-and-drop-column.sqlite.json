@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "75ed50687416c50e4ffa858ef2bc5d9155a0130a4f933cca142b1b584bca9341",
-  "from": "611cfcdd3ee60186decba38d798075ee15d8c088f89500c95e1163d0ab2a7484",
-  "hash": "7cfee017bbc1dda453def56826f87c99cf10067422925e93ff304b19e276ab0c",
+  "expanded": "d64f46de657b45b2c4f729bcc524b1f017b4f3b468681d22cf9689a75eaa80ed",
+  "from": "658c12cedd2e9c8e2ad615bc52ea66730b4cdb31b36e35c97d47f56d310d3891",
+  "hash": "58087197f452c2b363e1cf514e12351798a12941db3c23e656e85db1c06be64e",
   "service": "shop-db",
   "steps": [
     {
@@ -37,7 +37,7 @@
       "phase": "expand",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "CREATE TABLE \"_new_product\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"title\" TEXT NOT NULL,\n  \"items\" TEXT,\n  \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL,\n  \"price\" INTEGER,\n  PRIMARY KEY (\"id\")\n)",
+        "CREATE TABLE \"_new_product\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"title\" TEXT NOT NULL CHECK (length(\"title\") \u003e= 2 AND length(\"title\") \u003c= 80),\n  \"items\" TEXT,\n  \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL,\n  \"price\" INTEGER CHECK (\"price\" \u003e= -9007199254740991 AND \"price\" \u003c= 9007199254740991),\n  PRIMARY KEY (\"id\")\n)",
         "INSERT INTO \"_new_product\" (\"id\", \"title\", \"items\", \"price\")\nSELECT \"id\", \"title\", CASE WHEN \"product\".\"items\" IS NOT NULL THEN (SELECT json_group_array(CAST(\"_element\".\"value\" AS INTEGER) ORDER BY \"_element\".\"key\") FROM json_each(\"product\".\"items\") AS \"_element\") END, \"price\"\nFROM \"product\"",
         "DROP TABLE \"product\"",
         "ALTER TABLE \"_new_product\" RENAME TO \"product\""
@@ -70,7 +70,7 @@
       "transactional": true
     }
   ],
-  "to": "9d20ef6c5c042f570f66bea527af3b6967266be268e4c036bec2e634b068cf81",
+  "to": "0ee244c1fb771db39ae600678956c490d0d53d4b6eafeb7247df82bdf4760e9a",
   "toModel": null,
   "version": 1
 }

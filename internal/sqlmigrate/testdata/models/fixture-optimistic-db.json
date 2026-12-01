@@ -83,6 +83,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_stock_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

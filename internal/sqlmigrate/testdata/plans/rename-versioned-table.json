@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "65c32981f2cbf475a7d3b5295d77c4c706484e7eb442e0ceaa572d722ae2e854",
-  "hash": "b741496ef4bac49b3d7b35fc243875faba0d2795f4450f0518003970547beec1",
+  "from": "0634c9b74996620f3aeeb3eab477974ec290db085f6b3676293fffdab2d3a61e",
+  "hash": "f90872dcf03e3c7e8167659aa9065fd5727f8f60bcdf51013c28d137da8fcf89",
   "renames": [
     "order=purchase"
   ],
@@ -112,13 +112,33 @@
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_code TO ck_purchase_code"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_code",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_total TO ck_purchase_total"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_total",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
         "ALTER TABLE purchase RENAME CONSTRAINT fk_order_customer_id TO fk_purchase_customer_id"
       ],
       "subject": "table/purchase/constraint/fk_purchase_customer_id",
       "transactional": true
     },
     {
-      "index": 8,
+      "index": 10,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -128,7 +148,7 @@
       "transactional": true
     },
     {
-      "index": 9,
+      "index": 11,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -138,7 +158,7 @@
       "transactional": true
     },
     {
-      "index": 10,
+      "index": 12,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -148,7 +168,7 @@
       "transactional": true
     },
     {
-      "index": 11,
+      "index": 13,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -158,7 +178,7 @@
       "transactional": true
     },
     {
-      "index": 12,
+      "index": 14,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -168,7 +188,7 @@
       "transactional": true
     },
     {
-      "index": 13,
+      "index": 15,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -178,7 +198,7 @@
       "transactional": true
     },
     {
-      "index": 14,
+      "index": 16,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -188,7 +208,7 @@
       "transactional": true
     },
     {
-      "index": 15,
+      "index": 17,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -198,7 +218,7 @@
       "transactional": true
     },
     {
-      "index": 16,
+      "index": 18,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -208,7 +228,7 @@
       "transactional": true
     },
     {
-      "index": 17,
+      "index": 19,
       "op": "renameFunction",
       "phase": "expand",
       "statements": [
@@ -218,7 +238,7 @@
       "transactional": true
     },
     {
-      "index": 18,
+      "index": 20,
       "op": "renameFunction",
       "phase": "expand",
       "statements": [
@@ -228,7 +248,7 @@
       "transactional": true
     },
     {
-      "index": 19,
+      "index": 21,
       "op": "renameTrigger",
       "phase": "expand",
       "statements": [
@@ -238,7 +258,7 @@
       "transactional": true
     },
     {
-      "index": 20,
+      "index": 22,
       "op": "renameTrigger",
       "phase": "expand",
       "statements": [
@@ -248,7 +268,7 @@
       "transactional": true
     },
     {
-      "index": 21,
+      "index": 23,
       "op": "renameTrigger",
       "phase": "expand",
       "statements": [
@@ -258,7 +278,7 @@
       "transactional": true
     },
     {
-      "index": 22,
+      "index": 24,
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
@@ -268,7 +288,7 @@
       "transactional": true
     },
     {
-      "index": 23,
+      "index": 25,
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
@@ -278,7 +298,7 @@
       "transactional": true
     },
     {
-      "index": 24,
+      "index": 26,
       "op": "commentOnTable",
       "phase": "expand",
       "statements": [
@@ -288,7 +308,7 @@
       "transactional": true
     },
     {
-      "index": 25,
+      "index": 27,
       "op": "commentOnTable",
       "phase": "expand",
       "statements": [
@@ -298,7 +318,7 @@
       "transactional": true
     }
   ],
-  "to": "42293de5d24bf8146763d76ae62a09ff9ede1754d91e4ed7d8243a9386782d15",
+  "to": "2da6ada831c8fb34d049d886feb12afd35d81ae5d5e722a43a5ab4412a82aad7",
   "toModel": null,
   "version": 1
 }

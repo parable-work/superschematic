@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "41928d7c35972abe0304bf40195f90154409aed0c331daa63366018513e9af7e",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "da98f36653885be5113de81ca7d0f9716d0a50cf8a201541d68f5d09d9623235",
   "renames": [
     "order=purchase"
   ],
@@ -101,13 +101,33 @@
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_code TO ck_purchase_code"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_code",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_total TO ck_purchase_total"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_total",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
         "ALTER TABLE purchase RENAME CONSTRAINT fk_order_customer_id TO fk_purchase_customer_id"
       ],
       "subject": "table/purchase/constraint/fk_purchase_customer_id",
       "transactional": true
     },
     {
-      "index": 7,
+      "index": 9,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -117,7 +137,7 @@
       "transactional": true
     },
     {
-      "index": 8,
+      "index": 10,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -127,7 +147,7 @@
       "transactional": true
     },
     {
-      "index": 9,
+      "index": 11,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -137,7 +157,7 @@
       "transactional": true
     },
     {
-      "index": 10,
+      "index": 12,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -147,7 +167,7 @@
       "transactional": true
     },
     {
-      "index": 11,
+      "index": 13,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -157,7 +177,7 @@
       "transactional": true
     },
     {
-      "index": 12,
+      "index": 14,
       "op": "commentOnTable",
       "phase": "expand",
       "statements": [
@@ -167,7 +187,7 @@
       "transactional": true
     }
   ],
-  "to": "dcf8b7b4c0a7cbfd93ea941cd903a924159bf7f8eb07f20b3d81fca767a228ed",
+  "to": "5bb4db12953488d97500bdf75fcb2893b11e8b04081976d1b10f1cd6c4c717a4",
   "toModel": null,
   "version": 1
 }

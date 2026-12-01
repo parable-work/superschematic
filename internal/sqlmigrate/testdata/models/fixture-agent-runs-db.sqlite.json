@@ -12,6 +12,32 @@
       "id": "search_index_fts",
       "origin": "SearchIndex",
       "position": "indexes",
+      "reads": [
+        {
+          "column": "body",
+          "table": "search_index"
+        },
+        {
+          "column": "comments",
+          "table": "search_index"
+        },
+        {
+          "column": "files",
+          "table": "search_index"
+        },
+        {
+          "column": "source_key",
+          "table": "search_index"
+        },
+        {
+          "column": "source_table",
+          "table": "search_index"
+        },
+        {
+          "column": "title",
+          "table": "search_index"
+        }
+      ],
       "statements": [
         "DROP TRIGGER IF EXISTS \"search_index_fts_delete\"",
         "DROP TRIGGER IF EXISTS \"search_index_fts_update\"",
@@ -28,6 +54,13 @@
   "service": "fixture-agent-runs-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_account_email"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -187,6 +220,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "params_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_agent_approval_params_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -313,6 +354,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "budget_limit",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_limit"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -348,6 +397,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "used",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_buckets_used"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -418,6 +475,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_holds_amount"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -494,6 +559,56 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "directed",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_directed"
+        },
+        {
+          "column": "limit_value",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_limit_value"
+        },
+        {
+          "column": "observed",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_observed"
+        },
+        {
+          "column": "observed_limit",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_observed_limit"
+        },
+        {
+          "column": "reservation",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_reservation"
+        },
+        {
+          "column": "reserved",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_reserved"
+        },
+        {
+          "column": "token",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_token"
+        },
+        {
+          "column": "used",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_budget_budget_meters_used"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -624,6 +739,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "budget_limit",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_limit"
+        },
+        {
+          "column": "warn_at",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_warn_at"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -719,6 +848,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "used",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_buckets_used"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -789,6 +926,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_holds_amount"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -865,6 +1010,56 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "directed",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_directed"
+        },
+        {
+          "column": "limit_value",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_limit_value"
+        },
+        {
+          "column": "observed",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_observed"
+        },
+        {
+          "column": "observed_limit",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_observed_limit"
+        },
+        {
+          "column": "reservation",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_reservation"
+        },
+        {
+          "column": "reserved",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_reserved"
+        },
+        {
+          "column": "token",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_token"
+        },
+        {
+          "column": "used",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_control_budget_meters_used"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1054,6 +1249,92 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "approvals",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_approvals"
+        },
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_attempts"
+        },
+        {
+          "column": "cost",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_cost"
+        },
+        {
+          "column": "definition_version",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_definition_version"
+        },
+        {
+          "column": "input_tokens",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_input_tokens"
+        },
+        {
+          "column": "lease_expiries",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_lease_expiries"
+        },
+        {
+          "column": "lease_token",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_lease_token"
+        },
+        {
+          "column": "messages_sent",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_messages_sent"
+        },
+        {
+          "column": "output_tokens",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_output_tokens"
+        },
+        {
+          "column": "reads",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_reads"
+        },
+        {
+          "column": "retries_total",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_retries_total"
+        },
+        {
+          "column": "turns",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_turns"
+        },
+        {
+          "column": "untrusted",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_untrusted"
+        },
+        {
+          "column": "writes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_writes"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1442,6 +1723,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "at",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_deadline_queue_at"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1571,6 +1860,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_lease_directives_token"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2105,6 +2402,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "code_attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_channel_identity_code_attempts"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2368,6 +2673,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempt",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_attempt"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2517,6 +2830,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_grant_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2633,6 +2954,20 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_invoice_amount"
+        },
+        {
+          "column": "paid",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_invoice_paid"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2902,6 +3237,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "escalation",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_notice_escalation"
+        },
+        {
+          "column": "reference",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_notice_reference"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -3058,6 +3407,19 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "digest",
+          "maxLength": 512,
+          "minLength": 6,
+          "name": "ck_notice_preference_digest"
+        },
+        {
+          "column": "time_zone",
+          "maxLength": 100,
+          "name": "ck_notice_preference_time_zone"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -3431,6 +3793,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_code_code_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -3665,6 +4035,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_token_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -3753,6 +4131,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "reference",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_reply_reference"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -3874,6 +4260,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_role_name"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4030,6 +4424,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "text_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_search_index_text_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4269,6 +4671,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_session_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4404,6 +4814,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "at",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_change_queue_at"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4538,6 +4956,26 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "last_message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_conversations_last_message"
+        },
+        {
+          "column": "last_reaction",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_conversations_last_reaction"
+        },
+        {
+          "column": "last_stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_conversations_last_stand"
+        }
+      ],
       "columns": [
         {
           "name": "conversation",
@@ -4579,6 +5017,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_deliveries_attempts"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_deliveries_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4703,6 +5155,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "chunk_offset",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_drafts_chunk_offset"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_drafts_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4773,6 +5239,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_edits_message"
+        },
+        {
+          "column": "number",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_edits_number"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4875,6 +5355,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "read_up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_follows_read_up_to"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_follows_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -4957,6 +5451,38 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "draft_length",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_messages_draft_length"
+        },
+        {
+          "column": "edits",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_messages_edits"
+        },
+        {
+          "column": "quotes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_messages_quotes"
+        },
+        {
+          "column": "stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_messages_stand"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_messages_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5137,6 +5663,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_reactions_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5219,6 +5753,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_comments_reads_up_to"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5283,6 +5825,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "at",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_deadline_queue_at"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5412,6 +5962,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "at",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_event_queue_at"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5586,6 +6144,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempt",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_schedules_schedules_attempt"
+        },
+        {
+          "column": "runs",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_task_schedules_schedules_runs"
+        },
+        {
+          "column": "time_zone",
+          "maxLength": 100,
+          "name": "ck_task_schedules_schedules_time_zone"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -5722,6 +6299,12 @@
           "maxLength": 100,
           "minLength": 1,
           "name": "ck_user_api_key_name"
+        },
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_user_api_key_token_hash"
         }
       ],
       "columns": [

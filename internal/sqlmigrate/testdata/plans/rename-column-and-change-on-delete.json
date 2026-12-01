@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "3ba78e168316999166197cdf73b2bfbad7ffd3d21b633e35f9010778f8bd8ef4",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "e41b3d9e16894fa49b039ea0f3df72fcb66320080a3d6d3b99eeca24ca650cf7",
+  "expanded": "8f13a01609fba2dcc88f83fdbb4fbab0cddb544a0eb5f3a93a6acdb13069c4ad",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "5df05c1e1daf8a40b43741262d91269cabe462d091b82c370de852efe2b67936",
   "renames": [
     "order.customer_id=order.buyer_id"
   ],
@@ -68,7 +68,7 @@
       "transactional": true
     }
   ],
-  "to": "455210b3acc1609891beb90538c1b12aa72eba07d10c3f1378db84f5480443dc",
+  "to": "0838911a12b2c2f7c250e64b22db853642acc19966cce2a47cad33bd1fdcb659",
   "toModel": null,
   "version": 1
 }

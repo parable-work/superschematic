@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-user-model-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 55cc48dde839918c7077aff528c1434d5ed9a13ba2750321e5f3baeace147b45.
+-- It is the migration plan from an empty database to model 67ba6d6ed55d2262b50b1e351c254aa3afd40f0d01a9587141331288f0b5d60d.
 
 CREATE TABLE "oauth_client" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -28,7 +28,7 @@ CREATE TABLE "oauth_code" (
   "scope" TEXT,
   "resource" TEXT NOT NULL,
   "nonce" TEXT NOT NULL,
-  "code_hash" TEXT,
+  "code_hash" TEXT CHECK (length("code_hash") >= 64 AND length("code_hash") <= 64),
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "used_at" TEXT,
@@ -58,7 +58,7 @@ CREATE TABLE "oauth_token" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "grant_id" TEXT NOT NULL,
   "kind" TEXT NOT NULL,
-  "token_hash" TEXT NOT NULL,
+  "token_hash" TEXT NOT NULL CHECK (length("token_hash") >= 64 AND length("token_hash") <= 64),
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "used_at" TEXT,
@@ -79,7 +79,7 @@ CREATE UNIQUE INDEX "role_name_key" ON "role" ("name");
 CREATE TABLE "session" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "user_id" TEXT NOT NULL,
-  "token_hash" TEXT NOT NULL,
+  "token_hash" TEXT NOT NULL CHECK (length("token_hash") >= 64 AND length("token_hash") <= 64),
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "last_seen_at" TEXT,
@@ -91,8 +91,8 @@ CREATE UNIQUE INDEX "session_token_hash_key" ON "session" ("token_hash");
 
 CREATE TABLE "user" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
-  "email" TEXT COLLATE NOCASE NOT NULL,
-  "display_name" TEXT NOT NULL,
+  "email" TEXT COLLATE NOCASE NOT NULL CHECK (length("email") <= 255),
+  "display_name" TEXT NOT NULL CHECK (length("display_name") >= 2 AND length("display_name") <= 80),
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "active" INTEGER DEFAULT 0 NOT NULL,
   PRIMARY KEY ("id")
@@ -103,7 +103,7 @@ CREATE TABLE "user_api_key" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
   "user_id" TEXT NOT NULL,
   "name" TEXT NOT NULL CHECK (length("name") >= 1 AND length("name") <= 100),
-  "token_hash" TEXT NOT NULL,
+  "token_hash" TEXT NOT NULL CHECK (length("token_hash") >= 64 AND length("token_hash") <= 64),
   "permissions" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,

@@ -233,15 +233,17 @@ type change struct {
 }
 
 // alteration is one or more column changes that run in one step because
-// Postgres refuses each while a view or a generated column depends on the
-// column: the views that read the columns are dropped first and created
-// again last, and the generated columns that read them are dropped and
-// added again around the type changes.
+// Postgres refuses each while a view, raw SQL object or generated column
+// depends on the column: the dependent raw SQL pieces and views are taken
+// down first and put back last, and the generated columns that read them
+// are dropped and added again around the type changes.
 type alteration struct {
 	retypes     []*retype
 	regenerate  []*regeneration
-	dropViews   []*View // as the previous model has them
-	createViews []*View // as the new model has them
+	dropViews   []*View   // as the previous model has them
+	createViews []*View   // as the new model has them
+	dropRawSQL  []*RawSQL // as the previous model has them, in reverse run order
+	runRawSQL   []*RawSQL // as the new model has them, in run order
 }
 
 // retype changes one column's type.

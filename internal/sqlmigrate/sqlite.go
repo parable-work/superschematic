@@ -175,12 +175,19 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		return one(step), nil
 	case opRegenerateColumn:
 		// The columns are VIRTUAL and nothing indexes them, so neither
-		// statement reads or rewrites the table's rows.
+		// statement reads or rewrites the table's rows. Any dependent raw
+		// SQL is taken down first and run again last.
 		var statements []string
+		for _, p := range c.alter.dropRawSQL {
+			statements = append(statements, p.Down...)
+		}
 		for _, g := range c.alter.regenerate {
 			statements = append(statements,
 				"ALTER TABLE "+qs(g.table)+" DROP COLUMN "+qs(g.before.Name),
 				"ALTER TABLE "+qs(g.table)+" ADD COLUMN "+sqliteColumnSQL(nil, g.after))
+		}
+		for _, p := range c.alter.runRawSQL {
+			statements = append(statements, p.Statements...)
 		}
 		return one(sqliteStep(c, statements...)), nil
 	case opGraphContent:
@@ -246,7 +253,9 @@ func sqliteColumnSQL(t *Table, col *Column) string {
 	if t != nil {
 		for _, c := range t.Checks {
 			if c.Column == col.Name {
-				def += " CHECK (" + c.spec().SQLiteExpression(qs) + ")"
+				if expr := c.spec().SQLiteExpression(qs); expr != "" {
+					def += " CHECK (" + expr + ")"
+				}
 			}
 		}
 	}
@@ -351,6 +360,9 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	}
 	kept = referencedFirst(kept)
 	statements := []string{sqliteDeferForeignKeys}
+	for _, p := range rb.dropRawSQL {
+		statements = append(statements, p.Down...)
+	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCreateTableSQL(withTempRefs(rt.after, temp), temp[rt.name]))
 	}
@@ -405,6 +417,29 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 		blocking(step, fmt.Sprintf("Copying %s holds the database's write lock for time that grows with the table.", copied[0]))
 	} else {
 		blocking(step, fmt.Sprintf("Copying %s holds the database's write lock for time that grows with the tables.", joinAnd(copied)))
+	}
+	if len(rb.dropRawSQL) > 0 {
+		hasRawHazard := false
+		for _, c := range rb.changes {
+			for _, h := range c.hazards {
+				if h.Class == HazardRawSQL {
+					hasRawHazard = true
+				}
+			}
+		}
+		if !hasRawHazard {
+			ids := make([]string, len(rb.dropRawSQL))
+			for i, p := range rb.dropRawSQL {
+				ids[len(rb.dropRawSQL)-1-i] = p.ID
+			}
+			step.Hazards = append(step.Hazards, &Hazard{
+				ID:      HazardID(HazardRawSQL, step.Subject, ""),
+				Class:   HazardRawSQL,
+				Subject: step.Subject,
+				Reason: fmt.Sprintf("The rebuild takes down dependent raw SQL before copying the table: %s; the planner cannot judge what it does.",
+					strings.Join(ids, ", ")),
+			})
+		}
 	}
 	return one(step), nil
 }

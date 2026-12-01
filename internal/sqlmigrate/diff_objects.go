@@ -394,13 +394,15 @@ func (a *pendingAlteration) subject() string {
 }
 
 // groupAlterations turns the pending alterations into changes. Postgres
-// refuses to change a column's type while a view or a generated column
-// reads it, so each view that reads an altered column is dropped and
-// created again in the step, and alterations that share a view or a
-// generated column share a step. It returns the views those steps drop
-// and create, by schema and name, so the views diff leaves them.
-func (d *differ) groupAlterations() (dropped, created map[string]bool) {
-	dropped, created = map[string]bool{}, map[string]bool{}
+// refuses to change a column's type while a view, raw SQL object or
+// generated column reads it, so each dependent view and raw SQL piece is
+// taken down and recreated in the step, and alterations that share a view,
+// raw SQL piece or generated column share a step. It returns the views
+// (by schema and name) and raw SQL pieces (by id) those steps take down
+// and recreate, so diffViews and diffRawSQL leave them.
+func (d *differ) groupAlterations() (droppedViews, createdViews, droppedRaw, ranRaw map[string]bool, err error) {
+	droppedViews, createdViews = map[string]bool{}, map[string]bool{}
+	droppedRaw, ranRaw = map[string]bool{}, map[string]bool{}
 	sort.SliceStable(d.alterations, func(i, j int) bool {
 		return d.alterations[i].subject() < d.alterations[j].subject()
 	})
@@ -415,14 +417,57 @@ func (d *differ) groupAlterations() (dropped, created map[string]bool) {
 		}
 		return parent[i]
 	}
+
+	fromRawIdx := make(map[string]int, len(d.from.RawSQL))
+	fromRawByID := make(map[string]*RawSQL, len(d.from.RawSQL))
+	fromRawChildren := map[string][]*RawSQL{}
+	for idx, p := range d.from.RawSQL {
+		fromRawIdx[p.ID] = idx
+		fromRawByID[p.ID] = p
+		if p.After != "" {
+			fromRawChildren[p.After] = append(fromRawChildren[p.After], p)
+		}
+	}
+	toRawIdx := make(map[string]int, len(d.to.RawSQL))
+	toRawByID := make(map[string]*RawSQL, len(d.to.RawSQL))
+	toRawChildren := map[string][]*RawSQL{}
+	for idx, p := range d.to.RawSQL {
+		toRawIdx[p.ID] = idx
+		toRawByID[p.ID] = p
+		if p.After != "" {
+			toRawChildren[p.After] = append(toRawChildren[p.After], p)
+		}
+	}
+
 	owner := map[string]int{}
 	views := make([][]*View, len(d.alterations))
+	rawDeps := make([][]*RawSQL, len(d.alterations))
 	for i, a := range d.alterations {
 		var resources []string
 		for _, v := range d.from.Views {
 			if readsColumn(v, a.prevTable, a.before().Name) {
 				views[i] = append(views[i], v)
 				resources = append(resources, "view:"+v.Schema+"."+v.Name)
+			}
+		}
+		seenRaw := map[string]bool{}
+		for _, fp := range d.from.RawSQL {
+			if !rawSQLReadsColumn(fp, d.from.Tables, a.prevTable, a.before().Name) {
+				continue
+			}
+			if len(fp.Down) == 0 {
+				return nil, nil, nil, nil, fmt.Errorf(
+					"sqlmigrate: cannot alter %s.%s: raw SQL %s (%s) depends on it and has no down; add down to @rawSql %q so the plan can take it down around the alteration",
+					a.table(), a.after().Name, fp.ID, fp.Origin, fp.ID,
+				)
+			}
+			for _, dep := range append([]*RawSQL{fp}, rawSQLDescendants(fp.ID, fromRawChildren)...) {
+				if seenRaw[dep.ID] {
+					continue
+				}
+				seenRaw[dep.ID] = true
+				rawDeps[i] = append(rawDeps[i], dep)
+				resources = append(resources, "rawSql:"+dep.ID)
 			}
 		}
 		if a.regenerate != nil {
@@ -477,6 +522,7 @@ func (d *differ) groupAlterations() (dropped, created map[string]bool) {
 		}
 		c := &change{op: opRegenerateColumn, phase: Expand, subject: first.subject(), table: first.table(), alter: &alteration{}}
 		seenViews := map[string]bool{}
+		groupDrops := map[string]*RawSQL{}
 		for _, i := range members {
 			a := d.alterations[i]
 			if a.retype != nil {
@@ -495,19 +541,113 @@ func (d *differ) groupAlterations() (dropped, created map[string]bool) {
 				}
 				seenViews[key] = true
 				c.alter.dropViews = append(c.alter.dropViews, v)
-				dropped[key] = true
+				droppedViews[key] = true
 				if tv := toViews[key]; tv != nil {
 					c.alter.createViews = append(c.alter.createViews, tv)
-					created[key] = true
+					createdViews[key] = true
 					viewHazard(c, v, tv)
 				} else {
 					viewHazard(c, v, nil)
 				}
 			}
+			for _, fp := range rawDeps[i] {
+				groupDrops[fp.ID] = fp
+			}
+		}
+		if len(groupDrops) > 0 {
+			drops := make([]*RawSQL, 0, len(groupDrops))
+			for _, fp := range groupDrops {
+				drops = append(drops, fp)
+				droppedRaw[fp.ID] = true
+			}
+			// Forward order for hazard text, reverse order for Down execution.
+			sort.Slice(drops, func(i, j int) bool { return fromRawIdx[drops[i].ID] < fromRawIdx[drops[j].ID] })
+			dropIDs := make([]string, len(drops))
+			for i, fp := range drops {
+				dropIDs[i] = fp.ID
+			}
+			for i := len(drops) - 1; i >= 0; i-- {
+				c.alter.dropRawSQL = append(c.alter.dropRawSQL, drops[i])
+			}
+
+			// Collect surviving pieces and their transitive After descendants
+			// in the new model, deferring any piece whose After ancestor is
+			// new or changed outside this alteration to diffRawSQL.
+			runSet := map[string]*RawSQL{}
+			for _, fp := range drops {
+				if tp := toRawByID[fp.ID]; tp != nil {
+					runSet[tp.ID] = tp
+					for _, desc := range rawSQLDescendants(tp.ID, toRawChildren) {
+						runSet[desc.ID] = desc
+					}
+				}
+			}
+			canRunInline := func(tp *RawSQL) bool {
+				seen := map[string]bool{tp.ID: true}
+				for cur := tp.After; cur != ""; {
+					if seen[cur] {
+						break
+					}
+					seen[cur] = true
+					if _, inSet := runSet[cur]; !inSet {
+						anc := toRawByID[cur]
+						if anc == nil {
+							break
+						}
+						prev := fromRawByID[cur]
+						if prev == nil || prev.Checksum != anc.Checksum {
+							return false
+						}
+					}
+					if anc := toRawByID[cur]; anc != nil {
+						cur = anc.After
+					} else {
+						break
+					}
+				}
+				return true
+			}
+			var runs []*RawSQL
+			for _, tp := range runSet {
+				if canRunInline(tp) {
+					runs = append(runs, tp)
+					ranRaw[tp.ID] = true
+				}
+			}
+			sort.Slice(runs, func(i, j int) bool { return toRawIdx[runs[i].ID] < toRawIdx[runs[j].ID] })
+			c.alter.runRawSQL = runs
+			if len(runs) > 0 {
+				c.addHazard(HazardRawSQL, "", fmt.Sprintf(
+					"The alteration takes down and reruns dependent raw SQL: %s; the planner cannot judge what it does.",
+					strings.Join(dropIDs, ", ")))
+			} else {
+				c.addHazard(HazardRawSQL, "", fmt.Sprintf(
+					"The alteration takes down dependent raw SQL before changing the column: %s; the planner cannot judge what it does.",
+					strings.Join(dropIDs, ", ")))
+			}
 		}
 		d.add(c)
 	}
-	return dropped, created
+	return droppedViews, createdViews, droppedRaw, ranRaw, nil
+}
+
+// rawSQLDescendants returns every piece that runs after rootID directly or
+// through other pieces.
+func rawSQLDescendants(rootID string, children map[string][]*RawSQL) []*RawSQL {
+	var out []*RawSQL
+	seen := map[string]bool{rootID: true}
+	queue := append([]*RawSQL(nil), children[rootID]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur.ID] {
+			continue
+		}
+		seen[cur.ID] = true
+		out = append(out, cur)
+		queue = append(queue, children[cur.ID]...)
+	}
+	return out
 }
 
 // readsColumn reports whether a view reads table.column.

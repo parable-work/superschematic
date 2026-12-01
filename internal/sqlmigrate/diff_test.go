@@ -280,6 +280,8 @@ func TestDialectSeam(t *testing.T) {
 	want := []string{
 		"expand addColumn table/order/column/discount",
 		"expand copyTable table/order_line",
+		"expand addCheck table/order/constraint/ck_order_discount",
+		"expand validateCheck table/order/constraint/ck_order_discount",
 		"contract copyTable table/order",
 	}
 	if strings.Join(ops, "\n") != strings.Join(want, "\n") {
@@ -289,10 +291,10 @@ func TestDialectSeam(t *testing.T) {
 		t.Fatalf("rebuilds = %v", fake.rebuilds)
 	}
 	// The rebuild of order copies the tables that reference it too.
-	if got := fake.rebuilds[0]; got != "order_line expand 2: quantity DOUBLE PRECISION sku VARCHAR(16) [order_line]" {
+	if got := fake.rebuilds[0]; got != "order_line expand 3: quantity DOUBLE PRECISION sku VARCHAR(16) [order_line]" {
 		t.Errorf("first rebuild = %q", got)
 	}
-	if got := fake.rebuilds[1]; got != "order contract 1: note dropped [order order_label order_line]" {
+	if got := fake.rebuilds[1]; got != "order contract 2: note dropped [order order_label order_line]" {
 		t.Errorf("second rebuild = %q", got)
 	}
 	// The shared hazards of every change a rebuild makes ride on its step.
@@ -305,8 +307,8 @@ func TestDialectSeam(t *testing.T) {
 	if got := classes["table/order_line"]; len(got) < 3 {
 		t.Errorf("the order_line rebuild carries %v", got)
 	}
-	if got := classes["table/order"]; len(got) != 2 || got[0] != HazardDestructive || got[1] != HazardCopyTable {
-		t.Errorf("the order rebuild carries %v, want destructive and copy-table", got)
+	if got := classes["table/order"]; len(got) != 3 || got[0] != HazardDestructive || got[1] != HazardDataDependent || got[2] != HazardCopyTable {
+		t.Errorf("the order rebuild carries %v, want destructive, data-dependent and copy-table", got)
 	}
 }
 

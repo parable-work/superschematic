@@ -1,0 +1,32 @@
+{
+  "dialect": "postgres",
+  "from": "d5336e836e3cef89177f6ff9fffa19ea9d03683fa371075399805a7983d531ca",
+  "hash": "d30fcffa0f135d3faddd2a94d55603d5ee0f6cff5acac0541cde64e9feaf3854",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_tags",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_tags CHECK (cardinality(tags) \u003e= 1 AND tags \u003c@ ARRAY['placed', 'shipped', 'cancelled']::text[]) NOT VALID"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_tags"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    }
+  ],
+  "to": "61c649b7c75c87b4fb9c3a33d574e754e44c9ccf2334909435021dd86477d8eb",
+  "toModel": null,
+  "version": 1
+}

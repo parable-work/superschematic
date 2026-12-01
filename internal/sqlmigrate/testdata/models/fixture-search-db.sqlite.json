@@ -12,6 +12,32 @@
       "id": "search_index_fts",
       "origin": "SearchIndex",
       "position": "indexes",
+      "reads": [
+        {
+          "column": "body",
+          "table": "search_index"
+        },
+        {
+          "column": "comments",
+          "table": "search_index"
+        },
+        {
+          "column": "files",
+          "table": "search_index"
+        },
+        {
+          "column": "source_key",
+          "table": "search_index"
+        },
+        {
+          "column": "source_table",
+          "table": "search_index"
+        },
+        {
+          "column": "title",
+          "table": "search_index"
+        }
+      ],
       "statements": [
         "DROP TRIGGER IF EXISTS \"search_index_fts_delete\"",
         "DROP TRIGGER IF EXISTS \"search_index_fts_update\"",
@@ -28,6 +54,13 @@
   "service": "fixture-search-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_account_email"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -232,6 +265,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_file_released_queue_content_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -401,6 +442,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_grant_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -645,6 +694,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_code_code_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -879,6 +936,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_token_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1021,6 +1086,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_role_name"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1069,6 +1142,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "text_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_search_index_text_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1308,6 +1389,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_session_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1444,6 +1533,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_unit_attachments_content_hash"
+        },
+        {
+          "column": "media_type",
+          "maxLength": 255,
+          "name": "ck_unit_attachments_media_type"
+        },
+        {
+          "column": "size",
+          "max": 9007199254740991,
+          "min": 0,
+          "name": "ck_unit_attachments_size"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1582,6 +1690,26 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "last_message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_conversations_last_message"
+        },
+        {
+          "column": "last_reaction",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_conversations_last_reaction"
+        },
+        {
+          "column": "last_stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_conversations_last_stand"
+        }
+      ],
       "columns": [
         {
           "name": "conversation",
@@ -1623,6 +1751,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_deliveries_attempts"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_deliveries_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1747,6 +1889,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "chunk_offset",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_drafts_chunk_offset"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_drafts_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1817,6 +1973,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_edits_message"
+        },
+        {
+          "column": "number",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_edits_number"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1919,6 +2089,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "read_up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_follows_read_up_to"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_follows_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2001,6 +2185,38 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "draft_length",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_messages_draft_length"
+        },
+        {
+          "column": "edits",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_messages_edits"
+        },
+        {
+          "column": "quotes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_messages_quotes"
+        },
+        {
+          "column": "stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_messages_stand"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_messages_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2181,6 +2397,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_reactions_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2263,6 +2487,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_unit_comments_reads_up_to"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2333,6 +2565,12 @@
           "maxLength": 100,
           "minLength": 1,
           "name": "ck_user_api_key_name"
+        },
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_user_api_key_token_hash"
         }
       ],
       "columns": [

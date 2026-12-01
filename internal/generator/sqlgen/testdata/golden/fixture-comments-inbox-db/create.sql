@@ -13,7 +13,8 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE account (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   email CITEXT NOT NULL,
-  UNIQUE (email)
+  UNIQUE (email),
+  CONSTRAINT ck_account_email CHECK (length(email) <= 255)
 );
 
 COMMENT ON TABLE account IS 'A person who signs in.';
@@ -37,7 +38,8 @@ CREATE TABLE delivery (
   read_at TIMESTAMPTZ,
   failed_at TIMESTAMPTZ,
   acknowledged_at TIMESTAMPTZ,
-  ended_at TIMESTAMPTZ
+  ended_at TIMESTAMPTZ,
+  CONSTRAINT ck_delivery_attempt CHECK (attempt >= -9007199254740991 AND attempt <= 9007199254740991)
 );
 
 COMMENT ON TABLE delivery IS 'Generated from schema type: Delivery';
@@ -62,7 +64,9 @@ CREATE TABLE notice (
   read_at TIMESTAMPTZ,
   acknowledged_at TIMESTAMPTZ,
   acknowledged_via TEXT,
-  digested_at TIMESTAMPTZ
+  digested_at TIMESTAMPTZ,
+  CONSTRAINT ck_notice_reference CHECK (reference >= -9007199254740991 AND reference <= 9007199254740991),
+  CONSTRAINT ck_notice_escalation CHECK (escalation >= -9007199254740991 AND escalation <= 9007199254740991)
 );
 
 COMMENT ON TABLE notice IS 'The notifier''s tables, which the build fills (D153).';
@@ -115,7 +119,8 @@ CREATE TABLE oauth_code (
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
-  UNIQUE (code_hash)
+  UNIQUE (code_hash),
+  CONSTRAINT ck_oauth_code_code_hash CHECK (length(code_hash) >= 64 AND length(code_hash) <= 64 AND code_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_code IS 'An OAuth authorization request: pending while its user consents, then the code its client redeems once.';
@@ -143,7 +148,8 @@ CREATE TABLE oauth_token (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_oauth_token_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_token IS 'An OAuth access or refresh token: the grant that issued it, the SHA-256 of its text, and when it ends.';
@@ -152,7 +158,8 @@ CREATE TABLE role (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" CITEXT NOT NULL,
   permissions TEXT[] DEFAULT '{}' NOT NULL,
-  UNIQUE ("name")
+  UNIQUE ("name"),
+  CONSTRAINT ck_role_name CHECK (length("name") >= 1 AND length("name") <= 255 AND "name" ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')
 );
 
 COMMENT ON TABLE role IS 'A named set of permissions.';
@@ -165,7 +172,8 @@ CREATE TABLE "session" (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   last_seen_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_session_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE "session" IS 'A signed-in session: the user it signs in, the SHA-256 of its token, and when it ends.';
@@ -191,7 +199,10 @@ CREATE TABLE ticket_comments_conversations (
   last_message BIGINT,
   last_reaction BIGINT,
   last_stand BIGINT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_ticket_comments_conversations_last_message CHECK (last_message >= -9007199254740991 AND last_message <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_conversations_last_reaction CHECK (last_reaction >= -9007199254740991 AND last_reaction <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_conversations_last_stand CHECK (last_stand >= -9007199254740991 AND last_stand <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_conversations IS 'On a table, one row per row that has had a message, kept for the table as a whole: the greatest message id, reaction number and stand the row''s conversation has given. Every write of a conversation moves its row''s version, which holds two writes of one conversation apart; a delete of the row leaves it, so a row re-created with the key numbers on from it and never reuses an id.';
@@ -211,7 +222,9 @@ CREATE TABLE ticket_comments_deliveries (
   attempts BIGINT,
   error TEXT,
   created_at TIMESTAMPTZ,
-  settled_at TIMESTAMPTZ
+  settled_at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_deliveries_message CHECK (message >= -9007199254740991 AND message <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_deliveries_attempts CHECK (attempts >= -9007199254740991 AND attempts <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_deliveries IS 'On a table, one row per message and subject that should hear of it, keyed by the message and the subject: each subject a message that comes to stand mentions and each follower of its thread but its author, and each subject an edit adds a mention of. A notifier or an agent dispatcher outside the core claims and settles them with claimDeliveries and settleDeliveries; the core sends nothing. The inbox reads its mentions from them. A delete or a purge of the message deletes them but the claimed ones, and so does a delete of the row.';
@@ -222,7 +235,9 @@ CREATE TABLE ticket_comments_drafts (
   chunk TEXT NOT NULL,
   message BIGINT,
   chunk_offset BIGINT,
-  text TEXT
+  text TEXT,
+  CONSTRAINT ck_ticket_comments_drafts_message CHECK (message >= -9007199254740991 AND message <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_drafts_chunk_offset CHECK (chunk_offset >= -9007199254740991 AND chunk_offset <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_drafts IS 'On a table, one row per chunk a non-empty appendDraft added to a composing message''s draft, keyed by the message and the chunk''s offset: the draft is its chunks in offset order. A finish, an interrupt, a delete or a purge of the message deletes them, and so does a delete of the row.';
@@ -238,7 +253,10 @@ CREATE TABLE ticket_comments_edits (
   mentions JSONB,
   by TEXT,
   for_subject TEXT,
-  at TIMESTAMPTZ
+  at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_edits_message CHECK (message >= -9007199254740991 AND message <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_edits_number CHECK (number >= -9007199254740991 AND number <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_edits_body CHECK (body ~ '^[\s\S]*$')
 );
 
 COMMENT ON TABLE ticket_comments_edits IS 'On a table, one row per edit of a message, keyed by the message and the edit''s number: what the message held before the edit, who made it and when. A delete or a purge of the message deletes them, and so does a delete of the row.';
@@ -251,7 +269,9 @@ CREATE TABLE ticket_comments_follows (
   subject TEXT,
   followed BOOLEAN,
   read_up_to BIGINT,
-  updated_at TIMESTAMPTZ
+  updated_at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_follows_thread CHECK (thread >= -9007199254740991 AND thread <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_follows_read_up_to CHECK (read_up_to >= -9007199254740991 AND read_up_to <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_follows IS 'On a table, one row per subject and thread it has state on, keyed by the thread and the subject: whether it follows the thread, and its read marker on the thread''s replies. A message that stands makes its author follow its thread, and its mentions too, but not a role:<name>; follow sets it, and markRead with a thread moves its marker. A purge of the thread, and a delete of the row, deletes them.';
@@ -280,7 +300,13 @@ CREATE TABLE ticket_comments_messages (
   resolved_for TEXT,
   resolved_at TIMESTAMPTZ,
   draft_length BIGINT,
-  last_append_at TIMESTAMPTZ
+  last_append_at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_messages_thread CHECK (thread >= -9007199254740991 AND thread <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_messages_quotes CHECK (quotes >= -9007199254740991 AND quotes <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_messages_body CHECK (body ~ '^[\s\S]*$'),
+  CONSTRAINT ck_ticket_comments_messages_stand CHECK (stand >= -9007199254740991 AND stand <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_messages_edits CHECK (edits >= -9007199254740991 AND edits <= 9007199254740991),
+  CONSTRAINT ck_ticket_comments_messages_draft_length CHECK (draft_length >= -9007199254740991 AND draft_length <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_messages IS 'On a table, one row per message of the row''s conversation, keyed by its id: its thread and the message it quotes, its author, its state, its body, blocks and mentions, when it was posted and last edited, how many edits it has had, whether it is pinned, the clientId it was posted with, and for a top-level message who resolved its thread and when. A deleted message keeps its row; a purged one loses it. A delete of the row deletes them.';
@@ -293,7 +319,8 @@ CREATE TABLE ticket_comments_reactions (
   emoji TEXT,
   subject TEXT,
   for_subject TEXT,
-  at TIMESTAMPTZ
+  at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_reactions_message CHECK (message >= -9007199254740991 AND message <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_reactions IS 'On a table, one row per reaction a subject holds on a message, keyed by its number on the row, which orders reactions: the message, the emoji, the subject and when. unreact deletes the caller''s; a delete or a purge of the message deletes them, and so does a delete of the row.';
@@ -303,7 +330,8 @@ CREATE TABLE ticket_comments_reads (
   ticket_id UUID NOT NULL,
   subject TEXT NOT NULL,
   up_to BIGINT,
-  read_at TIMESTAMPTZ
+  read_at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_comments_reads_up_to CHECK (up_to >= -9007199254740991 AND up_to <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_comments_reads IS 'On a table, one row per subject that has a read marker on the row''s conversation, keyed by the subject: the greatest stand of the top-level messages it has read, and when it last moved. markRead and a subject''s own top-level message move it, never back. A delete of the row deletes them.';
@@ -319,7 +347,8 @@ CREATE TABLE user_api_key (
   last_used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
   UNIQUE (token_hash),
-  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100)
+  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100),
+  CONSTRAINT ck_user_api_key_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE user_api_key IS 'An API key: the user it calls as, its name, the SHA-256 of its token, and when it ends.';
@@ -379,7 +408,8 @@ CREATE TABLE ticket_event_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_ticket_event_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_event_queue IS 'The events Ticket''s behaviors emit about its rows, one message per event, written in the command''s transaction, which a behavior worker hands to the project''s handler (D104).';

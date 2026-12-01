@@ -112,13 +112,15 @@ func (d *differ) expandedModel() (*Model, error) {
 		}
 	}
 
-	m.RawSQL = append(m.RawSQL, d.to.RawSQL...)
-	declared := map[string]bool{}
-	for _, p := range d.to.RawSQL {
-		declared[p.ID] = true
+	undoInContract := map[string]bool{}
+	for _, c := range d.changes {
+		if c.phase == Contract && c.op == opUndoRawSQL {
+			undoInContract[c.oldRaw.ID] = true
+		}
 	}
+	m.RawSQL = append(m.RawSQL, d.to.RawSQL...)
 	for _, p := range d.from.RawSQL {
-		if !declared[p.ID] {
+		if undoInContract[p.ID] {
 			m.RawSQL = append(m.RawSQL, p)
 		}
 	}

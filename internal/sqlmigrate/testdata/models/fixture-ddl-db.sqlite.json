@@ -107,6 +107,12 @@
     {
       "checks": [
         {
+          "column": "amount_cents",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_line_item_amount_cents"
+        },
+        {
           "column": "confidence",
           "max": 1,
           "min": 0,

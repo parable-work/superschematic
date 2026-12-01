@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "84f61ca3706020c4a7dc3db413bcfee163ba2f72705e61b8fe3e4bb122739a71",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "a2b8bd9f1a67ed9074eb6b5208c5d800f1128798350f2f928140ff867f627039",
   "renames": [
     "product.title=product.heading"
   ],
@@ -37,7 +37,7 @@
       "transactional": true
     }
   ],
-  "to": "54be66f34c96b72ade18d4002c5303176eb3d6dc1102325d64fecdc94fdcae54",
+  "to": "e869e6cd45512642b8297dd55559a842fc39512534282dd6b94b0abc3ad6fc79",
   "toModel": null,
   "version": 1
 }

@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "a402030387b66c9702fc9c171173bd10102c97ff3db4ef07168f1a698228bcd6",
-  "from": "67b00861c8030aae70e96960b765f9232bb64285f86d832296abb96f1fdee4fe",
-  "hash": "0c08e2dcb9f3d77c66489b6cb05b97e8ac5e253a737a095c9e464a88a78d6fea",
+  "expanded": "b73d14cf6b8d8ebdde87d1e20b2973b3e887d433dce5b512cd2705349be1a29f",
+  "from": "c51e96036f8931e23239e63f5b1626246bca523f153f7c9e35c3fb4591a06884",
+  "hash": "835423f64342ef39b6deea91454badbf44d2b48a2b5a2d171e829232393b9f36",
   "service": "shop-db",
   "steps": [
     {
@@ -25,6 +25,16 @@
     },
     {
       "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME CONSTRAINT ck_order_revision TO ck_order_rev"
+      ],
+      "subject": "table/order/constraint/ck_order_rev",
+      "transactional": true
+    },
+    {
+      "index": 3,
       "op": "dropTrigger",
       "phase": "expand",
       "statements": [
@@ -34,7 +44,7 @@
       "transactional": true
     },
     {
-      "index": 3,
+      "index": 4,
       "op": "createFunction",
       "phase": "expand",
       "statements": [
@@ -44,7 +54,7 @@
       "transactional": true
     },
     {
-      "index": 4,
+      "index": 5,
       "op": "createTrigger",
       "phase": "contract",
       "statements": [
@@ -54,7 +64,7 @@
       "transactional": true
     },
     {
-      "index": 5,
+      "index": 6,
       "op": "dropFunction",
       "phase": "contract",
       "statements": [
@@ -64,7 +74,7 @@
       "transactional": true
     }
   ],
-  "to": "ecdfe3a85279d09013db540c6daa87d43a9b829148672a60a274f8c6ce1edfd1",
+  "to": "53f87ed4746928b2dded8ad05b0d6e9b9100aff8fdaeb42c887f9f89b6e42ccd",
   "toModel": null,
   "version": 1
 }

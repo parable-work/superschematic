@@ -3,6 +3,14 @@
   "service": "fixture-references-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_attachment_released_queue_content_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -172,6 +180,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_note_attachments_content_hash"
+        },
+        {
+          "column": "media_type",
+          "maxLength": 255,
+          "name": "ck_note_attachments_media_type"
+        },
+        {
+          "column": "size",
+          "max": 9007199254740991,
+          "min": 0,
+          "name": "ck_note_attachments_size"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -534,6 +561,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_ticket_attachments_content_hash"
+        },
+        {
+          "column": "media_type",
+          "maxLength": 255,
+          "name": "ck_ticket_attachments_media_type"
+        },
+        {
+          "column": "size",
+          "max": 9007199254740991,
+          "min": 0,
+          "name": "ck_ticket_attachments_size"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -672,6 +718,26 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "last_message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_conversations_last_message"
+        },
+        {
+          "column": "last_reaction",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_conversations_last_reaction"
+        },
+        {
+          "column": "last_stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_conversations_last_stand"
+        }
+      ],
       "columns": [
         {
           "name": "conversation",
@@ -713,6 +779,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_deliveries_attempts"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_deliveries_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -837,6 +917,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "chunk_offset",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_drafts_chunk_offset"
+        },
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_drafts_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -907,6 +1001,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_edits_message"
+        },
+        {
+          "column": "number",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_edits_number"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1009,6 +1117,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "read_up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_follows_read_up_to"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_follows_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1091,6 +1213,38 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "draft_length",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_messages_draft_length"
+        },
+        {
+          "column": "edits",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_messages_edits"
+        },
+        {
+          "column": "quotes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_messages_quotes"
+        },
+        {
+          "column": "stand",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_messages_stand"
+        },
+        {
+          "column": "thread",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_messages_thread"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1271,6 +1425,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "message",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_reactions_message"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1353,6 +1515,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "up_to",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_ticket_comments_reads_up_to"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",

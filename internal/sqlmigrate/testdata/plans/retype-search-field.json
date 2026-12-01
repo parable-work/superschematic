@@ -1,9 +1,19 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "cf42597d5c90bb018fc138ffd3db7d751da73a4cdca63445d361d1984d6b569b",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "70fb0624634313afea5f037c1d559c1089434e9f08f7203d5e9a869e09ebe166",
   "service": "shop-db",
   "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product DROP CONSTRAINT ck_product_title"
+      ],
+      "subject": "table/product/constraint/ck_product_title",
+      "transactional": true
+    },
     {
       "hazards": [
         {
@@ -19,7 +29,7 @@
           "subject": "table/product/column/title"
         }
       ],
-      "index": 1,
+      "index": 2,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
@@ -29,7 +39,7 @@
       "transactional": true
     },
     {
-      "index": 2,
+      "index": 3,
       "op": "createIndex",
       "phase": "expand",
       "recovery": [
@@ -42,7 +52,7 @@
       "transactional": false
     }
   ],
-  "to": "f84a76601c932080b3f159dce99d44f058b765f99f8265d973cadaa2e9d20e69",
+  "to": "a09bc9bf1eccc7b28f7861c51ff0665371c23f7677b5c48ed508ad72f57b5d0c",
   "toModel": null,
   "version": 1
 }

@@ -46,11 +46,11 @@ func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string) (string,
 
 // ColumnCheck is ColumnCheck under the policy: with NoColumnChecks, no
 // column has one.
-func (p DDLPolicy) ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef) (Check, bool) {
+func (p DDLPolicy) ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef) (Check, bool) {
 	if p.NoColumnChecks {
 		return Check{}, false
 	}
-	return ColumnCheck(field, column, columnType, enum)
+	return ColumnCheck(field, column, columnType, enum, scalar)
 }
 
 // ImpliedNowDefault is ImpliedNowDefault under the policy: with

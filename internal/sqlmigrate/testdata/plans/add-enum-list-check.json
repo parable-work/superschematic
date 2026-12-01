@@ -1,0 +1,40 @@
+{
+  "dialect": "postgres",
+  "expanded": "aba2a970c029998a962fc7f034e5f789592a48758d8acba5e5155562260000a7",
+  "from": "aba2a970c029998a962fc7f034e5f789592a48758d8acba5e5155562260000a7",
+  "hash": "a5e5e059ca5e2395a42042b33f6176b1e774c8a04a17b5d5f38d70f019e56214",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_tags CHECK (cardinality(tags) \u003e= 1 AND tags \u003c@ ARRAY['placed', 'shipped']::text[]) NOT VALID"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/constraint/ck_order_tags",
+          "reason": "Order.tags gets a CHECK in the database: validating ck_order_tags fails when a row of order holds a list with fewer than 1 elements or an element other than 'placed', 'shipped'.",
+          "subject": "table/order/constraint/ck_order_tags"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_tags"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    }
+  ],
+  "to": "d5336e836e3cef89177f6ff9fffa19ea9d03683fa371075399805a7983d531ca",
+  "toModel": null,
+  "version": 1
+}

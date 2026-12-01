@@ -1,5 +1,5 @@
 import { Identity } from "superscalar";
-import { Nullable } from "@superschematic/schema";
+import { Default, Nullable } from "@superschematic/schema";
 import { AutoGenerate, Relation, key } from "@superschematic/db";
 
 // Referenced parent table.
@@ -8,9 +8,9 @@ export abstract class Parent {
   id: AutoGenerate<Identity.UUID>;
 }
 
-// Child with four relation forms: a bare relation (default onDelete), two
-// with explicit onDelete actions, and a nullable one that SET NULL clears, so
-// one load covers every positive case.
+// Child with relation forms covering every onDelete action: bare (default
+// CASCADE), RESTRICT, NO ACTION, nullable SET NULL, required SET DEFAULT with
+// a Default, and nullable SET DEFAULT.
 export abstract class Child {
   @key
   id: AutoGenerate<Identity.UUID>;
@@ -18,4 +18,9 @@ export abstract class Child {
   parentRestrict: Relation<Parent, { onDelete: "RESTRICT" }>;
   parentNoAction: Relation<Parent, { onDelete: "NO ACTION" }>;
   parentSetNull: Nullable<Relation<Parent, { onDelete: "SET NULL" }>>;
+  parentSetDefault: Default<
+    Relation<Parent, { onDelete: "SET DEFAULT" }>,
+    "00000000-0000-4000-8000-000000000001"
+  >;
+  parentSetDefaultNullable: Nullable<Relation<Parent, { onDelete: "SET DEFAULT" }>>;
 }

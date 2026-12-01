@@ -12,6 +12,16 @@
       "id": "category_totals",
       "origin": "LineItem",
       "position": "indexes",
+      "reads": [
+        {
+          "column": "amount_cents",
+          "table": "line_item"
+        },
+        {
+          "column": "category_id",
+          "table": "line_item"
+        }
+      ],
       "statements": [
         "DROP MATERIALIZED VIEW IF EXISTS category_totals",
         "CREATE MATERIALIZED VIEW IF NOT EXISTS category_totals AS\n      SELECT category_id, sum(amount_cents) AS total_cents, count(*) AS line_count\n      FROM line_item\n      GROUP BY category_id",
@@ -136,6 +146,12 @@
     },
     {
       "checks": [
+        {
+          "column": "amount_cents",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_line_item_amount_cents"
+        },
         {
           "column": "confidence",
           "max": 1,

@@ -233,6 +233,9 @@ func (postgresDialect) addColumn(c *change) *Step {
 func (postgresDialect) alter(c *change) *Step {
 	a := c.alter
 	var statements []string
+	for _, p := range a.dropRawSQL {
+		statements = append(statements, p.Down...)
+	}
 	for _, v := range a.dropViews {
 		statements = append(statements, "DROP VIEW "+qualifiedView(v))
 	}
@@ -272,6 +275,9 @@ func (postgresDialect) alter(c *change) *Step {
 	}
 	for _, v := range a.createViews {
 		statements = append(statements, createViewSQL(v)...)
+	}
+	for _, p := range a.runRawSQL {
+		statements = append(statements, p.Statements...)
 	}
 	step := stepFor(c, statements...)
 	if rewrites {

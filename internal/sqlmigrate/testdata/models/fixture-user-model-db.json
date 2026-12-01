@@ -105,6 +105,15 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_code_code_hash",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -339,6 +348,15 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_token_token_hash",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -467,6 +485,15 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_session_token_hash",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -551,6 +578,19 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "display_name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_user_display_name"
+        },
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_user_email"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -601,6 +641,13 @@
           "maxLength": 100,
           "minLength": 1,
           "name": "ck_user_api_key_name"
+        },
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_user_api_key_token_hash",
+          "pattern": "^[0-9a-f]{64}$"
         }
       ],
       "columns": [

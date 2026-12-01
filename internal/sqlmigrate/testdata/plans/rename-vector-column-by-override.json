@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "83fb203dfcd654b5a414b5afb557fecb6b76faeffb2272579e0ec7c241819108",
-  "hash": "7a0e6b06664daae9d774fddf811efcb20cc6f902c966e45e0117ca5e4fe055a8",
+  "from": "83d513a65f50880a3c1f199b003c73b6513cd66a962548e7a3d9d5976210d97c",
+  "hash": "0bcf77555a8d527cf2e0f4e080f289e603fc4ce9c726c1772d16754472b22357",
   "service": "shop-db",
   "steps": [
     {
@@ -52,6 +52,26 @@
     },
     {
       "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"catalogItem\" RENAME CONSTRAINT ck_product_price TO \"ck_catalogItem_price\""
+      ],
+      "subject": "table/catalogItem/constraint/ck_catalogItem_price",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"catalogItem\" RENAME CONSTRAINT ck_product_title TO \"ck_catalogItem_title\""
+      ],
+      "subject": "table/catalogItem/constraint/ck_catalogItem_title",
+      "transactional": true
+    },
+    {
+      "index": 6,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -61,7 +81,7 @@
       "transactional": true
     },
     {
-      "index": 5,
+      "index": 7,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -71,7 +91,7 @@
       "transactional": true
     }
   ],
-  "to": "3ff50710b47f0384ed971a27f9d955ffe10bdebe02ee7c0e54b8dfdd94fb4c79",
+  "to": "2c2910763ec914ff4b1b2e93977895a2e1be3fbfbf01b82bce23015e8dcfa110",
   "toModel": null,
   "version": 1
 }

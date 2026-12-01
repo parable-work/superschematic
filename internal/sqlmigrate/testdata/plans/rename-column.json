@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "7e4412acb1bdc270a9dfb0073af8a3f090833756c5b0c84de8246b11cace367b",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "5444e48355caceca1bbf833c6a8917b931202cd66e291194072858092fb322e2",
   "renames": [
     "order.customer_id=order.buyer_id"
   ],
@@ -53,7 +53,7 @@
       "transactional": true
     }
   ],
-  "to": "3ba78e168316999166197cdf73b2bfbad7ffd3d21b633e35f9010778f8bd8ef4",
+  "to": "8f13a01609fba2dcc88f83fdbb4fbab0cddb544a0eb5f3a93a6acdb13069c4ad",
   "toModel": null,
   "version": 1
 }

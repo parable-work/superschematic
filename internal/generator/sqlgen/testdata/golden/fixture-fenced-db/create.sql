@@ -25,7 +25,10 @@ CREATE TABLE delivery (
   proof TEXT,
   run_version BIGINT DEFAULT 0 NOT NULL,
   note TEXT,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_delivery_plan_version CHECK (plan_version >= -9007199254740991 AND plan_version <= 9007199254740991),
+  CONSTRAINT ck_delivery_attempts CHECK (attempts >= -9007199254740991 AND attempts <= 9007199254740991),
+  CONSTRAINT ck_delivery_run_version CHECK (run_version >= -9007199254740991 AND run_version <= 9007199254740991)
 );
 
 COMMENT ON TABLE delivery IS 'A delivery two parties write, neither waiting on the other. The planner
@@ -45,7 +48,9 @@ CREATE TABLE depot (
   "name" TEXT NOT NULL,
   capacity BIGINT NOT NULL,
   revision BIGINT DEFAULT 0 NOT NULL,
-  deleted_at TIMESTAMPTZ
+  deleted_at TIMESTAMPTZ,
+  CONSTRAINT ck_depot_capacity CHECK (capacity >= -9007199254740991 AND capacity <= 9007199254740991),
+  CONSTRAINT ck_depot_revision CHECK (revision >= -9007199254740991 AND revision <= 9007199254740991)
 );
 
 COMMENT ON TABLE depot IS 'A depot parcels wait in. A delete sets deletedAt, which the fence
@@ -58,7 +63,9 @@ CREATE TABLE parcel (
   weight_grams BIGINT NOT NULL,
   note TEXT,
   version BIGINT DEFAULT 0 NOT NULL,
-  UNIQUE (tracking_code)
+  UNIQUE (tracking_code),
+  CONSTRAINT ck_parcel_weight_grams CHECK (weight_grams >= -9007199254740991 AND weight_grams <= 9007199254740991),
+  CONSTRAINT ck_parcel_version CHECK (version >= -9007199254740991 AND version <= 9007199254740991)
 );
 
 COMMENT ON TABLE parcel IS 'A parcel at the desk. Its one fence lists no covers, so every update of

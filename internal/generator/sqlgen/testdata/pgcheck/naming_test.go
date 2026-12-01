@@ -51,7 +51,7 @@ func TestNamingOnPostgres(t *testing.T) {
 	}{
 		{"tables", `SELECT relname FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace = 'public'::regnamespace`, "budgetCategory ledgerNote ledgerNote_history lineItem linePosted"},
 		{"lineItem's columns", `SELECT attname FROM pg_attribute WHERE attrelid = '"lineItem"'::regclass AND attnum > 0 AND NOT attisdropped`, "amountCents categoryId createdAt deletedAt externalId id memo postedOn search_text updatedAt"},
-		{"constraints", `SELECT conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype IN ('c', 'f')`, "ck_budgetCategory_displayName ck_budgetCategory_kind fk_lineItem_categoryId"},
+		{"constraints", `SELECT conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype IN ('c', 'f')`, "ck_budgetCategory_displayName ck_budgetCategory_kind ck_lineItem_amountCents ck_linePosted_amountCents fk_lineItem_categoryId"},
 		{"indexes", `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname NOT LIKE '%_pkey'`, "idx_ledgerNote_history_id_recorded idx_lineItem_postedOn idx_lineItem_search_trgm idx_linePosted_claim_expires_at idx_linePosted_due_at idx_linePosted_updated_at uq_ledgerNote_history_id_version uq_lineItem_external uq_linePosted_ready_key"},
 		{"triggers", `SELECT tgname FROM pg_trigger WHERE NOT tgisinternal`, "trg_ledgerNote_bump_version trg_ledgerNote_capture_history_delete trg_ledgerNote_capture_history_write trg_lineItem_enqueue_linePosted"},
 		{"functions", `SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prorettype = 'trigger'::regtype`, "ledgerNote_capture_history lineItem_enqueue_linePosted"},

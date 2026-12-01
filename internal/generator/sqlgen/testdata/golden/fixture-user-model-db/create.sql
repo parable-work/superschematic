@@ -42,7 +42,8 @@ CREATE TABLE oauth_code (
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
-  UNIQUE (code_hash)
+  UNIQUE (code_hash),
+  CONSTRAINT ck_oauth_code_code_hash CHECK (length(code_hash) >= 64 AND length(code_hash) <= 64 AND code_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_code IS 'An OAuth authorization request: pending while its user consents, then the code its client redeems once.';
@@ -70,7 +71,8 @@ CREATE TABLE oauth_token (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_oauth_token_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_token IS 'An OAuth access or refresh token: the grant that issued it, the SHA-256 of its text, and when it ends.';
@@ -92,7 +94,8 @@ CREATE TABLE "session" (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   last_seen_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_session_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE "session" IS 'A signed-in session: the user it signs in, the SHA-256 of its token, and when it ends.';
@@ -102,7 +105,9 @@ CREATE TABLE "user" (
   email CITEXT NOT NULL,
   display_name VARCHAR(80) NOT NULL,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  UNIQUE (email)
+  UNIQUE (email),
+  CONSTRAINT ck_user_email CHECK (length(email) <= 255),
+  CONSTRAINT ck_user_display_name CHECK (length(display_name) >= 2 AND length(display_name) <= 80)
 );
 
 COMMENT ON TABLE "user" IS 'A person who signs in with their email.';
@@ -118,7 +123,8 @@ CREATE TABLE user_api_key (
   last_used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
   UNIQUE (token_hash),
-  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100)
+  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100),
+  CONSTRAINT ck_user_api_key_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE user_api_key IS 'An API key: the user it calls as, its name, the SHA-256 of its token, and when it ends.';

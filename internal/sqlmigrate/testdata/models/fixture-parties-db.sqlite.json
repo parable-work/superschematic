@@ -3,6 +3,13 @@
   "service": "fixture-parties-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_account_email"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -35,6 +42,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_attachment_released_queue_content_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -135,6 +150,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "code_attempts",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_channel_identity_code_attempts"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -398,6 +421,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "attempt",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_delivery_attempt"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -547,6 +578,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_grant_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -915,6 +954,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_message_attachments_content_hash"
+        },
+        {
+          "column": "media_type",
+          "maxLength": 255,
+          "name": "ck_message_attachments_media_type"
+        },
+        {
+          "column": "size",
+          "max": 9007199254740991,
+          "min": 0,
+          "name": "ck_message_attachments_size"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1139,6 +1197,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "escalation",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_notice_escalation"
+        },
+        {
+          "column": "reference",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_notice_reference"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1590,6 +1662,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_code_code_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -1824,6 +1904,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_oauth_token_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2021,6 +2109,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "reference",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_reply_reference"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2190,6 +2286,25 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "content_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_report_attachments_content_hash"
+        },
+        {
+          "column": "media_type",
+          "maxLength": 255,
+          "name": "ck_report_attachments_media_type"
+        },
+        {
+          "column": "size",
+          "max": 9007199254740991,
+          "min": 0,
+          "name": "ck_report_attachments_size"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2328,6 +2443,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_role_name"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2484,6 +2607,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_session_token_hash"
+        }
+      ],
       "columns": [
         {
           "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
@@ -2573,6 +2704,12 @@
           "maxLength": 100,
           "minLength": 1,
           "name": "ck_user_api_key_name"
+        },
+        {
+          "column": "token_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_user_api_key_token_hash"
         }
       ],
       "columns": [

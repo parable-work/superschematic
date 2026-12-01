@@ -1038,6 +1038,11 @@ type RawSQLDef struct {
 	// Dialects lists the dialects the piece runs on ("postgres", "sqlite").
 	// Empty runs it on every dialect the service is built for.
 	Dialects []string `json:"dialects,omitempty" yaml:"dialects,omitempty"`
+
+	// Reads lists table columns the piece depends on, each as "table.column".
+	// A migration plan unions these with the references it finds by scanning
+	// Up so dependent objects can be taken down around a column retype (D83).
+	Reads []string `json:"reads,omitempty" yaml:"reads,omitempty"`
 }
 
 // The positions of RawSQLDef.After that name no other piece.
@@ -1069,7 +1074,8 @@ type RelationDef struct {
 	Field string `json:"field,omitempty" yaml:"field,omitempty"`
 
 	// OnDelete is the FK ON DELETE action (CASCADE|RESTRICT|NO ACTION|SET
-	// NULL; SET NULL only on a relation that is not required). Empty means
+	// NULL|SET DEFAULT; SET NULL only on a relation that is not required;
+	// SET DEFAULT on a required relation needs a Default). Empty means
 	// the generator default (CASCADE).
 	OnDelete string `json:"onDelete,omitempty" yaml:"onDelete,omitempty"`
 }

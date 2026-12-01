@@ -23,6 +23,9 @@ func TestColumnDefault(t *testing.T) {
 	}
 	list := func(f *ir.FieldDef) { f.TypeRef.IsArray = true }
 	key := func(f *ir.FieldDef) { f.Key = true }
+	rel := func(onDelete string) func(*ir.FieldDef) {
+		return func(f *ir.FieldDef) { f.Relation = &ir.RelationDef{Type: "Parent", OnDelete: onDelete} }
+	}
 	for _, tc := range []struct {
 		name   string
 		field  *ir.FieldDef
@@ -43,6 +46,10 @@ func TestColumnDefault(t *testing.T) {
 		{"key", field("placed", true, key), "TEXT", ""},
 		{"list", field("[]", true, list), "TEXT[]", ""},
 		{"uuid", field("00000000-0000-4000-8000-000000000001", true), "UUID", ""},
+		{"relation uuid", field("00000000-0000-4000-8000-00000000000A", true, rel("SET DEFAULT")), "UUID", "'00000000-0000-4000-8000-00000000000a'"},
+		{"relation invalid uuid", field("not-a-uuid", true, rel("SET DEFAULT")), "UUID", ""},
+		{"nullable relation set default", field("00000000-0000-4000-8000-000000000001", false, rel("SET DEFAULT")), "UUID", "'00000000-0000-4000-8000-000000000001'"},
+		{"nullable relation cascade", field("00000000-0000-4000-8000-000000000001", false, rel("CASCADE")), "UUID", ""},
 		{"timestamp", field("2026-01-02T03:04:05Z", true), "TIMESTAMPTZ", ""},
 		{"jsonb", field("{}", true), "JSONB", ""},
 		{"not a boolean", field("yes", true), "BOOLEAN", ""},
@@ -58,39 +65,125 @@ func TestColumnDefault(t *testing.T) {
 	}
 }
 
+func int64Ptr(n int64) *int64 { return &n }
+
 // TestColumnCheck: an enum column holds its members, a number column its
-// Validate bounds and a text column its length bounds, each as one CHECK;
-// a list, a JSON value and a pattern get none.
+// Validate and scalar bounds (keeping the tighter bound), a text column its
+// length bounds and Postgres-safe pattern, and a 1D list its length bounds
+// and enum-element membership; nested lists, maps, JSONB and Encrypted<T>
+// get none. SQLiteExpression omits Postgres-only patterns and enum-list
+// membership and uses json_array_length() for list length bounds.
 func TestColumnCheck(t *testing.T) {
 	enum := &ir.EnumDef{Name: "Status", Values: []ir.EnumValueDef{{Name: "Placed", SerializedAs: "placed"}, {Name: "Shipped"}, {Name: "It", SerializedAs: "it's"}}}
+	money := &ir.ScalarDef{Name: "Finance.Money", Minimum: int64Ptr(0), Maximum: int64Ptr(9007199254740991)}
+	slug := &ir.ScalarDef{Name: "Identity.Slug", MinLength: 1, MaxLength: 255, Pattern: `^[a-z0-9]+(?:[-_][a-z0-9]+)*$`}
+	jwt := &ir.ScalarDef{Name: "Auth.JWT", Pattern: `^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$`}
 	for _, tc := range []struct {
-		name   string
-		field  *ir.FieldDef
-		column string
-		enum   *ir.EnumDef
-		want   string
+		name       string
+		field      *ir.FieldDef
+		column     string
+		enum       *ir.EnumDef
+		scalar     *ir.ScalarDef
+		wantPG     string
+		wantSQLite string
 	}{
-		{"enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}}, "TEXT", enum, `status IN ('placed', 'Shipped', 'it''s')`},
-		{"bounds", &ir.FieldDef{ValidateMin: floatPtr(0), ValidateMax: floatPtr(1.5)}, "DOUBLE PRECISION", nil, "status >= 0 AND status <= 1.5"},
-		{"minimum", &ir.FieldDef{ValidateMin: floatPtr(-10)}, "BIGINT", nil, "status >= -10"},
-		{"lengths", &ir.FieldDef{ValidateMinLength: intPtr(1), ValidateMaxLength: intPtr(60)}, "VARCHAR(80)", nil, "length(status) >= 1 AND length(status) <= 60"},
-		{"pattern", &ir.FieldDef{ValidatePattern: "^a$"}, "TEXT", nil, ""},
-		{"lengths on a number", &ir.FieldDef{ValidateMaxLength: intPtr(3)}, "BIGINT", nil, ""},
-		{"list of an enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status", IsArray: true}}, "TEXT[]", enum, ""},
-		{"json", &ir.FieldDef{JsonField: true, ValidateMax: floatPtr(1)}, "JSONB", nil, ""},
+		{"enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}}, "TEXT", enum, nil,
+			`status IN ('placed', 'Shipped', 'it''s')`, `status IN ('placed', 'Shipped', 'it''s')`},
+		{"bounds", &ir.FieldDef{ValidateMin: floatPtr(0), ValidateMax: floatPtr(1.5)}, "DOUBLE PRECISION", nil, nil,
+			"status >= 0 AND status <= 1.5", "status >= 0 AND status <= 1.5"},
+		{"minimum", &ir.FieldDef{ValidateMin: floatPtr(-10)}, "BIGINT", nil, nil,
+			"status >= -10", "status >= -10"},
+		{"scalar bounds", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Finance.Money"}}, "BIGINT", nil, money,
+			"status >= 0 AND status <= 9007199254740991", "status >= 0 AND status <= 9007199254740991"},
+		{"scalar bounds intersected with validate", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Finance.Money"}, ValidateMin: floatPtr(-5), ValidateMax: floatPtr(1000)}, "BIGINT", nil, money,
+			"status >= 0 AND status <= 1000", "status >= 0 AND status <= 1000"},
+		{"validate tighter than scalar", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Finance.Money"}, ValidateMin: floatPtr(10), ValidateMax: floatPtr(1e16)}, "BIGINT", nil, money,
+			"status >= 10 AND status <= 9007199254740991", "status >= 10 AND status <= 9007199254740991"},
+		{"lengths", &ir.FieldDef{ValidateMinLength: intPtr(1), ValidateMaxLength: intPtr(60)}, "VARCHAR(80)", nil, nil,
+			"length(status) >= 1 AND length(status) <= 60", "length(status) >= 1 AND length(status) <= 60"},
+		{"scalar lengths and pattern intersected", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Identity.Slug"}, ValidateMinLength: intPtr(3), ValidateMaxLength: intPtr(500)}, "TEXT", nil, slug,
+			`length(status) >= 3 AND length(status) <= 255 AND status ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'`,
+			"length(status) >= 3 AND length(status) <= 255"},
+		{"pattern only", &ir.FieldDef{ValidatePattern: "^[a-z]+$"}, "TEXT", nil, nil,
+			`status ~ '^[a-z]+$'`, ""},
+		{"pattern with single quote", &ir.FieldDef{ValidatePattern: "^a'b$"}, "TEXT", nil, nil,
+			`status ~ '^a''b$'`, ""},
+		{"pattern unsafe for postgres omitted", &ir.FieldDef{ValidatePattern: "^(?=a)[a-z]+$"}, "TEXT", nil, nil,
+			"", ""},
+		{"scalar jwt pattern unsafe for postgres omitted", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Auth.JWT"}}, "TEXT", nil, jwt,
+			"", ""},
+		{"unsafe validate pattern falls back to safe scalar pattern", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Identity.Slug"}, ValidatePattern: "^(?=a).*$"}, "TEXT", nil, slug,
+			`length(status) >= 1 AND length(status) <= 255 AND status ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'`,
+			"length(status) >= 1 AND length(status) <= 255"},
+		{"lengths on a number", &ir.FieldDef{ValidateMaxLength: intPtr(3)}, "BIGINT", nil, nil, "", ""},
+		{"list of an enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status", IsArray: true}}, "TEXT[]", enum, nil,
+			`status <@ ARRAY['placed', 'Shipped', 'it''s']::text[]`, ""},
+		{"list of an enum with list bounds", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status", IsArray: true}, ValidateListMin: intPtr(1), ValidateListMax: intPtr(5)}, "TEXT[]", enum, nil,
+			`cardinality(status) >= 1 AND cardinality(status) <= 5 AND status <@ ARRAY['placed', 'Shipped', 'it''s']::text[]`,
+			"json_array_length(status) >= 1 AND json_array_length(status) <= 5"},
+		{"list of ints with list bounds", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "int", IsArray: true}, ValidateListMin: intPtr(2)}, "BIGINT[]", nil, nil,
+			"cardinality(status) >= 2", "json_array_length(status) >= 2"},
+		{"nested 2d list skipped", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "string", IsArray: true, IsArrayOfArrays: true}, ValidateListMin: intPtr(1)}, "JSONB", nil, nil, "", ""},
+		{"jsonb list skipped", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status", IsArray: true}, JsonField: true, ValidateListMin: intPtr(1)}, "JSONB", enum, nil, "", ""},
+		{"encrypted text skipped", &ir.FieldDef{EncryptedAtRest: true, ValidateMinLength: intPtr(1), ValidatePattern: "^a$"}, "TEXT", nil, nil, "", ""},
+		{"json", &ir.FieldDef{JsonField: true, ValidateMax: floatPtr(1)}, "JSONB", nil, nil, "", ""},
 	} {
-		check, ok := ColumnCheck(tc.field, "status", tc.column, tc.enum)
-		got := ""
+		check, ok := ColumnCheck(tc.field, "status", tc.column, tc.enum, tc.scalar)
+		gotPG, gotSQLite := "", ""
 		if ok {
-			got = check.Expression(QuoteIdentifier)
+			gotPG = check.Expression(QuoteIdentifier)
+			gotSQLite = check.SQLiteExpression(QuoteIdentifier)
 		}
-		if got != tc.want {
-			t.Errorf("%s: check %q, want %q", tc.name, got, tc.want)
+		if gotPG != tc.wantPG {
+			t.Errorf("%s: PG check %q, want %q", tc.name, gotPG, tc.wantPG)
+		}
+		if gotSQLite != tc.wantSQLite {
+			t.Errorf("%s: SQLite check %q, want %q", tc.name, gotSQLite, tc.wantSQLite)
 		}
 	}
-	quoted, _ := ColumnCheck(&ir.FieldDef{ValidateMax: floatPtr(5)}, "order", "BIGINT", nil)
+	quoted, _ := ColumnCheck(&ir.FieldDef{ValidateMax: floatPtr(5)}, "order", "BIGINT", nil, nil)
 	if got := quoted.Expression(QuoteIdentifier); got != `"order" <= 5` {
 		t.Errorf("a keyword column is quoted: %s", got)
+	}
+}
+
+func TestPostgresPatternOK(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		want    bool
+	}{
+		{`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`, true},
+		{`^\+[1-9]\d{1,14}$`, true},
+		{`^[A-Z]{2,3}$`, true},
+		{`^!?/[^\x00\r\n]+$`, true},
+		{`^[\s\S]*$`, true},
+		{`^[A-Za-z0-9_+-]+$`, true},
+		{`^[-a-z]+$`, true},
+		{`^[a-z\-_]+$`, true},
+		{`^a{1,255}$`, true},
+		// Rejected constructs:
+		{``, false},
+		{`^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$`, false}, // invalid character range in Postgres
+		{`^[\w-_]+$`, false},                        // hyphen after shorthand class
+		{`^(?=a)[a-z]+$`, false},                    // lookahead
+		{`^(?!a)[a-z]+$`, false},                    // negative lookahead
+		{`^(?<=a)b$`, false},                        // lookbehind
+		{`^([a-z])\1$`, false},                      // backreference
+		{`^\bword\b$`, false},                       // \b is backspace in Postgres ARE
+		{`^\Bword$`, false},                         // \B differs in Postgres ARE
+		{`^\p{L}+$`, false},                         // Unicode property escape
+		{`^(?i)abc$`, false},                        // inline flag
+		{`^(?P<name>a)$`, false},                    // named capture
+		{`^(?<name>a)$`, false},                     // JS named capture
+		{`^a++$`, false},                            // possessive quantifier
+		{`^\x20a$`, false},                          // Postgres \x consumes following hex digit
+		{`^a{1,256}$`, false},                       // exceeds Postgres DUPMAX (255)
+		{`^a{300}$`, false},                         // exceeds Postgres DUPMAX (255)
+		{`^[unclosed`, false},                       // malformed
+	} {
+		if got := PostgresPatternOK(tc.pattern); got != tc.want {
+			t.Errorf("PostgresPatternOK(%q) = %v, want %v", tc.pattern, got, tc.want)
+		}
 	}
 }
 

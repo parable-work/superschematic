@@ -40,7 +40,10 @@ CREATE TABLE problem_schedules_schedules (
   last_at TIMESTAMPTZ,
   last_outcome TEXT,
   finished_at TIMESTAMPTZ,
-  ended_by TEXT
+  ended_by TEXT,
+  CONSTRAINT ck_problem_schedules_schedules_time_zone CHECK (length(time_zone) <= 100 AND time_zone ~ '^(?:UTC|GMT|[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z][A-Za-z0-9_+-]*)+)$'),
+  CONSTRAINT ck_problem_schedules_schedules_runs CHECK (runs >= -9007199254740991 AND runs <= 9007199254740991),
+  CONSTRAINT ck_problem_schedules_schedules_attempt CHECK (attempt >= -9007199254740991 AND attempt <= 9007199254740991)
 );
 
 COMMENT ON TABLE problem_schedules_schedules IS 'One row per schedule of the row, keyed by its name: its kind and spec, its time zone, its state, when it was set, its next run and the retry of its latest one, how many runs it has had and which attempt of the latest fired last and when, the outcome reported of it, and when and why it finished. A finished schedule stays until its name is set again, or until the row keeps more than max finished ones, when those finished longest ago go.';
@@ -59,7 +62,8 @@ CREATE TABLE problem_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_problem_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE problem_change_queue IS 'The writes of Problem''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -78,7 +82,8 @@ CREATE TABLE problem_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_problem_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE problem_deadline_queue IS 'The deadlines Problem''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
@@ -97,7 +102,8 @@ CREATE TABLE problem_event_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_problem_event_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE problem_event_queue IS 'The events Problem''s behaviors emit about its rows, one message per event, written in the command''s transaction, which a behavior worker hands to the project''s handler (D104).';

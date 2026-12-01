@@ -424,11 +424,12 @@ func createdBy(statement string) (kind, name string, body []sqlToken, ok bool) {
 }
 
 // parseSQLiteCheck reads a CHECK predicate in one of the forms a schema's
-// checks take (sqlutil.Check.Expression), over one of columns: col IN
-// ('a', 'b'), or col >= n, col <= n, length(col) >= n and length(col) <= n
-// joined by AND, each at most once. ok is false for any other predicate,
-// which the model has no form of. The check's column is spelled as columns
-// spells it.
+// checks take (sqlutil.Check.SQLiteExpression), over one of columns: col IN
+// ('a', 'b'), or col >= n, col <= n, length(col) >= n, length(col) <= n,
+// json_array_length(col) >= n and json_array_length(col) <= n joined by
+// AND, each at most once (without mixing value, length and list operands).
+// ok is false for any other predicate, which the model has no form of. The
+// check's column is spelled as columns spells it.
 func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 	tokens := unwrap(lexSQLite(expr))
 	column := func(t sqlToken) (string, bool) {
@@ -456,15 +457,29 @@ func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 		}
 		return check, true
 	}
+	const (
+		operandNone = iota
+		operandNumber
+		operandLength
+		operandListLength
+	)
 	check = &Check{}
+	seenKind := operandNone
 	for _, term := range splitTop(tokens, func(t sqlToken) bool { return t.is("AND") }) {
 		term = unwrap(term)
-		length := len(term) > 4 && term[0].is("length") && term[1].punct("(") && term[3].punct(")")
-		operand := 0
-		if length {
-			operand = 2
+		kind := operandNumber
+		switch {
+		case len(term) > 4 && term[0].is("length") && term[1].punct("(") && term[3].punct(")"):
+			kind = operandLength
+			term = append([]sqlToken{term[2]}, term[4:]...)
+		case len(term) > 4 && term[0].is("json_array_length") && term[1].punct("(") && term[3].punct(")"):
+			kind = operandListLength
 			term = append([]sqlToken{term[2]}, term[4:]...)
 		}
+		if seenKind != operandNone && seenKind != kind {
+			return nil, false
+		}
+		seenKind = kind
 		// term is now: column, < or >, =, an optional sign, a number.
 		if len(term) < 4 || !term[1].punct(">") && !term[1].punct("<") || !term[2].punct("=") {
 			return nil, false
@@ -479,7 +494,8 @@ func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 			number += t.text
 		}
 		lower := term[1].punct(">")
-		if operand == 2 {
+		switch kind {
+		case operandLength:
 			n, err := strconv.Atoi(number)
 			switch {
 			case err != nil, lower && check.MinLength != nil, !lower && check.MaxLength != nil:
@@ -489,17 +505,27 @@ func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 			default:
 				check.MaxLength = &n
 			}
-			continue
-		}
-		f, err := strconv.ParseFloat(number, 64)
-		switch {
-		case err != nil, len(term) > 5, len(term) == 5 && !term[3].punct("-") && !term[3].punct("+"),
-			lower && check.Min != nil, !lower && check.Max != nil:
-			return nil, false
-		case lower:
-			check.Min = &f
+		case operandListLength:
+			n, err := strconv.Atoi(number)
+			switch {
+			case err != nil, lower && check.ListMin != nil, !lower && check.ListMax != nil:
+				return nil, false
+			case lower:
+				check.ListMin = &n
+			default:
+				check.ListMax = &n
+			}
 		default:
-			check.Max = &f
+			f, err := strconv.ParseFloat(number, 64)
+			switch {
+			case err != nil, len(term) > 5, len(term) == 5 && !term[3].punct("-") && !term[3].punct("+"),
+				lower && check.Min != nil, !lower && check.Max != nil:
+				return nil, false
+			case lower:
+				check.Min = &f
+			default:
+				check.Max = &f
+			}
 		}
 	}
 	return check, check.Column != ""

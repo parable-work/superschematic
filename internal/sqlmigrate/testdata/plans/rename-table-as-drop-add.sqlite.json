@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "f7b1671e1531f6739b16e8be01f289a2f0bcab5b29c99e67423c89b6f14ec369",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "bcdc8c7046efe89efed835bbe989ee6e030ce469397bada5b8d1540649be1cce",
+  "expanded": "8f63df5c05cfd00906cc2a1c093c75ca24755935cb5da468d7cbb54ebfb61ee8",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "49f5025b2e142f689124b059635a762aad83c943787ac3706fce631e79b9dcb7",
   "service": "shop-db",
   "steps": [
     {
@@ -20,7 +20,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"tag\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"name\" TEXT COLLATE NOCASE NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "CREATE TABLE \"tag\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"name\" TEXT COLLATE NOCASE NOT NULL CHECK (length(\"name\") \u003e= 1 AND length(\"name\") \u003c= 255),\n  PRIMARY KEY (\"id\")\n)",
         "CREATE UNIQUE INDEX \"tag_name_key\" ON \"tag\" (\"name\")"
       ],
       "subject": "table/tag",
@@ -63,7 +63,7 @@
       "transactional": true
     }
   ],
-  "to": "3ab653610d9054c18950252fbcd3fbfbd85303887fcc0a17a79f5aeb8fbdff8b",
+  "to": "6cfad2f0eeffdb7c58999a7797f8b6e9e4d6ee78322a636d5deefcecec83542c",
   "toModel": null,
   "version": 1
 }

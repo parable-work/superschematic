@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "50428abe55ca5419c3547bb52cadb8d26d22d15acca9e5fe92ef4c744ca7a638",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "a97c9b37aee1972b83a922f3d317eb1392e5f59b5456a93829fba8624798c753",
   "service": "shop-db",
   "steps": [
     {
@@ -9,14 +9,14 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE coupon (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  code TEXT NOT NULL,\n  percent BIGINT NOT NULL,\n  CONSTRAINT coupon_pkey PRIMARY KEY (id),\n  CONSTRAINT coupon_code_key UNIQUE (code)\n)",
+        "CREATE TABLE coupon (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  code TEXT NOT NULL,\n  percent BIGINT NOT NULL,\n  CONSTRAINT coupon_pkey PRIMARY KEY (id),\n  CONSTRAINT coupon_code_key UNIQUE (code),\n  CONSTRAINT ck_coupon_percent CHECK (percent \u003e= -9007199254740991 AND percent \u003c= 9007199254740991)\n)",
         "COMMENT ON TABLE coupon IS 'A discount code.'"
       ],
       "subject": "table/coupon",
       "transactional": true
     }
   ],
-  "to": "e2f9d4591af7de350ff108e1bcebb4cd0e13c36c15ea6084e9e38899e0e72ef6",
+  "to": "c2d61b2eeee2ec8797af5ee7fa1a3720b4aed1fb9ab470941f56bf4033ae3d85",
   "toModel": null,
   "version": 1
 }

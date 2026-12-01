@@ -1,0 +1,71 @@
+{
+  "dialect": "postgres",
+  "from": "0763f3d76da9de9c37215d4f5c995b9d9b9312195357b42e01b6ba5067dcea01",
+  "hash": "22e8b583bacc3dae64c324f855c1950924857d366a96f50bcd1f43ad25865486",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_total"
+      ],
+      "subject": "table/order/constraint/ck_order_total",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order/column/total",
+          "reason": "Order.total changes from BIGINT to DOUBLE PRECISION: the cast truncates or rounds values DOUBLE PRECISION cannot hold exactly.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/column/total",
+          "reason": "The change rewrites order and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order/column/total",
+          "reason": "Order.total changes from BIGINT to DOUBLE PRECISION: servers built from the previous version still read and write BIGINT.",
+          "subject": "table/order/column/total"
+        },
+        {
+          "class": "api-breaking",
+          "id": "api-breaking:view/report.order_summary@report.order_summary",
+          "reader": "report.order_summary",
+          "reason": "The projection view report.order_summary publishes (code VARCHAR(80), total BIGINT, customer_name VARCHAR(80)) and now publishes (code VARCHAR(80), total DOUBLE PRECISION, customer_name VARCHAR(80)): its readers' Arrow schema changes.",
+          "subject": "view/report.order_summary"
+        },
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:table/order/column/total",
+          "reason": "The alteration takes down and reruns dependent raw SQL: customer_totals, customer_totals_idx; the planner cannot judge what it does.",
+          "subject": "table/order/column/total"
+        }
+      ],
+      "index": 2,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "DROP MATERIALIZED VIEW IF EXISTS customer_totals",
+        "DROP VIEW report.order_summary",
+        "ALTER TABLE \"order\"\n  ALTER COLUMN total TYPE DOUBLE PRECISION USING total::DOUBLE PRECISION",
+        "CREATE VIEW report.order_summary WITH (security_barrier = true) AS\n-- Projection column order is the published Arrow contract.\nSELECT -- noqa: ST06\n  base.code,\n  base.total,\n  customer.\"name\" AS customer_name\nFROM \"order\" AS base\n  INNER JOIN customer AS customer ON base.customer_id = customer.id\n",
+        "COMMENT ON VIEW report.order_summary IS 'Orders with their customer''s name, for reporting.'",
+        "DROP MATERIALIZED VIEW IF EXISTS customer_totals",
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS customer_totals AS SELECT customer_id, sum(total) AS total FROM \"order\" GROUP BY customer_id",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_totals_customer ON customer_totals (customer_id)"
+      ],
+      "subject": "table/order/column/total",
+      "transactional": true
+    }
+  ],
+  "to": "47ff2b700c8715efd8b8245b3b5270ca288a875379e74534e15caf5a0b349bdb",
+  "toModel": null,
+  "version": 1
+}

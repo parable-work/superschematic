@@ -1,0 +1,41 @@
+{
+  "dialect": "postgres",
+  "expanded": "61c649b7c75c87b4fb9c3a33d574e754e44c9ccf2334909435021dd86477d8eb",
+  "from": "61c649b7c75c87b4fb9c3a33d574e754e44c9ccf2334909435021dd86477d8eb",
+  "hash": "2cec0a72ac148ec3ace56c9f164cdd2648899a6062adda3dbb4755c4ed0f7ad6",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_tags",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_tags CHECK (cardinality(tags) \u003e= 1 AND tags \u003c@ ARRAY['placed', 'shipped']::text[]) NOT VALID"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/constraint/ck_order_tags",
+          "reason": "Order.tags takes fewer values: validating ck_order_tags fails when a row of order holds 'cancelled'.",
+          "subject": "table/order/constraint/ck_order_tags"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_tags"
+      ],
+      "subject": "table/order/constraint/ck_order_tags",
+      "transactional": true
+    }
+  ],
+  "to": "d5336e836e3cef89177f6ff9fffa19ea9d03683fa371075399805a7983d531ca",
+  "toModel": null,
+  "version": 1
+}

@@ -36,6 +36,7 @@ CREATE TABLE line_item (
   external_id TEXT,
   merchant JSONB,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_line_item_amount_cents CHECK (amount_cents >= -9007199254740991 AND amount_cents <= 9007199254740991),
   CONSTRAINT ck_line_item_confidence CHECK (confidence >= 0 AND confidence <= 1)
 );
 

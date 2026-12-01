@@ -411,6 +411,14 @@ var planCases = []planCase{
 	{name: "change-on-delete-to-set-null",
 		before: func(s *ir.Schema) { addLineProduct(s, "CASCADE") },
 		after:  func(s *ir.Schema) { addLineProduct(s, "SET NULL") }},
+	// SET DEFAULT restores the foreign key column's DEFAULT on delete (D83).
+	{name: "change-on-delete-to-set-default",
+		before: func(s *ir.Schema) { addLineProduct(s, "CASCADE") },
+		after: func(s *ir.Schema) {
+			addLineProduct(s, "SET DEFAULT")
+			def := "00000000-0000-4000-8000-000000000001"
+			fieldNamed(s, "OrderLine", "product").Default = &def
+		}},
 	// Expand renames the foreign key with its column, so contract replaces
 	// it under its new name.
 	{name: "rename-column-and-change-on-delete", after: func(s *ir.Schema) {
@@ -541,6 +549,25 @@ var planCases = []planCase{
 	// A column contract drops takes its check with it.
 	{name: "drop-checked-column", before: func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100) },
 		after: func(s *ir.Schema) { dropField(s, "Order", "note") }},
+	// Pattern CHECKs render on Postgres (~) and are omitted on SQLite (D83).
+	{name: "add-pattern-check",
+		after: func(s *ir.Schema) { fieldNamed(s, "Order", "code").ValidatePattern = `^[a-z]+$` }},
+	// 1D list length CHECKs render as cardinality() on Postgres and
+	// json_array_length() on SQLite (D83).
+	{name: "add-list-check",
+		before: func(s *ir.Schema) { addOrderTags(s, ir.TypeRef{Name: "string", IsArray: true}, nil, nil) },
+		after:  func(s *ir.Schema) { addOrderTags(s, ir.TypeRef{Name: "string", IsArray: true}, intPtr(1), intPtr(5)) }},
+	// 1D enum list CHECKs add <@ ARRAY[...]::text[] on Postgres only;
+	// widening runs in expand and narrowing in contract (D83).
+	{name: "add-enum-list-check",
+		before: func(s *ir.Schema) { addOrderTags(s, ir.TypeRef{Name: "string", IsArray: true}, nil, nil) },
+		after:  func(s *ir.Schema) { addOrderTagEnum(s, intPtr(1), nil, "placed", "shipped") }},
+	{name: "widen-enum-list-check",
+		before: func(s *ir.Schema) { addOrderTagEnum(s, intPtr(1), nil, "placed", "shipped") },
+		after:  func(s *ir.Schema) { addOrderTagEnum(s, intPtr(1), nil, "placed", "shipped", "cancelled") }},
+	{name: "narrow-enum-list-check",
+		before: func(s *ir.Schema) { addOrderTagEnum(s, intPtr(1), nil, "placed", "shipped", "cancelled") },
+		after:  func(s *ir.Schema) { addOrderTagEnum(s, intPtr(1), nil, "placed", "shipped") }},
 
 	// Richer indexes (D83).
 	{name: "add-expression-index", after: func(s *ir.Schema) {
@@ -605,6 +632,16 @@ var planCases = []planCase{
 		zero := "0"
 		fieldNamed(s, "Order", "total").Default = &zero
 	}},
+	// Retyping a column read by raw SQL takes the dependent pieces (and
+	// their After descendants) down before the alteration and recreates them
+	// afterward (D83).
+	{name: "retype-with-raw-sql", before: addOrderRawSQLChained, after: func(s *ir.Schema) {
+		addOrderRawSQLChained(s)
+		retypeOrderTotalToNumber(s)
+	}},
+	// Removing a dependent raw SQL piece while retyping the column it reads
+	// takes it down in expand with the alteration and leaves no contract undo.
+	{name: "retype-with-raw-sql-removed", before: addOrderRawSQLChained, after: retypeOrderTotalToNumber},
 
 	// A queue's key, and the triggers that enqueue its messages (D80).
 	{name: "add-queue-key",
@@ -1069,6 +1106,57 @@ func addOrderStatus(s *ir.Schema, ref ir.TypeRef, values ...string) {
 	}
 	s.Enums["OrderStatus"] = enum
 	addField(s, "Order", &ir.FieldDef{Name: "status", TypeRef: ref})
+}
+
+func addOrderTags(s *ir.Schema, ref ir.TypeRef, listMin, listMax *int) {
+	addField(s, "Order", &ir.FieldDef{
+		Name: "tags", TypeRef: ref, Required: true,
+		ValueRules: ir.ValueRules{ValidateListMin: listMin, ValidateListMax: listMax},
+	})
+}
+
+func addOrderTagEnum(s *ir.Schema, listMin, listMax *int, values ...string) {
+	enum := &ir.EnumDef{Name: "OrderTag"}
+	for _, v := range values {
+		enum.Values = append(enum.Values, ir.EnumValueDef{Name: strings.ToUpper(v[:1]) + v[1:], SerializedAs: v})
+	}
+	s.Enums["OrderTag"] = enum
+	addOrderTags(s, ir.TypeRef{Name: "OrderTag", IsArray: true}, listMin, listMax)
+}
+
+func retypeOrderTotalToNumber(s *ir.Schema) {
+	fieldNamed(s, "Order", "total").TypeRef = ir.TypeRef{Name: "number"}
+	if s.Types["OrderSummary"] != nil {
+		fieldNamed(s, "OrderSummary", "total").TypeRef = ir.TypeRef{Name: "number"}
+	}
+}
+
+// addOrderRawSQLChained declares a materialized view reading order.total and
+// a unique index on it via after (Postgres), plus a view reading order.total
+// on SQLite, so retyping Order.total exercises takedown and recreation on
+// both dialects.
+func addOrderRawSQLChained(s *ir.Schema) {
+	typeNamed(s, "Order").RawSQL = []ir.RawSQLDef{
+		{
+			ID:       "customer_totals",
+			Dialects: []string{"postgres"},
+			Up: "DROP MATERIALIZED VIEW IF EXISTS customer_totals;\n" +
+				"CREATE MATERIALIZED VIEW IF NOT EXISTS customer_totals AS SELECT customer_id, sum(total) AS total FROM \"order\" GROUP BY customer_id",
+			Down: "DROP MATERIALIZED VIEW IF EXISTS customer_totals",
+		},
+		{
+			ID:       "customer_totals_idx",
+			After:    "customer_totals",
+			Dialects: []string{"postgres"},
+			Up:       "CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_totals_customer ON customer_totals (customer_id)",
+		},
+		{
+			ID:       "order_totals",
+			Dialects: []string{"sqlite"},
+			Up:       "CREATE VIEW IF NOT EXISTS order_totals AS SELECT customer_id, sum(total) AS total FROM \"order\" GROUP BY customer_id",
+			Down:     "DROP VIEW IF EXISTS order_totals",
+		},
+	}
 }
 
 // addOrderRawSQL declares two pieces of raw SQL on Order: a materialized

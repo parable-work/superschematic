@@ -795,7 +795,10 @@ func convertTypeToTable(
 
 		// Single object reference: FK column on this table.
 		if !field.JsonField && !field.TypeRef.IsMap && !field.TypeRef.IsArray && relationalTarget {
-			fkColumn, fkConstraint := buildForeignKey(field, schema, scalarMapping)
+			fkColumn, fkConstraint, err := buildForeignKey(typeDef, field, schema, scalarMapping, policy)
+			if err != nil {
+				return table, err
+			}
 			fkColumn.Origin = typeDef.Name + "." + field.Name
 
 			if field.Unique && !field.Key {
@@ -884,9 +887,10 @@ func convertTypeToTable(
 			}
 		}
 
-		// The field's enum or Validate rules are its column's CHECK (D83),
-		// when the naming file's column_checks is on.
-		if check, ok := policy.ColumnCheck(field, columnName, column.Type, lookupEnum(schema, deps, irType)); ok {
+		// The field's enum, scalar bounds, pattern, list rules or Validate
+		// rules are its column's CHECK (D83), when the naming file's
+		// column_checks is on.
+		if check, ok := policy.ColumnCheck(field, columnName, column.Type, lookupEnum(schema, deps, irType), lookupScalar(schema, deps, irType)); ok {
 			table.Checks = append(table.Checks, Check{
 				Column:     columnName,
 				Spec:       check,
@@ -914,6 +918,9 @@ func convertTypeToTable(
 			onDelete := "CASCADE"
 			if field.Relation.OnDelete != "" {
 				onDelete = field.Relation.OnDelete
+			}
+			if !column.Nullable && onDelete == "SET DEFAULT" && column.DefaultValue == "" {
+				return table, fmt.Errorf("%s.%s relation onDelete \"SET DEFAULT\" on a required relation requires a column DEFAULT on %s (%s)", typeDef.Name, field.Name, column.Name, column.Type)
 			}
 			table.ForeignKeys = append(table.ForeignKeys, ForeignKey{
 				Column:          columnName,
@@ -1156,7 +1163,7 @@ func keyFieldType(schema *ir.Schema, typeDef *ir.TypeDef, scalarMapping map[stri
 
 // buildForeignKey generates a foreign key column and constraint for a field
 // referencing another table type.
-func buildForeignKey(field *ir.FieldDef, schema *ir.Schema, scalarMapping map[string]string) (Column, ForeignKey) {
+func buildForeignKey(typeDef *ir.TypeDef, field *ir.FieldDef, schema *ir.Schema, scalarMapping map[string]string, policy sqlutil.DDLPolicy) (Column, ForeignKey, error) {
 	typeName := field.TypeRef.Name
 	columnName := sqlutil.ForeignKeyColumn(field)
 	refTableName := sqlutil.TableNameOf(schema, typeName)
@@ -1167,10 +1174,16 @@ func buildForeignKey(field *ir.FieldDef, schema *ir.Schema, scalarMapping map[st
 		Type:       keyFieldType(schema, schema.Types[typeName], scalarMapping),
 		Nullable:   !field.Required,
 	}
+	if def, ok := policy.ColumnDefault(field, column.Type); ok {
+		column.DefaultValue = def
+	}
 
 	onDelete := "CASCADE"
 	if field.Relation != nil && field.Relation.OnDelete != "" {
 		onDelete = field.Relation.OnDelete
+	}
+	if !column.Nullable && onDelete == "SET DEFAULT" && column.DefaultValue == "" {
+		return Column{}, ForeignKey{}, fmt.Errorf("%s.%s relation onDelete \"SET DEFAULT\" on a required relation requires a column DEFAULT on %s (%s)", typeDef.Name, field.Name, column.Name, column.Type)
 	}
 	refKey := sqlutil.KeyColumnOf(schema.Types[typeName])
 	fk := ForeignKey{
@@ -1183,7 +1196,7 @@ func buildForeignKey(field *ir.FieldDef, schema *ir.Schema, scalarMapping map[st
 		OnDelete:        onDelete,
 	}
 
-	return column, fk
+	return column, fk, nil
 }
 
 // buildJoinTable generates a join table for a many-to-many relationship.

@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "8085cc40dd2c2fb09df0622d131328459cdb59a27dd82f0ef9a524e30fc6ce94",
-  "from": "8085cc40dd2c2fb09df0622d131328459cdb59a27dd82f0ef9a524e30fc6ce94",
-  "hash": "7a21d2a0f9ec64ce0d1a976b4a610218cf217bf5b7e6424089a0a08226c01f2a",
+  "expanded": "992afd8746ad61fc221ea19d62ef963769eef1f8877a24d8a087eb4761347841",
+  "from": "992afd8746ad61fc221ea19d62ef963769eef1f8877a24d8a087eb4761347841",
+  "hash": "16f30449bdb900e1463ef8f3e4211c2acc49bf1af7aeb280b6219ccb7abef992",
   "service": "shop-db",
   "steps": [
     {
@@ -25,7 +25,7 @@
       "phase": "contract",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL,\n  \"product_id\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"product_id\") REFERENCES \"product\" (\"id\") ON DELETE SET NULL\n)",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"product_id\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"product_id\") REFERENCES \"product\" (\"id\") ON DELETE SET NULL\n)",
         "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"product_id\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"product_id\", \"order_id\"\nFROM \"order_line\"",
         "DROP TABLE \"order_line\"",
         "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
@@ -34,7 +34,7 @@
       "transactional": true
     }
   ],
-  "to": "ba0003afa520bd3967ab2dc19552c62aa2bf6b36de8e0b1933c233b8144d504f",
+  "to": "b9f79cd16737f6796b2091de7ca09694735c3818da2af139d9a26a03e47dc462",
   "toModel": null,
   "version": 1
 }

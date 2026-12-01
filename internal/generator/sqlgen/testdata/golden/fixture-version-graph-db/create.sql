@@ -73,7 +73,8 @@ CREATE TABLE part_released (
   rank TEXT COLLATE "C" NOT NULL,
   heading TEXT NOT NULL,
   commit_id UUID NOT NULL,
-  "sequence" BIGINT NOT NULL
+  "sequence" BIGINT NOT NULL,
+  CONSTRAINT ck_part_released_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
 );
 
 COMMENT ON TABLE part_released IS 'The released rows of Part: what each root''s release of the Recipe version graph holds of it. A release rewrites them.';
@@ -98,7 +99,9 @@ CREATE TABLE recipe_commit (
   content_hash TEXT NOT NULL,
   "sequence" BIGINT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  created_by UUID NOT NULL
+  created_by UUID NOT NULL,
+  CONSTRAINT ck_recipe_commit_schema_epoch CHECK (schema_epoch >= -9007199254740991 AND schema_epoch <= 9007199254740991),
+  CONSTRAINT ck_recipe_commit_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
 );
 
 COMMENT ON TABLE recipe_commit IS 'A commit of the Recipe version graph: the exact row versions one ref sealed.';
@@ -112,6 +115,7 @@ CREATE TABLE recipe_patch (
   entity_version BIGINT NOT NULL,
   operation TEXT NOT NULL,
   CONSTRAINT ck_recipe_patch_entity_kind CHECK (entity_kind IN ('cover', 'ingredient', 'note', 'part', 'step', 'tasting', 'utensil')),
+  CONSTRAINT ck_recipe_patch_entity_version CHECK (entity_version >= -9007199254740991 AND entity_version <= 9007199254740991),
   CONSTRAINT ck_recipe_patch_operation CHECK (operation IN ('ADD', 'UPDATE', 'DELETE'))
 );
 
@@ -156,7 +160,8 @@ CREATE TABLE recipe_snapshot_entry (
   entity_key UUID NOT NULL,
   entity_id UUID NOT NULL,
   entity_version BIGINT NOT NULL,
-  CONSTRAINT ck_recipe_snapshot_entry_entity_kind CHECK (entity_kind IN ('cover', 'ingredient', 'note', 'part', 'step', 'tasting', 'utensil'))
+  CONSTRAINT ck_recipe_snapshot_entry_entity_kind CHECK (entity_kind IN ('cover', 'ingredient', 'note', 'part', 'step', 'tasting', 'utensil')),
+  CONSTRAINT ck_recipe_snapshot_entry_entity_version CHECK (entity_version >= -9007199254740991 AND entity_version <= 9007199254740991)
 );
 
 COMMENT ON TABLE recipe_snapshot_entry IS 'One entity of a snapshotted commit of the Recipe version graph, pinned to the row version its tree holds.';
@@ -175,7 +180,8 @@ CREATE TABLE step (
   entity_key UUID DEFAULT gen_random_uuid() NOT NULL,
   ref_id UUID NOT NULL,
   deleted_on_ref BOOLEAN DEFAULT false NOT NULL,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_step_position CHECK (position >= -9007199254740991 AND position <= 9007199254740991)
 );
 
 COMMENT ON TABLE step IS 'One step of a recipe, ordered by position; updatedBy names its row''s writer.';
@@ -200,6 +206,7 @@ CREATE TABLE tasting (
   ref_id UUID NOT NULL,
   deleted_on_ref BOOLEAN DEFAULT false NOT NULL,
   _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_tasting_servings CHECK (servings >= -9007199254740991 AND servings <= 9007199254740991),
   CONSTRAINT ck_tasting_verdict CHECK (verdict IN ('again', 'tweak', 'never'))
 );
 
@@ -232,7 +239,8 @@ CREATE TABLE recipe_committed_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_recipe_committed_queue_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
 );
 
 COMMENT ON TABLE recipe_committed_queue IS 'Sent for each commit of a recipe''s graph, in the transaction that wrote
@@ -250,7 +258,8 @@ CREATE TABLE recipe_published_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_recipe_published_queue_sequence CHECK ("sequence" >= -9007199254740991 AND "sequence" <= 9007199254740991)
 );
 
 COMMENT ON TABLE recipe_published_queue IS 'Sent when a recipe''s release moves to another commit.';

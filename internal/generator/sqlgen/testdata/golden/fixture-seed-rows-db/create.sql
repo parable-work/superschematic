@@ -12,7 +12,8 @@ CREATE EXTENSION IF NOT EXISTS citext;
 
 CREATE TABLE region (
   code CITEXT NOT NULL PRIMARY KEY,
-  "name" TEXT NOT NULL
+  "name" TEXT NOT NULL,
+  CONSTRAINT ck_region_code CHECK (length(code) >= 1 AND length(code) <= 255 AND code ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')
 );
 
 COMMENT ON TABLE region IS 'A region, keyed by the code each row gives as the table''s key.';
@@ -22,7 +23,8 @@ CREATE TABLE reminder (
   member UUID,
   kind TEXT DEFAULT '*' NOT NULL,
   lead_minutes BIGINT NOT NULL,
-  quiet_start TIME
+  quiet_start TIME,
+  CONSTRAINT ck_reminder_lead_minutes CHECK (lead_minutes >= -9007199254740991 AND lead_minutes <= 9007199254740991)
 );
 
 COMMENT ON TABLE reminder IS 'A reminder''s lead time for a member, or for everyone: a row of no
@@ -40,7 +42,9 @@ CREATE TABLE tier (
   limits JSONB,
   note TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  UNIQUE (slug)
+  UNIQUE (slug),
+  CONSTRAINT ck_tier_slug CHECK (length(slug) >= 1 AND length(slug) <= 255 AND slug ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'),
+  CONSTRAINT ck_tier_seats CHECK (seats >= -9007199254740991 AND seats <= 9007199254740991)
 );
 
 COMMENT ON TABLE tier IS 'A tier a workspace subscribes to. The rows are keyed by slug, the

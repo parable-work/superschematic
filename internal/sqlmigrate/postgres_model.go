@@ -268,7 +268,7 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		return nil, err
 	}
 	m.Graphs = graphs
-	m.RawSQL = modelRawSQL(out.RawSQL)
+	m.RawSQL = modelRawSQL(out.RawSQL, m.Tables)
 	for _, s := range out.RoleSeeds {
 		m.Roles = append(m.Roles, modelRole(s, s.InsertSQL(), s.UpdateSQL()))
 	}
@@ -329,13 +329,16 @@ func (q *QueueKey) dedupes() bool {
 	return q != nil && (q.OnDuplicate == ir.QueueOnDuplicateReplace || q.OnDuplicate == ir.QueueOnDuplicateSkip)
 }
 
-// modelRawSQL is the model's raw SQL, in the order it runs.
-func modelRawSQL(pieces []sqlutil.RawSQL) []*RawSQL {
+// modelRawSQL is the model's raw SQL, in the order it runs, with each
+// piece's column dependencies resolved against tables.
+func modelRawSQL(pieces []sqlutil.RawSQL, tables []*Table) []*RawSQL {
 	var out []*RawSQL
 	for _, p := range pieces {
 		out = append(out, &RawSQL{
 			ID: p.ID, Origin: p.Origin, Position: p.Position, After: p.After,
-			Statements: append([]string{}, p.Statements...), Down: append([]string(nil), p.Down...), Checksum: p.Checksum,
+			Statements: append([]string{}, p.Statements...), Down: append([]string(nil), p.Down...),
+			Reads:    resolveRawSQLReads(p.Statements, p.Reads, tables),
+			Checksum: p.Checksum,
 		})
 	}
 	return out
@@ -420,8 +423,10 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 	for _, check := range t.Checks {
 		spec := check.Spec
 		table.Checks = append(table.Checks, &Check{
-			Name: check.Name, Column: check.Column, In: append([]string(nil), spec.In...),
+			Name: check.Name, Column: check.Column,
+			In: append([]string(nil), spec.In...), ElementsIn: append([]string(nil), spec.ElementsIn...),
 			Min: spec.Min, Max: spec.Max, MinLength: spec.MinLength, MaxLength: spec.MaxLength,
+			Pattern: spec.Pattern, ListMin: spec.ListMin, ListMax: spec.ListMax,
 			Variant: spec.Variant,
 		})
 	}

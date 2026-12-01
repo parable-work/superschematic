@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "f07c3b749a72595f28fe345336f972551c4e637c1eb6b755ed8ac706789ba161",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "6727815855e3ea6f855c58202329973be322d3365d326272d9a6a9aaa70fbab3",
   "service": "shop-db",
   "steps": [
     {
@@ -45,13 +45,23 @@
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
+        "ALTER TABLE customer RENAME CONSTRAINT ck_customer_email TO \"ck_customer_emailAddress\""
+      ],
+      "subject": "table/customer/constraint/ck_customer_emailAddress",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
         "ALTER TABLE customer RENAME CONSTRAINT customer_email_key TO \"customer_emailAddress_key\""
       ],
       "subject": "table/customer/constraint/customer_emailAddress_key",
       "transactional": true
     },
     {
-      "index": 4,
+      "index": 5,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -61,7 +71,7 @@
       "transactional": true
     },
     {
-      "index": 5,
+      "index": 6,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -71,7 +81,7 @@
       "transactional": true
     }
   ],
-  "to": "5f1e4df8efd3ebb2c2bb397363e88cc6e04aaf9098848cc4d1ccc3829fcfa69b",
+  "to": "887e632a9c5269404148896f6721ba4d22f62946ec918321af1bbdd058df6b1f",
   "toModel": null,
   "version": 1
 }

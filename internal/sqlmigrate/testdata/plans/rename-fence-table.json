@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "74600a89ef2df7785ba4f36ae14efd8aae88c03d5a49bfd241bbbd83673cac06",
-  "from": "67b00861c8030aae70e96960b765f9232bb64285f86d832296abb96f1fdee4fe",
-  "hash": "18e6900905cb2bfade7820cb89c2baaf81ee0c8fdff96e14ca9fd59678133b97",
+  "expanded": "0536de33d9b6b51d5b9094ae231c98ec95dd9a9aa35a2125c9f20800829738cc",
+  "from": "c51e96036f8931e23239e63f5b1626246bca523f153f7c9e35c3fb4591a06884",
+  "hash": "bbd16259157650997783de59031d0bfe6d8704fa428435e05dc5f967809dbc80",
   "service": "shop-db",
   "steps": [
     {
@@ -92,13 +92,43 @@
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
+        "ALTER TABLE \"purchaseOrder\" RENAME CONSTRAINT ck_order_code TO \"ck_purchaseOrder_code\""
+      ],
+      "subject": "table/purchaseOrder/constraint/ck_purchaseOrder_code",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"purchaseOrder\" RENAME CONSTRAINT ck_order_revision TO \"ck_purchaseOrder_revision\""
+      ],
+      "subject": "table/purchaseOrder/constraint/ck_purchaseOrder_revision",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"purchaseOrder\" RENAME CONSTRAINT ck_order_total TO \"ck_purchaseOrder_total\""
+      ],
+      "subject": "table/purchaseOrder/constraint/ck_purchaseOrder_total",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
         "ALTER TABLE \"purchaseOrder\" RENAME CONSTRAINT fk_order_customer_id TO \"fk_purchaseOrder_customer_id\""
       ],
       "subject": "table/purchaseOrder/constraint/fk_purchaseOrder_customer_id",
       "transactional": true
     },
     {
-      "index": 7,
+      "index": 10,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -108,7 +138,7 @@
       "transactional": true
     },
     {
-      "index": 8,
+      "index": 11,
       "op": "renameIndex",
       "phase": "expand",
       "statements": [
@@ -118,7 +148,7 @@
       "transactional": true
     },
     {
-      "index": 9,
+      "index": 12,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -128,7 +158,7 @@
       "transactional": true
     },
     {
-      "index": 10,
+      "index": 13,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -138,7 +168,7 @@
       "transactional": true
     },
     {
-      "index": 11,
+      "index": 14,
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
@@ -148,7 +178,7 @@
       "transactional": true
     },
     {
-      "index": 12,
+      "index": 15,
       "op": "renameFunction",
       "phase": "expand",
       "statements": [
@@ -158,7 +188,7 @@
       "transactional": true
     },
     {
-      "index": 13,
+      "index": 16,
       "op": "dropTrigger",
       "phase": "expand",
       "statements": [
@@ -168,7 +198,7 @@
       "transactional": true
     },
     {
-      "index": 14,
+      "index": 17,
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
@@ -178,7 +208,7 @@
       "transactional": true
     },
     {
-      "index": 15,
+      "index": 18,
       "op": "commentOnTable",
       "phase": "expand",
       "statements": [
@@ -188,7 +218,7 @@
       "transactional": true
     },
     {
-      "index": 16,
+      "index": 19,
       "op": "createTrigger",
       "phase": "contract",
       "statements": [
@@ -198,7 +228,7 @@
       "transactional": true
     }
   ],
-  "to": "d5b497ffa7ebf4faf92fe8bb5397bd0b2d310495da1e36f35b74fbbe73da8836",
+  "to": "d8ad022fb38a09c679845da88c916f23c561ce576b17a1d2367eef02a609809f",
   "toModel": null,
   "version": 1
 }

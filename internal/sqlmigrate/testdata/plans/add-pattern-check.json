@@ -1,0 +1,50 @@
+{
+  "dialect": "postgres",
+  "expanded": "924c72a5c72b51de3e3dcce628773101acaf1697e300ec16703a627fd5a570a1",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "5c9c574362872ef287cad3fd7c8f1f9a75f71c9dea57ce83212b8c2e9ab84d52",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_code"
+      ],
+      "subject": "table/order/constraint/ck_order_code",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_code CHECK (length(code) \u003e= 2 AND length(code) \u003c= 80 AND code ~ '^[a-z]+$') NOT VALID"
+      ],
+      "subject": "table/order/constraint/ck_order_code",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/constraint/ck_order_code",
+          "reason": "Order.code gets a CHECK in the database: validating ck_order_code fails when a row of order holds a value shorter than 2 characters or longer than 80 characters or not matching ^[a-z]+$.",
+          "subject": "table/order/constraint/ck_order_code"
+        }
+      ],
+      "index": 3,
+      "op": "validateCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_code"
+      ],
+      "subject": "table/order/constraint/ck_order_code",
+      "transactional": true
+    }
+  ],
+  "to": "9e5af7897430542c19d982ce5040a62d8688bfccc208b91080618fc4ee786625",
+  "toModel": null,
+  "version": 1
+}

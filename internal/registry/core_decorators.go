@@ -610,16 +610,16 @@ func wholeNumber(value any) (int, bool) {
 	return 0, false
 }
 
-// rawSQLDef reads @rawSql's options object: id and up, and down, after and
-// dialects when given. Verification checks the SQL and the order
+// rawSQLDef reads @rawSql's options object: id and up, and down, after,
+// dialects and reads when given. Verification checks the SQL and the order
 // (sqlutil.CheckRawSQL).
 func rawSQLDef(args []any) (ir.RawSQLDef, error) {
 	if len(args) != 1 {
-		return ir.RawSQLDef{}, fmt.Errorf("@rawSql takes one options object: { id, up, down?, after?, dialects? }")
+		return ir.RawSQLDef{}, fmt.Errorf("@rawSql takes one options object: { id, up, down?, after?, dialects?, reads? }")
 	}
 	opts, ok := args[0].(map[string]any)
 	if !ok {
-		return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql takes one options object: { id, up, down?, after?, dialects? }")
+		return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql takes one options object: { id, up, down?, after?, dialects?, reads? }")
 	}
 	var raw ir.RawSQLDef
 	for key, value := range opts {
@@ -650,6 +650,18 @@ func rawSQLDef(args []any) (ir.RawSQLDef, error) {
 					return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql dialects must be a list of dialect names")
 				}
 				raw.Dialects = append(raw.Dialects, d)
+			}
+		case "reads":
+			list, ok := value.([]any)
+			if !ok {
+				return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql reads must be a list of table.column names")
+			}
+			for _, e := range list {
+				r, ok := e.(string)
+				if !ok {
+					return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql reads must be a list of table.column names")
+				}
+				raw.Reads = append(raw.Reads, r)
 			}
 		default:
 			return ir.RawSQLDef{}, ArgErrorf(0, "@rawSql options has unknown key %q", key)

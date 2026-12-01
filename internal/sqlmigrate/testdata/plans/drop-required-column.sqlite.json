@@ -1,8 +1,8 @@
 {
   "dialect": "sqlite",
-  "expanded": "d9bc528036d56f16e106f4268ab85e0a543b9dc741179d0c45474227622e42aa",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "81cb41c3cef4b0197f32a1cbce8c6244b7e29df22d902cefb2040193468b6a72",
+  "expanded": "cf1b21dc943f04ae6965d3c8dffca8fec6421f54300a455ea7966b36f237e7cc",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "341b7fde3006a3997d60cd41e4f1482d395d4a730d26a5cf5579b7ac6a9d6b69",
   "service": "shop-db",
   "steps": [
     {
@@ -25,7 +25,7 @@
       "phase": "expand",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"quantity\" INTEGER NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  \"sku\" TEXT,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"order_id\" TEXT NOT NULL,\n  \"sku\" TEXT,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
         "INSERT INTO \"_new_order_line\" (\"id\", \"quantity\", \"order_id\", \"sku\")\nSELECT \"id\", \"quantity\", \"order_id\", \"sku\"\nFROM \"order_line\"",
         "DROP TABLE \"order_line\"",
         "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
@@ -58,7 +58,7 @@
       "transactional": true
     }
   ],
-  "to": "fb7cccca750401dbf8d25a35ab941ddce6bdec9c3984ae5a75ec2013ecf8745d",
+  "to": "6b4ec25014128353c2d7afd90977b21548185299347dcd27a1477df560b19da1",
   "toModel": null,
   "version": 1
 }

@@ -8,6 +8,21 @@
   "service": "fixture-finances-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_account_name"
+        },
+        {
+          "column": "slug",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_account_slug",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -107,6 +122,21 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_business_name"
+        },
+        {
+          "column": "slug",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_business_slug",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -145,6 +175,21 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_category_name"
+        },
+        {
+          "column": "slug",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_category_slug",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -222,6 +267,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "amount",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_line_item_amount"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -449,6 +502,21 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_provider_name"
+        },
+        {
+          "column": "slug",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_provider_slug",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -487,6 +555,14 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_user_name"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c59ea33be6e47b57b41253e246ab1dd87b759cc49842e485c0fb68615eb48926",
-  "hash": "30271fa811c72d73c9898ff61f8c8aebfd825b256b14f6906571946e19e9606c",
+  "from": "2bab92a04475966504ec16e58af9e388f2015557f123e2ebeb699967145845d1",
+  "hash": "30170ae1238d16b433fb342503afc64a1c2dc305a5f3c0422542a3900e3640eb",
   "service": "shop-db",
   "steps": [
     {
@@ -23,7 +23,7 @@
       "transactional": true
     }
   ],
-  "to": "10b0593d5a6f89bcadfb904cc669edcd41c91caed09b5f300b626ce619b372cf",
+  "to": "5446caee98797dc8976ecb44b5902495cba9008f68c2bc799f0130ea0eb4fdcc",
   "toModel": null,
   "version": 1
 }

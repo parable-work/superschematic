@@ -70,7 +70,8 @@ CREATE TABLE sandbox_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_sandbox_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE sandbox_deadline_queue IS 'The deadlines Sandbox''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';

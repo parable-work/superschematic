@@ -173,6 +173,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_line_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -252,6 +260,12 @@
             "high"
           ],
           "name": "ck_order_placed_queue_priority"
+        },
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_placed_queue_quantity"
         }
       ],
       "columns": [
@@ -493,6 +507,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_stock_checked_queue_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -601,6 +623,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_stock_moved_queue_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

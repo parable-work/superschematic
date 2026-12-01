@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "d5857ccf4d50b965c69a558308b83756a6e61d0642ef700dd2b72dd209a50201",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "980c44bf27e1b90f27ec247b52a9f2276212af242395a2b0dbc54a290d4d5c05",
+  "expanded": "35031b71d4ed9f3238deeb3b68c36be365685086822e45a4e2d58c26451f2cdc",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "1302d8f082abf4853132ae8d2ac7d49b46494cdcd871d7d74837f678c0049162",
   "service": "shop-db",
   "steps": [
     {
@@ -21,7 +21,7 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE tag (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" CITEXT NOT NULL,\n  CONSTRAINT tag_pkey PRIMARY KEY (id),\n  CONSTRAINT tag_name_key UNIQUE (\"name\")\n)",
+        "CREATE TABLE tag (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  \"name\" CITEXT NOT NULL,\n  CONSTRAINT tag_pkey PRIMARY KEY (id),\n  CONSTRAINT tag_name_key UNIQUE (\"name\"),\n  CONSTRAINT ck_tag_name CHECK (length(\"name\") \u003e= 1 AND length(\"name\") \u003c= 255 AND \"name\" ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')\n)",
         "COMMENT ON TABLE tag IS 'A label an order can carry.'"
       ],
       "subject": "table/tag",
@@ -84,7 +84,7 @@
       "transactional": true
     }
   ],
-  "to": "459f20fed72c5909f55ead03afeb4878a22c14e8bd4358c62f3ec0ab6af55eb7",
+  "to": "291a1aeacf337d98b9d8a56c645044cdb72144a05bd0ffa496403a04456816ed",
   "toModel": null,
   "version": 1
 }

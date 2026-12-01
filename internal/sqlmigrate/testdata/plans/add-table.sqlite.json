@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d9697f8b128d88e9877145068feef31d9bdfa8a6c367bd3cdbd76a76318119f0",
-  "hash": "1fde4ced413ec55bf56599c622222c1ab479e597b5cfcf9da7ecd1b9d84415fd",
+  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "hash": "335dfba2e218b698510835d2359a18658d850a7ad85d7762011e31aaa14ee47d",
   "service": "shop-db",
   "steps": [
     {
@@ -9,14 +9,14 @@
       "op": "createTable",
       "phase": "expand",
       "statements": [
-        "CREATE TABLE \"coupon\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"code\" TEXT NOT NULL,\n  \"percent\" INTEGER NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "CREATE TABLE \"coupon\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"code\" TEXT NOT NULL,\n  \"percent\" INTEGER NOT NULL CHECK (\"percent\" \u003e= -9007199254740991 AND \"percent\" \u003c= 9007199254740991),\n  PRIMARY KEY (\"id\")\n)",
         "CREATE UNIQUE INDEX \"coupon_code_key\" ON \"coupon\" (\"code\")"
       ],
       "subject": "table/coupon",
       "transactional": true
     }
   ],
-  "to": "425b456b5923f0eb506e5053e77ecccd588b72c2b27a0e146bb4b1814dbd7c42",
+  "to": "e08b47c5b0d6c223eb070f72c89c25cee8939057d50117e2b6dd799834941e9c",
   "toModel": null,
   "version": 1
 }

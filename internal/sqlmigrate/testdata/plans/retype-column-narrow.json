@@ -1,7 +1,8 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "455dc8d5ff0930a043d80b9b0554f924725aad3b3691e49c8c7427aa7d0bf7ae",
+  "expanded": "05776bf23656848d08ceccf8204fcba357d584c5cf3187487e48dec3e9d3d4a1",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "bedda1863e689def1619adc8fb33118a01491caf0fc1d4e41a997782244252ca",
   "service": "shop-db",
   "steps": [
     {
@@ -33,9 +34,37 @@
       ],
       "subject": "table/order_line/column/sku",
       "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 16 AND sku ~ '^\\+[1-9]\\d{1,14}$') NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 16 characters or not matching ^\\+[1-9]\\d{1,14}$.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        }
+      ],
+      "index": 3,
+      "op": "validateCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sku"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": true
     }
   ],
-  "to": "2ca548e861bb39296291bc43c9e10a84239080d4240d54d505e1918d04859a46",
+  "to": "98621175605679f2bb00418b8e6b8ad3155c4aec397233a299dddbcff74aa0b0",
   "toModel": null,
   "version": 1
 }

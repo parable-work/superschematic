@@ -3,6 +3,7 @@ package sqlmigrate
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -61,6 +62,13 @@ func (d *differ) diffChecks(ft, tt *Table) {
 				c.phase = Contract
 				d.add(c).addHazard(HazardDataDependent, "", fmt.Sprintf(
 					"%s takes fewer values: validating %s fails when a row of %s holds %s.", what, tc.Name, tt.Name, strings.Join(quoted(missing(fc.In, tc.In)), " or ")))
+			case sameListBounds(fc, tc) && len(fc.ElementsIn) > 0 && len(tc.ElementsIn) > 0 && subsetOf(fc.ElementsIn, tc.ElementsIn):
+				// Every enum list the previous check took, the new one takes.
+				d.add(c)
+			case sameListBounds(fc, tc) && len(fc.ElementsIn) > 0 && len(tc.ElementsIn) > 0 && subsetOf(tc.ElementsIn, fc.ElementsIn):
+				c.phase = Contract
+				d.add(c).addHazard(HazardDataDependent, "", fmt.Sprintf(
+					"%s takes fewer values: validating %s fails when a row of %s holds %s.", what, tc.Name, tt.Name, strings.Join(quoted(missing(fc.ElementsIn, tc.ElementsIn)), " or ")))
 			default:
 				d.add(&change{
 					op: opDropCheck, phase: Expand, subject: subject,
@@ -128,8 +136,21 @@ func checkBreach(c *Check) string {
 	if len(c.In) > 0 {
 		return "a value other than " + strings.Join(quoted(c.In), ", ")
 	}
+	if c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0 {
+		var parts []string
+		if c.ListMin != nil {
+			parts = append(parts, fmt.Sprintf("fewer than %d elements", *c.ListMin))
+		}
+		if c.ListMax != nil {
+			parts = append(parts, fmt.Sprintf("more than %d elements", *c.ListMax))
+		}
+		if len(c.ElementsIn) > 0 {
+			parts = append(parts, "an element other than "+strings.Join(quoted(c.ElementsIn), ", "))
+		}
+		return "a list with " + strings.Join(parts, " or ")
+	}
 	var parts []string
-	number := func(f float64) string { return fmt.Sprint(f) }
+	number := func(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 	if c.Min != nil {
 		parts = append(parts, "below "+number(*c.Min))
 	}
@@ -142,7 +163,15 @@ func checkBreach(c *Check) string {
 	if c.MaxLength != nil {
 		parts = append(parts, fmt.Sprintf("longer than %d characters", *c.MaxLength))
 	}
+	if c.Pattern != "" {
+		parts = append(parts, fmt.Sprintf("not matching %s", c.Pattern))
+	}
 	return "a value " + strings.Join(parts, " or ")
+}
+
+func sameListBounds(a, b *Check) bool {
+	eqI := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return eqI(a.ListMin, b.ListMin) && eqI(a.ListMax, b.ListMax)
 }
 
 func quoted(values []string) []string {
@@ -180,7 +209,7 @@ func missing(a, b []string) []string {
 // down in contract, before anything is dropped, the last to run first.
 // Each step is raw-sql, since the planner cannot judge what the SQL does,
 // except in a plan from an empty database, which create.sql is.
-func (d *differ) diffRawSQL() {
+func (d *differ) diffRawSQL(wrappedDrops, wrappedRuns map[string]bool) {
 	from := map[string]*RawSQL{}
 	for _, p := range d.from.RawSQL {
 		from[p.ID] = p
@@ -188,8 +217,11 @@ func (d *differ) diffRawSQL() {
 	to := map[string]bool{}
 	for i, p := range d.to.RawSQL {
 		to[p.ID] = true
+		if wrappedRuns[p.ID] {
+			continue
+		}
 		fp := from[p.ID]
-		if fp != nil && fp.Checksum == p.Checksum {
+		if fp != nil && fp.Checksum == p.Checksum && !wrappedDrops[p.ID] {
 			continue
 		}
 		c := d.add(&change{op: opRunRawSQL, phase: Expand, subject: rawSQLSubject(p.ID), raw: p, oldRaw: fp, order: i})
@@ -204,7 +236,7 @@ func (d *differ) diffRawSQL() {
 		}
 	}
 	for i, p := range d.from.RawSQL {
-		if to[p.ID] {
+		if to[p.ID] || wrappedDrops[p.ID] {
 			continue
 		}
 		c := d.add(&change{op: opUndoRawSQL, phase: Contract, subject: rawSQLSubject(p.ID), oldRaw: p, order: -i})

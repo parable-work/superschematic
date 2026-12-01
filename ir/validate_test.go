@@ -211,7 +211,7 @@ func TestValidate_RelationOnDeleteInvalid(t *testing.T) {
 // TestValidate_RelationOnDeleteValid: every supported action and the empty
 // (default CASCADE) case validate cleanly.
 func TestValidate_RelationOnDeleteValid(t *testing.T) {
-	for _, action := range []string{"CASCADE", "RESTRICT", "NO ACTION", "SET NULL", ""} {
+	for _, action := range []string{"CASCADE", "RESTRICT", "NO ACTION", "SET NULL", "SET DEFAULT", ""} {
 		s := newTestSchema()
 		s.Types["User"].Fields = append(s.Types["User"].Fields, &FieldDef{
 			Name:     "owner",
@@ -240,6 +240,31 @@ func TestValidate_RelationOnDeleteSetNullRequired(t *testing.T) {
 	}
 	if !strings.Contains(errs[0].Error(), `User.owner relation onDelete "SET NULL" needs a nullable relation: declare it Nullable<Relation<User, { onDelete: "SET NULL" }>>`) {
 		t.Errorf("unexpected error: %v", errs[0])
+	}
+}
+
+// TestValidate_RelationOnDeleteSetDefaultRequired: SET DEFAULT on a required
+// relation needs a Default, and validates cleanly when one is declared.
+func TestValidate_RelationOnDeleteSetDefaultRequired(t *testing.T) {
+	s := newTestSchema()
+	s.Types["User"].Fields = append(s.Types["User"].Fields, &FieldDef{
+		Name:     "owner",
+		TypeRef:  TypeRef{Name: "User"},
+		Required: true,
+		Relation: &RelationDef{Type: "User", OnDelete: "SET DEFAULT"},
+	})
+	errs := s.Validate()
+	if len(errs) != 1 {
+		t.Fatalf("Validate() returned %d errors, want 1: %v", len(errs), errs)
+	}
+	if !strings.Contains(errs[0].Error(), `User.owner relation onDelete "SET DEFAULT" needs a default on a required relation`) {
+		t.Errorf("unexpected error: %v", errs[0])
+	}
+
+	def := "00000000-0000-4000-8000-000000000001"
+	s.Types["User"].Fields[len(s.Types["User"].Fields)-1].Default = &def
+	if errs := s.Validate(); len(errs) != 0 {
+		t.Errorf("required SET DEFAULT with default: Validate() = %v, want no errors", errs)
 	}
 }
 

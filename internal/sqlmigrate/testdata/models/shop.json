@@ -11,6 +11,19 @@
   "service": "shop",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_customer_email"
+        },
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_customer_name"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -61,6 +74,15 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "name",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_label_name",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -94,6 +116,20 @@
       ]
     },
     {
+      "checks": [
+        {
+          "column": "code",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_order_code"
+        },
+        {
+          "column": "total",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_total"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -216,6 +252,14 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "quantity",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_order_line_quantity"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -264,6 +308,20 @@
       }
     },
     {
+      "checks": [
+        {
+          "column": "price",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_product_price"
+        },
+        {
+          "column": "title",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_product_title"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

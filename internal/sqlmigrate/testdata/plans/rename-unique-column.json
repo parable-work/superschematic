@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "8be246c4c1111e606e579e9858708e4c584a4b6cc8fec71a363fac2c57da6aaa",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "0926b72c74dddfe076f15b16b9780fb860003fc01b233696a2d1f2c2cec54126",
   "renames": [
     "customer.email=customer.contact_email"
   ],
@@ -30,13 +30,23 @@
       "op": "renameConstraint",
       "phase": "expand",
       "statements": [
+        "ALTER TABLE customer RENAME CONSTRAINT ck_customer_email TO ck_customer_contact_email"
+      ],
+      "subject": "table/customer/constraint/ck_customer_contact_email",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
         "ALTER TABLE customer RENAME CONSTRAINT customer_email_key TO customer_contact_email_key"
       ],
       "subject": "table/customer/constraint/customer_contact_email_key",
       "transactional": true
     }
   ],
-  "to": "a3b880428f79a51ec19002118291e96a55d99a5fa42fcab7c6d041fb4a85047f",
+  "to": "114cd73e45bbe1271f8a8569e02b27fb9c0c45505b7588c40073170698a81174",
   "toModel": null,
   "version": 1
 }

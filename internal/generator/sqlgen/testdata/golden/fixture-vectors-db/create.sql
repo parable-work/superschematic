@@ -31,7 +31,9 @@ CREATE TABLE ledger_line (
   rate NUMERIC(10,4) NOT NULL,
   confidence NUMERIC(5,2),
   quantity NUMERIC,
-  booked_at TIMESTAMPTZ NOT NULL
+  booked_at TIMESTAMPTZ NOT NULL,
+  CONSTRAINT ck_ledger_line_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_ledger_line_currency CHECK (length(currency) >= 3 AND length(currency) <= 3 AND currency ~ '^[A-Z]{3}$')
 );
 
 COMMENT ON TABLE ledger_line IS 'A line of a ledger: a signed amount in its currency''s minor units, a

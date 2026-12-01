@@ -312,6 +312,13 @@ export interface RawSqlOptions {
   readonly after?: "tables" | "indexes" | (string & {});
   /** The dialects it runs on; unset is every dialect the service is built for. */
   readonly dialects?: readonly ("postgres" | "sqlite")[];
+  /**
+   * Table columns this raw SQL depends on, each as `"table.column"` (for
+   * example, `"line_item.amount_cents"`). A migration plan also scans the
+   * SQL for table and column references, so `reads` is only needed when a
+   * column dependency is hidden inside a dynamic statement or function body.
+   */
+  readonly reads?: readonly string[];
 }
 
 /**

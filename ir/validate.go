@@ -162,8 +162,16 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 				if f.Required {
 					errs = append(errs, fmt.Errorf(`%s.%s relation onDelete "SET NULL" needs a nullable relation: declare it Nullable<Relation<%s, { onDelete: "SET NULL" }>>, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.Relation.Type))
 				}
+			case "SET DEFAULT":
+				// SET DEFAULT writes the foreign key column's DEFAULT on
+				// delete, which a required relation's NOT NULL column
+				// refuses unless Default<Relation<T, ...>, V> supplies one
+				// (D83). A nullable relation defaults to NULL when unset.
+				if f.Required && f.Default == nil {
+					errs = append(errs, fmt.Errorf(`%s.%s relation onDelete "SET DEFAULT" needs a default on a required relation: declare it Default<Relation<%s, { onDelete: "SET DEFAULT" }>, V>, make it nullable, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.Relation.Type))
+				}
 			default:
-				errs = append(errs, fmt.Errorf("%s.%s relation onDelete %q is invalid (want CASCADE, RESTRICT, NO ACTION, or SET NULL)", td.Name, f.Name, f.Relation.OnDelete))
+				errs = append(errs, fmt.Errorf("%s.%s relation onDelete %q is invalid (want CASCADE, RESTRICT, NO ACTION, SET NULL, or SET DEFAULT)", td.Name, f.Name, f.Relation.OnDelete))
 			}
 		}
 		for _, arg := range f.Arguments {

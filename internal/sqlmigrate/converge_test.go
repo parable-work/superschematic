@@ -6,11 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	ir "github.com/parable-work/superschematic/ir"
@@ -242,30 +245,105 @@ type seedCheck struct {
 // column for a value that passes the column's check (D83), and same
 // compares a column with a literal, true when both are null.
 type seeds struct {
-	value   func(col *Column, n, i int) (string, bool)
-	checked func(col *Column, raw string, number bool) string
-	same    string
+	value       func(col *Column, n, i int) (string, bool)
+	checked     func(col *Column, raw string, number bool) string
+	checkedList func(col *Column, items []string, number bool) string
+	same        string
 }
 
 var postgresSeeds = seeds{
 	value:   func(col *Column, n, i int) (string, bool) { return seedValue(col.Type, n, i) },
 	checked: func(col *Column, raw string, _ bool) string { return literal(raw) + "::" + col.Type },
-	same:    "IS NOT DISTINCT FROM",
+	checkedList: func(col *Column, items []string, number bool) string {
+		if len(items) == 0 {
+			return "'{}'::" + col.Type
+		}
+		if number {
+			return literal("{"+strings.Join(items, ",")+"}") + "::" + col.Type
+		}
+		quoted := make([]string, len(items))
+		for i, item := range items {
+			esc := strings.ReplaceAll(strings.ReplaceAll(item, `\`, `\\`), `"`, `\"`)
+			quoted[i] = `"` + esc + `"`
+		}
+		return literal("{"+strings.Join(quoted, ",")+"}") + "::" + col.Type
+	},
+	same: "IS NOT DISTINCT FROM",
+}
+
+// checkedSeedValue returns a dialect literal for col that passes c, or false
+// when c constrains nothing we need to synthesize.
+func checkedSeedValue(col *Column, c *Check, dialect seeds) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	if c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0 {
+		count := 0
+		if c.ListMin != nil && *c.ListMin > 0 {
+			count = *c.ListMin
+		}
+		isNum := col.Element == sqliteInteger || col.Element == sqliteReal || col.Element == sqliteNumeric ||
+			(strings.HasSuffix(col.Type, "[]") && sqlutil.IsNumberType(col.Type))
+		elem := "a"
+		if len(c.ElementsIn) > 0 {
+			elem = c.ElementsIn[0]
+		} else if isNum {
+			elem = "1"
+		}
+		items := make([]string, count)
+		for i := range items {
+			items[i] = elem
+		}
+		return dialect.checkedList(col, items, isNum), true
+	}
+	if raw, number, ok := checkedSeed(c); ok {
+		return dialect.checked(col, raw, number), true
+	}
+	return "", false
 }
 
 // checkedSeed is the raw value of a column that passes c, whether it is a
 // number, and whether c has one to give: an enum's first value, a number
-// inside the bounds, or text as long as the bounds need.
+// inside the bounds, text matching a pattern, or text as long as the bounds
+// need.
 func checkedSeed(c *Check) (string, bool, bool) {
 	switch {
 	case c == nil:
 		return "", false, false
 	case len(c.In) > 0:
 		return c.In[0], false, true
-	case c.Min != nil:
-		return fmt.Sprint(*c.Min), true, true
-	case c.Max != nil:
-		return fmt.Sprint(*c.Max), true, true
+	case c.Min != nil || c.Max != nil:
+		for _, cand := range []float64{7, 0, 1} {
+			if (c.Min == nil || cand >= *c.Min) && (c.Max == nil || cand <= *c.Max) {
+				return strconv.FormatFloat(cand, 'f', -1, 64), true, true
+			}
+		}
+		if c.Min != nil {
+			return strconv.FormatFloat(*c.Min, 'f', -1, 64), true, true
+		}
+		return strconv.FormatFloat(*c.Max, 'f', -1, 64), true, true
+	case c.Pattern != "":
+		if re, err := regexp.Compile(c.Pattern); err == nil {
+			cands := []string{"+1234567890", "UTC", "America/New_York", "0 * * * *", "ab", "abc", "AB-123", "USD", "US", "1.0.0", "2026", "2026-Q1", "a", "aa", "aaa", "#11223344"}
+			if c.MinLength != nil && *c.MinLength > 0 {
+				cands = append([]string{strings.Repeat("a", *c.MinLength)}, cands...)
+			}
+			for _, cand := range cands {
+				if c.MinLength != nil && len(cand) < *c.MinLength {
+					continue
+				}
+				if c.MaxLength != nil && len(cand) > *c.MaxLength {
+					continue
+				}
+				if re.MatchString(cand) {
+					return cand, false, true
+				}
+			}
+		}
+		if c.MinLength != nil {
+			return strings.Repeat("a", *c.MinLength), false, true
+		}
+		return "", false, true
 	case c.MinLength != nil:
 		return strings.Repeat("a", *c.MinLength), false, true
 	case c.MaxLength != nil:
@@ -318,8 +396,8 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 				return nil
 			}
 			row, ok := seedRow(table, len(order)+1, keys, func(col *Column, n, i int) (string, bool) {
-				if raw, number, ok := checkedSeed(checkOf(col.Name)); ok {
-					return dialect.checked(col, raw, number), true
+				if v, ok := checkedSeedValue(col, checkOf(col.Name), dialect); ok {
+					return v, true
 				}
 				return dialect.value(col, n, i)
 			})

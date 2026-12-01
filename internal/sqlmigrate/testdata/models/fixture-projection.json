@@ -10,6 +10,21 @@
   "service": "fixture-projection",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "handle",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_channel_handle",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        },
+        {
+          "column": "name",
+          "maxLength": 80,
+          "minLength": 2,
+          "name": "ck_channel_name"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",
@@ -58,6 +73,19 @@
     },
     {
       "checks": [
+        {
+          "column": "handle",
+          "maxLength": 255,
+          "minLength": 1,
+          "name": "ck_preference_handle",
+          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+        },
+        {
+          "column": "revision",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_preference_revision"
+        },
         {
           "column": "scope",
           "in": [

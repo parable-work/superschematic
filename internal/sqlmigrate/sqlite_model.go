@@ -224,9 +224,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	if err != nil {
 		return nil, err
 	}
-	m.RawSQL = modelRawSQL(pieces)
+	m.RawSQL = modelRawSQL(pieces, m.Tables)
 	if searchIndex != "" {
-		m.RawSQL = append(m.RawSQL, searchFTSPiece(searchIndex, schema.SearchConfig() == ir.SearchFoldedConfig))
+		fts := searchFTSPiece(searchIndex, schema.SearchConfig() == ir.SearchFoldedConfig)
+		fts.Reads = resolveRawSQLReads(fts.Statements, nil, m.Tables)
+		m.RawSQL = append(m.RawSQL, fts)
 	}
 	for _, s := range out.RoleSeeds {
 		m.Roles = append(m.Roles, modelRole(s, s.SQLiteInsertSQL(qs), s.SQLiteUpdateSQL(qs)))
@@ -322,6 +324,23 @@ func sqliteTable(t *Table) error {
 			continue
 		}
 		col.Type, col.Default, col.Holds, col.Element = sqlite, def, sqliteHolds(pg), sqliteElement(pg)
+	}
+	// Drop Postgres-only check predicates (patterns and enum-list membership)
+	// and any check left empty after dropping them.
+	if len(t.Checks) > 0 {
+		kept := t.Checks[:0]
+		for _, ck := range t.Checks {
+			ck.Pattern = ""
+			ck.ElementsIn = nil
+			if ck.spec().SQLiteExpression(qs) != "" {
+				kept = append(kept, ck)
+			}
+		}
+		if len(kept) == 0 {
+			t.Checks = nil
+		} else {
+			t.Checks = kept
+		}
 	}
 	return errors.Join(errs...)
 }

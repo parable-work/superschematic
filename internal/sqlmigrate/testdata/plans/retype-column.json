@@ -1,9 +1,19 @@
 {
   "dialect": "postgres",
-  "from": "c6787cdef058267033f38e38e6c4e788b8fc54fcc00776b78d8b4db345c93d96",
-  "hash": "323ffae6f6094aff214456db72a056e57247482820729ad3207be66cf9fd14a3",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "5edd4baaeb0d86f3b30a5a0898e7680401962f11acc657a1e6daed2d8807ca9f",
   "service": "shop-db",
   "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_code"
+      ],
+      "subject": "table/order/constraint/ck_order_code",
+      "transactional": true
+    },
     {
       "hazards": [
         {
@@ -27,7 +37,7 @@
           "subject": "view/report.order_summary"
         }
       ],
-      "index": 1,
+      "index": 2,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
@@ -40,7 +50,7 @@
       "transactional": true
     }
   ],
-  "to": "a569220c2c23993541ddc7cc06b4ce5168b8d5c2e66e55747fd89270631988ca",
+  "to": "8cf8d94f476d722c56f6bc02e2e0550894077b3b71802a81568b1a0c8b41d12d",
   "toModel": null,
   "version": 1
 }

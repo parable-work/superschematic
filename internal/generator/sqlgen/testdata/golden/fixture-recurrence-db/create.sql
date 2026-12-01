@@ -56,7 +56,8 @@ CREATE TABLE filing_recurrence_occurrences (
   completed_by_table TEXT,
   completed_by_key TEXT,
   completed_by_principal TEXT,
-  note TEXT
+  note TEXT,
+  CONSTRAINT ck_filing_recurrence_occurrences_revision CHECK (revision >= -9007199254740991 AND revision <= 9007199254740991)
 );
 
 COMMENT ON TABLE filing_recurrence_occurrences IS 'One row per occurrence of the row''s recurrence, keyed by its nominal wall date-time before any adjustment: its due and open times, its reminder and overdue times, its state, the revision of the recurrence that planned it, and what and who completed it. Upcoming ones up to horizonDays ahead; finished ones until historyDays after their due.';
@@ -89,7 +90,8 @@ CREATE TABLE filing_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_filing_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE filing_change_queue IS 'The writes of Filing''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -108,7 +110,8 @@ CREATE TABLE filing_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_filing_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE filing_deadline_queue IS 'The deadlines Filing''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
@@ -127,7 +130,8 @@ CREATE TABLE filing_event_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_filing_event_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE filing_event_queue IS 'The events Filing''s behaviors emit about its rows, one message per event, written in the command''s transaction, which a behavior worker hands to the project''s handler (D104).';
