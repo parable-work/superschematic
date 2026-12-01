@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
+	loaderidentity "github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -111,6 +112,56 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	alone := generateRustAPI(t, userRoutesAPI, false, "", nil, routesOnly)
 	if len(alone.Endpoints) != 0 || len(alone.Namespaces) != 0 || len(alone.IdentityEndpoints) != 24 || !alone.HasAuth || alone.Identity == nil {
 		t.Errorf("the route sets alone: endpoints %+v, namespaces %v, %d identity endpoints, HasAuth %v, identity %+v", alone.Endpoints, alone.Namespaces, len(alone.IdentityEndpoints), alone.HasAuth, alone.Identity)
+	}
+}
+
+// TestGenerateRustAPIRoleReview verifies rustrestgen emits role_review(),
+// wires .with_role_review(role_review()), and mounts the proposal routes (#625).
+func TestGenerateRustAPIRoleReview(t *testing.T) {
+	authDB, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-user-model-db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := generateRustAPI(t, userRoutesAPI, false, "", nil, func(schema *ir.Schema) {
+		for _, set := range schema.OperationSets {
+			if set.UserAdministration != nil {
+				set.UserAdministration.Review = &ir.RoleReviewConfig{Permission: "roles.review"}
+			}
+		}
+		loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+	})
+	if output.Identity == nil || output.Identity.RoleReview == nil || output.Identity.RoleReview.Permission != "roles.review" {
+		t.Fatalf("Identity.RoleReview = %+v, want permission roles.review", output.Identity)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	identityRS, routerRS := read("src/identity.rs"), read("src/router.rs")
+	for _, want := range []string{
+		"pub fn role_review() -> RoleReview {",
+		`permission: "roles.review".to_owned(),`,
+		".with_role_review(role_review())",
+	} {
+		if !strings.Contains(identityRS, want) {
+			t.Errorf("src/identity.rs missing %q:\n%s", want, identityRS)
+		}
+	}
+	for _, want := range []string{
+		"identity::OP_LIST_ROLE_PROPOSALS",
+		"identity::OP_APPROVE_ROLE_PROPOSAL",
+		"identity::OP_DENY_ROLE_PROPOSAL",
+	} {
+		if !strings.Contains(routerRS, want) {
+			t.Errorf("src/router.rs missing %q", want)
+		}
 	}
 }
 

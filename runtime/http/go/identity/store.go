@@ -20,11 +20,26 @@ var (
 	ErrNoRoles = errors.New("identity: the schema has no roles")
 	// ErrNoAPIKeys: the descriptor names no API key table (D114).
 	ErrNoAPIKeys = errors.New("identity: the schema has no API keys")
+	// ErrNoRoleProposals: the descriptor names no role proposal table (#625).
+	ErrNoRoleProposals = errors.New("identity: the schema has no role proposals")
+	// ErrSelfApproval: the proposer attempted to approve their own role proposal (#625).
+	ErrSelfApproval = errors.New("identity: the proposer cannot approve their own role proposal")
 	// ErrGrantExists: Bootstrap found a role grant, so someone holds a
 	// role already and the database is past its first administrator.
 	ErrGrantExists = errors.New("identity: a role grant exists")
-	// ErrNotPending: ApproveUser found the user not waiting for approval.
+	// ErrNotPending: ApproveUser found the user not waiting for approval,
+	// or ApproveRoleProposal/DenyRoleProposal found the proposal already decided.
 	ErrNotPending = errors.New("identity: the user is not pending")
+)
+
+// The values of RoleProposal.Kind and RoleProposal.Status (#625).
+const (
+	RoleProposalKindUpdateRole = "updateRole"
+	RoleProposalKindGrantRole  = "grantRole"
+
+	RoleProposalStatusPending  = "pending"
+	RoleProposalStatusApproved = "approved"
+	RoleProposalStatusDenied   = "denied"
 )
 
 // InvalidLoginError is a login the login scalar does not parse.
@@ -117,6 +132,32 @@ type Role struct {
 	ID          string
 	Name        string
 	Permissions []string
+}
+
+// RoleProposal is a UserRoleProposal row (#625).
+type RoleProposal struct {
+	ID          string
+	Kind        string
+	Status      string
+	RoleID      string
+	UserID      string
+	RoleName    string
+	Permissions []string
+	ProposedBy  string
+	ProposedAt  time.Time
+	DecidedBy   string
+	DecidedAt   *time.Time
+}
+
+// NewRoleProposal is a pending role proposal the store creates (#625).
+type NewRoleProposal struct {
+	Kind        string
+	RoleID      string
+	UserID      string
+	RoleName    string
+	Permissions []string
+	ProposedBy  string
+	ProposedAt  time.Time
 }
 
 // NewUser is a user the store creates, with their credential.
@@ -275,6 +316,25 @@ type Store interface {
 	// RevokeRole revokes the role from the user; one not held stays
 	// revoked. A user or role that does not exist is ErrNotFound.
 	RevokeRole(ctx context.Context, userID, roleID string) error
+
+	// HasRoleProposals reports whether the descriptor names a role proposal
+	// table (#625). Without one, the role proposal methods return
+	// ErrNoRoleProposals.
+	HasRoleProposals() bool
+	// CreateRoleProposal inserts a pending role edit or role grant proposal
+	// (#625). A missing role/user is ErrNotFound; a conflicting updateRole
+	// name is ErrRoleNameTaken.
+	CreateRoleProposal(ctx context.Context, p NewRoleProposal) (RoleProposal, error)
+	// ListRoleProposals returns proposals newest first, optionally filtered
+	// by status when status is non-empty (#625).
+	ListRoleProposals(ctx context.Context, status string) ([]RoleProposal, error)
+	// ApproveRoleProposal atomically verifies pending status, refuses
+	// self-approval (ErrSelfApproval), applies the role edit or grant, and
+	// marks the proposal approved (#625).
+	ApproveRoleProposal(ctx context.Context, id, reviewerID string, at time.Time) (RoleProposal, error)
+	// DenyRoleProposal atomically verifies pending status and marks the
+	// proposal denied (#625).
+	DenyRoleProposal(ctx context.Context, id, reviewerID string, at time.Time) (RoleProposal, error)
 
 	// Bootstrap creates a database's first administrator in one
 	// transaction: the role with its permissions, the user with their

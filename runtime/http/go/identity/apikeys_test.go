@@ -1096,8 +1096,14 @@ func TestAPIKeyRoutesAreOptIn(t *testing.T) {
 	if got := paths(both.Routes(sessions, administration)); !slices.Equal(got, slices.Concat(own, users)) {
 		t.Errorf("both options route %v", got)
 	}
-	if got := len(both.Routes(sessions, administration)); got != len(identity.Operations) {
-		t.Errorf("every set with its API keys routes %d operations, want %d", got, len(identity.Operations))
+	roleReviewOps := 0
+	for _, op := range identity.Operations {
+		if op.RoleReview {
+			roleReviewOps++
+		}
+	}
+	if got := len(both.Routes(sessions, administration)); got != len(identity.Operations)-roleReviewOps {
+		t.Errorf("every set with its API keys routes %d operations, want %d", got, len(identity.Operations)-roleReviewOps)
 	}
 	// A set the API does not declare has no route, its keys' included.
 	if got := paths(both.Routes(nil, administration)); !slices.Equal(got, users) {

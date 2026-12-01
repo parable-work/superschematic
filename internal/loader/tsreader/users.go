@@ -78,10 +78,12 @@ func (w *walker) applyIdentityTrait(td *ir.TypeDef, trait string, t *astNode) {
 			w.addErr(errorAtNode(t, "%s: the UserRole trait appears more than once", td.Name))
 			return
 		}
-		if len(typeArgs) > 0 {
-			w.addErr(errorAtNode(t, "%s: the UserRole trait takes no type arguments", td.Name))
+		cfg, serr := w.userRoleTraitConfig(td.Name, t, typeArgs)
+		if serr != nil {
+			w.addErr(serr)
+			cfg = &ir.UserRoleTrait{}
 		}
-		td.UserRole = &ir.UserRoleTrait{}
+		td.UserRole = cfg
 	case idempotencyKeysTraitName:
 		if td.IdempotencyKeys != nil {
 			w.addErr(errorAtNode(t, "%s: the IdempotencyKeys trait appears more than once", td.Name))
@@ -143,6 +145,90 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 	}
 	if !hasLogin {
 		return nil, errorAtNode(literal, "%s: the User trait's config needs login, the field a user signs in with", class)
+	}
+	return out, nil
+}
+
+// userRoleTraitConfig reads the optional config of UserRole or
+// UserRole<{ review: { permission: "identity.roles.review" } }> (#625).
+func (w *walker) userRoleTraitConfig(class string, t *astNode, typeArgs []*astNode) (*ir.UserRoleTrait, *SchemaError) {
+	if len(typeArgs) == 0 {
+		return &ir.UserRoleTrait{}, nil
+	}
+	shape := func(at *astNode) *SchemaError {
+		return errorAtNode(at, `%s: the UserRole trait's config must be a type literal, as in UserRole<{ review: { permission: "identity.roles.review" } }>`, class)
+	}
+	if len(typeArgs) != 1 {
+		return nil, shape(t)
+	}
+	literal := typeArgs[0]
+	if literal.Kind != kindTypeLiteral {
+		return nil, shape(literal)
+	}
+	out := &ir.UserRoleTrait{}
+	for _, m := range literal.AsTypeLiteralNode().Members.Nodes {
+		if m.Kind != kindPropertySignature {
+			return nil, shape(m)
+		}
+		key, serr := w.evaluatePropertyName(m.Name(), 0)
+		if serr != nil {
+			return nil, serr
+		}
+		sig := m.AsPropertySignatureDeclaration()
+		if sig.PostfixToken != nil && sig.PostfixToken.Kind == kindQuestionToken {
+			return nil, errorAtNode(m, "%s: the UserRole trait's %s must not be optional", class, key)
+		}
+		switch key {
+		case "review":
+			review, serr := w.roleReviewConfigFromTypeNode(class, sig.Type)
+			if serr != nil {
+				return nil, serr
+			}
+			out.Review = review
+		default:
+			return nil, errorAtNode(m, "%s: the UserRole trait's config has unknown key %q; it takes review", class, key)
+		}
+	}
+	return out, nil
+}
+
+// roleReviewConfigFromTypeNode reads { permission: "..." } for UserRole<{ review }>.
+func (w *walker) roleReviewConfigFromTypeNode(class string, node *astNode) (*ir.RoleReviewConfig, *SchemaError) {
+	shape := func(at *astNode) *SchemaError {
+		return errorAtNode(at, `%s: the UserRole trait's review must be a type literal { permission: "..." }`, class)
+	}
+	if node == nil || node.Kind != kindTypeLiteral {
+		return nil, shape(node)
+	}
+	out := &ir.RoleReviewConfig{}
+	for _, m := range node.AsTypeLiteralNode().Members.Nodes {
+		if m.Kind != kindPropertySignature {
+			return nil, shape(m)
+		}
+		key, serr := w.evaluatePropertyName(m.Name(), 0)
+		if serr != nil {
+			return nil, serr
+		}
+		sig := m.AsPropertySignatureDeclaration()
+		if sig.PostfixToken != nil && sig.PostfixToken.Kind == kindQuestionToken {
+			return nil, errorAtNode(m, "%s: the UserRole trait's review.%s must not be optional", class, key)
+		}
+		switch key {
+		case "permission":
+			value, ok := stringLiteralType(sig.Type)
+			if !ok {
+				return nil, shape(m)
+			}
+			if value == "" {
+				return nil, errorAtNode(m, "%s: the UserRole trait's review.permission must be a non-empty permission string", class)
+			}
+			out.Permission = value
+		default:
+			return nil, errorAtNode(m, "%s: the UserRole trait's review has unknown key %q; it takes permission", class, key)
+		}
+	}
+	if out.Permission == "" {
+		return nil, errorAtNode(node, "%s: the UserRole trait's review needs permission, the permission reviewers must hold", class)
 	}
 	return out, nil
 }

@@ -165,7 +165,9 @@ func (d *differ) diff() error {
 	d.diffViews(d.groupAlterations())
 	d.diffRawSQL()
 	d.diffRoles()
-	d.diffRows()
+	if err := d.diffRows(); err != nil {
+		return err
+	}
 	return nil
 }
 

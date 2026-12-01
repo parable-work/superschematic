@@ -473,9 +473,22 @@ impl Bridge<'_> {
                 )));
             }
         }
+        let mut effective;
+        let run_spec = match self.extra_validators(spec) {
+            Some(validators) => {
+                effective = spec.clone();
+                for name in validators {
+                    if !effective.validated_by.contains(&name) {
+                        effective.validated_by.push(name);
+                    }
+                }
+                &effective
+            }
+            None => spec,
+        };
         let mut core_answers = Answers::new();
         for _ in 0..MAX_ROUNDS {
-            match self.core.run(spec, command, &core_answers) {
+            match self.core.run(run_spec, command, &core_answers) {
                 Step::Lock(keys) => {
                     // The request's transaction holds the store's one
                     // writer from its start: every lock is held as asked,
@@ -508,6 +521,35 @@ impl Bridge<'_> {
             "{} of {type_name}: the run still asked for reads or locks after {MAX_ROUNDS} rounds",
             command.action.name()
         )))
+    }
+
+    fn extra_validators(&self, spec: &TypeSpec) -> Option<Vec<String>> {
+        let mut found = Vec::new();
+        for owner in self.specs.values() {
+            if owner.name == spec.name || spec.validated_by.contains(&owner.name) {
+                continue;
+            }
+            let targets = owner.uses.iter().any(|used| {
+                used.behavior == "Approvals"
+                    && used
+                        .config
+                        .as_ref()
+                        .and_then(|cfg| cfg.get("gates"))
+                        .and_then(Value::as_object)
+                        .is_some_and(|gates| {
+                            gates.values().any(|gate| {
+                                gate.get("requirementsFrom")
+                                    .and_then(|from| from.get("schema"))
+                                    .and_then(Value::as_str)
+                                    == Some(spec.name.as_str())
+                            })
+                        })
+            });
+            if targets {
+                found.push(owner.name.clone());
+            }
+        }
+        (!found.is_empty()).then_some(found)
     }
 
     fn behavior_of(&self, own: &TypeSpec, type_name: &str, use_id: &str) -> Option<String> {

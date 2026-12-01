@@ -303,3 +303,36 @@ func TestExpandLeavesTheTraitTablesAndIsDeterministic(t *testing.T) {
 		t.Errorf("two expansions differ:\n%s\n%s", runs[0], runs[1])
 	}
 }
+
+// TestExpandRoleProposal: UserRoleProposal and its status index are added only
+// when UserRole.Review is configured (#625).
+func TestExpandRoleProposal(t *testing.T) {
+	plain := userSchema(true)
+	Expand(plain)
+	if plain.Types[ir.IdentityRoleProposalTable] != nil {
+		t.Fatal("Expand added UserRoleProposal without UserRole.Review")
+	}
+
+	reviewed := userSchema(true)
+	reviewed.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+	Expand(reviewed)
+	proposal := reviewed.Types[ir.IdentityRoleProposalTable]
+	if proposal == nil {
+		t.Fatal("Expand did not add UserRoleProposal when UserRole.Review is set")
+	}
+	if proposal.Origin != ir.OriginIdentity || proposal.Role != ir.RoleDBTable {
+		t.Errorf("UserRoleProposal origin=%q role=%q", proposal.Origin, proposal.Role)
+	}
+	if len(proposal.Indexes) != 1 || proposal.Indexes[0].Name != "status" {
+		t.Errorf("UserRoleProposal indexes = %+v, want status index", proposal.Indexes)
+	}
+	foundStatusIdx := false
+	for _, idx := range Indexes(reviewed) {
+		if idx.Type == ir.IdentityRoleProposalTable && idx.Index.Name == "status" {
+			foundStatusIdx = true
+		}
+	}
+	if !foundStatusIdx {
+		t.Error("Indexes did not include UserRoleProposal status index")
+	}
+}

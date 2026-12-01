@@ -200,6 +200,27 @@ func IdentityOAuthAdministration(schema *ir.Schema) bool {
 	return false
 }
 
+// IdentityRoleReview returns the active role-review config of schema's
+// @userAdministration set (#625), or nil when reviewed role edits are off.
+// It reads cfg.Review first, falling back to the permission placed on the
+// expanded approveRoleProposal operation when review was inherited from the
+// authDb's UserRole trait.
+func IdentityRoleReview(schema *ir.Schema) *ir.RoleReviewConfig {
+	for _, set := range schema.OperationSets {
+		if cfg := set.UserAdministration; cfg != nil {
+			if cfg.Review != nil {
+				return cfg.Review
+			}
+			for _, op := range set.Operations {
+				if op.IdentityOperation == ir.IdentityOpApproveRoleProposal && len(op.Permissions) > 0 {
+					return &ir.RoleReviewConfig{Permission: op.Permissions[0]}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // addIdentityErrorResponses adds to an operation's OpenAPI responses the
 // errors the identity runtime answers the user model's operation op with
 // (ir.IdentityOperationErrors): one response per status, whose description

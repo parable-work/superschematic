@@ -448,6 +448,42 @@ func TestUserModelRoutes(t *testing.T) {
 			},
 			want: "Account.displayName in the authDb users is required and has no default",
 		},
+		{
+			name: "invalid review permission on @userAdministration",
+			api: func(s *ir.Schema) {
+				s.OperationSets[1].UserAdministration.Review = &ir.RoleReviewConfig{Permission: "bad perm"}
+			},
+			db: func(db *ir.Schema) {
+				db.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "bad perm"}}
+			},
+			want: `AccountAdmin: @userAdministration review.permission "bad perm" is not dotted segments`,
+		},
+		{
+			name: "review on @userAdministration without authDb UserRole review",
+			api: func(s *ir.Schema) {
+				s.OperationSets[1].UserAdministration.Review = &ir.RoleReviewConfig{Permission: "identity.roles.review"}
+			},
+			want: `AccountAdmin: @userAdministration review needs the UserRole table Role in authDb users to declare review`,
+		},
+		{
+			name: "review permission mismatch between @userAdministration and authDb UserRole",
+			api: func(s *ir.Schema) {
+				s.OperationSets[1].UserAdministration.Review = &ir.RoleReviewConfig{Permission: "identity.roles.review"}
+			},
+			db: func(db *ir.Schema) {
+				db.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "other.review"}}
+			},
+			want: `AccountAdmin: @userAdministration review.permission "identity.roles.review" does not match Role's UserRole review.permission "other.review"`,
+		},
+		{
+			name: "matching review permission on @userAdministration and authDb UserRole",
+			api: func(s *ir.Schema) {
+				s.OperationSets[1].UserAdministration.Review = &ir.RoleReviewConfig{Permission: "identity.roles.review"}
+			},
+			db: func(db *ir.Schema) {
+				db.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

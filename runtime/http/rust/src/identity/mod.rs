@@ -73,8 +73,9 @@ pub use config::{
 pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, CredentialColumns, Descriptor, DescriptorApiKey, DescriptorCredential,
-    DescriptorRole, DescriptorRoleGrant, DescriptorSession, DescriptorUser, RoleColumns,
-    RoleGrantColumns, SessionColumns, UserColumns, DESCRIPTOR_VERSION,
+    DescriptorRole, DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession, DescriptorUser,
+    RoleColumns, RoleGrantColumns, RoleProposalColumns, SessionColumns, UserColumns,
+    DESCRIPTOR_VERSION,
 };
 pub use errors::{
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
@@ -83,11 +84,12 @@ pub use errors::{
 };
 pub use handlers::{
     Cors, CorsLayer, IdentityAuthenticator, Operation, UserAdministration, UserSessions,
-    DEFAULT_USER_ADMINISTRATION_PATH, DEFAULT_USER_SESSIONS_PATH, OPERATIONS, OP_APPROVE_USER,
-    OP_CAPABILITIES, OP_CHANGE_PASSWORD, OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER,
-    OP_DELETE_ROLE, OP_DISABLE_USER, OP_ENABLE_USER, OP_GET_USER, OP_GRANT_ROLE, OP_LIST_API_KEYS,
-    OP_LIST_ROLES, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_LOGOUT, OP_ME, OP_REGISTER,
-    OP_REVOKE_API_KEY, OP_REVOKE_ROLE, OP_REVOKE_USER_API_KEY, OP_SET_USER_PASSWORD,
+    DEFAULT_USER_ADMINISTRATION_PATH, DEFAULT_USER_SESSIONS_PATH, OPERATIONS,
+    OP_APPROVE_ROLE_PROPOSAL, OP_APPROVE_USER, OP_CAPABILITIES, OP_CHANGE_PASSWORD,
+    OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER, OP_DELETE_ROLE, OP_DENY_ROLE_PROPOSAL,
+    OP_DISABLE_USER, OP_ENABLE_USER, OP_GET_USER, OP_GRANT_ROLE, OP_LIST_API_KEYS, OP_LIST_ROLES,
+    OP_LIST_ROLE_PROPOSALS, OP_LIST_USERS, OP_LIST_USER_API_KEYS, OP_LOGIN, OP_LOGOUT, OP_ME,
+    OP_REGISTER, OP_REVOKE_API_KEY, OP_REVOKE_ROLE, OP_REVOKE_USER_API_KEY, OP_SET_USER_PASSWORD,
     OP_UPDATE_ROLE,
 };
 pub use password::{
@@ -101,10 +103,10 @@ pub use permissions::{
 pub use scalars::{parse_uuid, uuid_to_base62, Scalars};
 pub use service::{
     Capabilities, ChangePasswordInput, Clock, CreateApiKeyInput, CreateUserInput, CreatedApiKey,
-    CurrentUser, IdentityApiKey, IdentityPrincipal, IdentityRole, IdentityUser, Input,
-    IssuedSession, LoginInput, LoginResult, Permits, RegisterInput, RegisterResult, Registered,
-    Registration, RoleInput, RoleRef, Service, SessionUser, SetPasswordInput,
-    API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
+    CurrentUser, IdentityApiKey, IdentityPrincipal, IdentityRole, IdentityRoleProposal,
+    IdentityUser, Input, IssuedSession, LoginInput, LoginResult, Permits, RegisterInput,
+    RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview, Service, SessionUser,
+    SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
     PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE, PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
 };
 #[cfg(all(feature = "identity-postgres", feature = "postgres"))]
@@ -115,8 +117,10 @@ pub use sql::Rusqlite;
 pub use sql::TokioPostgres;
 pub use sql::{Client, ClientError, Conn, Dialect, SqlStore, SqlValue};
 pub use store::{
-    ApiKey, ApiKeyRecord, FirstUser, LoginRecord, NewApiKey, NewSession, NewUser, NewUserGrants,
-    Role, Session, SessionRecord, Store, StoreError, User,
+    ApiKey, ApiKeyRecord, FirstUser, LoginRecord, NewApiKey, NewRoleProposal, NewSession, NewUser,
+    NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError, User,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{

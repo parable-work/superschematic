@@ -101,3 +101,51 @@ func TestTablesRefusesAFieldTheWorkflowLowersTo(t *testing.T) {
 		t.Fatalf("WriteContext = %v, want %q", err, want)
 	}
 }
+
+// TestWritesRoleReviewOptions verifies UserRole<{ review: { permission } }>
+// and @userAdministration({ review: { permission } }) round-trip through tswriter (#625).
+func TestWritesRoleReviewOptions(t *testing.T) {
+	dbDoc := &schemafile.Document{
+		Name: "auth-db",
+		Kind: ir.SchemaKindDB,
+		Types: map[string]*ir.TypeDef{
+			"Role": {
+				Name:     "Role",
+				Role:     ir.RoleDBTable,
+				UserRole: &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "roles.review"}},
+				Fields: []*ir.FieldDef{
+					{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Key: true, Required: true},
+					{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+					{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+				},
+			},
+		},
+	}
+	dbOut, err := WriteContext(dbDoc, nil)
+	if err != nil {
+		t.Fatalf("WriteContext(db): %v", err)
+	}
+	if !strings.Contains(string(dbOut), `UserRole<{ review: { permission: "roles.review" } }>`) {
+		t.Errorf("db output missing UserRole review config:\n%s", dbOut)
+	}
+
+	apiDoc := &schemafile.Document{
+		Name: "auth-api",
+		Kind: ir.SchemaKindAPI,
+		OperationSets: []*ir.OperationSet{
+			{
+				Name: "AccountAdmin",
+				UserAdministration: &ir.UserAdministrationConfig{
+					Review: &ir.RoleReviewConfig{Permission: "roles.review"},
+				},
+			},
+		},
+	}
+	apiOut, err := WriteContext(apiDoc, nil)
+	if err != nil {
+		t.Fatalf("WriteContext(api): %v", err)
+	}
+	if !strings.Contains(string(apiOut), `review: { permission: "roles.review" }`) {
+		t.Errorf("api output missing userAdministration review config:\n%s", apiOut)
+	}
+}

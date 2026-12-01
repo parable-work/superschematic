@@ -131,17 +131,24 @@ func AuditColumnIn(td *ir.TypeDef, name string) string {
 	return ColumnNameOf(name)
 }
 
-// KeyColumnOf is the column of td's primary key: its @key field's, else
-// its field named id's, else id, the column the generator adds.
-func KeyColumnOf(td *ir.TypeDef) string {
+// KeyFieldOf is td's primary key field: its @key field, else its field named
+// id, else nil when the table declares neither and relies on the generated id
+// column.
+func KeyFieldOf(td *ir.TypeDef) *ir.FieldDef {
 	if td != nil {
 		for _, f := range td.Fields {
 			if f != nil && f.Key {
-				return ColumnName(f)
+				return f
 			}
 		}
 	}
-	if f := FieldNamed(td, "id"); f != nil {
+	return FieldNamed(td, "id")
+}
+
+// KeyColumnOf is the column of td's primary key: its @key field's, else
+// its field named id's, else id, the column the generator adds.
+func KeyColumnOf(td *ir.TypeDef) string {
+	if f := KeyFieldOf(td); f != nil {
 		return ColumnName(f)
 	}
 	return "id"

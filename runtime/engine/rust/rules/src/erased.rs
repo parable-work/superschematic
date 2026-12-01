@@ -75,6 +75,13 @@ pub(crate) trait Erased: Send + Sync {
         scope: Scope<'_>,
         request: &ValidationRequest<'_>,
     ) -> Hook<Vec<ValidationIssue>>;
+    fn validate_referenced(
+        &self,
+        config: &(dyn Any + Send + Sync),
+        owner_type: &str,
+        referenced_type: &str,
+        request: &ValidationRequest<'_>,
+    ) -> Option<Vec<ValidationIssue>>;
     fn operation(&self, scope: Scope<'_>, name: &str, params: &Value) -> Hook<Value>;
     fn deadline(&self, scope: Scope<'_>, name: &str, payload: &Value) -> Hook<()>;
     fn after_change(&self, scope: Scope<'_>, change: &Change<'_>) -> Hook<()>;
@@ -236,6 +243,20 @@ impl<B: Behavior> Erased for Typed<B> {
         request: &ValidationRequest<'_>,
     ) -> Hook<Vec<ValidationIssue>> {
         self.0.validate(&self.view(scope)?, request)
+    }
+
+    fn validate_referenced(
+        &self,
+        config: &(dyn Any + Send + Sync),
+        owner_type: &str,
+        referenced_type: &str,
+        request: &ValidationRequest<'_>,
+    ) -> Option<Vec<ValidationIssue>> {
+        let config = config.downcast_ref::<B::Config>()?;
+        Some(
+            self.0
+                .validate_referenced(config, owner_type, referenced_type, request),
+        )
     }
 
     fn operation(&self, scope: Scope<'_>, name: &str, params: &Value) -> Hook<Value> {

@@ -75,6 +75,12 @@ pub const OP_REVOKE_ROLE: &str = "revokeRole";
 /// <path>/users/{id}/keys/{keyId}`, to `true` (`users.write`).
 pub const OP_LIST_USER_API_KEYS: &str = "listUserApiKeys";
 pub const OP_REVOKE_USER_API_KEY: &str = "revokeUserApiKey";
+/// The reviewed role-proposal operations of `@userAdministration` (#625):
+/// `GET <path>/role-proposals`, `POST <path>/role-proposals/{id}/approve`,
+/// and `POST <path>/role-proposals/{id}/deny`.
+pub const OP_LIST_ROLE_PROPOSALS: &str = "listRoleProposals";
+pub const OP_APPROVE_ROLE_PROPOSAL: &str = "approveRoleProposal";
+pub const OP_DENY_ROLE_PROPOSAL: &str = "denyRoleProposal";
 
 /// The default route prefixes of the two sets.
 pub const DEFAULT_USER_SESSIONS_PATH: &str = "auth";
@@ -92,6 +98,10 @@ pub struct Operation {
     /// has only when they are turned on for it ([`Service::with_api_keys`],
     /// [`Service::with_api_key_administration`]).
     pub api_keys: bool,
+    /// The route is one of the reviewed role-proposal operations (#625),
+    /// which the administration set has only when [`Service::with_role_review`]
+    /// is set.
+    pub role_review: bool,
     pub method: &'static str,
     pub path: &'static str,
 }
@@ -106,6 +116,7 @@ const fn op(
         name,
         administration,
         api_keys: false,
+        role_review: false,
         method,
         path,
     }
@@ -122,6 +133,19 @@ const fn key_op(
         name,
         administration,
         api_keys: true,
+        role_review: false,
+        method,
+        path,
+    }
+}
+
+/// A reviewed role-proposal operation.
+const fn review_op(name: &'static str, method: &'static str, path: &'static str) -> Operation {
+    Operation {
+        name,
+        administration: true,
+        api_keys: false,
+        role_review: true,
         method,
         path,
     }
@@ -159,6 +183,13 @@ pub const OPERATIONS: &[Operation] = &[
         "DELETE",
         "users/{id}/keys/{keyId}",
     ),
+    review_op(OP_LIST_ROLE_PROPOSALS, "GET", "role-proposals"),
+    review_op(
+        OP_APPROVE_ROLE_PROPOSAL,
+        "POST",
+        "role-proposals/{id}/approve",
+    ),
+    review_op(OP_DENY_ROLE_PROPOSAL, "POST", "role-proposals/{id}/deny"),
 ];
 
 /// `@userSessions` on an operation set, as `ir.UserSessionsConfig` holds it.
@@ -318,6 +349,7 @@ impl Service {
             let base = if operation.administration {
                 match administration {
                     Some(_) if operation.api_keys && !self.api_key_administration() => continue,
+                    Some(_) if operation.role_review && self.role_review().is_none() => continue,
                     Some(set) if set.path.is_empty() => DEFAULT_USER_ADMINISTRATION_PATH,
                     Some(set) => set.path.as_str(),
                     None => continue,
@@ -536,17 +568,38 @@ impl Service {
                     return Ok(done(request_id));
                 }
                 let input: RoleInput = decode(body).await?;
+                if self.role_review().is_some() {
+                    return Ok(ok(&self.propose_role_update(caller, &id, &input).await?));
+                }
                 Ok(ok(&self.update_role(caller, &id, &input).await?))
             }
             OP_GRANT_ROLE | OP_REVOKE_ROLE => {
                 let id = path_param(parts, "id").await?;
                 let role_id = path_param(parts, "roleId").await?;
+                if op == OP_GRANT_ROLE && self.role_review().is_some() {
+                    return Ok(ok(&self.propose_role_grant(caller, &id, &role_id).await?));
+                }
                 let user = if op == OP_GRANT_ROLE {
                     self.grant_role(caller, &id, &role_id).await?
                 } else {
                     self.revoke_role(caller, &id, &role_id).await?
                 };
                 Ok(ok(&user))
+            }
+            OP_LIST_ROLE_PROPOSALS => {
+                let status = status_param(parts)?;
+                Ok(ok(&self
+                    .list_role_proposals(caller, status.as_deref())
+                    .await?))
+            }
+            OP_APPROVE_ROLE_PROPOSAL | OP_DENY_ROLE_PROPOSAL => {
+                let id = path_param(parts, "id").await?;
+                let proposal = if op == OP_APPROVE_ROLE_PROPOSAL {
+                    self.approve_role_proposal(caller, &id).await?
+                } else {
+                    self.deny_role_proposal(caller, &id).await?
+                };
+                Ok(ok(&proposal))
             }
             _ => Err(ApiError::not_found("No such identity operation")),
         }
@@ -620,6 +673,18 @@ fn pending_param(parts: &Parts) -> Result<Option<bool>, ApiError> {
         ["true"] => Ok(Some(true)),
         ["false"] => Ok(Some(false)),
         _ => Err(ApiError::bad_request("pending must be true or false")),
+    }
+}
+
+/// `listRoleProposals`' optional `?status` query parameter (#625).
+fn status_param(parts: &Parts) -> Result<Option<String>, ApiError> {
+    let query = crate::query_values(axum::extract::Query::try_from_uri(&parts.uri))?;
+    match query.all("status").as_slice() {
+        [] => Ok(None),
+        [value] => Ok(Some((*value).to_owned())),
+        _ => Err(ApiError::bad_request(
+            "status must be pending, approved or denied",
+        )),
     }
 }
 

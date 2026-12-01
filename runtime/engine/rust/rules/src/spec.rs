@@ -209,6 +209,11 @@ pub struct TypeSpec {
     /// held to (a Timers field start). Empty when the host gives none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldSpec>,
+    /// Other types whose behaviors validate writes of this type's rows
+    /// (such as a type whose Approvals gate reads its requirements from
+    /// this type via `requirementsFrom`, #625). Empty for every other type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validated_by: Vec<String>,
 }
 
 impl TypeSpec {
@@ -218,6 +223,7 @@ impl TypeSpec {
             name: name.into(),
             uses: Vec::new(),
             fields: Vec::new(),
+            validated_by: Vec::new(),
         }
     }
 
@@ -230,6 +236,16 @@ impl TypeSpec {
     /// The type with an own field added after the ones before it.
     pub fn with_field(mut self, field: FieldSpec) -> Self {
         self.fields.push(field);
+        self
+    }
+
+    /// The type with another type whose behaviors validate writes of this
+    /// type's rows (#625).
+    pub fn with_validated_by(mut self, type_name: impl Into<String>) -> Self {
+        let name = type_name.into();
+        if !self.validated_by.contains(&name) {
+            self.validated_by.push(name);
+        }
         self
     }
 

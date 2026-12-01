@@ -21,8 +21,14 @@ pub enum StoreError {
     NoRoles,
     /// The descriptor names no API key table (D114).
     NoApiKeys,
-    /// `approve_user` found the user not waiting for approval (D81).
+    /// The descriptor names no role proposal table (#625).
+    NoRoleProposals,
+    /// `approve_user` found the user not waiting for approval (D81), or
+    /// `approve_role_proposal`/`deny_role_proposal` found a proposal already
+    /// decided (#625).
     NotPending,
+    /// A proposer tried to approve their own role proposal (#625).
+    SelfApproval,
     /// A login the login scalar does not parse, with the scalar's reason.
     InvalidLogin { scalar: String, reason: String },
     /// A display name the name scalar does not parse, with its reason.
@@ -47,7 +53,13 @@ impl fmt::Display for StoreError {
             StoreError::RoleNameTaken => f.write_str("identity: the role name is taken"),
             StoreError::NoRoles => f.write_str("identity: the schema has no roles"),
             StoreError::NoApiKeys => f.write_str("identity: the schema has no API keys"),
-            StoreError::NotPending => f.write_str("identity: the user is not pending"),
+            StoreError::NoRoleProposals => {
+                f.write_str("identity: the schema has no role proposals")
+            }
+            StoreError::NotPending => f.write_str("identity: not pending"),
+            StoreError::SelfApproval => {
+                f.write_str("identity: the proposer cannot approve their own role proposal")
+            }
             StoreError::InvalidLogin { scalar, reason } => {
                 write!(f, "identity: the login is not a {scalar}: {reason}")
             }
@@ -142,6 +154,43 @@ pub struct Role {
     pub id: String,
     pub name: String,
     pub permissions: Vec<String>,
+}
+
+/// Role proposal kinds (#625).
+pub const ROLE_PROPOSAL_KIND_UPDATE_ROLE: &str = "updateRole";
+pub const ROLE_PROPOSAL_KIND_GRANT_ROLE: &str = "grantRole";
+
+/// Role proposal statuses (#625).
+pub const ROLE_PROPOSAL_STATUS_PENDING: &str = "pending";
+pub const ROLE_PROPOSAL_STATUS_APPROVED: &str = "approved";
+pub const ROLE_PROPOSAL_STATUS_DENIED: &str = "denied";
+
+/// A role edit or role grant proposal row (#625).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleProposal {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub role_id: String,
+    pub user_id: Option<String>,
+    pub role_name: Option<String>,
+    pub permissions: Option<Vec<String>>,
+    pub proposed_by: String,
+    pub proposed_at: SystemTime,
+    pub decided_by: Option<String>,
+    pub decided_at: Option<SystemTime>,
+}
+
+/// A role proposal the store creates (#625).
+#[derive(Clone, Debug)]
+pub struct NewRoleProposal {
+    pub kind: String,
+    pub role_id: String,
+    pub user_id: Option<String>,
+    pub role_name: Option<String>,
+    pub permissions: Option<Vec<String>>,
+    pub proposed_by: String,
+    pub proposed_at: SystemTime,
 }
 
 /// A user the store creates, with their credential.
@@ -351,4 +400,42 @@ pub trait Store: Send + Sync + 'static {
     /// Revokes the role from the user; one not held stays revoked. A user
     /// or role that does not exist is [`StoreError::NotFound`].
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError>;
+
+    /// Whether the descriptor names a `UserRoleProposal` table (#625).
+    fn has_role_proposals(&self) -> bool {
+        false
+    }
+    /// Creates a pending role edit or role grant proposal (#625).
+    async fn create_role_proposal(
+        &self,
+        _proposal: NewRoleProposal,
+    ) -> Result<RoleProposal, StoreError> {
+        Err(StoreError::NoRoleProposals)
+    }
+    /// Lists role proposals newest first, optionally filtered by status (#625).
+    async fn list_role_proposals(
+        &self,
+        _status: Option<&str>,
+    ) -> Result<Vec<RoleProposal>, StoreError> {
+        Err(StoreError::NoRoleProposals)
+    }
+    /// Approves a pending proposal and applies the role edit or grant
+    /// atomically (#625).
+    async fn approve_role_proposal(
+        &self,
+        _id: &str,
+        _reviewer_id: &str,
+        _at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        Err(StoreError::NoRoleProposals)
+    }
+    /// Denies a pending proposal (#625).
+    async fn deny_role_proposal(
+        &self,
+        _id: &str,
+        _reviewer_id: &str,
+        _at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        Err(StoreError::NoRoleProposals)
+    }
 }

@@ -159,7 +159,7 @@ export type {
   Reservation,
   ReservationSettings,
 } from "./bundles";
-export type { IdempotencyKeys, RoleSeed, User, UserConfig, UserRole } from "./user";
+export type { IdempotencyKeys, RoleSeed, User, UserConfig, UserRole, UserRoleConfig, UserRoleReviewConfig } from "./user";
 export type { Mergeable } from "./mergeable";
 export { seedRoles } from "./user";
 export { seedRows } from "./seed";

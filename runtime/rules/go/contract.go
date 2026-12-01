@@ -69,9 +69,10 @@ type UseSpec struct {
 // its own fields, which a config that names a field is held to (a Timers
 // field start).
 type TypeSpec struct {
-	Name   string      `json:"name"`
-	Uses   []UseSpec   `json:"uses,omitempty"`
-	Fields []FieldSpec `json:"fields,omitempty"`
+	Name        string      `json:"name"`
+	Uses        []UseSpec   `json:"uses,omitempty"`
+	Fields      []FieldSpec `json:"fields,omitempty"`
+	ValidatedBy []string    `json:"validatedBy,omitempty"`
 }
 
 // FieldSpec is one own field of a type: superschematic_rules::FieldSpec.

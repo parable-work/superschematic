@@ -52,8 +52,16 @@ type Service struct {
 	dummy   string
 
 	registration Registration
+	roleReview   *RoleReview
 
 	apiKeys, apiKeyAdministration bool
+}
+
+// RoleReview turns reviewed role edits on (#625): updateRole and grantRole
+// open pending proposals instead of mutating roles or grants directly, and a
+// different caller holding Permission approves or denies them.
+type RoleReview struct {
+	Permission string
 }
 
 // Registration is how Register admits a user (D81), as the API's
@@ -126,6 +134,16 @@ func WithAPIKeyAdministration() Option {
 	return func(s *Service) { s.apiKeyAdministration = true }
 }
 
+// WithRoleReview turns reviewed role edits on (#625): updateRole and grantRole
+// create pending proposals, and listRoleProposals, approveRoleProposal and
+// denyRoleProposal require r.Permission.
+func WithRoleReview(r RoleReview) Option {
+	return func(s *Service) {
+		copied := r
+		s.roleReview = &copied
+	}
+}
+
 // WithRoutes sets the route requirements of every operation of the API,
 // which capabilities answers for. A server lists the API key operations
 // among them only when its API declares them.
@@ -157,6 +175,9 @@ func New(store Store, cfg Config, opts ...Option) (*Service, error) {
 	}
 	if err := s.registration.check(); err != nil {
 		return nil, err
+	}
+	if s.roleReview != nil && !ValidPermission(s.roleReview.Permission) {
+		return nil, fmt.Errorf("identity: the role review permission %q is not dotted segments of letters, digits, '_' and '-'", s.roleReview.Permission)
 	}
 	cop, err := newCrossOriginProtection(s.cfg.TrustedOrigins)
 	if err != nil {
@@ -202,6 +223,15 @@ func (s *Service) APIKeys() bool { return s.apiKeys }
 // APIKeyAdministration reports whether the administration set's API key
 // operations are turned on (WithAPIKeyAdministration).
 func (s *Service) APIKeyAdministration() bool { return s.apiKeyAdministration }
+
+// RoleReview returns the active role-review policy (WithRoleReview), or nil.
+func (s *Service) RoleReview() *RoleReview {
+	if s.roleReview == nil {
+		return nil
+	}
+	copied := *s.roleReview
+	return &copied
+}
 
 // Config is the config the service runs with, its defaults filled in.
 func (s *Service) Config() Config { return s.cfg }
@@ -305,6 +335,21 @@ type (
 		ID          string   `json:"id"`
 		Name        string   `json:"name"`
 		Permissions []string `json:"permissions"`
+	}
+	// IdentityRoleProposal is the contract's RoleProposal (#625): a pending
+	// or decided proposal for a role edit or role grant.
+	IdentityRoleProposal struct {
+		ID          string     `json:"id"`
+		Kind        string     `json:"kind"`
+		Status      string     `json:"status"`
+		RoleID      string     `json:"roleId"`
+		UserID      string     `json:"userId,omitempty"`
+		Name        string     `json:"name,omitempty"`
+		Permissions []string   `json:"permissions,omitzero"`
+		ProposedBy  string     `json:"proposedBy"`
+		ProposedAt  time.Time  `json:"proposedAt"`
+		DecidedBy   string     `json:"decidedBy,omitempty"`
+		DecidedAt   *time.Time `json:"decidedAt,omitempty"`
 	}
 	// CreateAPIKeyInput is the contract's CreateApiKeyInput (D114).
 	CreateAPIKeyInput struct {
@@ -771,6 +816,10 @@ func storeError(err error, what string) error {
 		return problem(apperror.ErrCodeNotFound, CodeNotFound, "The schema has no roles", err)
 	case errors.Is(err, ErrNoAPIKeys):
 		return noAPIKeys()
+	case errors.Is(err, ErrNoRoleProposals):
+		return noRoleProposals()
+	case errors.Is(err, ErrSelfApproval):
+		return forbidden(selfApprovalMessage, nil)
 	case errors.Is(err, ErrRoleNameTaken):
 		return conflict("The role name is taken")
 	}
@@ -1003,10 +1052,14 @@ func (s *Service) CreateRole(ctx context.Context, p Principal, in RoleInput) (Id
 }
 
 // UpdateRole rewrites a role's name and permissions (roles.write). The
-// caller's permissions must cover each of the new ones.
+// caller's permissions must cover each of the new ones. Refused when role
+// review is enabled (use ProposeRoleUpdate).
 func (s *Service) UpdateRole(ctx context.Context, p Principal, id string, in RoleInput) (IdentityRole, error) {
 	if err := s.require(p, PermissionRolesWrite); err != nil {
 		return IdentityRole{}, err
+	}
+	if s.roleReview != nil {
+		return IdentityRole{}, forbidden("Role edits require review; propose the change instead", nil)
 	}
 	permissions, err := s.checkRole(p, in)
 	if err != nil {
@@ -1028,10 +1081,14 @@ func (s *Service) DeleteRole(ctx context.Context, p Principal, id string) error 
 }
 
 // GrantRole grants a user a role (roles.write). The caller's permissions
-// must cover each of the role's.
+// must cover each of the role's. Refused when role review is enabled (use
+// ProposeRoleGrant).
 func (s *Service) GrantRole(ctx context.Context, p Principal, userID, roleID string) (IdentityUser, error) {
 	if err := s.require(p, PermissionRolesWrite); err != nil {
 		return IdentityUser{}, err
+	}
+	if s.roleReview != nil {
+		return IdentityUser{}, forbidden("Role grants require review; propose the change instead", nil)
 	}
 	role, err := s.store.GetRole(ctx, roleID)
 	if err != nil {
@@ -1044,6 +1101,149 @@ func (s *Service) GrantRole(ctx context.Context, p Principal, userID, roleID str
 		return IdentityUser{}, storeError(err, "User or role")
 	}
 	return s.getUser(ctx, userID)
+}
+
+func (s *Service) requireRoleReview(p Principal) error {
+	if p.ID == "" {
+		return unauthenticated(errors.New("the caller is not authenticated"))
+	}
+	if s.roleReview == nil {
+		return noRoleProposals()
+	}
+	if !s.matcher(p.Roles, []string{s.roleReview.Permission}) {
+		return forbidden("Insufficient permissions", nil)
+	}
+	if !s.store.HasRoleProposals() {
+		return noRoleProposals()
+	}
+	return nil
+}
+
+func identityRoleProposal(p RoleProposal) IdentityRoleProposal {
+	return IdentityRoleProposal{
+		ID:          p.ID,
+		Kind:        p.Kind,
+		Status:      p.Status,
+		RoleID:      p.RoleID,
+		UserID:      p.UserID,
+		Name:        p.RoleName,
+		Permissions: p.Permissions,
+		ProposedBy:  p.ProposedBy,
+		ProposedAt:  p.ProposedAt,
+		DecidedBy:   p.DecidedBy,
+		DecidedAt:   p.DecidedAt,
+	}
+}
+
+// ProposeRoleUpdate opens a pending updateRole proposal (roles.write, #625).
+func (s *Service) ProposeRoleUpdate(ctx context.Context, p Principal, id string, in RoleInput) (IdentityRoleProposal, error) {
+	if err := s.require(p, PermissionRolesWrite); err != nil {
+		return IdentityRoleProposal{}, err
+	}
+	if !s.store.HasRoleProposals() {
+		return IdentityRoleProposal{}, noRoleProposals()
+	}
+	permissions, err := s.checkRole(p, in)
+	if err != nil {
+		return IdentityRoleProposal{}, err
+	}
+	proposal, err := s.store.CreateRoleProposal(ctx, NewRoleProposal{
+		Kind:        RoleProposalKindUpdateRole,
+		RoleID:      id,
+		RoleName:    in.Name,
+		Permissions: permissions,
+		ProposedBy:  p.ID,
+		ProposedAt:  s.now().UTC().Truncate(time.Millisecond),
+	})
+	if err != nil {
+		return IdentityRoleProposal{}, storeError(err, "Role")
+	}
+	return identityRoleProposal(proposal), nil
+}
+
+// ProposeRoleGrant opens a pending grantRole proposal (roles.write, #625).
+func (s *Service) ProposeRoleGrant(ctx context.Context, p Principal, userID, roleID string) (IdentityRoleProposal, error) {
+	if err := s.require(p, PermissionRolesWrite); err != nil {
+		return IdentityRoleProposal{}, err
+	}
+	if !s.store.HasRoleProposals() {
+		return IdentityRoleProposal{}, noRoleProposals()
+	}
+	role, err := s.store.GetRole(ctx, roleID)
+	if err != nil {
+		return IdentityRoleProposal{}, storeError(err, "Role")
+	}
+	if uncovered := Uncovered(p.Permissions, role.Permissions); len(uncovered) > 0 {
+		return IdentityRoleProposal{}, forbidden("No one grants a permission they do not hold", map[string]any{"permissions": uncovered})
+	}
+	proposal, err := s.store.CreateRoleProposal(ctx, NewRoleProposal{
+		Kind:       RoleProposalKindGrantRole,
+		RoleID:     roleID,
+		UserID:     userID,
+		ProposedBy: p.ID,
+		ProposedAt: s.now().UTC().Truncate(time.Millisecond),
+	})
+	if err != nil {
+		return IdentityRoleProposal{}, storeError(err, "User or role")
+	}
+	return identityRoleProposal(proposal), nil
+}
+
+// ListRoleProposals lists role edit and grant proposals newest first,
+// optionally filtered by status (review.permission, #625).
+func (s *Service) ListRoleProposals(ctx context.Context, p Principal, status string) ([]IdentityRoleProposal, error) {
+	if err := s.requireRoleReview(p); err != nil {
+		return nil, err
+	}
+	switch status {
+	case "", RoleProposalStatusPending, RoleProposalStatusApproved, RoleProposalStatusDenied:
+	default:
+		var f fieldErrors
+		f.add("status", "enum", "status must be pending, approved or denied")
+		return nil, f.err()
+	}
+	proposals, err := s.store.ListRoleProposals(ctx, status)
+	if err != nil {
+		return nil, storeError(err, "Role proposal")
+	}
+	out := make([]IdentityRoleProposal, len(proposals))
+	for i, proposal := range proposals {
+		out[i] = identityRoleProposal(proposal)
+	}
+	return out, nil
+}
+
+// ApproveRoleProposal approves a pending proposal and applies it atomically
+// (review.permission, #625). Self-approval is refused 403; already-decided
+// proposals are refused 409 not_pending; missing or stale proposals are 404.
+func (s *Service) ApproveRoleProposal(ctx context.Context, p Principal, id string) (IdentityRoleProposal, error) {
+	if err := s.requireRoleReview(p); err != nil {
+		return IdentityRoleProposal{}, err
+	}
+	proposal, err := s.store.ApproveRoleProposal(ctx, id, p.ID, s.now().UTC().Truncate(time.Millisecond))
+	if err != nil {
+		if errors.Is(err, ErrNotPending) {
+			return IdentityRoleProposal{}, proposalNotPending()
+		}
+		return IdentityRoleProposal{}, storeError(err, "Role proposal")
+	}
+	return identityRoleProposal(proposal), nil
+}
+
+// DenyRoleProposal denies a pending proposal (review.permission, #625).
+// Already-decided proposals are refused 409 not_pending; missing proposals are 404.
+func (s *Service) DenyRoleProposal(ctx context.Context, p Principal, id string) (IdentityRoleProposal, error) {
+	if err := s.requireRoleReview(p); err != nil {
+		return IdentityRoleProposal{}, err
+	}
+	proposal, err := s.store.DenyRoleProposal(ctx, id, p.ID, s.now().UTC().Truncate(time.Millisecond))
+	if err != nil {
+		if errors.Is(err, ErrNotPending) {
+			return IdentityRoleProposal{}, proposalNotPending()
+		}
+		return IdentityRoleProposal{}, storeError(err, "Role proposal")
+	}
+	return identityRoleProposal(proposal), nil
 }
 
 // RevokeRole revokes a role from a user (roles.write).

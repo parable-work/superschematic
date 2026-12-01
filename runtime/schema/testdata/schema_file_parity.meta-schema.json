@@ -7067,6 +7067,18 @@
       },
       "type": "object"
     },
+    "RoleReviewConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "permission": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "permission"
+      ],
+      "type": "object"
+    },
     "RoleSeed": {
       "additionalProperties": false,
       "properties": {
@@ -8410,13 +8422,20 @@
         "path": {
           "default": "",
           "type": "string"
+        },
+        "review": {
+          "$ref": "#/$defs/RoleReviewConfig"
         }
       },
       "type": "object"
     },
     "UserRoleTrait": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "review": {
+          "$ref": "#/$defs/RoleReviewConfig"
+        }
+      },
       "type": "object"
     },
     "UserSessionsConfig": {

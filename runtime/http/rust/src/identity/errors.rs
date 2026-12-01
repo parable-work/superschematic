@@ -95,6 +95,10 @@ const SESSION_ONLY_MESSAGE: &str =
 const API_KEY_NOT_HELD_MESSAGE: &str = "An API key names only permissions its user holds";
 const NO_API_KEYS_MESSAGE: &str =
     "API keys are not available: this database's types hold no API key table";
+const NO_ROLE_PROPOSALS_MESSAGE: &str =
+    "Role proposals are not available: this database's types hold no role proposal table";
+const SELF_APPROVAL_MESSAGE: &str = "The proposer cannot approve their own role proposal";
+const PROPOSAL_NOT_PENDING_MESSAGE: &str = "The role proposal is already decided";
 
 pub(crate) fn session_only() -> ApiError {
     ApiError::forbidden(SESSION_ONLY_MESSAGE)
@@ -108,6 +112,18 @@ pub(crate) fn api_key_not_held(permissions: Vec<String>) -> ApiError {
 
 pub(crate) fn no_api_keys() -> ApiError {
     ApiError::not_found(NO_API_KEYS_MESSAGE)
+}
+
+pub(crate) fn no_role_proposals() -> ApiError {
+    ApiError::not_found(NO_ROLE_PROPOSALS_MESSAGE)
+}
+
+pub(crate) fn proposal_not_pending() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        CODE_NOT_PENDING,
+        PROPOSAL_NOT_PENDING_MESSAGE,
+    )
 }
 
 pub(crate) fn cross_origin() -> ApiError {
@@ -146,9 +162,11 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::NotFound => not_found(what),
         StoreError::NoRoles => ApiError::not_found("The schema has no roles"),
         StoreError::NoApiKeys => no_api_keys(),
+        StoreError::NoRoleProposals => no_role_proposals(),
         StoreError::RoleNameTaken => ApiError::conflict("The role name is taken"),
         StoreError::LoginTaken => ApiError::conflict("The login is taken"),
         StoreError::NotPending => not_pending(),
+        StoreError::SelfApproval => ApiError::forbidden(SELF_APPROVAL_MESSAGE),
         other => internal(&other),
     }
 }

@@ -174,7 +174,8 @@ use std::sync::OnceLock;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     has_any_permission, key_of, Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx,
-    Declaration, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
+    Declaration, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue, Stop, SubRow,
+    ValidationIssue, ValidationRequest, Veto, View,
 };
 
 use crate::ajv;
@@ -788,6 +789,236 @@ fn requirement_of(
     })
 }
 
+// validate_requirement_row checks every member of a requirement row at
+// write time (#625) and collects every field-level issue so creates and
+// updates on a `requirementsFrom` table fail fast with `invalid_instance`.
+fn validate_requirement_row(
+    members: &Map<String, Value>,
+    own: &OwnFields,
+    has_creator: bool,
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let member = |key: &str| members.get(key).filter(|value| !value.is_null());
+
+    if let Some(value) = member("count") {
+        if whole(value).is_none_or(|count| count < 1) {
+            issues.push(ValidationIssue::new(
+                "count",
+                "requirement",
+                "count must be a whole number of at least 1",
+            ));
+        }
+    }
+
+    match member("permission") {
+        Some(Value::String(permission)) if !permission.trim().is_empty() => {}
+        _ => issues.push(ValidationIssue::new(
+            "permission",
+            "requirement",
+            "it names no permission",
+        )),
+    }
+
+    validate_requirement_callers(member("callers"), &mut issues);
+    validate_requirement_proof(member("proof"), member("proofWithinMs"), &mut issues);
+    validate_requirement_exclusions(
+        member("excludeCreator"),
+        member("excludeCreatorPerson"),
+        own,
+        has_creator,
+        &mut issues,
+    );
+    validate_requirement_field_list(
+        "excludeSubjectsIn",
+        member("excludeSubjectsIn"),
+        own,
+        &mut issues,
+    );
+    validate_requirement_field_list("resetOn", member("resetOn"), own, &mut issues);
+
+    for bool_key in ["recheckPermission", "agentRole"] {
+        if let Some(value) = member(bool_key) {
+            if !value.is_boolean() {
+                issues.push(ValidationIssue::new(
+                    bool_key,
+                    "requirement",
+                    format!("{bool_key} must be true or false"),
+                ));
+            }
+        }
+    }
+
+    if let Err(Broken::Reason(reason)) = conditions_of(member("when"), own) {
+        issues.push(ValidationIssue::new("when", "requirement", reason));
+    }
+
+    issues
+}
+
+fn validate_requirement_callers(value: Option<&Value>, issues: &mut Vec<ValidationIssue>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        issues.push(ValidationIssue::new(
+            "callers",
+            "requirement",
+            "callers must list callers",
+        ));
+        return;
+    };
+    for item in items {
+        if item.as_str().and_then(CallerClass::parse).is_none() {
+            issues.push(ValidationIssue::new(
+                "callers",
+                "requirement",
+                format!("callers names {item}, which is not person, acting-for-person or agent"),
+            ));
+        }
+    }
+    if items.is_empty() {
+        issues.push(ValidationIssue::new(
+            "callers",
+            "requirement",
+            "callers names no caller, so no sign-off counts",
+        ));
+    }
+}
+
+fn validate_requirement_proof(
+    proof_value: Option<&Value>,
+    within_value: Option<&Value>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let proof = match proof_value {
+        None => Some(Proof::None),
+        Some(value) => match value.as_str().and_then(Proof::parse) {
+            Some(proof) => Some(proof),
+            None => {
+                issues.push(ValidationIssue::new(
+                    "proof",
+                    "requirement",
+                    format!(
+                        "proof is {value}, which is not none, recent-sign-in or user-verification"
+                    ),
+                ));
+                None
+            }
+        },
+    };
+    if let Some(value) = within_value {
+        if whole(value).is_none_or(|ms| ms < 1) {
+            issues.push(ValidationIssue::new(
+                "proofWithinMs",
+                "requirement",
+                "proofWithinMs must be a whole number of at least 1",
+            ));
+        }
+    }
+    if proof == Some(Proof::RecentSignIn) && within_value.is_none() {
+        issues.push(ValidationIssue::new(
+            "proofWithinMs",
+            "requirement",
+            "proof recent-sign-in needs proofWithinMs, how recent a sign-in counts",
+        ));
+    }
+    if let Some(p) = proof {
+        if p != Proof::RecentSignIn && within_value.is_some() {
+            issues.push(ValidationIssue::new(
+                "proofWithinMs",
+                "requirement",
+                "proofWithinMs is for proof recent-sign-in",
+            ));
+        }
+    }
+}
+
+fn validate_requirement_exclusions(
+    exclude_creator: Option<&Value>,
+    exclude_creator_person: Option<&Value>,
+    own: &OwnFields,
+    has_creator: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    match exclude_creator {
+        None | Some(Value::Bool(true)) => {
+            if !has_creator {
+                issues.push(ValidationIssue::new(
+                    "excludeCreator",
+                    "requirement",
+                    format!(
+                        "it excludes the creator (excludeCreator is true when absent), and {} has no field createdBy to read the creator from",
+                        own.type_name
+                    ),
+                ));
+            }
+        }
+        Some(Value::Bool(false)) => {}
+        Some(_) => issues.push(ValidationIssue::new(
+            "excludeCreator",
+            "requirement",
+            "excludeCreator must be true or false",
+        )),
+    }
+
+    match exclude_creator_person {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            if !own.has(CREATED_FOR) {
+                issues.push(ValidationIssue::new(
+                    "excludeCreatorPerson",
+                    "requirement",
+                    format!(
+                        "excludeCreatorPerson reads the person the creator acted for from createdFor, and {} has no field createdFor",
+                        own.type_name
+                    ),
+                ));
+            }
+        }
+        Some(_) => issues.push(ValidationIssue::new(
+            "excludeCreatorPerson",
+            "requirement",
+            "excludeCreatorPerson must be true or false",
+        )),
+    }
+}
+
+fn validate_requirement_field_list(
+    key: &str,
+    value: Option<&Value>,
+    own: &OwnFields,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(items) = value.as_array() else {
+        issues.push(ValidationIssue::new(
+            key,
+            "requirement",
+            format!("{key} must list field names"),
+        ));
+        return;
+    };
+    for item in items {
+        match item {
+            Value::String(field) if !field.is_empty() => {
+                if !own.has(field) {
+                    let Broken::Reason(reason) = own.lacks(key, field) else {
+                        continue;
+                    };
+                    issues.push(ValidationIssue::new(key, "requirement", reason));
+                }
+            }
+            _ => issues.push(ValidationIssue::new(
+                key,
+                "requirement",
+                format!("{key} must list field names"),
+            )),
+        }
+    }
+}
+
 // conditions_of reads a requirement's `when`: a list, or its JSON text as a
 // host may hand a JSON column.
 fn conditions_of(value: Option<&Value>, own: &OwnFields) -> Result<Vec<Condition>, Broken> {
@@ -1126,6 +1357,38 @@ impl Behavior for Approvals {
             .with_code("approvals_missing")
             .with_details(details),
         ))
+    }
+
+    // validate_referenced refuses malformed requirement rows at write time
+    // when a table targeted by a gate's `requirementsFrom` creates or
+    // updates a row (#625), rather than letting them become broken only
+    // at gate evaluation. Archived rows ask for nothing and are skipped.
+    fn validate_referenced(
+        &self,
+        config: &ApprovalsConfig,
+        owner_type: &str,
+        referenced_type: &str,
+        request: &ValidationRequest<'_>,
+    ) -> Vec<ValidationIssue> {
+        let targets_type = config.gates.iter().any(|(_, gate)| {
+            matches!(&gate.requirements, Requirements::Rows(from) if from.schema == referenced_type)
+        });
+        if !targets_type {
+            return Vec::new();
+        }
+        let members = match request {
+            ValidationRequest::Create { own } => *own,
+            ValidationRequest::Update { after, .. } => *after,
+            _ => return Vec::new(),
+        };
+        if members
+            .get(ARCHIVED_AT)
+            .is_some_and(|value| !value.is_null())
+        {
+            return Vec::new();
+        }
+        let own = config.own(owner_type);
+        validate_requirement_row(members, &own, config.creator_type.is_some())
     }
 
     fn operation(&self, cx: &Cx<'_, ApprovalsConfig>, name: &str, params: &Value) -> Hook<Value> {

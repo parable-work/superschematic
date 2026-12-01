@@ -32,9 +32,14 @@
 use std::sync::Arc;
 
 use {{ .RuntimeCrateIdent }}::identity::{
-{{- if .Identity.Registration }}
+{{- if and .Identity.Registration .Identity.RoleReview }}
+    Client, Config, ConfigError,{{ if .Identity.Registration.FirstUser }} FirstUser,{{ end }} Registration, RoleReview, Route, Scalars, Service, SqlStore, Store,
+    StoreError,
+{{- else if .Identity.Registration }}
     Client, Config, ConfigError,{{ if .Identity.Registration.FirstUser }} FirstUser,{{ end }} Registration, Route, Scalars, Service, SqlStore, Store,
     StoreError,
+{{- else if .Identity.RoleReview }}
+    Client, Config, ConfigError, RoleReview, Route, Scalars, Service, SqlStore, Store, StoreError,
 {{- else }}
     Client, Config, ConfigError, Route, Scalars, Service, SqlStore, Store, StoreError,
 {{- end }}
@@ -96,11 +101,22 @@ pub fn store_on_file(
 /// `register` admits users as `registration` says (D81).
 {{- end }}
 pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
-{{- if .Identity.Registration }}
+{{- if and .Identity.Registration .Identity.RoleReview }}
+    Service::new(store, config)?
+        .with_permission_prefix(PERMISSION_PREFIX)?
+        .with_routes(routes())
+        .with_registration(registration())?
+        .with_role_review(role_review())
+{{- else if .Identity.Registration }}
     Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
         .with_registration(registration())
+{{- else if .Identity.RoleReview }}
+    Service::new(store, config)?
+        .with_permission_prefix(PERMISSION_PREFIX)?
+        .with_routes(routes())
+        .with_role_review(role_review())
 {{- else }}
     Ok(Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
@@ -123,6 +139,15 @@ pub fn registration() -> Registration {
 {{- else }}
         first_user: None,
 {{- end }}
+    }
+}
+{{- end }}
+{{- with .Identity.RoleReview }}
+
+/// Reviewed role-edits policy, as declared for this API (#625).
+pub fn role_review() -> RoleReview {
+    RoleReview {
+        permission: {{ rustString .Permission }}.to_owned(),
     }
 }
 {{- end }}

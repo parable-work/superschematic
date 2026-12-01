@@ -89,7 +89,7 @@ const owned = { status: { status: 'draft' } } as const;
 const useSpec = { behavior: 'Workflow', config: { states: ['draft', 'paid'] }, anchor: { field: 'status' } } as const satisfies Full<CoreUseSpec>;
 const relationSpec = { name: 'project', type: 'Project' } as const satisfies Full<CoreRelationSpec>;
 const fieldSpec = { name: 'projectId', type: 'uuid', dateTime: true, relation: relationSpec, schema: { type: 'string' } } as const satisfies Full<CoreFieldSpec>;
-const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec] } as const satisfies Full<CoreTypeSpec>;
+const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'] } as const satisfies Full<CoreTypeSpec>;
 const caller = {
   subject: 'alice',
   permissions: ['orders.ship'],

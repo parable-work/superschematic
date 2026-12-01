@@ -366,3 +366,54 @@ func TestGeneratedUserRoutesEndToEnd(t *testing.T) {
 	tree.env = []string{"SDK_DIR=" + sdkDir, "IDENTITY_DDL=" + ddlPath}
 	tree.runTest(t, "user_routes_runtime.test.ts")
 }
+
+// TestGenerateUserRoutesRoleReview verifies tsrestgen emits identityRoleReview
+// and mounts the reviewed role-proposal operations when review is configured (#625).
+func TestGenerateUserRoutesRoleReview(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, userRoutesAPI))
+	if err != nil {
+		t.Fatalf("load %s: %v", userRoutesAPI, err)
+	}
+	authDB, err := loader.LoadService(filepath.Join(fixturesDir, userModelDB))
+	if err != nil {
+		t.Fatalf("load %s: %v", userModelDB, err)
+	}
+	for _, set := range schema.OperationSets {
+		if set.UserAdministration != nil {
+			set.UserAdministration.Review = &ir.RoleReviewConfig{Permission: "roles.review"}
+		}
+	}
+	loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+	endpoints, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: userRoutesAPI,
+		Clock:      fixedClock,
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	output := generateFixture(t, apiFixture{name: userRoutesAPI, schema: schema, authDB: authDB, endpoints: endpoints})
+	if output.Identity == nil || !strings.Contains(output.Identity.RoleReview, "'roles.review'") {
+		t.Fatalf("output.Identity.RoleReview = %q, want permission 'roles.review'", output.Identity.RoleReview)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	routerBytes, err := os.ReadFile(filepath.Join(dir, "router.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerSrc := string(routerBytes)
+	for _, want := range []string{
+		"export const identityRoleReview: RoleReviewOptions = { permission: 'roles.review' };",
+		"roleReview: identityRoleReview,",
+		"listRoleProposals",
+		"approveRoleProposal",
+		"denyRoleProposal",
+	} {
+		if !strings.Contains(routerSrc, want) {
+			t.Errorf("router.ts missing %q", want)
+		}
+	}
+}

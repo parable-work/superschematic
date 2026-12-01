@@ -56,6 +56,10 @@ const (
 	// to one of a user's OAuth grants, users/{id}/oauth/grants/{grantId}
 	// (#695).
 	IdentityGrantIDArgument = "grantId"
+	// IdentityStatusArgument is listRoleProposals' optional string query
+	// parameter (#625): "pending", "approved" or "denied"; every proposal
+	// when absent.
+	IdentityStatusArgument = "status"
 )
 
 // The requests per minute the rate-limited operations allow, per client.
@@ -244,6 +248,12 @@ type UserAdministrationConfig struct {
 	// has listUserOAuthGrants and revokeUserOAuthGrant, with which an
 	// administrator lists and revokes any user's OAuth grants.
 	OAuth bool `json:"oauth,omitempty" yaml:"oauth,omitempty"`
+
+	// Review is @userAdministration({ review: { permission } }) (#625):
+	// updateRole and grantRole open pending proposals instead of mutating
+	// immediately, and listRoleProposals, approveRoleProposal and
+	// denyRoleProposal require Review.Permission.
+	Review *RoleReviewConfig `json:"review,omitempty" yaml:"review,omitempty"`
 }
 
 // The default route prefixes.
@@ -438,6 +448,18 @@ const (
 	// <path>/users/{id}/oauth/grants/{grantId}, to true (users.write), only
 	// with OAuth (#695).
 	IdentityOpRevokeUserOAuthGrant = "revokeUserOAuthGrant"
+	// IdentityOpListRoleProposals is GET <path>/role-proposals, to
+	// RoleProposal[] (review.permission), only when reviewed role edits are
+	// enabled (#625).
+	IdentityOpListRoleProposals = "listRoleProposals"
+	// IdentityOpApproveRoleProposal is POST
+	// <path>/role-proposals/{id}/approve, to RoleProposal
+	// (review.permission), only when reviewed role edits are enabled (#625).
+	IdentityOpApproveRoleProposal = "approveRoleProposal"
+	// IdentityOpDenyRoleProposal is POST <path>/role-proposals/{id}/deny,
+	// to RoleProposal (review.permission), only when reviewed role edits
+	// are enabled (#625).
+	IdentityOpDenyRoleProposal = "denyRoleProposal"
 )
 
 // DefaultIdentityPermissionPrefix is the naming key
@@ -566,6 +588,16 @@ var IdentityOAuthTypes = []string{
 // with APIKeys (D114), which an API reserves only then.
 var IdentityAPIKeyTypes = []string{IdentityCreateAPIKeyInputType, IdentityAPIKeyType, IdentityCreatedAPIKeyType}
 
+// IdentityRoleProposalType is a pending or decided proposal for a role edit
+// or role grant (#625): id, kind, status, roleId, userId (optional), name
+// (optional), permissions (optional), proposedBy, proposedAt, decidedBy
+// (optional) and decidedAt (optional).
+const IdentityRoleProposalType = "RoleProposal"
+
+// IdentityRoleProposalTypes are the types the route expansion adds when
+// reviewed role edits are enabled (#625), which an API reserves only then.
+var IdentityRoleProposalTypes = []string{IdentityRoleProposalType}
+
 // The values of IdentitySessionTransportEnum.
 const (
 	IdentitySessionBearer = "bearer"
@@ -642,6 +674,9 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 	badNonce := IdentityRouteError{409, IdentityCodeConflict, "The nonce is not the request's."}
 	noGrant := IdentityRouteError{404, IdentityCodeNotFound, "No OAuth grant of the caller's has the id, or it is revoked."}
 	noUserGrant := IdentityRouteError{404, IdentityCodeNotFound, "No user has the id, or no OAuth grant of theirs the grantId, or it is revoked."}
+	noProposal := IdentityRouteError{404, IdentityCodeNotFound, "No role proposal has the id, or the user or role it names no longer exists."}
+	proposalNotPending := IdentityRouteError{409, IdentityCodeNotPending, "The role proposal is already decided."}
+	approveProposalForbidden := IdentityRouteError{403, IdentityCodeForbidden, "The caller lacks the review permission, proposed the change themselves, or grants a permission they do not hold."}
 	return map[string][]IdentityRouteError{
 		IdentityOpLogin: {
 			{401, IdentityCodeInvalidCredentials, "The login or the password does not verify, or the user is disabled."},
@@ -688,5 +723,8 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 		IdentityOpDeleteRole:           {unauthorized, permission, crossOrigin, noRole},
 		IdentityOpGrantRole:            {unauthorized, granting, crossOrigin, noUserOrRole},
 		IdentityOpRevokeRole:           {unauthorized, permission, crossOrigin, noUserOrRole},
+		IdentityOpListRoleProposals:    {unauthorized, permission},
+		IdentityOpApproveRoleProposal:  {unauthorized, approveProposalForbidden, crossOrigin, noProposal, proposalNotPending, nameTaken},
+		IdentityOpDenyRoleProposal:     {unauthorized, permission, crossOrigin, noProposal, proposalNotPending},
 	}
 }()

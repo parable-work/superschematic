@@ -66,6 +66,7 @@ routes, for an app a server mounts beside others.
 export type IdentityRule =
   | 'public'
   | 'caller'
+  | 'roleReview'
   | typeof PERMISSION_USERS_READ
   | typeof PERMISSION_USERS_WRITE
   | typeof PERMISSION_ROLES_READ
@@ -93,6 +94,11 @@ export interface IdentityOperation {
    * oauthAdministration).
    */
   readonly oauth?: boolean;
+  /**
+   * True for a reviewed role-proposal operation (#625), which the
+   * administration set has only when IdentityServiceOptions.roleReview is set.
+   */
+  readonly roleReview?: boolean;
   readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly path: string;
   readonly rule: IdentityRule;
@@ -131,7 +137,10 @@ export type IdentityOperationName =
   | 'listOAuthGrants'
   | 'revokeOAuthGrant'
   | 'listUserOAuthGrants'
-  | 'revokeUserOAuthGrant';
+  | 'revokeUserOAuthGrant'
+  | 'listRoleProposals'
+  | 'approveRoleProposal'
+  | 'denyRoleProposal';
 
 /** The requests per minute login, register, changePassword and createApiKey allow per client, as ir/identity_routes.go states them. */
 export const LOGIN_RATE_LIMIT = 10;
@@ -175,6 +184,9 @@ export const identityOperations: readonly IdentityOperation[] = [
   { name: 'revokeOAuthGrant', administration: false, oauth: true, method: 'DELETE', path: 'oauth/grants/{id}', rule: 'caller' },
   { name: 'listUserOAuthGrants', administration: true, oauth: true, method: 'GET', path: 'users/{id}/oauth/grants', rule: PERMISSION_USERS_READ },
   { name: 'revokeUserOAuthGrant', administration: true, oauth: true, method: 'DELETE', path: 'users/{id}/oauth/grants/{grantId}', rule: PERMISSION_USERS_WRITE },
+  { name: 'listRoleProposals', administration: true, roleReview: true, method: 'GET', path: 'role-proposals', rule: 'roleReview' },
+  { name: 'approveRoleProposal', administration: true, roleReview: true, method: 'POST', path: 'role-proposals/{id}/approve', rule: 'roleReview' },
+  { name: 'denyRoleProposal', administration: true, roleReview: true, method: 'POST', path: 'role-proposals/{id}/deny', rule: 'roleReview' },
 ];
 
 /** The default route prefixes of the two sets. */
@@ -280,6 +292,14 @@ function pendingParam(c: Context): boolean | undefined {
   if (values.length === 1 && values[0] === 'true') return true;
   if (values.length === 1 && values[0] === 'false') return false;
   throw badRequest('pending must be true or false');
+}
+
+/** listRoleProposals' optional ?status query parameter (#625). */
+function statusParam(c: Context): string | undefined {
+  const values = c.req.queries('status');
+  if (values === undefined) return undefined;
+  if (values.length !== 1) throw badRequest('status must be pending, approved or denied');
+  return values[0];
 }
 
 /** The answer of an operation the contract types as returning true: the envelope with data true. */
@@ -396,7 +416,8 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
     case 'updateRole':
       return authed(async (c, requestId, p) => {
         const id = pathParam(c, 'id');
-        return ok(await service.updateRole(p, id, await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS)), requestId);
+        const input = await decodeBody<RoleInput>(c.req.raw, ROLE_FIELDS);
+        return ok(service.roleReview ? await service.proposeRoleUpdate(p, id, input) : await service.updateRole(p, id, input), requestId);
       });
     case 'deleteRole':
       return authed(async (c, requestId, p) => {
@@ -404,9 +425,19 @@ export function identityHandler<E extends Env = Env>(service: IdentityService, o
         return done(requestId);
       });
     case 'grantRole':
-      return authed(async (c, requestId, p) => ok(await service.grantRole(p, pathParam(c, 'id'), pathParam(c, 'roleId')), requestId));
+      return authed(async (c, requestId, p) => {
+        const id = pathParam(c, 'id');
+        const roleId = pathParam(c, 'roleId');
+        return ok(service.roleReview ? await service.proposeRoleGrant(p, id, roleId) : await service.grantRole(p, id, roleId), requestId);
+      });
     case 'revokeRole':
       return authed(async (c, requestId, p) => ok(await service.revokeRole(p, pathParam(c, 'id'), pathParam(c, 'roleId')), requestId));
+    case 'listRoleProposals':
+      return authed(async (c, requestId, p) => ok(await service.listRoleProposals(p, statusParam(c)), requestId));
+    case 'approveRoleProposal':
+      return authed(async (c, requestId, p) => ok(await service.approveRoleProposal(p, pathParam(c, 'id')), requestId));
+    case 'denyRoleProposal':
+      return authed(async (c, requestId, p) => ok(await service.denyRoleProposal(p, pathParam(c, 'id')), requestId));
     case 'createApiKey':
       return authed(async (c, requestId, p) =>
         ok(await service.createApiKey(p, await decodeBody<CreateApiKeyInput>(c.req.raw, CREATE_API_KEY_FIELDS)), requestId)
@@ -510,6 +541,7 @@ export function identityRoutes<E extends Env = Env>(service: IdentityService, op
       if (!administration) continue;
       if (op.apiKeys && !service.apiKeyAdministration) continue;
       if (op.oauth && !(service.oauth && service.oauthAdministration)) continue;
+      if (op.roleReview && !service.roleReview) continue;
       base = administration.path || DEFAULT_USER_ADMINISTRATION_PATH;
     } else {
       if (!sessions) continue;
@@ -551,6 +583,7 @@ export interface IdentityOperationSpecOptions {
 /** The auth requirement of a rule: none for a public route, a caller, or a caller holding the permission under the service's prefix. */
 function authOf(service: IdentityService, rule: IdentityRule): OperationAuth {
   if (rule === 'public') return { public: true, required: false, permissions: [] };
+  if (rule === 'roleReview') return { public: false, required: true, permissions: service.roleReview ? [service.roleReview.permission] : [] };
   return { public: false, required: true, permissions: rule === 'caller' ? [] : [service.permission(rule)] };
 }
 

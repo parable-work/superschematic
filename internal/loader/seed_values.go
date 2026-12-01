@@ -52,6 +52,25 @@ func validateSeedRowValues(schema *ir.Schema, externalEnums map[string]*ir.EnumD
 					if fd.Required {
 						err = errors.New("it is null, and the field is required")
 					}
+				case fd.Relation != nil && !fd.HasMany && !fd.ManyToMany && !fd.TypeRef.IsArray:
+					targetName := fd.Relation.Type
+					if targetName == "" {
+						targetName = fd.TypeRef.Name
+					}
+					keyType := ir.TypeRef{Name: "string"}
+					var keyRules ir.ValueRules
+					if target := schema.Types[targetName]; target != nil {
+						if kf := sqlutil.KeyFieldOf(target); kf != nil {
+							keyType = kf.TypeRef
+							keyRules = kf.ValueRules
+						} else if schema.Scalars["Identity.UUID"] != nil {
+							keyType = ir.TypeRef{Name: "Identity.UUID"}
+						}
+					}
+					v := jsonNumbers(value)
+					if err = validateCompositeValue(schema, externalEnums, keyType, v, field); err == nil {
+						err = validateCompositeFieldConstraints(keyRules, keyType, v, field)
+					}
 				case (column == "JSONB" || column == "JSON") && !fd.JsonField && !sqlutil.IsJSONFieldType(schema, fd.TypeRef.Name):
 					// A JSON scalar's column holds any JSON value, which its
 					// insert writes as its text.

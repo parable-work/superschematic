@@ -19,11 +19,15 @@ export type IdentityStoreErrorKind =
   | 'no_roles'
   /** The descriptor names no API key table (D114). */
   | 'no_api_keys'
+  /** The descriptor names no role proposal table (#625). */
+  | 'no_role_proposals'
+  /** The proposer attempted to approve their own role proposal (#625). */
+  | 'self_approval'
   /** The login scalar does not parse the login. */
   | 'invalid_login'
   /** The name scalar does not parse a display name the store would write. */
   | 'invalid_name'
-  /** approveUser found the user not waiting for approval (D81). */
+  /** approveUser found the user not waiting for approval (D81), or a role proposal is already decided (#625). */
   | 'not_pending';
 
 export class IdentityStoreError extends Error {
@@ -47,6 +51,35 @@ export interface StoredRole {
   readonly id: string;
   readonly name: string;
   readonly permissions: readonly string[];
+}
+
+export type RoleProposalKind = 'updateRole' | 'grantRole';
+export type RoleProposalStatus = 'pending' | 'approved' | 'denied';
+
+/** A UserRoleProposal row (#625). */
+export interface StoredRoleProposal {
+  readonly id: string;
+  readonly kind: RoleProposalKind;
+  readonly status: RoleProposalStatus;
+  readonly roleId: string;
+  readonly userId: string | null;
+  readonly roleName: string | null;
+  readonly permissions: readonly string[] | null;
+  readonly proposedBy: string;
+  readonly proposedAt: Date;
+  readonly decidedBy: string | null;
+  readonly decidedAt: Date | null;
+}
+
+/** A pending role proposal a store creates (#625). */
+export interface NewRoleProposal {
+  readonly kind: RoleProposalKind;
+  readonly roleId: string;
+  readonly userId?: string;
+  readonly roleName?: string;
+  readonly permissions?: readonly string[];
+  readonly proposedBy: string;
+  readonly proposedAt: Date;
 }
 
 /** A user as the identity routes show one. */
@@ -244,4 +277,15 @@ export interface IdentityStore {
   grantRole(userId: string, roleId: string, at: Date): Promise<void>;
   /** Revokes the role from the user; one not held stays revoked. A user or role that does not exist is not_found. */
   revokeRole(userId: string, roleId: string): Promise<void>;
+
+  /** Whether the descriptor names a role proposal table (#625). */
+  hasRoleProposals?(): boolean;
+  /** Inserts a pending role edit or grant proposal (#625). */
+  createRoleProposal?(proposal: NewRoleProposal): Promise<StoredRoleProposal>;
+  /** Lists role proposals newest first, optionally filtered by status (#625). */
+  listRoleProposals?(status?: RoleProposalStatus): Promise<StoredRoleProposal[]>;
+  /** Atomically verifies pending status, refuses self-approval, applies the change, and marks approved (#625). */
+  approveRoleProposal?(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal>;
+  /** Atomically verifies pending status and marks denied (#625). */
+  denyRoleProposal?(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal>;
 }

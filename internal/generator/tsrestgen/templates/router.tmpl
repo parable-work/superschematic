@@ -191,6 +191,9 @@ import {
 {{- if .Identity.Registration }}
   type RegistrationOptions,
 {{- end }}
+{{- if .Identity.RoleReview }}
+  type RoleReviewOptions,
+{{- end }}
 } from '{{ .RuntimePackage }}/identity';
 {{- end }}
 {{- if .RouterScalarImports }}
@@ -541,12 +544,15 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * (#695); options.oauth adds to it, a metadata fetcher for one.
 {{- end }}
  */
-export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}>): IdentityService {
+export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}>): IdentityService {
   return new IdentityService({
     ...options,
     routes: routesOf(operationSpecs),
 {{- if .Identity.Registration }}
     registration: identityRegistration,
+{{- end }}
+{{- if .Identity.RoleReview }}
+    roleReview: identityRoleReview,
 {{- end }}
 {{- if .Identity.OAuth }}
     oauth: { ...identityOAuth, ...options.oauth },
@@ -560,6 +566,11 @@ export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{
 
 /** How register admits users, as the API's @userSessions declares it (D81). */
 export const identityRegistration: RegistrationOptions = {{ .Identity.Registration }};
+{{- end }}
+{{- if .Identity.RoleReview }}
+
+/** Reviewed role-edits policy, as declared for this API (#625). */
+export const identityRoleReview: RoleReviewOptions = {{ .Identity.RoleReview }};
 {{- end }}
 {{- if .Identity.OAuth }}
 

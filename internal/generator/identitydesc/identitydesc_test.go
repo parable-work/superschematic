@@ -9,6 +9,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/identitydesc/identitytest"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -256,6 +257,46 @@ func TestDescribeWithoutAUserTable(t *testing.T) {
 	}
 	if _, ok, err := identitydesc.Describe(schema); ok || err != nil {
 		t.Fatalf("Describe = %v, %v; want no descriptor and no error", ok, err)
+	}
+}
+
+// TestDescribeRoleProposal: RoleProposal is omitted when review is off, and
+// populated with every UserRoleProposal column when UserRole.Review is set (#625).
+func TestDescribeRoleProposal(t *testing.T) {
+	plain := identitytest.Schema(t, identitytest.Options{Roles: true})
+	d, ok, err := identitydesc.Describe(plain)
+	if err != nil || !ok {
+		t.Fatalf("Describe plain = %v, %v", ok, err)
+	}
+	if d.RoleProposal != nil {
+		t.Fatalf("expected nil RoleProposal without review, got %+v", d.RoleProposal)
+	}
+
+	reviewed := identitytest.Schema(t, identitytest.Options{Roles: true})
+	reviewed.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+	// Re-run identity expansion to add UserRoleProposal.
+	delete(reviewed.Types, ir.IdentitySessionTable)
+	delete(reviewed.Types, ir.IdentityCredentialTable)
+	delete(reviewed.Types, ir.IdentityAPIKeyTable)
+	delete(reviewed.Types, ir.IdentityOAuthClientTable)
+	delete(reviewed.Types, ir.IdentityOAuthGrantTable)
+	delete(reviewed.Types, ir.IdentityOAuthCodeTable)
+	delete(reviewed.Types, ir.IdentityOAuthTokenTable)
+	delete(reviewed.Types, ir.IdentityRoleGrantTable)
+	identity.Expand(reviewed)
+
+	d, ok, err = identitydesc.Describe(reviewed)
+	if err != nil || !ok {
+		t.Fatalf("Describe reviewed = %v, %v", ok, err)
+	}
+	if d.RoleProposal == nil {
+		t.Fatal("expected RoleProposal when UserRole.Review is set")
+	}
+	if d.RoleProposal.Table != "user_role_proposal" {
+		t.Errorf("RoleProposal.Table = %q, want user_role_proposal", d.RoleProposal.Table)
+	}
+	if d.RoleProposal.Columns.ProposedBy != "proposed_by_id" || d.RoleProposal.Columns.DecidedBy != "decided_by_id" || d.RoleProposal.Columns.Role != "role_id" || d.RoleProposal.Columns.User != "user_id" {
+		t.Errorf("RoleProposal.Columns = %+v", d.RoleProposal.Columns)
 	}
 }
 

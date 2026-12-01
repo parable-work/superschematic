@@ -11,11 +11,15 @@ import {
   type IdentityStore,
   type LoginRecord,
   type NewApiKeyRow,
+  type NewRoleProposal,
   type NewSession,
   type NewUser,
+  type RoleProposalKind,
+  type RoleProposalStatus,
   type SessionRecord,
   type StoredApiKey,
   type StoredRole,
+  type StoredRoleProposal,
   type StoredSession,
   type StoredUser,
 } from './store.js';
@@ -217,6 +221,18 @@ interface Names {
   apiKeyExpiresAt: string;
   apiKeyLastUsedAt: string;
   apiKeyRevokedAt: string;
+  proposal: string;
+  proposalId: string;
+  proposalKind: string;
+  proposalStatus: string;
+  proposalRole: string;
+  proposalUser: string;
+  proposalRoleName: string;
+  proposalPermissions: string;
+  proposalProposedBy: string;
+  proposalProposedAt: string;
+  proposalDecidedBy: string;
+  proposalDecidedAt: string;
 }
 
 /** A role read with the database key of a user who holds it. */
@@ -233,6 +249,7 @@ export class SqlIdentityStore implements IdentityStore {
   private readonly roleKey: KeyCodec;
   private readonly sessionKey = new KeyCodec(SESSION_KEY_SCALAR);
   private readonly apiKeyKey = new KeyCodec(SESSION_KEY_SCALAR);
+  private readonly proposalKey = new KeyCodec(SESSION_KEY_SCALAR);
   private readonly loginScalar: string;
   private readonly nameScalar: string;
   private readonly nameIsLogin: boolean;
@@ -254,7 +271,7 @@ export class SqlIdentityStore implements IdentityStore {
     this.loginScalar = d.user.loginScalar;
     this.nameScalar = d.user.nameScalar;
     this.nameIsLogin = d.user.columns.name === d.user.columns.login;
-    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g } = d;
+    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p } = d;
     this.t = {
       user: quote(u.table),
       userKey: quote(u.columns.key),
@@ -292,6 +309,18 @@ export class SqlIdentityStore implements IdentityStore {
       apiKeyExpiresAt: k ? quote(k.columns.expiresAt) : '',
       apiKeyLastUsedAt: k ? quote(k.columns.lastUsedAt) : '',
       apiKeyRevokedAt: k ? quote(k.columns.revokedAt) : '',
+      proposal: p ? quote(p.table) : '',
+      proposalId: p ? quote(p.columns.id) : '',
+      proposalKind: p ? quote(p.columns.kind) : '',
+      proposalStatus: p ? quote(p.columns.status) : '',
+      proposalRole: p ? quote(p.columns.role) : '',
+      proposalUser: p ? quote(p.columns.user) : '',
+      proposalRoleName: p ? quote(p.columns.roleName) : '',
+      proposalPermissions: p ? quote(p.columns.permissions) : '',
+      proposalProposedBy: p ? quote(p.columns.proposedBy) : '',
+      proposalProposedAt: p ? quote(p.columns.proposedAt) : '',
+      proposalDecidedBy: p ? quote(p.columns.decidedBy) : '',
+      proposalDecidedAt: p ? quote(p.columns.decidedAt) : '',
     };
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
   }
@@ -1016,6 +1045,209 @@ export class SqlIdentityStore implements IdentityStore {
       if (!(yield* store.exists(t.user, t.userKey, user))) throw store.notFound('user');
       if (!(yield* store.exists(t.role, t.roleKey, role))) throw store.notFound('role');
       yield* change(user, role);
+    }, true);
+  }
+
+  hasRoleProposals(): boolean {
+    return this.descriptor.roleProposal !== undefined;
+  }
+
+  private noRoleProposals(): IdentityStoreError {
+    return new IdentityStoreError('no_role_proposals', 'the schema has no role proposals');
+  }
+
+  private proposalColumns(): string {
+    const t = this.t;
+    return (
+      `p.${t.proposalId} AS "proposal_id", p.${t.proposalKind} AS "proposal_kind", p.${t.proposalStatus} AS "proposal_status", ` +
+      `p.${t.proposalRole} AS "proposal_role", p.${t.proposalUser} AS "proposal_user", p.${t.proposalRoleName} AS "proposal_role_name", ` +
+      `${this.listRead('p', t.proposalPermissions)} AS "proposal_permissions", ` +
+      `p.${t.proposalProposedBy} AS "proposal_proposed_by", p.${t.proposalProposedAt} AS "proposal_proposed_at", ` +
+      `p.${t.proposalDecidedBy} AS "proposal_decided_by", p.${t.proposalDecidedAt} AS "proposal_decided_at"`
+    );
+  }
+
+  private proposalOf(row: SqlRow): StoredRoleProposal {
+    const id = this.proposalKey.toWire(row.proposal_id);
+    let permissions: string[] | null = null;
+    const raw = row.proposal_permissions;
+    if (raw !== null && raw !== undefined) {
+      permissions = [];
+      if (raw !== '') {
+        let parsed: unknown;
+        try {
+          parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        } catch (error) {
+          throw new Error(`identity: read role proposal ${id}'s permissions: ${(error as Error).message}`, { cause: error });
+        }
+        if (parsed !== null) {
+          if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) {
+            throw new Error(`identity: read role proposal ${id}'s permissions: they are not a list of strings`);
+          }
+          permissions = parsed as string[];
+        }
+      }
+    }
+    return {
+      id,
+      kind: textOf(row.proposal_kind) as RoleProposalKind,
+      status: textOf(row.proposal_status) as RoleProposalStatus,
+      roleId: this.roleKey.toWire(row.proposal_role),
+      userId: row.proposal_user !== null && row.proposal_user !== undefined ? this.userKey.toWire(row.proposal_user) : null,
+      roleName: row.proposal_role_name !== null && row.proposal_role_name !== undefined ? textOf(row.proposal_role_name) : null,
+      permissions,
+      proposedBy: this.userKey.toWire(row.proposal_proposed_by),
+      proposedAt: timeOf(row.proposal_proposed_at)!,
+      decidedBy: row.proposal_decided_by !== null && row.proposal_decided_by !== undefined ? this.userKey.toWire(row.proposal_decided_by) : null,
+      decidedAt: timeOf(row.proposal_decided_at),
+    };
+  }
+
+  createRoleProposal(np: NewRoleProposal): Promise<StoredRoleProposal> {
+    if (!this.hasRoleProposals()) return Promise.reject(this.noRoleProposals());
+    const roleDb = this.roleKey.toDB(np.roleId);
+    if (roleDb === undefined) return Promise.reject(this.notFound('role'));
+    const proposerDb = this.userKey.toDB(np.proposedBy);
+    if (proposerDb === undefined) return Promise.reject(this.notFound('user'));
+    let targetUserDb: string | null = null;
+    if (np.kind === 'grantRole') {
+      const parsed = np.userId !== undefined ? this.userKey.toDB(np.userId) : undefined;
+      if (parsed === undefined) return Promise.reject(this.notFound('user'));
+      targetUserDb = parsed;
+    }
+    const roleName: string | null = np.kind === 'updateRole' ? (np.roleName ?? '') : null;
+    const perms: string[] | null = np.kind === 'updateRole' ? [...(np.permissions ?? [])] : null;
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      if (!(yield* store.exists(t.role, t.roleKey, roleDb))) throw store.notFound('role');
+      if (!(yield* store.exists(t.user, t.userKey, proposerDb))) throw store.notFound('user');
+      if (np.kind === 'grantRole' && targetUserDb !== null) {
+        if (!(yield* store.exists(t.user, t.userKey, targetUserDb))) throw store.notFound('user');
+      }
+      if (np.kind === 'updateRole' && roleName !== null) {
+        const taken = yield* rows(`SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?`, [roleName, roleDb]);
+        if (taken.length > 0) throw new IdentityStoreError('role_name_taken', 'the role name is taken');
+      }
+      const params: SqlParam[] = [np.kind, 'pending', roleDb, targetUserDb, roleName];
+      if (perms !== null) params.push(JSON.stringify(perms));
+      params.push(proposerDb, timeParam(np.proposedAt));
+      const inserted = yield* rows(
+        `INSERT INTO ${t.proposal} (${t.proposalKind}, ${t.proposalStatus}, ${t.proposalRole}, ${t.proposalUser}, ${t.proposalRoleName}, ${t.proposalPermissions}, ${t.proposalProposedBy}, ${t.proposalProposedAt}) ` +
+          `VALUES (?, ?, ?, ?, ?, ${perms === null ? 'NULL' : store.permissionsWrite()}, ?, ?) RETURNING ${t.proposalId} AS "proposal_id"`,
+        params
+      );
+      return {
+        id: store.proposalKey.toWire(inserted[0]!.proposal_id),
+        kind: np.kind,
+        status: 'pending',
+        roleId: store.roleKey.toWire(roleDb),
+        userId: targetUserDb !== null ? store.userKey.toWire(targetUserDb) : null,
+        roleName,
+        permissions: perms,
+        proposedBy: store.userKey.toWire(proposerDb),
+        proposedAt: np.proposedAt,
+        decidedBy: null,
+        decidedAt: null,
+      };
+    }, true);
+  }
+
+  listRoleProposals(status?: RoleProposalStatus): Promise<StoredRoleProposal[]> {
+    if (!this.hasRoleProposals()) return Promise.reject(this.noRoleProposals());
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const params: SqlParam[] = [];
+      let sql = `SELECT ${store.proposalColumns()} FROM ${t.proposal} p`;
+      if (status !== undefined) {
+        sql += ` WHERE p.${t.proposalStatus} = ?`;
+        params.push(status);
+      }
+      sql += ` ORDER BY p.${t.proposalProposedAt} DESC, p.${t.proposalId} DESC`;
+      return (yield* rows(sql, params)).map(row => store.proposalOf(row));
+    });
+  }
+
+  approveRoleProposal(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal> {
+    if (!this.hasRoleProposals()) return Promise.reject(this.noRoleProposals());
+    const proposalDb = this.proposalKey.toDB(id);
+    if (proposalDb === undefined) return Promise.reject(this.notFound('role proposal'));
+    const reviewerDb = this.userKey.toDB(reviewerId);
+    if (reviewerDb === undefined) return Promise.reject(this.notFound('user'));
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const lock = store.dialect === 'postgres' ? ' FOR UPDATE' : '';
+      const found = yield* rows(`SELECT ${store.proposalColumns()} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?${lock}`, [proposalDb]);
+      if (found.length === 0) throw store.notFound('role proposal');
+      const row = found[0]!;
+      const proposal = store.proposalOf(row);
+      if (proposal.status !== 'pending') throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+      const proposedByDb = textOf(row.proposal_proposed_by);
+      if (proposedByDb === reviewerDb) throw new IdentityStoreError('self_approval', 'the proposer cannot approve their own role proposal');
+      const roleDb = textOf(row.proposal_role);
+      if (proposal.kind === 'updateRole') {
+        if (proposal.roleName === null) throw store.notFound('role proposal');
+        if (!(yield* store.exists(t.role, t.roleKey, roleDb))) throw store.notFound('role');
+        const taken = yield* rows(`SELECT 1 AS "one" FROM ${t.role} WHERE ${t.roleName} = ? AND ${t.roleKey} <> ?`, [proposal.roleName, roleDb]);
+        if (taken.length > 0) throw new IdentityStoreError('role_name_taken', 'the role name is taken');
+        yield* exec(`UPDATE ${t.role} SET ${t.roleName} = ?, ${t.rolePermissions} = ${store.permissionsWrite()} WHERE ${t.roleKey} = ?`, [
+          proposal.roleName,
+          JSON.stringify(proposal.permissions ?? []),
+          roleDb,
+        ]);
+      } else if (proposal.kind === 'grantRole') {
+        if (row.proposal_user === null || row.proposal_user === undefined) throw store.notFound('role proposal');
+        const userDb = textOf(row.proposal_user);
+        if (!(yield* store.exists(t.user, t.userKey, userDb))) throw store.notFound('user');
+        if (!(yield* store.exists(t.role, t.roleKey, roleDb))) throw store.notFound('role');
+        yield* exec(
+          `INSERT INTO ${t.grant} (${t.grantUser}, ${t.grantRole}, ${t.grantedAt}) VALUES (?, ?, ?) ON CONFLICT (${t.grantUser}, ${t.grantRole}) DO NOTHING`,
+          [userDb, roleDb, timeParam(at)]
+        );
+      } else {
+        throw new Error(`identity: unknown role proposal kind ${JSON.stringify(proposal.kind)}`);
+      }
+      const changed = yield* exec(
+        `UPDATE ${t.proposal} SET ${t.proposalStatus} = ?, ${t.proposalDecidedBy} = ?, ${t.proposalDecidedAt} = ? WHERE ${t.proposalId} = ? AND ${t.proposalStatus} = ?`,
+        ['approved', reviewerDb, timeParam(at), proposalDb, 'pending']
+      );
+      if (changed === 0) throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+      return {
+        ...proposal,
+        status: 'approved',
+        decidedBy: store.userKey.toWire(reviewerDb),
+        decidedAt: at,
+      };
+    }, true);
+  }
+
+  denyRoleProposal(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal> {
+    if (!this.hasRoleProposals()) return Promise.reject(this.noRoleProposals());
+    const proposalDb = this.proposalKey.toDB(id);
+    if (proposalDb === undefined) return Promise.reject(this.notFound('role proposal'));
+    const reviewerDb = this.userKey.toDB(reviewerId);
+    if (reviewerDb === undefined) return Promise.reject(this.notFound('user'));
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const lock = store.dialect === 'postgres' ? ' FOR UPDATE' : '';
+      const found = yield* rows(`SELECT ${store.proposalColumns()} FROM ${t.proposal} p WHERE p.${t.proposalId} = ?${lock}`, [proposalDb]);
+      if (found.length === 0) throw store.notFound('role proposal');
+      const proposal = store.proposalOf(found[0]!);
+      if (proposal.status !== 'pending') throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+      const changed = yield* exec(
+        `UPDATE ${t.proposal} SET ${t.proposalStatus} = ?, ${t.proposalDecidedBy} = ?, ${t.proposalDecidedAt} = ? WHERE ${t.proposalId} = ? AND ${t.proposalStatus} = ?`,
+        ['denied', reviewerDb, timeParam(at), proposalDb, 'pending']
+      );
+      if (changed === 0) throw new IdentityStoreError('not_pending', 'the role proposal is already decided');
+      return {
+        ...proposal,
+        status: 'denied',
+        decidedBy: store.userKey.toWire(reviewerDb),
+        decidedAt: at,
+      };
     }, true);
   }
 }

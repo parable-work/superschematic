@@ -34,6 +34,8 @@ type Descriptor struct {
 	// Role and RoleGrant are nil when the schema has no UserRole table.
 	Role      *DescriptorRole      `json:"role,omitempty"`
 	RoleGrant *DescriptorRoleGrant `json:"roleGrant,omitempty"`
+	// RoleProposal is nil unless the UserRole table declares review (#625).
+	RoleProposal *DescriptorRoleProposal `json:"roleProposal,omitempty"`
 }
 
 // DescriptorUser is the table with the User trait.
@@ -199,6 +201,25 @@ type DescriptorRoleGrant struct {
 	} `json:"columns"`
 }
 
+// DescriptorRoleProposal is the UserRoleProposal table the loader adds
+// beside a UserRole table that requires review (#625).
+type DescriptorRoleProposal struct {
+	Table   string `json:"table"`
+	Columns struct {
+		ID          string `json:"id"`
+		Kind        string `json:"kind"`
+		Status      string `json:"status"`
+		Role        string `json:"role"`
+		User        string `json:"user"`
+		RoleName    string `json:"roleName"`
+		Permissions string `json:"permissions"`
+		ProposedBy  string `json:"proposedBy"`
+		ProposedAt  string `json:"proposedAt"`
+		DecidedBy   string `json:"decidedBy"`
+		DecidedAt   string `json:"decidedAt"`
+	} `json:"columns"`
+}
+
 // ParseDescriptor reads an identity descriptor. It refuses any version but
 // DescriptorVersion, unknown members, an empty name, a role table without
 // its grant table or the other way round, and a name holding a NUL, which
@@ -220,6 +241,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 	}
 	if (d.Role == nil) != (d.RoleGrant == nil) {
 		return Descriptor{}, errors.New("identity: descriptor: role and roleGrant are present together or not at all")
+	}
+	if d.RoleProposal != nil && d.Role == nil {
+		return Descriptor{}, errors.New("identity: descriptor: roleProposal requires role and roleGrant")
 	}
 	names := map[string]string{
 		"user.type": d.User.Type, "user.table": d.User.Table,
@@ -249,6 +273,14 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		g := d.RoleGrant
 		names["roleGrant.table"], names["roleGrant.columns.id"] = g.Table, g.Columns.ID
 		names["roleGrant.columns.user"], names["roleGrant.columns.role"], names["roleGrant.columns.grantedAt"] = g.Columns.User, g.Columns.Role, g.Columns.GrantedAt
+	}
+	if p := d.RoleProposal; p != nil {
+		names["roleProposal.table"], names["roleProposal.columns.id"] = p.Table, p.Columns.ID
+		names["roleProposal.columns.kind"], names["roleProposal.columns.status"] = p.Columns.Kind, p.Columns.Status
+		names["roleProposal.columns.role"], names["roleProposal.columns.user"] = p.Columns.Role, p.Columns.User
+		names["roleProposal.columns.roleName"], names["roleProposal.columns.permissions"] = p.Columns.RoleName, p.Columns.Permissions
+		names["roleProposal.columns.proposedBy"], names["roleProposal.columns.proposedAt"] = p.Columns.ProposedBy, p.Columns.ProposedAt
+		names["roleProposal.columns.decidedBy"], names["roleProposal.columns.decidedAt"] = p.Columns.DecidedBy, p.Columns.DecidedAt
 	}
 	for _, member := range slices.Sorted(maps.Keys(names)) {
 		name := names[member]

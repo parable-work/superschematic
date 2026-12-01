@@ -686,8 +686,12 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		}
 		out = append(out, fmt.Sprintf("%s<{ %s }>", e.useCoreTrait("User"), strings.Join(members, "; ")))
 	}
-	if def.UserRole != nil {
-		out = append(out, e.useCoreTrait("UserRole"))
+	if role := def.UserRole; role != nil {
+		if role.Review != nil {
+			out = append(out, fmt.Sprintf("%s<{ review: { permission: %s } }>", e.useCoreTrait("UserRole"), quote(role.Review.Permission)))
+		} else {
+			out = append(out, e.useCoreTrait("UserRole"))
+		}
 	}
 	if def.IdempotencyKeys != nil {
 		out = append(out, e.useCoreTrait(ir.IdempotencyKeysTraitName))

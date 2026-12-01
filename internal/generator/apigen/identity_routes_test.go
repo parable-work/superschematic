@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/loader"
+	loaderidentity "github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -465,5 +466,51 @@ func TestUserRoutesHaveNoScaffold(t *testing.T) {
 	}
 	if strings.Contains(string(src), "Login(") || strings.Contains(string(src), "CreateUser(") || strings.Contains(string(src), "ApiKey") || !strings.Contains(string(src), "Greet(") {
 		t.Errorf("implementation scaffold:\n%s", src)
+	}
+}
+
+// TestUserRoutesRoleReview verifies Go server generation when @userAdministration
+// configures reviewed role edits (#625): IdentityRoleReview is emitted and
+// wired via identity.WithRoleReview, and the proposal routes are mounted.
+func TestUserRoutesRoleReview(t *testing.T) {
+	schema := loadUserRoutesAPI(t)
+	authDB := loadUserModelDB(t)
+	for _, set := range schema.OperationSets {
+		if set.UserAdministration != nil {
+			set.UserAdministration.Review = &ir.RoleReviewConfig{Permission: "roles.review"}
+		}
+	}
+	loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+	output := generateUserRoutesAPI(t, schema)
+	dir := t.TempDir()
+	if err := apigen.WriteAPI(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		src, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(src)
+	}
+	identitySrc, routesSrc := read("identity.go"), read("routes.go")
+	for _, want := range []string{
+		`var IdentityRoleReview = identity.RoleReview{`,
+		`Permission: "roles.review",`,
+		`identity.WithRoleReview(IdentityRoleReview),`,
+	} {
+		if !strings.Contains(identitySrc, want) {
+			t.Errorf("identity.go missing %q:\n%s", want, identitySrc)
+		}
+	}
+	for _, want := range []string{
+		`Handler: identityHandler(cfg.Identity, "listRoleProposals"),`,
+		`Handler: identityHandler(cfg.Identity, "approveRoleProposal"),`,
+		`Handler: identityHandler(cfg.Identity, "denyRoleProposal"),`,
+		`cfg.Identity.RequirePermissions("roles.review"),`,
+	} {
+		if !strings.Contains(routesSrc, want) {
+			t.Errorf("routes.go missing %q", want)
+		}
 	}
 }

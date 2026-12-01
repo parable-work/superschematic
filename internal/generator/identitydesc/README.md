@@ -84,11 +84,13 @@ The descriptor is version 1.
 | `role.keyScalar` | The role table's key field's type, as `user.keyScalar` is the user table's. A role's id is a value of it. |
 | `roleGrant.table` | The `UserRoleGrant` table the loader adds beside a `UserRole` table: one row per role a user holds. |
 | `roleGrant.columns` | `id`, the row's key. `user`, the user. `role`, the role's key. `grantedAt`. The pair (`user`, `role`) is unique. |
+| `roleProposal` | Absent unless the `UserRole` table declares `review` (#625). When present, names the `UserRoleProposal` table the loader adds beside `UserRoleGrant`. |
+| `roleProposal.columns` | `id`, the row's key. `kind` (`updateRole` or `grantRole`). `status` (`pending`, `approved` or `denied`). `role`, the role. `user`, nullable (set for `grantRole`). `roleName` and `permissions`, nullable (set for `updateRole`). `proposedBy` and `proposedAt`. `decidedBy` and `decidedAt`, nullable. |
 
-The members are always in this order, and every member but `role` and
-`roleGrant` is present; a store also reads a descriptor without `apiKey`,
-which a build before D114 wrote, and one without `oauth`, which a build
-before #695 wrote. Every name is non-empty.
+The members are always in this order, and every member but `role`,
+`roleGrant` and `roleProposal` is present; a store also reads a descriptor
+without `apiKey`, which a build before D114 wrote, and one without `oauth`,
+which a build before #695 wrote. Every name is non-empty.
 
 The key of each table the loader adds is an `AutoGenerate<Identity.UUID>`,
 which the column's default fills in when a row is written without one. Every

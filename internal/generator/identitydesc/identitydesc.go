@@ -42,6 +42,9 @@ type Descriptor struct {
 	// Role and RoleGrant are nil when the schema has no UserRole table.
 	Role      *Role      `json:"role,omitempty"`
 	RoleGrant *RoleGrant `json:"roleGrant,omitempty"`
+	// RoleProposal is the UserRoleProposal table (#625). Nil when the
+	// schema's UserRole table does not turn review on.
+	RoleProposal *RoleProposal `json:"roleProposal,omitempty"`
 }
 
 // User is the table with the User trait.
@@ -133,6 +136,28 @@ type RoleGrantColumns struct {
 	User      string `json:"user"`
 	Role      string `json:"role"`
 	GrantedAt string `json:"grantedAt"`
+}
+
+// RoleProposal is the UserRoleProposal table the loader adds beside a
+// UserRole table that turns review on (#625).
+type RoleProposal struct {
+	Table   string              `json:"table"`
+	Columns RoleProposalColumns `json:"columns"`
+}
+
+// RoleProposalColumns are every column of the UserRoleProposal table.
+type RoleProposalColumns struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	Role        string `json:"role"`
+	User        string `json:"user"`
+	RoleName    string `json:"roleName"`
+	Permissions string `json:"permissions"`
+	ProposedBy  string `json:"proposedBy"`
+	ProposedAt  string `json:"proposedAt"`
+	DecidedBy   string `json:"decidedBy"`
+	DecidedAt   string `json:"decidedAt"`
 }
 
 // APIKey is the UserApiKey table the loader adds (D114).
@@ -400,6 +425,33 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	}
 	if grant.err != nil {
 		return Descriptor{}, grant.err
+	}
+
+	if roleTable.UserRole != nil && roleTable.UserRole.Review != nil {
+		proposalTable, err := added(schema, ir.IdentityRoleProposalTable)
+		if err != nil {
+			return Descriptor{}, err
+		}
+		proposal := columnsOf(schema, proposalTable)
+		d.RoleProposal = &RoleProposal{
+			Table: codegen.ToSnakeCase(proposalTable.Name),
+			Columns: RoleProposalColumns{
+				ID:          proposal.column(proposal.key()),
+				Kind:        proposal.column(proposal.field(ir.IdentityRoleProposalKindField)),
+				Status:      proposal.column(proposal.field(ir.IdentityRoleProposalStatusField)),
+				Role:        proposal.relation(ir.IdentityRoleProposalRoleField, roleTable),
+				User:        proposal.relation(ir.IdentityRoleProposalUserField, userTable),
+				RoleName:    proposal.column(proposal.field(ir.IdentityRoleProposalRoleNameField)),
+				Permissions: proposal.column(proposal.field(ir.IdentityRoleProposalPermissionsField)),
+				ProposedBy:  proposal.relation(ir.IdentityRoleProposalProposedByField, userTable),
+				ProposedAt:  proposal.column(proposal.field(ir.IdentityRoleProposalProposedAtField)),
+				DecidedBy:   proposal.relation(ir.IdentityRoleProposalDecidedByField, userTable),
+				DecidedAt:   proposal.column(proposal.field(ir.IdentityRoleProposalDecidedAtField)),
+			},
+		}
+		if proposal.err != nil {
+			return Descriptor{}, proposal.err
+		}
 	}
 	return d, nil
 }

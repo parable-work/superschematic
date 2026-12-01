@@ -47,11 +47,21 @@ func (t *UserTrait) NameField() string {
 	return t.Login
 }
 
-// UserRoleTrait marks the table whose rows are roles. It has no
-// configuration: a role table declares a @unique text field named
-// IdentityRoleNameField and a list-of-strings field named
-// IdentityRolePermissionsField.
-type UserRoleTrait struct{}
+// RoleReviewConfig turns reviewed role edits on (#625): updateRole and
+// grantRole record a pending proposal instead of mutating immediately,
+// and a different caller holding Permission approves or denies it.
+type RoleReviewConfig struct {
+	Permission string `json:"permission" yaml:"permission"`
+}
+
+// UserRoleTrait marks the table whose rows are roles. A role table declares
+// a @unique text field named IdentityRoleNameField and a list-of-strings
+// field named IdentityRolePermissionsField. Review, when set, turns
+// reviewed role edits on (#625) and adds UserRoleProposal beside
+// UserRoleGrant.
+type UserRoleTrait struct {
+	Review *RoleReviewConfig `json:"review,omitempty" yaml:"review,omitempty"`
+}
 
 // The fields a UserRole table declares.
 const (
@@ -72,6 +82,11 @@ const (
 	// IdentityRoleGrantTable links a user to each role they hold. The
 	// loader adds it only when the schema has a UserRole table.
 	IdentityRoleGrantTable = "UserRoleGrant"
+
+	// IdentityRoleProposalTable holds pending and decided proposals for
+	// role edits and role grants (#625). The loader adds it only when the
+	// schema's UserRole table sets Review.
+	IdentityRoleProposalTable = "UserRoleProposal"
 
 	// IdentityAPIKeyTable holds one row per API key (D114): a named,
 	// long-lived token a user makes for a program that calls as them.
@@ -130,6 +145,24 @@ const (
 	IdentityRoleGrantUserField      = "user"
 	IdentityRoleGrantRoleField      = "role"
 	IdentityRoleGrantGrantedAtField = "grantedAt"
+
+	// UserRoleProposal (#625): id; kind ("updateRole" or "grantRole");
+	// status ("pending", "approved" or "denied"); role, the UserRole
+	// table; user, nullable relation to the User table (for grantRole);
+	// roleName, nullable string (for updateRole); permissions, nullable
+	// string[] (for updateRole); proposedBy, the User table; proposedAt,
+	// Temporal.DateTime; decidedBy, nullable relation to the User table;
+	// decidedAt, nullable Temporal.DateTime; an index on status.
+	IdentityRoleProposalKindField        = "kind"
+	IdentityRoleProposalStatusField      = "status"
+	IdentityRoleProposalRoleField        = "role"
+	IdentityRoleProposalUserField        = "user"
+	IdentityRoleProposalRoleNameField    = "roleName"
+	IdentityRoleProposalPermissionsField = "permissions"
+	IdentityRoleProposalProposedByField  = "proposedBy"
+	IdentityRoleProposalProposedAtField  = "proposedAt"
+	IdentityRoleProposalDecidedByField   = "decidedBy"
+	IdentityRoleProposalDecidedAtField   = "decidedAt"
 
 	// UserApiKey (D114): id; user, the User table; name, what its user
 	// calls it; tokenHash, a @unique Crypto.SHA256 of the key's token;
@@ -227,6 +260,16 @@ const (
 	IdentityOAuthClientRegistered       = "registered"
 	IdentityOAuthAccessToken            = "access"
 	IdentityOAuthRefreshToken           = "refresh"
+)
+
+// The values of UserRoleProposal.kind and UserRoleProposal.status (#625).
+const (
+	IdentityRoleProposalKindUpdateRole = "updateRole"
+	IdentityRoleProposalKindGrantRole  = "grantRole"
+
+	IdentityRoleProposalStatusPending  = "pending"
+	IdentityRoleProposalStatusApproved = "approved"
+	IdentityRoleProposalStatusDenied   = "denied"
 )
 
 // UserTable returns the schema's User table, or nil when it has none. A

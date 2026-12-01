@@ -33,6 +33,9 @@ pub struct Descriptor {
     pub role: Option<DescriptorRole>,
     #[serde(default, rename = "roleGrant")]
     pub role_grant: Option<DescriptorRoleGrant>,
+    /// Absent when the `UserRole` table does not turn review on (#625).
+    #[serde(default, rename = "roleProposal")]
+    pub role_proposal: Option<DescriptorRoleProposal>,
 }
 
 /// The table with the `User` trait.
@@ -241,12 +244,38 @@ pub struct RoleGrantColumns {
     pub granted_at: String,
 }
 
+/// The `UserRoleProposal` table the loader adds beside a `UserRole` table
+/// that turns review on (#625).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DescriptorRoleProposal {
+    pub table: String,
+    pub columns: RoleProposalColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleProposalColumns {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub role: String,
+    pub user: String,
+    pub role_name: String,
+    pub permissions: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
+    pub decided_by: String,
+    pub decided_at: String,
+}
+
 impl Descriptor {
     /// Reads an identity descriptor. It refuses any version but 1, unknown
     /// members, an empty name, a role table without its grant table or the
-    /// other way round, and a name holding a NUL, which no quoting carries.
-    /// A descriptor without `apiKey` is one written before D114, and one
-    /// without `oauth` one written before #695; each is read as it was.
+    /// other way round, a role proposal table without roles, and a name
+    /// holding a NUL, which no quoting carries. A descriptor without
+    /// `apiKey` is one written before D114, and one without `oauth` one
+    /// written before #695; each is read as it was.
     pub fn parse(json: &str) -> Result<Descriptor, StoreError> {
         let descriptor: Descriptor =
             serde_json::from_str(json).map_err(|err| StoreError::Descriptor(err.to_string()))?;
@@ -259,6 +288,11 @@ impl Descriptor {
         if descriptor.role.is_some() != descriptor.role_grant.is_some() {
             return Err(StoreError::Descriptor(
                 "role and roleGrant are present together or not at all".to_owned(),
+            ));
+        }
+        if descriptor.role_proposal.is_some() && descriptor.role.is_none() {
+            return Err(StoreError::Descriptor(
+                "roleProposal requires role and roleGrant".to_owned(),
             ));
         }
         let mut names = descriptor.names();
@@ -387,6 +421,22 @@ impl Descriptor {
                 ("roleGrant.columns.user", &g.columns.user),
                 ("roleGrant.columns.role", &g.columns.role),
                 ("roleGrant.columns.grantedAt", &g.columns.granted_at),
+            ]);
+        }
+        if let Some(p) = &self.role_proposal {
+            names.extend([
+                ("roleProposal.table", p.table.as_str()),
+                ("roleProposal.columns.id", &p.columns.id),
+                ("roleProposal.columns.kind", &p.columns.kind),
+                ("roleProposal.columns.status", &p.columns.status),
+                ("roleProposal.columns.role", &p.columns.role),
+                ("roleProposal.columns.user", &p.columns.user),
+                ("roleProposal.columns.roleName", &p.columns.role_name),
+                ("roleProposal.columns.permissions", &p.columns.permissions),
+                ("roleProposal.columns.proposedBy", &p.columns.proposed_by),
+                ("roleProposal.columns.proposedAt", &p.columns.proposed_at),
+                ("roleProposal.columns.decidedBy", &p.columns.decided_by),
+                ("roleProposal.columns.decidedAt", &p.columns.decided_at),
             ]);
         }
         names

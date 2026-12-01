@@ -489,16 +489,30 @@ export type OAuthConfig = {
 };
 
 /**
- * The routes @userAdministration adds. `path` prefixes them, "auth/admin"
- * by default. `apiKeys`, false by default, adds listUserApiKeys and
- * revokeUserApiKey (D114), with which an administrator lists and revokes
+ * Review policy for role edits and role grants (#625): updateRole and
+ * grantRole open a pending proposal instead of mutating immediately, and a
+ * different caller holding `permission` approves or denies it through the
+ * role-proposal routes.
+ */
+export type RoleReviewConfig = {
+  readonly permission: string;
+};
+
+/**
+ * Configuration for `@userAdministration`: `path` prefixes its routes
+ * ("auth/admin" when absent). `apiKeys`, false by default, adds
+ * listUserApiKeys and revokeUserApiKey (D114), to list and revoke
  * any user's API keys. `oauth`, false by default, adds listUserOAuthGrants
  * and revokeUserOAuthGrant (#695), the same for a user's OAuth grants.
+ * `review`, unset by default, requires a reviewer holding `review.permission`
+ * to approve updateRole and grantRole proposals (#625), matching the authDb's
+ * UserRole trait review config.
  */
 export type UserAdministrationConfig = {
   readonly path?: string;
   readonly apiKeys?: boolean;
   readonly oauth?: boolean;
+  readonly review?: RoleReviewConfig;
 };
 
 /**

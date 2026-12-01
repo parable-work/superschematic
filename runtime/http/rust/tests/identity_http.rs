@@ -1347,9 +1347,12 @@ async fn handlers() {
         }),
         Some(&UserAdministration::default()),
     );
-    // The API key operations are routed only when turned on (D114).
-    let api_key_ops = OPERATIONS.iter().filter(|op| op.api_keys).count();
-    assert_eq!(every.len(), OPERATIONS.len() - api_key_ops);
+    // The API key and role review operations are routed only when turned on (D114, #625).
+    let opt_in_ops = OPERATIONS
+        .iter()
+        .filter(|op| op.api_keys || op.role_review)
+        .count();
+    assert_eq!(every.len(), OPERATIONS.len() - opt_in_ops);
     assert!(
         every.contains(&"PUT /auth/admin/users/{id}/roles/{roleId}".to_owned()),
         "{every:?}"
@@ -2683,7 +2686,12 @@ async fn api_key_routes_are_opt_in() {
         [&OWN_KEY_ROUTES[..], &USER_KEY_ROUTES[..]].concat()
     );
     let every = both.routes::<()>(Some(&sessions), Some(&administration));
-    assert_eq!(every.len(), OPERATIONS.len(), "every set with its API keys");
+    let review_ops = OPERATIONS.iter().filter(|op| op.role_review).count();
+    assert_eq!(
+        every.len(),
+        OPERATIONS.len() - review_ops,
+        "every set with its API keys"
+    );
     // A set the API does not declare has no route, its keys' included.
     assert_eq!(
         key_routes(&both, None, Some(&administration)),

@@ -108,6 +108,14 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 		}
 		if cfg := set.UserAdministration; cfg != nil {
 			checkIdentityRoutesPath(set, "@userAdministration", cfg.Path, r)
+			if cfg.Review != nil {
+				switch {
+				case cfg.Review.Permission == "":
+					r.errorf("", "%s: @userAdministration review needs permission, the permission reviewers must hold", set.Name)
+				case !identityPermission.MatchString(cfg.Review.Permission):
+					r.errorf("", "%s: @userAdministration review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", set.Name, cfg.Review.Permission)
+				}
+			}
 			if admin != nil {
 				r.errorf("", "%s", IdentityRoutesSecond(set, admin, "@userAdministration"))
 			} else {
@@ -132,7 +140,7 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 	if !declared {
 		return
 	}
-	checkIdentityRouteNames(schema, r)
+	checkIdentityRouteNames(schema, in.AuthDB, r)
 	if schema.Kind == ir.SchemaKindAPI {
 		checkIdentityRoutesAuthDB(schema, in.AuthDB, sessions, admin, sqlutil.DDLPolicyOf(in.Naming.OrDefault()), r)
 		checkSeededRoles(schema, in.AuthDB, sessions, in.Naming.OrDefault().IdentityPermissionPrefix, r)
@@ -251,9 +259,10 @@ func checkIdentityRegistration(set *ir.OperationSet, cfg *ir.UserSessionsConfig,
 // checkIdentityRouteNames refuses an authored type, enum or union named as
 // one of the types the route expansion adds: an API with a route set
 // reserves every one, whichever its sets use, the types of the API key
-// routes (D114) when one of its sets has apiKeys, and those of the OAuth
-// routes (#695) when one has oauth.
-func checkIdentityRouteNames(schema *ir.Schema, r *Result) {
+// routes (D114) when one of its sets has apiKeys, those of the OAuth
+// routes (#695) when one has oauth, and RoleProposal (#625) when reviewed
+// role edits are enabled.
+func checkIdentityRouteNames(schema, authDB *ir.Schema, r *Result) {
 	names := identity.RouteTypes
 	for _, set := range schema.OperationSets {
 		if set == nil {
@@ -272,6 +281,24 @@ func checkIdentityRouteNames(schema *ir.Schema, r *Result) {
 			names = append(append([]string{}, names...), ir.IdentityOAuthTypes...)
 			break
 		}
+	}
+	hasRoleReview := false
+	for _, set := range schema.OperationSets {
+		if set != nil && set.UserAdministration != nil {
+			if set.UserAdministration.Review != nil {
+				hasRoleReview = true
+				break
+			}
+			if authDB != nil {
+				if role := authDB.UserRoleTable(); role != nil && role.UserRole != nil && role.UserRole.Review != nil {
+					hasRoleReview = true
+					break
+				}
+			}
+		}
+	}
+	if hasRoleReview {
+		names = append(append([]string{}, names...), ir.IdentityRoleProposalTypes...)
 	}
 	for _, name := range names {
 		owner := ""
@@ -317,6 +344,16 @@ func checkIdentityRoutesAuthDB(schema, authDB *ir.Schema, sessions, admin *ir.Op
 	}
 	if admin != nil && authDB.UserRoleTable() == nil {
 		r.errorf("", "%s: @userAdministration needs a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", admin.Name, schema.AuthDB)
+	}
+	if admin != nil && admin.UserAdministration.Review != nil {
+		if role := authDB.UserRoleTable(); role != nil {
+			switch {
+			case role.UserRole == nil || role.UserRole.Review == nil:
+				r.errorf("", "%s: @userAdministration review needs the UserRole table %s in authDb %s to declare review ({ review: { permission: %q } }) so the UserRoleProposal table exists", admin.Name, role.Name, schema.AuthDB, admin.UserAdministration.Review.Permission)
+			case role.UserRole.Review.Permission != admin.UserAdministration.Review.Permission:
+				r.errorf("", "%s: @userAdministration review.permission %q does not match %s's UserRole review.permission %q in authDb %s", admin.Name, admin.UserAdministration.Review.Permission, role.Name, role.UserRole.Review.Permission, schema.AuthDB)
+			}
+		}
 	}
 	if sessions != nil && (len(sessions.UserSessions.DefaultRoles) > 0 || sessions.UserSessions.FirstUser != nil) && authDB.UserRoleTable() == nil {
 		r.errorf("", "%s: @userSessions defaultRoles and firstUser grant roles, which need a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", sessions.Name, schema.AuthDB)

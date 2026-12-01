@@ -866,6 +866,10 @@ export interface RelationDef {
   type?: string;
 }
 
+export interface RoleReviewConfig {
+  permission: string;
+}
+
 export interface RoleSeed {
   name: string;
   permissions: string[];
@@ -1195,9 +1199,11 @@ export interface UserAdministrationConfig {
   apiKeys?: boolean;
   oauth?: boolean;
   path?: string;
+  review?: RoleReviewConfig;
 }
 
 export interface UserRoleTrait {
+  review?: RoleReviewConfig;
 }
 
 export interface UserSessionsConfig {

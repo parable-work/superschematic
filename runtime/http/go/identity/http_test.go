@@ -725,15 +725,15 @@ func TestHandlers(t *testing.T) {
 	if got := paths(h.svc.Routes(&ir.UserSessionsConfig{}, nil)); strings.Contains(got, "register") || !strings.Contains(got, "POST /auth/login") {
 		t.Errorf("register: false routes %s", got)
 	}
-	// The API key operations are routed only when turned on (D114).
-	apiKeyOps := 0
+	// The API key and role-review operations are routed only when turned on (D114, #625).
+	optInOps := 0
 	for _, op := range identity.Operations {
-		if op.APIKeys {
-			apiKeyOps++
+		if op.APIKeys || op.RoleReview {
+			optInOps++
 		}
 	}
-	if got := len(h.svc.Routes(&ir.UserSessionsConfig{Register: true}, &ir.UserAdministrationConfig{})); got != len(identity.Operations)-apiKeyOps {
-		t.Errorf("every set routes %d operations, want %d", got, len(identity.Operations)-apiKeyOps)
+	if got := len(h.svc.Routes(&ir.UserSessionsConfig{Register: true}, &ir.UserAdministrationConfig{})); got != len(identity.Operations)-optInOps {
+		t.Errorf("every set routes %d operations, want %d", got, len(identity.Operations)-optInOps)
 	}
 	for _, op := range identity.Operations {
 		if op.Name == ir.IdentityOpGrantRole && op.Path != "users/{id}/roles/{roleId}" {

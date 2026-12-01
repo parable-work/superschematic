@@ -167,6 +167,7 @@ export interface CoreTypeSpec {
   readonly name: string;
   readonly uses?: readonly CoreUseSpec[];
   readonly fields?: readonly CoreFieldSpec[];
+  readonly validatedBy?: readonly string[];
 }
 
 /** Who makes the call: a subject and the permissions it holds. */

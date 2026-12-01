@@ -22,11 +22,12 @@ import (
 )
 
 // Tables are the tables the expansion can add, in the order it adds them.
-// A schema with a User table reserves every name, UserRoleGrant included.
+// A schema with a User table reserves every name, UserRoleGrant and
+// UserRoleProposal included.
 var Tables = []string{
 	ir.IdentitySessionTable, ir.IdentityCredentialTable, ir.IdentityAPIKeyTable,
 	ir.IdentityOAuthClientTable, ir.IdentityOAuthGrantTable, ir.IdentityOAuthCodeTable, ir.IdentityOAuthTokenTable,
-	ir.IdentityRoleGrantTable,
+	ir.IdentityRoleGrantTable, ir.IdentityRoleProposalTable,
 }
 
 // Scalars the added fields use.
@@ -39,7 +40,20 @@ const (
 // keyField is the key of every added table.
 const keyField = "id"
 
-const cascade = "CASCADE"
+const (
+	cascade = "CASCADE"
+	setNull = "SET NULL"
+)
+
+// roleProposalStatusIndex indexes UserRoleProposal by status so listing
+// pending proposals does not scan decided rows (#625).
+func roleProposalStatusIndex() ir.IndexDef {
+	return ir.IndexDef{
+		Keys:   []string{ir.IdentityRoleProposalStatusField},
+		Name:   "status",
+		Origin: ir.OriginIdentity,
+	}
+}
 
 // grantIndex is UserRoleGrant's unique (user, role) index: a user holds a
 // role once. Each call returns a fresh key slice, so no schema shares it.
@@ -113,8 +127,11 @@ func Indexes(schema *ir.Schema) []GeneratedIndex {
 		{ir.IdentityOAuthGrantTable, oauthGrantUserIndex()},
 		{ir.IdentityOAuthTokenTable, oauthTokenGrantIndex()},
 	}
-	if schema.UserRoleTable() != nil {
+	if role := schema.UserRoleTable(); role != nil {
 		indexes = append(indexes, GeneratedIndex{ir.IdentityRoleGrantTable, grantIndex()})
+		if role.UserRole != nil && role.UserRole.Review != nil {
+			indexes = append(indexes, GeneratedIndex{ir.IdentityRoleProposalTable, roleProposalStatusIndex()})
+		}
 	}
 	return indexes
 }
@@ -135,6 +152,9 @@ func Expand(schema *ir.Schema) []string {
 	m.addOAuth()
 	if role := schema.UserRoleTable(); role != nil {
 		m.addRoleGrant(role)
+		if role.UserRole != nil && role.UserRole.Review != nil {
+			m.addRoleProposal(role)
+		}
 	}
 	scalars := []string{uuidScalar, dateTimeScalar, sha256Scalar}
 	for _, name := range scalars {
@@ -357,6 +377,43 @@ func (m *model) addOAuth() {
 // (#625), a role grant's event.
 func (m *model) addRoleGrant(role *ir.TypeDef) {
 	m.addType(RoleGrantType(m.user, role))
+}
+
+// addRoleProposal adds UserRoleProposal (#625): pending and decided proposals
+// for role edits (updateRole) and role grants (grantRole) when the UserRole
+// table requires review.
+func (m *model) addRoleProposal(role *ir.TypeDef) {
+	targetUser := relation(ir.IdentityRoleProposalUserField, m.user.Name, "The user granted the role, for a grantRole proposal.")
+	targetUser.Required = false
+	decidedBy := &ir.FieldDef{
+		Name:     ir.IdentityRoleProposalDecidedByField,
+		Comment:  "The reviewer who approved or denied the proposal.",
+		TypeRef:  ir.TypeRef{Name: m.user.Name},
+		Required: false,
+		Relation: &ir.RelationDef{Type: m.user.Name, OnDelete: setNull},
+	}
+	m.addType(&ir.TypeDef{
+		Name:    ir.IdentityRoleProposalTable,
+		Comment: "A proposed role edit or role grant awaiting or holding a reviewer's decision.",
+		Fields: []*ir.FieldDef{
+			keyFieldDef(),
+			text(ir.IdentityRoleProposalKindField, true, "updateRole or grantRole."),
+			text(ir.IdentityRoleProposalStatusField, true, "pending, approved or denied."),
+			relation(ir.IdentityRoleProposalRoleField, role.Name, "The role to edit or grant."),
+			targetUser,
+			text(ir.IdentityRoleProposalRoleNameField, false, "The proposed role name, for an updateRole proposal."),
+			{
+				Name:    ir.IdentityRoleProposalPermissionsField,
+				Comment: "The proposed role permissions, for an updateRole proposal.",
+				TypeRef: ir.TypeRef{Name: "string", IsArray: true},
+			},
+			relation(ir.IdentityRoleProposalProposedByField, m.user.Name, "The user who proposed the change."),
+			dateTime(ir.IdentityRoleProposalProposedAtField, true, "When the change was proposed."),
+			decidedBy,
+			dateTime(ir.IdentityRoleProposalDecidedAtField, false, "When a reviewer approved or denied the proposal."),
+		},
+		Indexes: []ir.IndexDef{roleProposalStatusIndex()},
+	})
 }
 
 // RoleGrantType is the UserRoleGrant table of the user table user and the

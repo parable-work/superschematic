@@ -518,7 +518,10 @@ func TestIdentityRoutesApply(t *testing.T) {
 		{"userSessions", map[string]any{"oauth": map[string]any{"clients": map[string]any{"dcr": true}}}, `@userSessions oauth.clients has unknown key "dcr"; it takes metadataDocuments and registration`},
 		{"userSessions", map[string]any{"oauth": map[string]any{"consentPath": ""}}, "@userSessions oauth.consentPath must be a non-empty string, the path or URL of the project's consent page"},
 		{"userAdministration", map[string]any{"oauth": "yes"}, "@userAdministration oauth must be true or false"},
-		{"userAdministration", map[string]any{"register": true}, `@userAdministration config has unknown key "register"; it takes apiKeys, oauth and path`},
+		{"userAdministration", map[string]any{"register": true}, `@userAdministration config has unknown key "register"; it takes apiKeys, oauth, path and review`},
+		{"userAdministration", map[string]any{"review": "yes"}, "@userAdministration review must be an object literal: { permission }"},
+		{"userAdministration", map[string]any{"review": map[string]any{}}, "@userAdministration review needs permission, the permission reviewers must hold"},
+		{"userAdministration", map[string]any{"review": map[string]any{"permission": "roles.review", "extra": true}}, `@userAdministration review has unknown key "extra"; it takes permission`},
 	} {
 		set := &ir.OperationSet{}
 		err := apply(tc.name, set, tc.arg)

@@ -2585,6 +2585,25 @@ impl<'a> Run<'a> {
                     .validate(self.scope(frame, index, action, false), request)?,
             );
         }
+        for owner_name in &frame.spec.validated_by {
+            let Some(owner_spec) = self.read_spec(owner_name)? else {
+                continue;
+            };
+            let owner_uses = Run::bind(self.core, owner_spec).map_err(Stop::from)?;
+            for bound in &owner_uses {
+                let found = bound
+                    .registered
+                    .behavior
+                    .validate_referenced(
+                        &*bound.config,
+                        &owner_spec.name,
+                        &frame.spec.name,
+                        request,
+                    )
+                    .ok_or_else(|| Refusal::defect(&bound.spec.behavior, CONFIG_OF_ANOTHER_TYPE))?;
+                issues.extend(found);
+            }
+        }
         if issues.is_empty() {
             Ok(())
         } else {

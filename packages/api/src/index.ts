@@ -71,6 +71,7 @@ export type {
   RateLimitKey,
   RateLimitKeys,
   RegistrationConfig,
+  RoleReviewConfig,
   RowFeatureOperationName,
   RowFeatureOperationsOptions,
   ServiceCallersConfig,

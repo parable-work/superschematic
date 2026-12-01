@@ -297,6 +297,42 @@ func TestExpandRoutesOAuth(t *testing.T) {
 	}
 }
 
+// TestExpandRoutesRoleReview: when reviewed role edits are enabled, updateRole
+// and grantRole answer RoleProposal, and listRoleProposals, approveRoleProposal
+// and denyRoleProposal are added requiring review.permission (#625).
+func TestExpandRoutesRoleReview(t *testing.T) {
+	db := routesDB()
+	db.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+	api := routesAPI(&ir.UserSessionsConfig{}, &ir.UserAdministrationConfig{})
+	ExpandRoutes(api, db, "identity")
+
+	admin := routesOf(t, api.OperationSets[1])
+	if len(admin) != 16 {
+		t.Fatalf("expected 16 administration routes with review enabled, got %d: %+v", len(admin), admin)
+	}
+	byName := map[string]route{}
+	for _, r := range admin {
+		byName[r.name] = r
+	}
+	if byName[ir.IdentityOpUpdateRole].result != ir.IdentityRoleProposalType {
+		t.Errorf("updateRole result = %q, want RoleProposal", byName[ir.IdentityOpUpdateRole].result)
+	}
+	if byName[ir.IdentityOpGrantRole].result != ir.IdentityRoleProposalType {
+		t.Errorf("grantRole result = %q, want RoleProposal", byName[ir.IdentityOpGrantRole].result)
+	}
+	wantProposals := []route{
+		{name: ir.IdentityOpListRoleProposals, method: "GET", path: "auth/admin/role-proposals", result: ir.IdentityRoleProposalType, array: true, args: "status?:string", rule: "identity.roles.review"},
+		{name: ir.IdentityOpApproveRoleProposal, method: "POST", path: "auth/admin/role-proposals/{id}/approve", result: ir.IdentityRoleProposalType, args: "id:Identity.UUID", rule: "identity.roles.review"},
+		{name: ir.IdentityOpDenyRoleProposal, method: "POST", path: "auth/admin/role-proposals/{id}/deny", result: ir.IdentityRoleProposalType, args: "id:Identity.UUID", rule: "identity.roles.review"},
+	}
+	if !reflect.DeepEqual(admin[13:], wantProposals) {
+		t.Errorf("proposal routes =\n got %+v\nwant %+v", admin[13:], wantProposals)
+	}
+	if got := fieldsOf(api.Types[ir.IdentityRoleProposalType]); got != "id:Identity.UUID!,kind:string!,status:string!,roleId:Identity.UUID!,userId:Identity.UUID,name:string,permissions:string[],proposedBy:Identity.UUID!,proposedAt:Temporal.DateTime!,decidedBy:Identity.UUID,decidedAt:Temporal.DateTime" {
+		t.Errorf("RoleProposal fields = %s", got)
+	}
+}
+
 func TestExpandRoutesAPIKeys(t *testing.T) {
 	db := routesDB()
 	db.Scalars["Identity.Slug"] = &ir.ScalarDef{Name: "Identity.Slug", LanguagePrimitive: ir.LanguageString}

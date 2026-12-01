@@ -267,7 +267,7 @@ func identityRoutesOAuthClients(v any) (*ir.IdentityOAuthClients, error) {
 }
 
 // applyUserAdministration reads @userAdministration({ path?, apiKeys?,
-// oauth? }).
+// oauth?, review? }).
 func applyUserAdministration(args []any, set *ir.OperationSet) error {
 	const name = "userAdministration"
 	if err := identityRoutesDeclared(name, set); err != nil {
@@ -278,12 +278,42 @@ func applyUserAdministration(args []any, set *ir.OperationSet) error {
 		"path":    func(v any) error { return identityRoutesPath(name, v, &cfg.Path) },
 		"apiKeys": func(v any) error { return identityRoutesFlag(name, "apiKeys", v, &cfg.APIKeys) },
 		"oauth":   func(v any) error { return identityRoutesFlag(name, "oauth", v, &cfg.OAuth) },
+		"review": func(v any) error {
+			review, err := identityRoutesRoleReview(v)
+			cfg.Review = review
+			return err
+		},
 	})
 	if err != nil {
 		return err
 	}
 	set.UserAdministration = cfg
 	return nil
+}
+
+// identityRoutesRoleReview reads @userAdministration's review: { permission } (#625).
+func identityRoutesRoleReview(v any) (*ir.RoleReviewConfig, error) {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@userAdministration review must be an object literal: { permission }")
+	}
+	review := &ir.RoleReviewConfig{}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		switch key {
+		case "permission":
+			perm, ok := obj[key].(string)
+			if !ok || perm == "" {
+				return nil, ArgErrorf(0, "@userAdministration review.permission must be a non-empty string")
+			}
+			review.Permission = perm
+		default:
+			return nil, ArgErrorf(0, "@userAdministration review has unknown key %q; it takes permission", key)
+		}
+	}
+	if review.Permission == "" {
+		return nil, ArgErrorf(0, "@userAdministration review needs permission, the permission reviewers must hold")
+	}
+	return review, nil
 }
 
 // identityRoutesDeclared refuses a second route decorator on the class:

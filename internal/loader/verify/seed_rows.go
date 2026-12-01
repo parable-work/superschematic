@@ -45,7 +45,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			switch {
 			case fd == nil:
 				why = "the table has no such field"
-			case fd.Virtual, fd.HasMany, fd.ManyToMany, fd.Relation != nil, fd.References != nil, fd.TypeRef.IsMap:
+			case fd.Virtual, fd.HasMany, fd.ManyToMany, (fd.Relation != nil && fd.TypeRef.IsArray), fd.References != nil, fd.TypeRef.IsMap:
 				why = "it is held in no column of its own; name a field that holds a value"
 			case fd.Secret, fd.Encrypted, fd.EncryptedAtRest:
 				why = "it holds a secret, which a migration's SQL would carry in plain text"

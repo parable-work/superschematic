@@ -27,8 +27,10 @@ pub use client::{Client, ClientError, Conn, Dialect, SqlValue};
 use super::descriptor::{quote, Descriptor};
 use super::scalars::{KeyCodec, Scalars};
 use super::store::{
-    ApiKey, ApiKeyRecord, LoginRecord, NewApiKey, NewSession, NewUser, NewUserGrants, Role,
-    Session, SessionRecord, Store, StoreError, User,
+    ApiKey, ApiKeyRecord, LoginRecord, NewApiKey, NewRoleProposal, NewSession, NewUser,
+    NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError, User,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::{format_sqlite, parse_timestamp};
 
@@ -46,6 +48,7 @@ pub struct SqlStore {
     role_key: Option<KeyCodec>,
     session_key: KeyCodec,
     api_key_key: KeyCodec,
+    proposal_key: KeyCodec,
     name_is_login: bool,
     t: Names,
 }
@@ -89,6 +92,18 @@ struct Names {
     api_key_expires_at: String,
     api_key_last_used_at: String,
     api_key_revoked_at: String,
+    proposal: String,
+    proposal_id: String,
+    proposal_kind: String,
+    proposal_status: String,
+    proposal_role: String,
+    proposal_user: String,
+    proposal_role_name: String,
+    proposal_permissions: String,
+    proposal_proposed_by: String,
+    proposal_proposed_at: String,
+    proposal_decided_by: String,
+    proposal_decided_at: String,
 }
 
 fn db(err: ClientError) -> StoreError {
@@ -296,6 +311,20 @@ impl SqlStore {
             t.api_key_last_used_at = quote(&k.columns.last_used_at);
             t.api_key_revoked_at = quote(&k.columns.revoked_at);
         }
+        if let Some(p) = &descriptor.role_proposal {
+            t.proposal = quote(&p.table);
+            t.proposal_id = quote(&p.columns.id);
+            t.proposal_kind = quote(&p.columns.kind);
+            t.proposal_status = quote(&p.columns.status);
+            t.proposal_role = quote(&p.columns.role);
+            t.proposal_user = quote(&p.columns.user);
+            t.proposal_role_name = quote(&p.columns.role_name);
+            t.proposal_permissions = quote(&p.columns.permissions);
+            t.proposal_proposed_by = quote(&p.columns.proposed_by);
+            t.proposal_proposed_at = quote(&p.columns.proposed_at);
+            t.proposal_decided_by = quote(&p.columns.decided_by);
+            t.proposal_decided_at = quote(&p.columns.decided_at);
+        }
         Ok(SqlStore {
             dialect: client.dialect(),
             client: Box::new(client),
@@ -306,6 +335,7 @@ impl SqlStore {
                 .map(|r| KeyCodec::new(&r.key_scalar, scalars.as_ref())),
             session_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             api_key_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
+            proposal_key: KeyCodec::new(SESSION_KEY_SCALAR, scalars.as_ref()),
             name_is_login: u.columns.name == u.columns.login,
             scalars,
             t,
@@ -389,6 +419,12 @@ impl SqlStore {
 
     fn api_key_key(&self, id: &str) -> Result<String, StoreError> {
         self.api_key_key
+            .to_db(id, self.scalars.as_ref())
+            .ok_or(StoreError::NotFound)
+    }
+
+    fn proposal_key(&self, id: &str) -> Result<String, StoreError> {
+        self.proposal_key
             .to_db(id, self.scalars.as_ref())
             .ok_or(StoreError::NotFound)
     }
@@ -916,6 +952,244 @@ impl SqlStore {
             }
         }
         Ok(())
+    }
+
+    fn proposal_columns(&self) -> String {
+        let t = &self.t;
+        format!(
+            "p.{}, p.{}, p.{}, p.{}, p.{}, p.{}, p.{}, p.{}, p.{}, p.{}, p.{}",
+            t.proposal_id,
+            t.proposal_kind,
+            t.proposal_status,
+            t.proposal_role,
+            t.proposal_user,
+            t.proposal_role_name,
+            t.proposal_permissions,
+            t.proposal_proposed_by,
+            t.proposal_proposed_at,
+            t.proposal_decided_by,
+            t.proposal_decided_at
+        )
+    }
+
+    fn scan_role_proposal(&self, row: &[SqlValue]) -> Result<RoleProposal, StoreError> {
+        let role_codec = self.role_codec()?;
+        let id = self.proposal_key.to_wire(&text(row, 0)?);
+        let permissions = permission_list(row.get(6)).map_err(|err| {
+            StoreError::database(format!("read role proposal {id}'s permissions: {err}"))
+        })?;
+        Ok(RoleProposal {
+            kind: text(row, 1)?,
+            status: text(row, 2)?,
+            role_id: role_codec.to_wire(&text(row, 3)?),
+            user_id: optional_text(row, 4)?.map(|u| self.user_key.to_wire(&u)),
+            role_name: optional_text(row, 5)?,
+            permissions,
+            proposed_by: self.user_key.to_wire(&text(row, 7)?),
+            proposed_at: time(row, 8)?,
+            decided_by: optional_text(row, 9)?.map(|u| self.user_key.to_wire(&u)),
+            decided_at: optional_time(row, 10)?,
+            id,
+        })
+    }
+
+    async fn create_role_proposal_in(
+        &self,
+        q: &mut dyn Run,
+        new: &NewRoleProposal,
+        role_db: &str,
+        proposer_db: &str,
+        user_db: Option<&str>,
+    ) -> Result<String, StoreError> {
+        let t = &self.t;
+        self.require(q, &t.role, &t.role_key, role_db).await?;
+        self.require(q, &t.user, &t.user_key, proposer_db).await?;
+        let mut args: Vec<SqlValue> = vec![
+            new.kind.as_str().into(),
+            ROLE_PROPOSAL_STATUS_PENDING.into(),
+            role_db.into(),
+        ];
+        let (user_expr, role_name_expr, perms_expr) = match new.kind.as_str() {
+            ROLE_PROPOSAL_KIND_GRANT_ROLE => {
+                let target_user = user_db.ok_or(StoreError::NotFound)?;
+                self.require(q, &t.user, &t.user_key, target_user).await?;
+                args.push(target_user.into());
+                ("?", "NULL", "NULL")
+            }
+            ROLE_PROPOSAL_KIND_UPDATE_ROLE => {
+                let role_name = new.role_name.as_deref().ok_or(StoreError::NotFound)?;
+                let taken = format!(
+                    "SELECT 1 FROM {} WHERE {} = ? AND {} <> ?",
+                    t.role, t.role_name, t.role_key
+                );
+                if !q
+                    .rows(&self.sql(&taken), &[role_name.into(), role_db.into()])
+                    .await?
+                    .is_empty()
+                {
+                    return Err(StoreError::RoleNameTaken);
+                }
+                args.push(role_name.into());
+                let perms = new.permissions.as_deref().unwrap_or(&[]);
+                args.push(self.permissions_arg(perms));
+                ("NULL", "?", "?")
+            }
+            other => {
+                return Err(StoreError::database(format!(
+                    "unknown role proposal kind {other:?}"
+                )));
+            }
+        };
+        args.push(proposer_db.into());
+        args.push(self.time_arg(new.proposed_at));
+        let query = format!(
+            "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}, {}) VALUES (?, ?, ?, {user_expr}, {role_name_expr}, {perms_expr}, ?, ?) RETURNING {}",
+            t.proposal,
+            t.proposal_kind,
+            t.proposal_status,
+            t.proposal_role,
+            t.proposal_user,
+            t.proposal_role_name,
+            t.proposal_permissions,
+            t.proposal_proposed_by,
+            t.proposal_proposed_at,
+            t.proposal_id
+        );
+        let rows = q.rows(&self.sql(&query), &args).await?;
+        rows.first()
+            .map(|row| text(row, 0))
+            .transpose()?
+            .ok_or_else(|| StoreError::database("creating a role proposal returned no key"))
+    }
+
+    async fn select_role_proposal_for_update(
+        &self,
+        q: &mut dyn Run,
+        proposal_db: &str,
+    ) -> Result<Vec<SqlValue>, StoreError> {
+        let t = &self.t;
+        let mut query = format!(
+            "SELECT {} FROM {} p WHERE p.{} = ?",
+            self.proposal_columns(),
+            t.proposal,
+            t.proposal_id
+        );
+        if self.dialect == Dialect::Postgres {
+            query.push_str(" FOR UPDATE");
+        }
+        let rows = q.rows(&self.sql(&query), &[proposal_db.into()]).await?;
+        rows.into_iter().next().ok_or(StoreError::NotFound)
+    }
+
+    async fn approve_role_proposal_in(
+        &self,
+        q: &mut dyn Run,
+        proposal_db: &str,
+        reviewer_db: &str,
+        at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        let row = self.select_role_proposal_for_update(q, proposal_db).await?;
+        let status = text(&row, 2)?;
+        if status != ROLE_PROPOSAL_STATUS_PENDING {
+            return Err(StoreError::NotPending);
+        }
+        let proposed_by_db = text(&row, 7)?;
+        if proposed_by_db == reviewer_db {
+            return Err(StoreError::SelfApproval);
+        }
+        let role_db = text(&row, 3)?;
+        let user_db = optional_text(&row, 4)?;
+        let mut proposal = self.scan_role_proposal(&row)?;
+        match proposal.kind.as_str() {
+            ROLE_PROPOSAL_KIND_UPDATE_ROLE => {
+                let role_name = proposal.role_name.as_deref().ok_or(StoreError::NotFound)?;
+                let perms = proposal.permissions.as_deref().unwrap_or(&[]);
+                self.update_role_in(q, &role_db, role_name, perms).await?;
+            }
+            ROLE_PROPOSAL_KIND_GRANT_ROLE => {
+                let target_user = user_db.as_deref().ok_or(StoreError::NotFound)?;
+                self.change_grant_in(q, target_user, &role_db, Some(at))
+                    .await?;
+            }
+            other => {
+                return Err(StoreError::database(format!(
+                    "unknown role proposal kind {other:?}"
+                )));
+            }
+        }
+        let t = &self.t;
+        let query = format!(
+            "UPDATE {} SET {} = ?, {} = ?, {} = ? WHERE {} = ? AND {} = ?",
+            t.proposal,
+            t.proposal_status,
+            t.proposal_decided_by,
+            t.proposal_decided_at,
+            t.proposal_id,
+            t.proposal_status
+        );
+        let updated = q
+            .run(
+                &self.sql(&query),
+                &[
+                    ROLE_PROPOSAL_STATUS_APPROVED.into(),
+                    reviewer_db.into(),
+                    self.time_arg(at),
+                    proposal_db.into(),
+                    ROLE_PROPOSAL_STATUS_PENDING.into(),
+                ],
+            )
+            .await?;
+        if updated == 0 {
+            return Err(StoreError::NotPending);
+        }
+        proposal.status = ROLE_PROPOSAL_STATUS_APPROVED.to_owned();
+        proposal.decided_by = Some(self.user_key.to_wire(reviewer_db));
+        proposal.decided_at = Some(at);
+        Ok(proposal)
+    }
+
+    async fn deny_role_proposal_in(
+        &self,
+        q: &mut dyn Run,
+        proposal_db: &str,
+        reviewer_db: &str,
+        at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        let row = self.select_role_proposal_for_update(q, proposal_db).await?;
+        let status = text(&row, 2)?;
+        if status != ROLE_PROPOSAL_STATUS_PENDING {
+            return Err(StoreError::NotPending);
+        }
+        let mut proposal = self.scan_role_proposal(&row)?;
+        let t = &self.t;
+        let query = format!(
+            "UPDATE {} SET {} = ?, {} = ?, {} = ? WHERE {} = ? AND {} = ?",
+            t.proposal,
+            t.proposal_status,
+            t.proposal_decided_by,
+            t.proposal_decided_at,
+            t.proposal_id,
+            t.proposal_status
+        );
+        let updated = q
+            .run(
+                &self.sql(&query),
+                &[
+                    ROLE_PROPOSAL_STATUS_DENIED.into(),
+                    reviewer_db.into(),
+                    self.time_arg(at),
+                    proposal_db.into(),
+                    ROLE_PROPOSAL_STATUS_PENDING.into(),
+                ],
+            )
+            .await?;
+        if updated == 0 {
+            return Err(StoreError::NotPending);
+        }
+        proposal.status = ROLE_PROPOSAL_STATUS_DENIED.to_owned();
+        proposal.decided_by = Some(self.user_key.to_wire(reviewer_db));
+        proposal.decided_at = Some(at);
+        Ok(proposal)
     }
 }
 
@@ -1498,5 +1772,107 @@ impl Store for SqlStore {
 
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError> {
         self.change_grant(user_id, role_id, None).await
+    }
+
+    fn has_role_proposals(&self) -> bool {
+        self.descriptor.role_proposal.is_some()
+    }
+
+    async fn create_role_proposal(&self, new: NewRoleProposal) -> Result<RoleProposal, StoreError> {
+        if !self.has_role_proposals() {
+            return Err(StoreError::NoRoleProposals);
+        }
+        let role_codec = self.role_codec()?;
+        let role_db = self.role_key(&new.role_id)?;
+        let proposer_db = self.user_key(&new.proposed_by)?;
+        let user_db = if new.kind == ROLE_PROPOSAL_KIND_GRANT_ROLE {
+            let target = new.user_id.as_deref().ok_or(StoreError::NotFound)?;
+            Some(self.user_key(target)?)
+        } else {
+            None
+        };
+        let mut tx = self.begin().await?;
+        let result = self
+            .create_role_proposal_in(&mut tx, &new, &role_db, &proposer_db, user_db.as_deref())
+            .await;
+        let id = finish(tx, result).await?;
+        let is_update = new.kind == ROLE_PROPOSAL_KIND_UPDATE_ROLE;
+        Ok(RoleProposal {
+            id: self.proposal_key.to_wire(&id),
+            kind: new.kind,
+            status: ROLE_PROPOSAL_STATUS_PENDING.to_owned(),
+            role_id: role_codec.to_wire(&role_db),
+            user_id: user_db.as_deref().map(|u| self.user_key.to_wire(u)),
+            role_name: if is_update { new.role_name } else { None },
+            permissions: if is_update {
+                Some(new.permissions.unwrap_or_default())
+            } else {
+                None
+            },
+            proposed_by: self.user_key.to_wire(&proposer_db),
+            proposed_at: new.proposed_at,
+            decided_by: None,
+            decided_at: None,
+        })
+    }
+
+    async fn list_role_proposals(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<RoleProposal>, StoreError> {
+        if !self.has_role_proposals() {
+            return Err(StoreError::NoRoleProposals);
+        }
+        let t = &self.t;
+        let mut query = format!("SELECT {} FROM {} p", self.proposal_columns(), t.proposal);
+        let mut args: Vec<SqlValue> = Vec::new();
+        if let Some(status) = status.filter(|s| !s.is_empty()) {
+            query.push_str(&format!(" WHERE p.{} = ?", t.proposal_status));
+            args.push(status.into());
+        }
+        query.push_str(&format!(
+            " ORDER BY p.{} DESC, p.{} DESC",
+            t.proposal_proposed_at, t.proposal_id
+        ));
+        let rows = self.direct().rows(&self.sql(&query), &args).await?;
+        rows.iter()
+            .map(|row| self.scan_role_proposal(row))
+            .collect()
+    }
+
+    async fn approve_role_proposal(
+        &self,
+        id: &str,
+        reviewer_id: &str,
+        at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        if !self.has_role_proposals() {
+            return Err(StoreError::NoRoleProposals);
+        }
+        let proposal_db = self.proposal_key(id)?;
+        let reviewer_db = self.user_key(reviewer_id)?;
+        let mut tx = self.begin().await?;
+        let result = self
+            .approve_role_proposal_in(&mut tx, &proposal_db, &reviewer_db, at)
+            .await;
+        finish(tx, result).await
+    }
+
+    async fn deny_role_proposal(
+        &self,
+        id: &str,
+        reviewer_id: &str,
+        at: SystemTime,
+    ) -> Result<RoleProposal, StoreError> {
+        if !self.has_role_proposals() {
+            return Err(StoreError::NoRoleProposals);
+        }
+        let proposal_db = self.proposal_key(id)?;
+        let reviewer_db = self.user_key(reviewer_id)?;
+        let mut tx = self.begin().await?;
+        let result = self
+            .deny_role_proposal_in(&mut tx, &proposal_db, &reviewer_db, at)
+            .await;
+        finish(tx, result).await
     }
 }

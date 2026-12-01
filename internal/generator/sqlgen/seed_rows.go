@@ -46,10 +46,18 @@ type SeedValue struct {
 	Value any
 }
 
-// buildSeedRows builds each @seedRows row of the schema's tables, in table
-// order, then declaration order.
+type seededEntry struct {
+	td    *ir.TypeDef
+	table *Table
+}
+
+// buildSeedRows builds each @seedRows row of the schema's tables, ordered
+// topologically by foreign-key dependencies (parents before children, ties
+// broken by tableTypes order), then declaration order within each table.
+// Cyclic foreign-key dependencies among seeded tables are refused.
 func buildSeedRows(tableTypes []*ir.TypeDef, tables []Table) ([]SeedRow, error) {
-	var out []SeedRow
+	var entries []*seededEntry
+	byTable := map[string]*seededEntry{}
 	for _, td := range tableTypes {
 		if td.SeedRows == nil {
 			continue
@@ -63,6 +71,18 @@ func buildSeedRows(tableTypes []*ir.TypeDef, tables []Table) ([]SeedRow, error) 
 		if table == nil {
 			return nil, fmt.Errorf("@seedRows on %s: %s has no table", td.Name, td.Name)
 		}
+		entry := &seededEntry{td: td, table: table}
+		entries = append(entries, entry)
+		byTable[table.Name] = entry
+	}
+	ordered, err := topoOrderSeedEntries(entries, byTable)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []SeedRow
+	for _, entry := range ordered {
+		td, table := entry.td, entry.table
 		column := func(field string) *Column {
 			for i := range table.Columns {
 				if table.Columns[i].Origin == td.Name+"."+field {
@@ -104,6 +124,67 @@ func buildSeedRows(tableTypes []*ir.TypeDef, tables []Table) ([]SeedRow, error) 
 			}
 			seed.Key = string(data)
 			out = append(out, seed)
+		}
+	}
+	return out, nil
+}
+
+// topoOrderSeedEntries returns entries in topological order so every parent
+// seeded table precedes any child seeded table that references it via a
+// foreign key. Self-references are ignored. Ties keep the input order.
+// Cyclic dependencies among seeded tables return an error.
+func topoOrderSeedEntries(entries []*seededEntry, byTable map[string]*seededEntry) ([]*seededEntry, error) {
+	n := len(entries)
+	if n <= 1 {
+		return entries, nil
+	}
+	idxByName := make(map[string]int, n)
+	for i, e := range entries {
+		idxByName[e.table.Name] = i
+	}
+	inDegree := make([]int, n)
+	dependents := make([][]int, n)
+	for i, e := range entries {
+		seenParent := map[int]bool{}
+		for _, fk := range e.table.ForeignKeys {
+			if fk.RefTable == e.table.Name {
+				continue
+			}
+			if _, ok := byTable[fk.RefTable]; !ok {
+				continue
+			}
+			parent := idxByName[fk.RefTable]
+			if seenParent[parent] {
+				continue
+			}
+			seenParent[parent] = true
+			dependents[parent] = append(dependents[parent], i)
+			inDegree[i]++
+		}
+	}
+	placed := make([]bool, n)
+	out := make([]*seededEntry, 0, n)
+	for len(out) < n {
+		next := -1
+		for i := 0; i < n; i++ {
+			if !placed[i] && inDegree[i] == 0 {
+				next = i
+				break
+			}
+		}
+		if next < 0 {
+			var cycle []string
+			for i := 0; i < n; i++ {
+				if !placed[i] {
+					cycle = append(cycle, entries[i].table.Name)
+				}
+			}
+			return nil, fmt.Errorf("@seedRows: cyclic foreign key dependency among seeded tables: %s", strings.Join(cycle, ", "))
+		}
+		placed[next] = true
+		out = append(out, entries[next])
+		for _, child := range dependents[next] {
+			inDegree[child]--
 		}
 	}
 	return out, nil

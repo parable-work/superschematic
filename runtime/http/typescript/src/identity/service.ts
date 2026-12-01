@@ -8,6 +8,7 @@ import {
   API_KEY_NOT_HELD_MESSAGE,
   FieldErrors,
   OAUTH_TOKEN_NOT_HELD_MESSAGE,
+  SELF_APPROVAL_MESSAGE,
   SESSION_ONLY_MESSAGE,
   crossOrigin,
   identityConflict,
@@ -16,9 +17,11 @@ import {
   invalidCredentials,
   invalidPermissions,
   noApiKeys,
+  noRoleProposals,
   notCovered,
   notPending,
   pendingApproval,
+  proposalNotPending,
   unauthenticated,
 } from './errors.js';
 import { dummyHash, hashPassword, passwordProblem, verifyPassword } from './password.js';
@@ -28,8 +31,11 @@ import {
   isStoreError,
   type IdentityStore,
   type NewUser,
+  type RoleProposalKind,
+  type RoleProposalStatus,
   type StoredApiKey,
   type StoredRole,
+  type StoredRoleProposal,
   type StoredUser,
 } from './store.js';
 import { extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
@@ -167,6 +173,26 @@ export interface IdentityRole {
   readonly permissions: readonly string[];
 }
 
+/** The contract's RoleProposal (#625): a pending or decided proposal for a role edit or role grant. */
+export interface IdentityRoleProposal {
+  readonly id: string;
+  readonly kind: RoleProposalKind;
+  readonly status: RoleProposalStatus;
+  readonly roleId: string;
+  readonly userId?: string;
+  readonly name?: string;
+  readonly permissions?: readonly string[];
+  readonly proposedBy: string;
+  readonly proposedAt: string;
+  readonly decidedBy?: string;
+  readonly decidedAt?: string;
+}
+
+/** Review policy for role edits and grants (#625). */
+export interface RoleReviewOptions {
+  readonly permission: string;
+}
+
 /** The contract's CreateApiKeyInput (D114). */
 export interface CreateApiKeyInput {
   readonly name: string;
@@ -285,6 +311,8 @@ export interface IdentityServiceOptions {
   readonly oauthAdministration?: boolean;
   /** Where the OAuth server records the grants given and revoked (D156), when the API keeps an access log (accessLogOf). */
   readonly accessLog?: AccessLog;
+  /** Turns on reviewed role edits (#625): updateRole and grantRole open pending proposals, and proposal routes require roleReview.permission. */
+  readonly roleReview?: RoleReviewOptions;
 }
 
 /** Go's RFC 3339 with the fraction's trailing zeros dropped, in UTC: how the Go runtime writes a time. */
@@ -306,6 +334,22 @@ function identityUserOf(user: StoredUser): IdentityUser {
 
 function identityRoleOf(role: StoredRole): IdentityRole {
   return { id: role.id, name: role.name, permissions: [...role.permissions] };
+}
+
+function identityRoleProposalOf(proposal: StoredRoleProposal): IdentityRoleProposal {
+  return {
+    id: proposal.id,
+    kind: proposal.kind,
+    status: proposal.status,
+    roleId: proposal.roleId,
+    ...(proposal.userId !== null ? { userId: proposal.userId } : {}),
+    ...(proposal.roleName !== null ? { name: proposal.roleName } : {}),
+    ...(proposal.permissions !== null ? { permissions: [...proposal.permissions] } : {}),
+    proposedBy: proposal.proposedBy,
+    proposedAt: formatDateTime(proposal.proposedAt),
+    ...(proposal.decidedBy !== null ? { decidedBy: proposal.decidedBy } : {}),
+    ...(proposal.decidedAt !== null ? { decidedAt: formatDateTime(proposal.decidedAt) } : {}),
+  };
 }
 
 function identityApiKeyOf(key: StoredApiKey): IdentityApiKey {
@@ -364,6 +408,8 @@ function storeProblem(error: unknown, what: string): unknown {
   if (isStoreError(error, 'not_found')) return identityNotFound(what, error);
   if (isStoreError(error, 'no_roles')) return identityNotFound('The schema has no roles', error);
   if (isStoreError(error, 'no_api_keys')) return noApiKeys(error);
+  if (isStoreError(error, 'no_role_proposals')) return noRoleProposals(error);
+  if (isStoreError(error, 'self_approval')) return identityForbidden(SELF_APPROVAL_MESSAGE);
   if (isStoreError(error, 'role_name_taken')) return identityConflict('The role name is taken');
   return error;
 }
@@ -423,6 +469,8 @@ export class IdentityService {
   readonly oauth: OAuthServer | undefined;
   /** Whether the administration set's OAuth grant operations are turned on (IdentityServiceOptions.oauthAdministration). */
   readonly oauthAdministration: boolean;
+  /** The reviewed role-edits policy (#625), when enabled. */
+  readonly roleReview: RoleReviewOptions | undefined;
 
   /** Validates the config and starts hashing the dummy password an unknown login verifies against, at the config's cost. */
   constructor(options: IdentityServiceOptions) {
@@ -443,6 +491,16 @@ export class IdentityService {
     this.registration = checkRegistration(options.registration ?? {});
     this.apiKeys = options.apiKeys === true;
     this.apiKeyAdministration = options.apiKeyAdministration === true;
+    if (options.roleReview) {
+      if (!validPermission(options.roleReview.permission)) {
+        throw new Error(
+          `identity: the role review permission ${JSON.stringify(options.roleReview.permission)} is not dotted segments of letters, digits, '_' and '-'`
+        );
+      }
+      this.roleReview = { permission: options.roleReview.permission };
+    } else {
+      this.roleReview = undefined;
+    }
     this.oauth = options.oauth
       ? new OAuthServer(
           {
@@ -948,9 +1006,10 @@ export class IdentityService {
     }
   }
 
-  /** Rewrites a role's name and permissions (roles.write). The caller's permissions must cover each of the new ones. */
+  /** Rewrites a role's name and permissions (roles.write). The caller's permissions must cover each of the new ones. Refused when roleReview is set. */
   async updateRole(p: IdentityPrincipal, id: string, input: RoleInput): Promise<IdentityRole> {
     this.require(p, PERMISSION_ROLES_WRITE);
+    if (this.roleReview) throw identityForbidden('Role edits require review; propose the change instead');
     const permissions = this.checkRole(p, input);
     try {
       return identityRoleOf(await this.store.updateRole(id, input.name, permissions));
@@ -969,9 +1028,10 @@ export class IdentityService {
     }
   }
 
-  /** Grants a user a role (roles.write). The caller's permissions must cover each of the role's. */
+  /** Grants a user a role (roles.write). The caller's permissions must cover each of the role's. Refused when roleReview is set. */
   async grantRole(p: IdentityPrincipal, userId: string, roleId: string): Promise<IdentityUser> {
     this.require(p, PERMISSION_ROLES_WRITE);
+    if (this.roleReview) throw identityForbidden('Role grants require review; propose the change instead');
     let role: StoredRole;
     try {
       role = await this.store.getRole(roleId);
@@ -986,6 +1046,102 @@ export class IdentityService {
       throw storeProblem(error, 'User or role');
     }
     return this.storedUser(userId);
+  }
+
+  private requireRoleReview(p: IdentityPrincipal): void {
+    if (p.id === '') throw unauthenticated(new Error('the caller is not authenticated'));
+    if (!this.roleReview) throw noRoleProposals();
+    if (!this.matcher(p.permissions, [this.roleReview.permission])) throw identityForbidden('Insufficient permissions');
+    if (!this.store.hasRoleProposals?.() || !this.store.listRoleProposals || !this.store.approveRoleProposal || !this.store.denyRoleProposal) {
+      throw noRoleProposals();
+    }
+  }
+
+  /** Proposes renaming a role or replacing its permissions (roles.write, #625). */
+  async proposeRoleUpdate(p: IdentityPrincipal, id: string, input: RoleInput): Promise<IdentityRoleProposal> {
+    this.require(p, PERMISSION_ROLES_WRITE);
+    if (!this.store.hasRoleProposals?.() || !this.store.createRoleProposal) throw noRoleProposals();
+    const permissions = this.checkRole(p, input);
+    try {
+      const created = await this.store.createRoleProposal({
+        kind: 'updateRole',
+        roleId: id,
+        roleName: input.name,
+        permissions,
+        proposedBy: p.id,
+        proposedAt: this.now(),
+      });
+      return identityRoleProposalOf(created);
+    } catch (error) {
+      throw storeProblem(error, 'Role');
+    }
+  }
+
+  /** Proposes granting a user a role (roles.write, #625). */
+  async proposeRoleGrant(p: IdentityPrincipal, userId: string, roleId: string): Promise<IdentityRoleProposal> {
+    this.require(p, PERMISSION_ROLES_WRITE);
+    if (!this.store.hasRoleProposals?.() || !this.store.createRoleProposal) throw noRoleProposals();
+    let role: StoredRole;
+    try {
+      role = await this.store.getRole(roleId);
+    } catch (error) {
+      throw storeProblem(error, 'Role');
+    }
+    const missing = uncovered(p.permissions, role.permissions);
+    if (missing.length > 0) throw identityForbidden('No one grants a permission they do not hold', { permissions: missing });
+    try {
+      const created = await this.store.createRoleProposal({
+        kind: 'grantRole',
+        roleId,
+        userId,
+        proposedBy: p.id,
+        proposedAt: this.now(),
+      });
+      return identityRoleProposalOf(created);
+    } catch (error) {
+      throw storeProblem(error, 'User or role');
+    }
+  }
+
+  /** Lists role edit and grant proposals newest first, optionally filtered by status (#625). */
+  async listRoleProposals(p: IdentityPrincipal, status?: string): Promise<IdentityRoleProposal[]> {
+    this.requireRoleReview(p);
+    let filter: RoleProposalStatus | undefined;
+    if (status !== undefined && status !== '') {
+      if (status !== 'pending' && status !== 'approved' && status !== 'denied') {
+        const f = new FieldErrors();
+        f.add('status', 'enum', 'status must be pending, approved or denied');
+        f.throwIfAny();
+      }
+      filter = status as RoleProposalStatus;
+    }
+    try {
+      return (await this.store.listRoleProposals!(filter)).map(identityRoleProposalOf);
+    } catch (error) {
+      throw storeProblem(error, 'Role proposal');
+    }
+  }
+
+  /** Approves a pending proposal and applies it atomically (#625). */
+  async approveRoleProposal(p: IdentityPrincipal, id: string): Promise<IdentityRoleProposal> {
+    this.requireRoleReview(p);
+    try {
+      return identityRoleProposalOf(await this.store.approveRoleProposal!(id, p.id, this.now()));
+    } catch (error) {
+      if (isStoreError(error, 'not_pending')) throw proposalNotPending(error);
+      throw storeProblem(error, 'Role proposal');
+    }
+  }
+
+  /** Denies a pending proposal (#625). */
+  async denyRoleProposal(p: IdentityPrincipal, id: string): Promise<IdentityRoleProposal> {
+    this.requireRoleReview(p);
+    try {
+      return identityRoleProposalOf(await this.store.denyRoleProposal!(id, p.id, this.now()));
+    } catch (error) {
+      if (isStoreError(error, 'not_pending')) throw proposalNotPending(error);
+      throw storeProblem(error, 'Role proposal');
+    }
   }
 
   /** Revokes a role from a user (roles.write). */

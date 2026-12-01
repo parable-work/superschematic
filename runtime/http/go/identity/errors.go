@@ -84,10 +84,27 @@ const (
 	// noAPIKeysMessage is the 404 of an API key operation over a store
 	// whose descriptor names no API key table.
 	noAPIKeysMessage = "API keys are not available: this database's types hold no API key table"
+	// noRoleProposalsMessage is the 404 of a role proposal operation over a
+	// store whose descriptor names no role proposal table (#625).
+	noRoleProposalsMessage = "Role proposals are not available: this database's types hold no role proposal table"
+	// selfApprovalMessage is the 403 when a proposer tries to approve their
+	// own role proposal (#625).
+	selfApprovalMessage = "The proposer cannot approve their own role proposal"
+	// proposalNotPendingMessage is the 409 when approving or denying a role
+	// proposal that is already decided (#625).
+	proposalNotPendingMessage = "The role proposal is already decided"
 )
 
 func noAPIKeys() *apperror.AppError {
 	return problem(apperror.ErrCodeNotFound, CodeNotFound, noAPIKeysMessage, ErrNoAPIKeys)
+}
+
+func noRoleProposals() *apperror.AppError {
+	return problem(apperror.ErrCodeNotFound, CodeNotFound, noRoleProposalsMessage, ErrNoRoleProposals)
+}
+
+func proposalNotPending() *apperror.AppError {
+	return problem(apperror.ErrCodeConflict, CodeNotPending, proposalNotPendingMessage, ErrNotPending)
 }
 
 func forbidden(message string, details any) *apperror.AppError {

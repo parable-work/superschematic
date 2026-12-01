@@ -17,6 +17,7 @@ func TestIdentityOperationErrors(t *testing.T) {
 		IdentityOpCreateAPIKey, IdentityOpListAPIKeys, IdentityOpRevokeAPIKey, IdentityOpListUserAPIKeys, IdentityOpRevokeUserAPIKey,
 		IdentityOpGetOAuthRequest, IdentityOpApproveOAuthRequest, IdentityOpDenyOAuthRequest, IdentityOpListOAuthGrants,
 		IdentityOpRevokeOAuthGrant, IdentityOpListUserOAuthGrants, IdentityOpRevokeUserOAuthGrant,
+		IdentityOpListRoleProposals, IdentityOpApproveRoleProposal, IdentityOpDenyRoleProposal,
 	}
 	if len(identityOperationErrors) != len(ops) {
 		t.Errorf("the table has %d operations, want %d", len(identityOperationErrors), len(ops))

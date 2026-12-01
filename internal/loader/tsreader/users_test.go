@@ -143,11 +143,18 @@ export abstract class Account implements User<{ name: "email" }> ` + table,
 			want:   []string{`a.schema.ts:3:47:`, `Property 'login' is missing`},
 		},
 		{
-			name: "type arguments on UserRole",
+			name: "unknown key on UserRole config",
 			kind: "DB",
-			source: imports + `// @ts-expect-error UserRole is not generic
+			source: imports + `// @ts-expect-error login is not a UserRoleConfig key
 export abstract class Role implements UserRole<{ login: "email" }> ` + table,
-			want: []string{`a.schema.ts:4:39: Role: the UserRole trait takes no type arguments`},
+			want: []string{`a.schema.ts:4:50: Role: the UserRole trait's config has unknown key "login"; it takes review`},
+		},
+		{
+			name: "missing review permission on UserRole",
+			kind: "DB",
+			source: imports + `// @ts-expect-error permission is required
+export abstract class Role implements UserRole<{ review: {} }> ` + table,
+			want: []string{`a.schema.ts:4:58: Role: the UserRole trait's review needs permission, the permission reviewers must hold`},
 		},
 		{
 			name:   "both traits on one table",

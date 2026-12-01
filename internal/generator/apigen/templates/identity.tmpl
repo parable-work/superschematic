@@ -48,6 +48,9 @@ func NewIdentity(store identity.Store, cfg identity.Config, opts ...identity.Opt
 {{- if .Registration }}
 		identity.WithRegistration(IdentityRegistration),
 {{- end }}
+{{- if .RoleReview }}
+		identity.WithRoleReview(IdentityRoleReview),
+{{- end }}
 	}, opts...)...)
 }
 {{- with .Registration }}
@@ -64,6 +67,13 @@ var IdentityRegistration = identity.Registration{
 {{- with .FirstUser }}
 	FirstUser: &identity.FirstUser{Role: {{ printf "%q" .Role }}, Permissions: []string{ {{- range $i, $p := .Permissions }}{{ if $i }}, {{ end }}{{ printf "%q" $p }}{{ end -}} }},
 {{- end }}
+}
+{{- end }}
+{{- with .RoleReview }}
+
+// IdentityRoleReview is the reviewed role-edits policy of {{ $.SchemaName }} (#625).
+var IdentityRoleReview = identity.RoleReview{
+	Permission: {{ printf "%q" .Permission }},
 }
 {{- end }}
 {{- if .IdentityEndpoints }}

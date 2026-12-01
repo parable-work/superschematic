@@ -194,7 +194,7 @@ export class Account {}
 @userAdministration({ register: true })
 export class Admin {}
 `,
-			want: []string{`a.schema.ts:3:21: @userAdministration config has unknown key "register"; it takes apiKeys, oauth and path`},
+			want: []string{`a.schema.ts:3:21: @userAdministration config has unknown key "register"; it takes apiKeys, oauth, path and review`},
 		},
 		{
 			name: "apiKeys without the login",

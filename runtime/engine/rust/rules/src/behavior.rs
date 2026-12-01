@@ -1178,6 +1178,21 @@ pub trait Behavior: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// Judges the own fields a create or an update on another type
+    /// (`referenced_type`) would store when that type names this use's type
+    /// (`owner_type`) in [`TypeSpec::validated_by`] (#625). Each returned
+    /// issue joins the write's `invalid_instance` refusal. None by default.
+    fn validate_referenced(
+        &self,
+        config: &Self::Config,
+        owner_type: &str,
+        referenced_type: &str,
+        request: &ValidationRequest<'_>,
+    ) -> Vec<ValidationIssue> {
+        let _ = (config, owner_type, referenced_type, request);
+        Vec::new()
+    }
+
     /// Runs one of its declared operations, once every guard allowed it,
     /// and returns its result. A behavior that declares an operation
     /// implements it here; the default is a defect.

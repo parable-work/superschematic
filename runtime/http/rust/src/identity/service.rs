@@ -20,8 +20,9 @@ use super::config::{Config, ConfigError};
 use super::cross_origin::{check_cross_origin, request_host};
 use super::errors::{
     api_key_not_held, cross_origin, field_refusal, forbidden, internal, invalid_credentials,
-    invalid_permissions, no_api_keys, not_covered, not_held, pending_approval, session_only,
-    store_error, unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
+    invalid_permissions, no_api_keys, no_role_proposals, not_covered, not_held, pending_approval,
+    proposal_not_pending, session_only, store_error, unauthenticated, FieldErrors,
+    CODE_UNAUTHORIZED,
 };
 use super::json;
 use super::password::{
@@ -32,7 +33,10 @@ use super::permissions::{
     valid_permission, Route,
 };
 use super::store::{
-    ApiKey, FirstUser, NewApiKey, NewSession, NewUser, NewUserGrants, Role, Store, StoreError, User,
+    ApiKey, FirstUser, NewApiKey, NewRoleProposal, NewSession, NewUser, NewUserGrants, Role,
+    RoleProposal, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
+    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
+    ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::format_rfc3339;
 use super::token::{
@@ -84,6 +88,16 @@ pub struct Service {
     registration: Registration,
     api_keys: bool,
     api_key_administration: bool,
+    role_review: Option<RoleReview>,
+}
+
+/// Reviewed role-edits policy (#625): when configured on a [`Service`],
+/// `updateRole` and `grantRole` open pending proposals instead of mutating
+/// roles or grants directly, and a second caller holding `permission`
+/// lists, approves or denies them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleReview {
+    pub permission: String,
 }
 
 /// How `register` admits a user (D81), as the API's `@userSessions({
@@ -500,6 +514,29 @@ pub struct IdentityRole {
     pub permissions: Vec<String>,
 }
 
+/// A role edit or role grant proposal as the administration routes answer
+/// one (#625), the contract's `RoleProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityRoleProposal {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub role_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<String>>,
+    pub proposed_by: String,
+    pub proposed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+}
+
 /// An API key as the lists answer one (D114), the contract's `ApiKey`:
 /// never its token or its hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -572,6 +609,22 @@ fn identity_role(role: Role) -> IdentityRole {
         id: role.id,
         name: role.name,
         permissions: role.permissions,
+    }
+}
+
+fn identity_role_proposal(proposal: RoleProposal) -> IdentityRoleProposal {
+    IdentityRoleProposal {
+        id: proposal.id,
+        kind: proposal.kind,
+        status: proposal.status,
+        role_id: proposal.role_id,
+        user_id: proposal.user_id,
+        name: proposal.role_name,
+        permissions: proposal.permissions,
+        proposed_by: proposal.proposed_by,
+        proposed_at: format_rfc3339(proposal.proposed_at),
+        decided_by: proposal.decided_by,
+        decided_at: proposal.decided_at.map(format_rfc3339),
     }
 }
 
@@ -684,6 +737,7 @@ impl Service {
             registration: Registration::default(),
             api_keys: false,
             api_key_administration: false,
+            role_review: None,
         })
     }
 
@@ -748,6 +802,26 @@ impl Service {
     /// ([`Service::with_api_key_administration`]).
     pub fn api_key_administration(&self) -> bool {
         self.api_key_administration
+    }
+
+    /// Enables reviewed role edits and grants (#625). When configured,
+    /// `updateRole` and `grantRole` open pending proposals instead of
+    /// mutating directly, and a second caller holding `review.permission`
+    /// lists, approves or denies them.
+    pub fn with_role_review(mut self, review: RoleReview) -> Result<Service, ConfigError> {
+        if !valid_permission(&review.permission) {
+            return Err(ConfigError(format!(
+                "the role review permission {:?} is not dotted segments of letters, digits, '_' and '-'",
+                review.permission
+            )));
+        }
+        self.role_review = Some(review);
+        Ok(self)
+    }
+
+    /// The reviewed role-edits policy, if configured.
+    pub fn role_review(&self) -> Option<&RoleReview> {
+        self.role_review.as_ref()
     }
 
     /// The service with the clock sessions are created, expired and touched
@@ -1486,7 +1560,8 @@ impl Service {
     }
 
     /// Rewrites a role's name and permissions (`roles.write`). The caller's
-    /// permissions must cover each of the new ones.
+    /// permissions must cover each of the new ones. Refused when role review
+    /// is enabled (use [`Service::propose_role_update`]).
     pub async fn update_role(
         &self,
         caller: &IdentityPrincipal,
@@ -1494,6 +1569,11 @@ impl Service {
         input: &RoleInput,
     ) -> Result<IdentityRole, ApiError> {
         self.require(caller, PERMISSION_ROLES_WRITE)?;
+        if self.role_review.is_some() {
+            return Err(forbidden(
+                "Role edits require review; propose the change instead",
+            ));
+        }
         let permissions = self.check_role(caller, input)?;
         self.store
             .update_role(id, &input.name, &permissions)
@@ -1512,7 +1592,8 @@ impl Service {
     }
 
     /// Grants a user a role (`roles.write`). The caller's permissions must
-    /// cover each of the role's.
+    /// cover each of the role's. Refused when role review is enabled (use
+    /// [`Service::propose_role_grant`]).
     pub async fn grant_role(
         &self,
         caller: &IdentityPrincipal,
@@ -1520,6 +1601,11 @@ impl Service {
         role_id: &str,
     ) -> Result<IdentityUser, ApiError> {
         self.require(caller, PERMISSION_ROLES_WRITE)?;
+        if self.role_review.is_some() {
+            return Err(forbidden(
+                "Role grants require review; propose the change instead",
+            ));
+        }
         let role = self
             .store
             .get_role(role_id)
@@ -1534,6 +1620,157 @@ impl Service {
             .await
             .map_err(|err| store_error(err, "User or role"))?;
         self.user(user_id).await
+    }
+
+    fn require_role_review(&self, caller: &IdentityPrincipal) -> Result<(), ApiError> {
+        if caller.id.is_empty() {
+            return Err(unauthenticated());
+        }
+        let Some(review) = &self.role_review else {
+            return Err(no_role_proposals());
+        };
+        if !self.permits(
+            &caller.permissions,
+            std::slice::from_ref(&review.permission),
+        ) {
+            return Err(forbidden("Insufficient permissions"));
+        }
+        if !self.store.has_role_proposals() {
+            return Err(no_role_proposals());
+        }
+        Ok(())
+    }
+
+    /// Opens a pending `updateRole` proposal (`roles.write`, #625).
+    pub async fn propose_role_update(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+        input: &RoleInput,
+    ) -> Result<IdentityRoleProposal, ApiError> {
+        self.require(caller, PERMISSION_ROLES_WRITE)?;
+        if !self.store.has_role_proposals() {
+            return Err(no_role_proposals());
+        }
+        let permissions = self.check_role(caller, input)?;
+        self.store
+            .create_role_proposal(NewRoleProposal {
+                kind: ROLE_PROPOSAL_KIND_UPDATE_ROLE.to_owned(),
+                role_id: id.to_owned(),
+                user_id: None,
+                role_name: Some(input.name.clone()),
+                permissions: Some(permissions),
+                proposed_by: caller.id.clone(),
+                proposed_at: to_millisecond(self.now()),
+            })
+            .await
+            .map(identity_role_proposal)
+            .map_err(|err| store_error(err, "Role"))
+    }
+
+    /// Opens a pending `grantRole` proposal (`roles.write`, #625).
+    pub async fn propose_role_grant(
+        &self,
+        caller: &IdentityPrincipal,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<IdentityRoleProposal, ApiError> {
+        self.require(caller, PERMISSION_ROLES_WRITE)?;
+        if !self.store.has_role_proposals() {
+            return Err(no_role_proposals());
+        }
+        let role = self
+            .store
+            .get_role(role_id)
+            .await
+            .map_err(|err| store_error(err, "Role"))?;
+        let missing = uncovered(&caller.permissions, &role.permissions);
+        if !missing.is_empty() {
+            return Err(not_held(missing));
+        }
+        self.store
+            .create_role_proposal(NewRoleProposal {
+                kind: ROLE_PROPOSAL_KIND_GRANT_ROLE.to_owned(),
+                role_id: role_id.to_owned(),
+                user_id: Some(user_id.to_owned()),
+                role_name: None,
+                permissions: None,
+                proposed_by: caller.id.clone(),
+                proposed_at: to_millisecond(self.now()),
+            })
+            .await
+            .map(identity_role_proposal)
+            .map_err(|err| store_error(err, "User or role"))
+    }
+
+    /// Lists role edit and grant proposals newest first, optionally filtered
+    /// by status (`review.permission`, #625).
+    pub async fn list_role_proposals(
+        &self,
+        caller: &IdentityPrincipal,
+        status: Option<&str>,
+    ) -> Result<Vec<IdentityRoleProposal>, ApiError> {
+        self.require_role_review(caller)?;
+        let filter = match status {
+            None | Some("") => None,
+            Some(
+                s @ (ROLE_PROPOSAL_STATUS_PENDING
+                | ROLE_PROPOSAL_STATUS_APPROVED
+                | ROLE_PROPOSAL_STATUS_DENIED),
+            ) => Some(s),
+            Some(_) => {
+                return Err(field_refusal(
+                    "status",
+                    "enum",
+                    "status must be pending, approved or denied",
+                ));
+            }
+        };
+        let proposals = self
+            .store
+            .list_role_proposals(filter)
+            .await
+            .map_err(|err| store_error(err, "Role proposal"))?;
+        Ok(proposals.into_iter().map(identity_role_proposal).collect())
+    }
+
+    /// Approves a pending role proposal and applies it atomically
+    /// (`review.permission`, #625). Self-approval is refused 403; already-
+    /// decided proposals are refused 409 `not_pending`; missing or stale
+    /// proposals are 404.
+    pub async fn approve_role_proposal(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+    ) -> Result<IdentityRoleProposal, ApiError> {
+        self.require_role_review(caller)?;
+        self.store
+            .approve_role_proposal(id, &caller.id, to_millisecond(self.now()))
+            .await
+            .map(identity_role_proposal)
+            .map_err(|err| match err {
+                StoreError::NotPending => proposal_not_pending(),
+                other => store_error(other, "Role proposal"),
+            })
+    }
+
+    /// Denies a pending role proposal (`review.permission`, #625). Already-
+    /// decided proposals are refused 409 `not_pending`; missing proposals are
+    /// 404.
+    pub async fn deny_role_proposal(
+        &self,
+        caller: &IdentityPrincipal,
+        id: &str,
+    ) -> Result<IdentityRoleProposal, ApiError> {
+        self.require_role_review(caller)?;
+        self.store
+            .deny_role_proposal(id, &caller.id, to_millisecond(self.now()))
+            .await
+            .map(identity_role_proposal)
+            .map_err(|err| match err {
+                StoreError::NotPending => proposal_not_pending(),
+                other => store_error(other, "Role proposal"),
+            })
     }
 
     /// Revokes a role from a user (`roles.write`).

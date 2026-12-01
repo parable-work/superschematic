@@ -47,6 +47,7 @@ export interface TypeSpec {
   readonly name: string;
   readonly uses?: readonly UseSpec[];
   readonly fields?: readonly FieldSpec[];
+  readonly validatedBy?: readonly string[];
 }
 
 /** Who makes the call: a subject and the permissions it holds; standsIn for a service standing in for an end user, which holds none (D37). */

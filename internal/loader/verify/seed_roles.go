@@ -91,7 +91,7 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 			seeded[seed.Name] = seed
 		}
 	}
-	required := apiPermissions(schema, prefix)
+	required := apiPermissions(schema, authDB, prefix)
 	names := make([]string, 0, len(seeded))
 	for name := range seeded {
 		names = append(names, name)
@@ -149,14 +149,22 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 // the one that lifts a table operation's row rule, which its handler
 // checks (D108), and the user model's administration routes' under
 // prefix, sorted and each once.
-func apiPermissions(schema *ir.Schema, prefix string) []string {
+func apiPermissions(schema, authDB *ir.Schema, prefix string) []string {
 	set := map[string]bool{}
 	for _, p := range []string{ir.IdentityPermissionUsersRead, ir.IdentityPermissionUsersWrite, ir.IdentityPermissionRolesRead, ir.IdentityPermissionRolesWrite} {
 		set[ir.IdentityPermission(prefix, p)] = true
 	}
+	if authDB != nil {
+		if role := authDB.UserRoleTable(); role != nil && role.UserRole != nil && role.UserRole.Review != nil && role.UserRole.Review.Permission != "" {
+			set[role.UserRole.Review.Permission] = true
+		}
+	}
 	for _, s := range schema.OperationSets {
 		if s == nil {
 			continue
+		}
+		if s.UserAdministration != nil && s.UserAdministration.Review != nil && s.UserAdministration.Review.Permission != "" {
+			set[s.UserAdministration.Review.Permission] = true
 		}
 		for _, op := range s.Operations {
 			if op == nil {

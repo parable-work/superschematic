@@ -151,6 +151,15 @@ func checkUserRoleTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	case perms.TypeRef.Name != "string" || perms.TypeRef.IsMap || perms.TypeRef.ArrayDepth() != 1:
 		r.errorf(td.Owner, "%s.%s: the UserRole trait's %s must be a list of strings, and it is %s", td.Name, perms.Name, ir.IdentityRolePermissionsField, typeRefString(perms.TypeRef))
 	}
+	if td.UserRole != nil && td.UserRole.Review != nil {
+		perm := td.UserRole.Review.Permission
+		switch {
+		case perm == "":
+			r.errorf(td.Owner, "%s: the UserRole trait's review needs permission, the permission reviewers must hold", td.Name)
+		case !identityPermission.MatchString(perm):
+			r.errorf(td.Owner, "%s: the UserRole trait's review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", td.Name, perm)
+		}
+	}
 }
 
 // checkIdentityKey checks the one @key a User or UserRole table needs: the

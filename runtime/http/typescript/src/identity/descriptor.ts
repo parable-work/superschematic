@@ -137,6 +137,23 @@ export interface IdentityDescriptor {
     readonly table: string;
     readonly columns: { readonly id: string; readonly user: string; readonly role: string; readonly grantedAt: string };
   };
+  /** Absent unless the UserRole table declares review (#625). */
+  readonly roleProposal?: {
+    readonly table: string;
+    readonly columns: {
+      readonly id: string;
+      readonly kind: string;
+      readonly status: string;
+      readonly role: string;
+      readonly user: string;
+      readonly roleName: string;
+      readonly permissions: string;
+      readonly proposedBy: string;
+      readonly proposedAt: string;
+      readonly decidedBy: string;
+      readonly decidedAt: string;
+    };
+  };
 }
 
 /** A descriptor a store cannot read. */
@@ -173,6 +190,10 @@ const SHAPE: Record<string, Shape> = {
   },
   role: { type: 'name', table: 'name', columns: columns('key', 'name', 'permissions'), keyScalar: 'name' },
   roleGrant: { table: 'name', columns: columns('id', 'user', 'role', 'grantedAt') },
+  roleProposal: {
+    table: 'name',
+    columns: columns('id', 'kind', 'status', 'role', 'user', 'roleName', 'permissions', 'proposedBy', 'proposedAt', 'decidedBy', 'decidedAt'),
+  },
 };
 
 function check(value: unknown, shape: Shape, path: string): void {
@@ -216,6 +237,8 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   const hasRole = d.role !== undefined && d.role !== null;
   const hasGrant = d.roleGrant !== undefined && d.roleGrant !== null;
   if (hasRole !== hasGrant) throw new IdentityDescriptorError('role and roleGrant are present together or not at all');
+  const hasRoleProposal = d.roleProposal !== undefined && d.roleProposal !== null;
+  if (hasRoleProposal && !hasRole) throw new IdentityDescriptorError('roleProposal requires role and roleGrant');
   const hasApiKey = d.apiKey !== undefined && d.apiKey !== null;
   const hasOAuth = d.oauth !== undefined && d.oauth !== null;
   for (const member of [
@@ -225,14 +248,16 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasApiKey ? ['apiKey'] : []),
     ...(hasOAuth ? ['oauth'] : []),
     ...(hasRole ? ['role', 'roleGrant'] : []),
+    ...(hasRoleProposal ? ['roleProposal'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
-  const { apiKey, oauth, role, roleGrant, ...rest } = d;
+  const { apiKey, oauth, role, roleGrant, roleProposal, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
     ...(hasOAuth ? { oauth } : {}),
     ...(hasRole ? { role, roleGrant } : {}),
+    ...(hasRoleProposal ? { roleProposal } : {}),
   } as unknown as IdentityDescriptor;
 }

@@ -102,3 +102,106 @@ func TestSeedRowsPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedRowsFKOrderingAndCycleRefusal(t *testing.T) {
+	schema := func() *ir.Schema {
+		s := ir.NewSchema("geo-db", ir.SchemaKindDB)
+		s.Scalars["Identity.Slug"] = &ir.ScalarDef{
+			Name:              "Identity.Slug",
+			LanguagePrimitive: ir.LanguageString,
+			TypeMappings:      map[string]string{"sql": "TEXT"},
+		}
+		// Alphabetically: city < country < region, while FK order is region -> country -> city.
+		s.Types["City"] = &ir.TypeDef{
+			Name: "City",
+			Role: ir.RoleDBTable,
+			Fields: []*ir.FieldDef{
+				{Name: "code", TypeRef: ir.TypeRef{Name: "Identity.Slug"}, Required: true, Key: true},
+				{Name: "country", TypeRef: ir.TypeRef{Name: "Country"}, Required: true, Relation: &ir.RelationDef{Type: "Country"}},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+			SeedRows: &ir.SeedRows{Rows: []map[string]any{
+				{"code": "paris", "country": "fr", "name": "Paris"},
+			}},
+		}
+		s.Types["Country"] = &ir.TypeDef{
+			Name: "Country",
+			Role: ir.RoleDBTable,
+			Fields: []*ir.FieldDef{
+				{Name: "code", TypeRef: ir.TypeRef{Name: "Identity.Slug"}, Required: true, Key: true},
+				{Name: "region", TypeRef: ir.TypeRef{Name: "Region"}, Required: true, Relation: &ir.RelationDef{Type: "Region"}},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+			SeedRows: &ir.SeedRows{Rows: []map[string]any{
+				{"code": "fr", "region": "eu", "name": "France"},
+			}},
+		}
+		s.Types["Region"] = &ir.TypeDef{
+			Name: "Region",
+			Role: ir.RoleDBTable,
+			Fields: []*ir.FieldDef{
+				{Name: "code", TypeRef: ir.TypeRef{Name: "Identity.Slug"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+			SeedRows: &ir.SeedRows{Rows: []map[string]any{
+				{"code": "eu", "name": "Europe"},
+			}},
+		}
+		return s
+	}
+
+	for _, dialect := range []Dialect{Postgres, SQLite} {
+		t.Run(string(dialect), func(t *testing.T) {
+			m, err := BuildModel(schema(), sqlgen.Options{SchemaName: "geo-db"}, dialect)
+			if err != nil {
+				t.Fatalf("BuildModel: %v", err)
+			}
+			plan, err := Diff(nil, m, Options{})
+			if err != nil {
+				t.Fatalf("Diff: %v", err)
+			}
+			var seedOrder []string
+			for _, step := range plan.Steps {
+				if step.Op == string(opSeedRow) {
+					seedOrder = append(seedOrder, step.Subject)
+				}
+			}
+			want := []string{
+				`row/region/{"code":"eu"}`,
+				`row/country/{"code":"fr"}`,
+				`row/city/{"code":"paris"}`,
+			}
+			if strings.Join(seedOrder, ",") != strings.Join(want, ",") {
+				t.Errorf("seed step order = %v, want %v", seedOrder, want)
+			}
+
+			// Cyclic FK dependency in a Model directly passed to Diff is refused cleanly.
+			cyclic := &Model{
+				Version: ModelVersion,
+				Dialect: dialect,
+				Service: "cycle-db",
+				Tables: []*Table{
+					{
+						Name:        "alpha",
+						Kind:        TableEntity,
+						Columns:     []*Column{{Name: "code", Type: "TEXT"}},
+						ForeignKeys: []*ForeignKey{{Name: "fk_alpha_beta", Columns: []string{"beta_id"}, RefTable: "beta", RefColumns: []string{"code"}}},
+					},
+					{
+						Name:        "beta",
+						Kind:        TableEntity,
+						Columns:     []*Column{{Name: "code", Type: "TEXT"}},
+						ForeignKeys: []*ForeignKey{{Name: "fk_beta_alpha", Columns: []string{"alpha_id"}, RefTable: "alpha", RefColumns: []string{"code"}}},
+					},
+				},
+				Rows: []*SeedRow{
+					{Table: "alpha", Key: `{"code":"a1"}`, Insert: "INSERT INTO alpha VALUES ('a1')"},
+					{Table: "beta", Key: `{"code":"b1"}`, Insert: "INSERT INTO beta VALUES ('b1')"},
+				},
+			}
+			if _, err := Diff(nil, cyclic, Options{}); err == nil || !strings.Contains(err.Error(), "cyclic foreign key dependency") {
+				t.Errorf("Diff(cyclic seeded tables) = %v, want cyclic foreign key dependency error", err)
+			}
+		})
+	}
+}

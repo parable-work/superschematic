@@ -25,14 +25,30 @@ export interface UserConfig {
 export type User<Config extends UserConfig> = NonNullable<unknown>;
 
 /**
- * Marks the DB table whose rows are roles, the core user model's UserRole
- * trait: `implements UserRole`. The table needs a User table in the same
- * schema, a @unique text `name` and a `permissions` list of strings, and a
- * schema has at most one. superschematic adds the UserRoleGrant table that
- * grants each user their roles. Like User, it resolves to an empty object
- * type and takes no type argument.
+ * Configuration for requiring a reviewer on role edits and role grants (#625).
+ * When set on a UserRole table, superschematic adds the UserRoleProposal table
+ * beside UserRoleGrant, and updateRole and grantRole open pending proposals
+ * that a different caller holding `permission` approves or denies.
  */
-export type UserRole = NonNullable<unknown>;
+export interface UserRoleReviewConfig {
+  readonly permission: string;
+}
+
+/** The UserRole trait's optional configuration (#625). */
+export interface UserRoleConfig {
+  readonly review?: UserRoleReviewConfig;
+}
+
+/**
+ * Marks the DB table whose rows are roles, the core user model's UserRole
+ * trait: `implements UserRole`, or `implements UserRole<{ review: { permission: "identity.roles.review" } }>`
+ * to require review on role edits and grants (#625). The table needs a User
+ * table in the same schema, a @unique text `name` and a `permissions` list of
+ * strings, and a schema has at most one. superschematic adds the UserRoleGrant
+ * table that grants each user their roles, and UserRoleProposal when `review`
+ * is set. Like User, it resolves to an empty object type.
+ */
+export type UserRole<_Config extends UserRoleConfig = Record<string, never>> = NonNullable<unknown>;
 
 /**
  * Marks the DB table that keeps idempotency keys (D140):

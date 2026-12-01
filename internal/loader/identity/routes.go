@@ -208,13 +208,31 @@ func (e *routeExpansion) oauthOperations(path string) []*ir.FieldDef {
 	return ops
 }
 
+// effectiveRoleReview returns the active role-review config for a
+// @userAdministration set: cfg.Review when explicitly set, else the authDb's
+// UserRole table's Review config (#625).
+func effectiveRoleReview(cfg *ir.UserAdministrationConfig, db *ir.Schema) *ir.RoleReviewConfig {
+	if cfg != nil && cfg.Review != nil {
+		return cfg.Review
+	}
+	if db != nil {
+		if role := db.UserRoleTable(); role != nil && role.UserRole != nil && role.UserRole.Review != nil {
+			return role.UserRole.Review
+		}
+	}
+	return nil
+}
+
 // administrationOperations returns the operations of @userAdministration
 // under its path, each needing one of the four permissions, with
-// listUserApiKeys and revokeUserApiKey when the set has APIKeys (D114).
+// listUserApiKeys and revokeUserApiKey when the set has APIKeys (D114),
+// listUserOAuthGrants and revokeUserOAuthGrant when it has OAuth (#695),
+// and reviewed role-proposal routes when review is enabled (#625).
 func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConfig) []*ir.FieldDef {
 	path := cfg.UserAdministrationPath()
 	users, user, roles, role := path+"/users", path+"/users/{id}", path+"/roles", path+"/roles/{id}"
 	grant := user + "/roles/{roleId}"
+	review := effectiveRoleReview(cfg, e.db)
 
 	createUser := e.operation(ir.IdentityOpCreateUser, "POST", users, ir.IdentityUserType,
 		"Creates a user with the login, name and password given.")
@@ -250,15 +268,21 @@ func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConf
 	createRole := e.operation(ir.IdentityOpCreateRole, "POST", roles, ir.IdentityRoleType,
 		"Creates a role. The caller's own permissions must cover each permission it grants.")
 	e.input(createRole, ir.IdentityRoleInputType)
-	updateRole := e.operation(ir.IdentityOpUpdateRole, "PUT", role, ir.IdentityRoleType,
-		"Renames a role or replaces its permissions. The caller's own permissions must cover each permission given.")
+	updateResult, updateComment := ir.IdentityRoleType, "Renames a role or replaces its permissions. The caller's own permissions must cover each permission given."
+	grantResult, grantComment := ir.IdentityUserType, "Grants a user a role. The caller's own permissions must cover the role's."
+	if review != nil {
+		updateResult = ir.IdentityRoleProposalType
+		updateComment = "Proposes renaming a role or replacing its permissions; a reviewer holding the configured review permission approves or denies the proposal. The caller's own permissions must cover each permission given."
+		grantResult = ir.IdentityRoleProposalType
+		grantComment = "Proposes granting a user a role; a reviewer holding the configured review permission approves or denies the proposal. The caller's own permissions must cover the role's."
+	}
+	updateRole := e.operation(ir.IdentityOpUpdateRole, "PUT", role, updateResult, updateComment)
 	e.pathArgument(updateRole, ir.IdentityIDArgument, e.roleKey)
 	e.input(updateRole, ir.IdentityRoleInputType)
 	deleteRole := e.operation(ir.IdentityOpDeleteRole, "DELETE", role, "boolean",
 		"Deletes a role and every grant of it. It answers true.")
 	e.pathArgument(deleteRole, ir.IdentityIDArgument, e.roleKey)
-	grantRole := e.operation(ir.IdentityOpGrantRole, "PUT", grant, ir.IdentityUserType,
-		"Grants a user a role. The caller's own permissions must cover the role's.")
+	grantRole := e.operation(ir.IdentityOpGrantRole, "PUT", grant, grantResult, grantComment)
 	revokeRole := e.operation(ir.IdentityOpRevokeRole, "DELETE", grant, ir.IdentityUserType,
 		"Revokes a role from a user.")
 	for _, op := range []*ir.FieldDef{grantRole, revokeRole} {
@@ -304,6 +328,27 @@ func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConf
 			op.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: ir.IdentityOAuthToolReason}
 		}
 		ops = append(ops, listGrants, revokeGrant)
+	}
+	if review != nil {
+		proposals := path + "/role-proposals"
+		listProposals := e.operation(ir.IdentityOpListRoleProposals, "GET", proposals, ir.IdentityRoleProposalType,
+			"Lists role edit and grant proposals, newest first; status filters to pending, approved or denied.")
+		listProposals.TypeRef.IsArray = true
+		listProposals.Arguments = append(listProposals.Arguments, &ir.ArgumentDef{
+			Name:    ir.IdentityStatusArgument,
+			Comment: "pending, approved or denied; every proposal when absent.",
+			TypeRef: ir.TypeRef{Name: "string"},
+		})
+		approveProposal := e.operation(ir.IdentityOpApproveRoleProposal, "POST", proposals+"/{id}/approve", ir.IdentityRoleProposalType,
+			"Approves a pending role edit or grant proposal and applies it atomically. The proposer may not approve their own proposal.")
+		e.pathArgument(approveProposal, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
+		denyProposal := e.operation(ir.IdentityOpDenyRoleProposal, "POST", proposals+"/{id}/deny", ir.IdentityRoleProposalType,
+			"Denies a pending role edit or grant proposal.")
+		e.pathArgument(denyProposal, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
+		for _, op := range []*ir.FieldDef{listProposals, approveProposal, denyProposal} {
+			op.Permissions = []string{review.Permission}
+		}
+		ops = append(ops, listProposals, approveProposal, denyProposal)
 	}
 	return ops
 }
@@ -574,6 +619,21 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 			field("createdAt", "Temporal.DateTime", true, "When the grant was given."),
 			field("expiresAt", "Temporal.DateTime", true, "When the grant ends."),
 			field("lastUsedAt", "Temporal.DateTime", false, "When the grant last authenticated a request; absent until it has."))
+	case ir.IdentityRoleProposalType:
+		proposedPerms := field("permissions", "string", false, "The proposed permissions, for an updateRole proposal.")
+		proposedPerms.TypeRef.IsArray = true
+		td = output(name, "A pending or decided proposal for a role edit or role grant.",
+			id(ir.IdentityAPIKeyKeyScalar),
+			field("kind", "string", true, "updateRole or grantRole."),
+			field("status", "string", true, "pending, approved or denied."),
+			field("roleId", e.roleKey, true, "The role to edit or grant."),
+			field("userId", e.userKey, false, "The user granted the role, for a grantRole proposal."),
+			field("name", e.roleName, false, "The proposed role name, for an updateRole proposal."),
+			proposedPerms,
+			field("proposedBy", e.userKey, true, "The user who proposed the change."),
+			field("proposedAt", "Temporal.DateTime", true, "When the change was proposed."),
+			field("decidedBy", e.userKey, false, "The reviewer who approved or denied the proposal."),
+			field("decidedAt", "Temporal.DateTime", false, "When the proposal was approved or denied."))
 	}
 	return td
 }

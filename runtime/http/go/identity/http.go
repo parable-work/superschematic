@@ -138,6 +138,15 @@ const (
 	// OpRevokeUserAPIKey is DELETE <path>/users/{id}/keys/{keyId}, to true
 	// (users.write).
 	OpRevokeUserAPIKey = "revokeUserApiKey"
+	// OpListRoleProposals is GET <path>/role-proposals, to RoleProposal[]
+	// (review.permission, #625).
+	OpListRoleProposals = ir.IdentityOpListRoleProposals
+	// OpApproveRoleProposal is POST <path>/role-proposals/{id}/approve, to
+	// RoleProposal (review.permission, #625).
+	OpApproveRoleProposal = ir.IdentityOpApproveRoleProposal
+	// OpDenyRoleProposal is POST <path>/role-proposals/{id}/deny, to
+	// RoleProposal (review.permission, #625).
+	OpDenyRoleProposal = ir.IdentityOpDenyRoleProposal
 )
 
 // Operation is one of the user model's routes: its name (an ir IdentityOp
@@ -154,8 +163,11 @@ type Operation struct {
 	// set has only when they are turned on for it (WithAPIKeys,
 	// WithAPIKeyAdministration).
 	APIKeys bool
-	Method  string
-	Path    string
+	// RoleReview: the route is one of the reviewed role-proposal operations
+	// (#625), which the administration set has only when WithRoleReview is on.
+	RoleReview bool
+	Method     string
+	Path       string
 }
 
 // Operations are every route of the user model, in ir/identity_routes.go's
@@ -185,6 +197,9 @@ var Operations = []Operation{
 	{Name: ir.IdentityOpRevokeRole, Administration: true, Method: http.MethodDelete, Path: "users/{id}/roles/{roleId}"},
 	{Name: OpListUserAPIKeys, Administration: true, APIKeys: true, Method: http.MethodGet, Path: "users/{id}/keys"},
 	{Name: OpRevokeUserAPIKey, Administration: true, APIKeys: true, Method: http.MethodDelete, Path: "users/{id}/keys/{keyId}"},
+	{Name: OpListRoleProposals, Administration: true, RoleReview: true, Method: http.MethodGet, Path: "role-proposals"},
+	{Name: OpApproveRoleProposal, Administration: true, RoleReview: true, Method: http.MethodPost, Path: "role-proposals/{id}/approve"},
+	{Name: OpDenyRoleProposal, Administration: true, RoleReview: true, Method: http.MethodPost, Path: "role-proposals/{id}/deny"},
 }
 
 // Handler returns the handler of the operation named op (an Operation's
@@ -287,6 +302,11 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
 			var in RoleInput
 			if decode(w, r, &in) {
+				if s.roleReview != nil {
+					out, err := s.ProposeRoleUpdate(r.Context(), p, id, in)
+					respond(w, r, out, err)
+					return
+				}
 				out, err := s.UpdateRole(r.Context(), p, id, in)
 				respond(w, r, out, err)
 			}
@@ -295,17 +315,46 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
 			respondTrue(w, r, s.DeleteRole(r.Context(), p, id))
 		})
-	case ir.IdentityOpGrantRole, ir.IdentityOpRevokeRole:
-		change := s.GrantRole
-		if op == ir.IdentityOpRevokeRole {
-			change = s.RevokeRole
-		}
+	case ir.IdentityOpGrantRole:
 		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
 			roleID, ok := pathParam(w, r, "roleId")
 			if !ok {
 				return
 			}
-			out, err := change(r.Context(), p, id, roleID)
+			if s.roleReview != nil {
+				out, err := s.ProposeRoleGrant(r.Context(), p, id, roleID)
+				respond(w, r, out, err)
+				return
+			}
+			out, err := s.GrantRole(r.Context(), p, id, roleID)
+			respond(w, r, out, err)
+		})
+	case ir.IdentityOpRevokeRole:
+		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
+			roleID, ok := pathParam(w, r, "roleId")
+			if !ok {
+				return
+			}
+			out, err := s.RevokeRole(r.Context(), p, id, roleID)
+			respond(w, r, out, err)
+		})
+	case OpListRoleProposals:
+		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
+			status, ok := statusParam(w, r)
+			if !ok {
+				return
+			}
+			out, err := s.ListRoleProposals(r.Context(), p, status)
+			respondList(w, r, out, err)
+		})
+	case OpApproveRoleProposal:
+		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
+			out, err := s.ApproveRoleProposal(r.Context(), p, id)
+			respond(w, r, out, err)
+		})
+	case OpDenyRoleProposal:
+		h = s.withID(func(w http.ResponseWriter, r *http.Request, p Principal, id string) {
+			out, err := s.DenyRoleProposal(r.Context(), p, id)
 			respond(w, r, out, err)
 		})
 	case OpCreateAPIKey:
@@ -359,6 +408,8 @@ func (s *Service) Routes(sessions *ir.UserSessionsConfig, admin *ir.UserAdminist
 		case op.Administration && admin == nil:
 			continue
 		case op.Administration && op.APIKeys && !s.apiKeyAdministration:
+			continue
+		case op.Administration && op.RoleReview && s.roleReview == nil:
 			continue
 		case op.Administration:
 			base = admin.UserAdministrationPath()
@@ -492,6 +543,19 @@ func pendingParam(w http.ResponseWriter, r *http.Request) (*bool, bool) {
 		return nil, false
 	}
 	return &pending, true
+}
+
+// statusParam reads listRoleProposals' optional ?status query parameter (#625).
+func statusParam(w http.ResponseWriter, r *http.Request) (string, bool) {
+	values, ok := r.URL.Query()[ir.IdentityStatusArgument]
+	if !ok {
+		return "", true
+	}
+	if len(values) != 1 {
+		WriteError(w, r, apperror.BadRequestError("status must be pending, approved or denied", nil).WithCode(response.ValidationCode))
+		return "", false
+	}
+	return values[0], true
 }
 
 // decode reads a JSON body into v, refusing unknown members (a member

@@ -867,3 +867,166 @@ fn a_caller_from_the_wire_carries_its_agent_and_assurance() {
     );
     changed(ready(&mut host));
 }
+
+// ---- write-time validation of requirement rows ----
+
+/// Creating or updating a row in a table targeted by `requirementsFrom`
+/// refuses malformed requirement fields and unknown fields on the gated
+/// table at write time (`invalid_instance`), including through Revisions'
+/// propose validation, rather than letting rows silently become broken at
+/// gate evaluation (#625).
+#[test]
+fn requirement_rows_are_validated_at_write_time() {
+    let req_spec = requirement_type()
+        .with(UseSpec::on_type(
+            "Revisions",
+            json!({"review": {"permission": "rules.review"}}),
+        ))
+        .with_validated_by("Change");
+    let mut host = Host::new(core(), req_spec);
+    host.memory
+        .specs
+        .insert("Change".to_owned(), change(rows_gate()));
+    let admin = caller("dana", &["rules.review"]);
+
+    // Valid create succeeds.
+    changed(host.create(
+        &admin,
+        "q1",
+        json!({
+            "ruleId": "R1",
+            "name": "review",
+            "count": 1,
+            "permission": "changes.approve",
+            "callers": ["person", "acting-for-person"],
+            "proof": "recent-sign-in",
+            "proofWithinMs": 60_000,
+            "excludeCreator": true,
+            "excludeCreatorPerson": true,
+            "excludeSubjectsIn": ["pushers"],
+            "resetOn": ["head", "patch"],
+            "when": [{"field": "lines", "test": "at-most", "values": ["400"]}]
+        }),
+    ));
+
+    let issues_of = |outcome: Outcome| -> Vec<(String, String)> {
+        let body = refused(outcome);
+        assert_eq!(body["code"], "invalid_instance");
+        body["details"]["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .map(|issue| {
+                (
+                    issue["path"].as_str().unwrap_or_default().to_owned(),
+                    issue["message"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    // Malformed create fields are refused with field-level issues.
+    let issues = issues_of(host.create(
+        &admin,
+        "q_bad",
+        json!({
+            "ruleId": "R1",
+            "name": "broken",
+            "count": 0,
+            "permission": "",
+            "callers": ["robot"],
+            "proof": "magic",
+            "proofWithinMs": 0,
+            "excludeSubjectsIn": ["nonexistent_subjects"],
+            "resetOn": ["nonexistent_reset"],
+            "when": [{"field": "size", "test": "contains", "values": ["x"]}]
+        }),
+    ));
+    let has_issue = |path: &str, needle: &str| {
+        issues
+            .iter()
+            .any(|(p, msg)| p == path && msg.contains(needle))
+    };
+    assert!(has_issue("count", "at least 1"), "issues: {issues:?}");
+    assert!(
+        has_issue("permission", "no permission"),
+        "issues: {issues:?}"
+    );
+    assert!(has_issue("callers", "robot"), "issues: {issues:?}");
+    assert!(has_issue("proof", "magic"), "issues: {issues:?}");
+    assert!(
+        has_issue("proofWithinMs", "at least 1"),
+        "issues: {issues:?}"
+    );
+    assert!(
+        has_issue("excludeSubjectsIn", "nonexistent_subjects"),
+        "issues: {issues:?}"
+    );
+    assert!(
+        has_issue("resetOn", "nonexistent_reset"),
+        "issues: {issues:?}"
+    );
+    assert!(has_issue("when", "size"), "issues: {issues:?}");
+
+    // proof recent-sign-in without proofWithinMs, and proofWithinMs without recent-sign-in.
+    let missing_within = issues_of(host.create(
+        &admin,
+        "q_proof_missing",
+        json!({"ruleId": "R1", "permission": "changes.approve", "proof": "recent-sign-in"}),
+    ));
+    assert!(
+        missing_within
+            .iter()
+            .any(|(p, m)| p == "proofWithinMs" && m.contains("needs proofWithinMs")),
+        "missing_within: {missing_within:?}"
+    );
+    let stray_within = issues_of(host.create(
+        &admin,
+        "q_proof_stray",
+        json!({"ruleId": "R1", "permission": "changes.approve", "proof": "none", "proofWithinMs": 1000}),
+    ));
+    assert!(
+        stray_within
+            .iter()
+            .any(|(p, m)| p == "proofWithinMs" && m.contains("for proof recent-sign-in")),
+        "stray_within: {stray_within:?}"
+    );
+
+    // Update that introduces an unknown resetOn field or empty callers is refused.
+    let update_issues = issues_of(host.update(
+        &admin,
+        "q1",
+        json!({"callers": [], "resetOn": ["missing_field"]}),
+    ));
+    assert!(
+        update_issues
+            .iter()
+            .any(|(p, m)| p == "callers" && m.contains("no caller")),
+        "update_issues: {update_issues:?}"
+    );
+    assert!(
+        update_issues
+            .iter()
+            .any(|(p, m)| p == "resetOn" && m.contains("missing_field")),
+        "update_issues: {update_issues:?}"
+    );
+
+    // Revisions.propose runs validation before storing a proposal and refuses malformed patches.
+    let propose_issues = issues_of(host.invoke(
+        &admin,
+        "q1",
+        "Revisions",
+        "propose",
+        json!({"patch": {"when": [{"field": "unknownField", "test": "contains", "values": ["a"]}]}}),
+    ));
+    assert!(
+        propose_issues
+            .iter()
+            .any(|(p, m)| p == "when" && m.contains("unknownField")),
+        "propose_issues: {propose_issues:?}"
+    );
+
+    // Valid update and archiving succeed.
+    changed(host.update(&admin, "q1", json!({"count": 2})));
+    changed(host.update(&admin, "q1", json!({"archivedAt": START})));
+}

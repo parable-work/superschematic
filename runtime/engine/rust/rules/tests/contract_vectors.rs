@@ -69,6 +69,7 @@ fn type_spec() -> TypeSpec {
         name: "Order".to_owned(),
         uses: vec![use_spec()],
         fields: vec![field_spec()],
+        validated_by: vec!["Change".to_owned()],
     }
 }
 

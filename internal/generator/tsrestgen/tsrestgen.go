@@ -639,6 +639,9 @@ type IdentityInfo struct {
 	// otherwise. OAuthAdministration is @userAdministration({ oauth }).
 	OAuth               string
 	OAuthAdministration bool
+	// RoleReview is the RoleReviewOptions literal of reviewed role edits
+	// (#625), when enabled; empty otherwise.
+	RoleReview string
 }
 
 // oauthLiteral renders cfg's oauth as the identity runtime's
@@ -680,6 +683,15 @@ func registrationLiteral(cfg *ir.UserSessionsConfig) string {
 		members = append(members, "firstUser: { role: "+tsString(first.Role)+", permissions: "+tsStringList(first.Permissions)+" }")
 	}
 	return "{ " + strings.Join(members, ", ") + " }"
+}
+
+// roleReviewLiteral renders cfg as the identity runtime's RoleReviewOptions,
+// or "" for nil (#625).
+func roleReviewLiteral(cfg *ir.RoleReviewConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return "{ permission: " + tsString(cfg.Permission) + " }"
 }
 
 // PackageImport lists the symbols the generated code imports from one package.
@@ -1248,6 +1260,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			DescriptorModule: opts.Naming.NpmTypesPackage(opts.AuthDB.Name) + "/identity",
 			HasRoles:         opts.AuthDB.UserRoleTable() != nil,
 			Registration:     registrationLiteral(apiOutput.Registration),
+			RoleReview:       roleReviewLiteral(apiOutput.RoleReview),
 		}
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {
 			output.Identity.OAuth = oauthLiteral(cfg)

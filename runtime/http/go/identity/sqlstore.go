@@ -57,9 +57,9 @@ type SQLStore struct {
 	dialect Dialect
 	desc    Descriptor
 
-	userKey, roleKey, sessionKey, apiKeyKey keyCodec
-	loginScalar, nameScalar                 string
-	nameIsLogin                             bool
+	userKey, roleKey, sessionKey, apiKeyKey, proposalKey keyCodec
+	loginScalar, nameScalar                              string
+	nameIsLogin                                          bool
 
 	t names
 }
@@ -79,6 +79,10 @@ type names struct {
 	apiKey, apiKeyID, apiKeyUser, apiKeyName, apiKeyTokenHash             string
 	apiKeyPermissions, apiKeyCreatedAt, apiKeyExpiresAt                   string
 	apiKeyLastUsedAt, apiKeyRevokedAt                                     string
+	proposal, proposalID, proposalKind, proposalStatus                    string
+	proposalRole, proposalUser, proposalRoleName, proposalPermissions     string
+	proposalProposedBy, proposalProposedAt                                string
+	proposalDecidedBy, proposalDecidedAt                                  string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -103,6 +107,7 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		userKey:     newKeyCodec(d.User.KeyScalar),
 		sessionKey:  newKeyCodec(sessionKeyScalar),
 		apiKeyKey:   newKeyCodec(sessionKeyScalar),
+		proposalKey: newKeyCodec(sessionKeyScalar),
 		loginScalar: d.User.LoginScalar,
 		nameScalar:  d.User.NameScalar,
 		nameIsLogin: d.User.Columns.Name == d.User.Columns.Login,
@@ -131,6 +136,14 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.apiKeyTokenHash, s.t.apiKeyPermissions = quote(k.Columns.TokenHash), quote(k.Columns.Permissions)
 		s.t.apiKeyCreatedAt, s.t.apiKeyExpiresAt = quote(k.Columns.CreatedAt), quote(k.Columns.ExpiresAt)
 		s.t.apiKeyLastUsedAt, s.t.apiKeyRevokedAt = quote(k.Columns.LastUsedAt), quote(k.Columns.RevokedAt)
+	}
+	if p := d.RoleProposal; p != nil {
+		s.t.proposal, s.t.proposalID = quote(p.Table), quote(p.Columns.ID)
+		s.t.proposalKind, s.t.proposalStatus = quote(p.Columns.Kind), quote(p.Columns.Status)
+		s.t.proposalRole, s.t.proposalUser = quote(p.Columns.Role), quote(p.Columns.User)
+		s.t.proposalRoleName, s.t.proposalPermissions = quote(p.Columns.RoleName), quote(p.Columns.Permissions)
+		s.t.proposalProposedBy, s.t.proposalProposedAt = quote(p.Columns.ProposedBy), quote(p.Columns.ProposedAt)
+		s.t.proposalDecidedBy, s.t.proposalDecidedAt = quote(p.Columns.DecidedBy), quote(p.Columns.DecidedAt)
 	}
 	return s, nil
 }
@@ -1290,6 +1303,342 @@ func orNotFound(err error) error {
 		return err
 	}
 	return ErrNotFound
+}
+
+// HasRoleProposals implements Store.
+func (s *SQLStore) HasRoleProposals() bool { return s.desc.RoleProposal != nil }
+
+func (s *SQLStore) proposalColumns() string {
+	t := s.t
+	return "p." + t.proposalID + ", p." + t.proposalKind + ", p." + t.proposalStatus +
+		", p." + t.proposalRole + ", p." + t.proposalUser + ", p." + t.proposalRoleName +
+		", " + s.listRead("p", t.proposalPermissions) +
+		", p." + t.proposalProposedBy + ", p." + t.proposalProposedAt +
+		", p." + t.proposalDecidedBy + ", p." + t.proposalDecidedAt
+}
+
+type roleProposalScan struct {
+	id, kind, status, role, proposedBy string
+	user, roleName, permissions        sql.NullString
+	decidedBy                          sql.NullString
+	proposedAt, decidedAt              timeScan
+}
+
+func (p *roleProposalScan) dest() []any {
+	return []any{
+		&p.id, &p.kind, &p.status, &p.role, &p.user, &p.roleName,
+		&p.permissions, &p.proposedBy, &p.proposedAt, &p.decidedBy, &p.decidedAt,
+	}
+}
+
+func (s *SQLStore) roleProposal(row *roleProposalScan) (RoleProposal, error) {
+	out := RoleProposal{
+		ID:         s.proposalKey.toWire(row.id),
+		Kind:       row.kind,
+		Status:     row.status,
+		RoleID:     s.roleKey.toWire(row.role),
+		ProposedBy: s.userKey.toWire(row.proposedBy),
+		ProposedAt: row.proposedAt.t,
+		DecidedAt:  row.decidedAt.ptr(),
+	}
+	if row.user.Valid {
+		out.UserID = s.userKey.toWire(row.user.String)
+	}
+	if row.roleName.Valid {
+		out.RoleName = row.roleName.String
+	}
+	if row.permissions.Valid {
+		out.Permissions = []string{}
+		if row.permissions.String != "" {
+			if err := json.Unmarshal([]byte(row.permissions.String), &out.Permissions); err != nil {
+				return RoleProposal{}, fmt.Errorf("identity: read role proposal %s's permissions: %w", out.ID, err)
+			}
+			if out.Permissions == nil {
+				out.Permissions = []string{}
+			}
+		}
+	}
+	if row.decidedBy.Valid {
+		out.DecidedBy = s.userKey.toWire(row.decidedBy.String)
+	}
+	return out, nil
+}
+
+// CreateRoleProposal implements Store.
+func (s *SQLStore) CreateRoleProposal(ctx context.Context, np NewRoleProposal) (RoleProposal, error) {
+	if !s.HasRoleProposals() {
+		return RoleProposal{}, ErrNoRoleProposals
+	}
+	roleDB, ok := s.roleKey.toDB(np.RoleID)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	proposerDB, ok := s.userKey.toDB(np.ProposedBy)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	var userDB any
+	var targetUserDB string
+	if np.Kind == RoleProposalKindGrantRole {
+		var ok bool
+		targetUserDB, ok = s.userKey.toDB(np.UserID)
+		if !ok {
+			return RoleProposal{}, ErrNotFound
+		}
+		userDB = targetUserDB
+	}
+	var roleNameArg any
+	if np.Kind == RoleProposalKindUpdateRole {
+		roleNameArg = np.RoleName
+	}
+	t := s.t
+	at := np.ProposedAt.UTC()
+	var proposalID string
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if found, err := s.exists(ctx, tx, t.role, t.roleKey, roleDB); err != nil || !found {
+			return orNotFound(err)
+		}
+		if found, err := s.exists(ctx, tx, t.user, t.userKey, proposerDB); err != nil || !found {
+			return orNotFound(err)
+		}
+		if np.Kind == RoleProposalKindGrantRole {
+			if found, err := s.exists(ctx, tx, t.user, t.userKey, targetUserDB); err != nil || !found {
+				return orNotFound(err)
+			}
+		}
+		if np.Kind == RoleProposalKindUpdateRole {
+			var one int
+			err := tx.QueryRowContext(ctx, s.bind("SELECT 1 FROM "+t.role+" WHERE "+t.roleName+" = ? AND "+t.roleKey+" <> ?"), np.RoleName, roleDB).Scan(&one)
+			switch {
+			case err == nil:
+				return ErrRoleNameTaken
+			case !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("identity: look up a role name: %w", err)
+			}
+		}
+		permsExpr, args := "NULL", []any{np.Kind, RoleProposalStatusPending, roleDB, userDB, roleNameArg}
+		if np.Kind == RoleProposalKindUpdateRole {
+			permsExpr = s.permissionsWrite()
+			args = append(args, permissionsJSON(np.Permissions))
+		}
+		args = append(args, proposerDB, s.timeArg(at))
+		query := "INSERT INTO " + t.proposal + " (" +
+			t.proposalKind + ", " + t.proposalStatus + ", " + t.proposalRole + ", " + t.proposalUser + ", " +
+			t.proposalRoleName + ", " + t.proposalPermissions + ", " + t.proposalProposedBy + ", " + t.proposalProposedAt +
+			") VALUES (?, ?, ?, ?, ?, " + permsExpr + ", ?, ?) RETURNING " + t.proposalID
+		if err := tx.QueryRowContext(ctx, s.bind(query), args...).Scan(&proposalID); err != nil {
+			return fmt.Errorf("identity: create a role proposal: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return RoleProposal{}, err
+	}
+	out := RoleProposal{
+		ID:         s.proposalKey.toWire(proposalID),
+		Kind:       np.Kind,
+		Status:     RoleProposalStatusPending,
+		RoleID:     s.roleKey.toWire(roleDB),
+		ProposedBy: s.userKey.toWire(proposerDB),
+		ProposedAt: at,
+	}
+	if np.Kind == RoleProposalKindGrantRole {
+		out.UserID = s.userKey.toWire(targetUserDB)
+	}
+	if np.Kind == RoleProposalKindUpdateRole {
+		out.RoleName = np.RoleName
+		out.Permissions = slices.Clone(np.Permissions)
+		if out.Permissions == nil {
+			out.Permissions = []string{}
+		}
+	}
+	return out, nil
+}
+
+// ListRoleProposals implements Store.
+func (s *SQLStore) ListRoleProposals(ctx context.Context, status string) ([]RoleProposal, error) {
+	if !s.HasRoleProposals() {
+		return nil, ErrNoRoleProposals
+	}
+	t := s.t
+	query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p"
+	var args []any
+	if status != "" {
+		query += " WHERE p." + t.proposalStatus + " = ?"
+		args = append(args, status)
+	}
+	query += " ORDER BY p." + t.proposalProposedAt + " DESC, p." + t.proposalID + " DESC"
+	rows, err := s.db.QueryContext(ctx, s.bind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("identity: list role proposals: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []RoleProposal{}
+	for rows.Next() {
+		var row roleProposalScan
+		if err := rows.Scan(row.dest()...); err != nil {
+			return nil, fmt.Errorf("identity: list role proposals: %w", err)
+		}
+		proposal, err := s.roleProposal(&row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, proposal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("identity: list role proposals: %w", err)
+	}
+	return out, nil
+}
+
+// ApproveRoleProposal implements Store.
+func (s *SQLStore) ApproveRoleProposal(ctx context.Context, id, reviewerID string, at time.Time) (RoleProposal, error) {
+	if !s.HasRoleProposals() {
+		return RoleProposal{}, ErrNoRoleProposals
+	}
+	proposalDB, ok := s.proposalKey.toDB(id)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	reviewerDB, ok := s.userKey.toDB(reviewerID)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	t := s.t
+	at = at.UTC()
+	var approved RoleProposal
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p WHERE p." + t.proposalID + " = ?"
+		if s.dialect == Postgres {
+			query += " FOR UPDATE"
+		}
+		var row roleProposalScan
+		err := tx.QueryRowContext(ctx, s.bind(query), proposalDB).Scan(row.dest()...)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("identity: read role proposal: %w", err)
+		}
+		if row.status != RoleProposalStatusPending {
+			return ErrNotPending
+		}
+		if row.proposedBy == reviewerDB {
+			return ErrSelfApproval
+		}
+		proposal, err := s.roleProposal(&row)
+		if err != nil {
+			return err
+		}
+		switch row.kind {
+		case RoleProposalKindUpdateRole:
+			if !row.roleName.Valid {
+				return ErrNotFound
+			}
+			if found, err := s.exists(ctx, tx, t.role, t.roleKey, row.role); err != nil || !found {
+				return orNotFound(err)
+			}
+			var one int
+			err := tx.QueryRowContext(ctx, s.bind("SELECT 1 FROM "+t.role+" WHERE "+t.roleName+" = ? AND "+t.roleKey+" <> ?"), row.roleName.String, row.role).Scan(&one)
+			switch {
+			case err == nil:
+				return ErrRoleNameTaken
+			case !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("identity: look up a role name: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.role+" SET "+t.roleName+" = ?, "+t.rolePermissions+" = "+s.permissionsWrite()+" WHERE "+t.roleKey+" = ?"),
+				row.roleName.String, permissionsJSON(proposal.Permissions), row.role); err != nil {
+				return fmt.Errorf("identity: apply role update proposal: %w", err)
+			}
+		case RoleProposalKindGrantRole:
+			if !row.user.Valid {
+				return ErrNotFound
+			}
+			if found, err := s.exists(ctx, tx, t.user, t.userKey, row.user.String); err != nil || !found {
+				return orNotFound(err)
+			}
+			if found, err := s.exists(ctx, tx, t.role, t.roleKey, row.role); err != nil || !found {
+				return orNotFound(err)
+			}
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+				row.user.String, row.role, s.timeArg(at)); err != nil {
+				return fmt.Errorf("identity: apply role grant proposal: %w", err)
+			}
+		default:
+			return fmt.Errorf("identity: unknown role proposal kind %q", row.kind)
+		}
+		res, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.proposal+" SET "+t.proposalStatus+" = ?, "+t.proposalDecidedBy+" = ?, "+t.proposalDecidedAt+" = ? WHERE "+t.proposalID+" = ? AND "+t.proposalStatus+" = ?"),
+			RoleProposalStatusApproved, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending)
+		if err != nil {
+			return fmt.Errorf("identity: mark role proposal approved: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("identity: mark role proposal approved: %w", err)
+		} else if n == 0 {
+			return ErrNotPending
+		}
+		proposal.Status = RoleProposalStatusApproved
+		proposal.DecidedBy = s.userKey.toWire(reviewerDB)
+		proposal.DecidedAt = &at
+		approved = proposal
+		return nil
+	})
+	return approved, err
+}
+
+// DenyRoleProposal implements Store.
+func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, at time.Time) (RoleProposal, error) {
+	if !s.HasRoleProposals() {
+		return RoleProposal{}, ErrNoRoleProposals
+	}
+	proposalDB, ok := s.proposalKey.toDB(id)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	reviewerDB, ok := s.userKey.toDB(reviewerID)
+	if !ok {
+		return RoleProposal{}, ErrNotFound
+	}
+	t := s.t
+	at = at.UTC()
+	var denied RoleProposal
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p WHERE p." + t.proposalID + " = ?"
+		if s.dialect == Postgres {
+			query += " FOR UPDATE"
+		}
+		var row roleProposalScan
+		err := tx.QueryRowContext(ctx, s.bind(query), proposalDB).Scan(row.dest()...)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("identity: read role proposal: %w", err)
+		}
+		if row.status != RoleProposalStatusPending {
+			return ErrNotPending
+		}
+		proposal, err := s.roleProposal(&row)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.proposal+" SET "+t.proposalStatus+" = ?, "+t.proposalDecidedBy+" = ?, "+t.proposalDecidedAt+" = ? WHERE "+t.proposalID+" = ? AND "+t.proposalStatus+" = ?"),
+			RoleProposalStatusDenied, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending)
+		if err != nil {
+			return fmt.Errorf("identity: mark role proposal denied: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("identity: mark role proposal denied: %w", err)
+		} else if n == 0 {
+			return ErrNotPending
+		}
+		proposal.Status = RoleProposalStatusDenied
+		proposal.DecidedBy = s.userKey.toWire(reviewerDB)
+		proposal.DecidedAt = &at
+		denied = proposal
+		return nil
+	})
+	return denied, err
 }
 
 var _ Store = (*SQLStore)(nil)

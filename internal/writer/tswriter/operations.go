@@ -150,6 +150,9 @@ func (e *emitter) emitIdentityRoutesSet(set *ir.OperationSet, owner string) {
 		if cfg.OAuth {
 			keys = append(keys, "oauth: true")
 		}
+		if cfg.Review != nil {
+			keys = append(keys, "review: { permission: "+quote(cfg.Review.Permission)+" }")
+		}
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("userAdministration"), optionalObjectLiteral(keys))
 	}
 	e.emitMiddlewareDecorators("", set.Middleware)

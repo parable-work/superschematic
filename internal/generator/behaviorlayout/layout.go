@@ -478,9 +478,10 @@ type Operation struct {
 // its audit fields ([AuditFields]), what a config that names a field is
 // held to (a Timers field start, a Workflow transition's by).
 type TypeSpec struct {
-	Name   string      `json:"name"`
-	Uses   []UseSpec   `json:"uses"`
-	Fields []FieldSpec `json:"fields,omitempty"`
+	Name        string      `json:"name"`
+	Uses        []UseSpec   `json:"uses"`
+	Fields      []FieldSpec `json:"fields,omitempty"`
+	ValidatedBy []string    `json:"validatedBy,omitempty"`
 }
 
 // FieldSpec is one own field as the core takes it,
@@ -719,7 +720,45 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 			}
 		}
 	}
+	// Mark tables targeted by an Approvals gate's requirementsFrom so the core
+	// validates requirement rows at write time (#625).
+	attachRequirementValidators(schema, layout)
 	return layout, nil
+}
+
+// attachRequirementValidators records on each table targeted by an Approvals
+// gate's requirementsFrom the gated table's name in Spec.ValidatedBy (#625).
+func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
+	for _, td := range sqlutil.TableTypes(schema) {
+		for _, ref := range td.TableBehaviors() {
+			if ref.Name != "Approvals" || len(ref.Config) == 0 {
+				continue
+			}
+			var cfg struct {
+				Gates map[string]struct {
+					RequirementsFrom *struct {
+						Schema string `json:"schema"`
+					} `json:"requirementsFrom"`
+				} `json:"gates"`
+			}
+			if json.Unmarshal(ref.Config, &cfg) != nil {
+				continue
+			}
+			for _, gate := range cfg.Gates {
+				if gate.RequirementsFrom == nil || gate.RequirementsFrom.Schema == "" {
+					continue
+				}
+				reqTable := layout.Types[gate.RequirementsFrom.Schema]
+				if reqTable == nil {
+					continue
+				}
+				if !slices.Contains(reqTable.Spec.ValidatedBy, td.Name) {
+					reqTable.Spec.ValidatedBy = append(reqTable.Spec.ValidatedBy, td.Name)
+					slices.Sort(reqTable.Spec.ValidatedBy)
+				}
+			}
+		}
+	}
 }
 
 // declarationsOf is the declaration file of each declarative behavior

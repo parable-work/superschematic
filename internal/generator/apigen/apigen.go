@@ -460,6 +460,10 @@ type APIOutput struct {
 	// users otherwise than open registration with no roles does (D81), and
 	// nil otherwise: the identity wiring passes it to the runtime.
 	Registration *ir.UserSessionsConfig
+	// RoleReview is the API's reviewed role-edits policy (#625), when
+	// enabled on @userAdministration or inherited from the authDb's
+	// UserRole trait; nil otherwise.
+	RoleReview *ir.RoleReviewConfig
 
 	HasAuth                  bool
 	HasEncryptedEndpoints    bool
@@ -1022,6 +1026,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.Jobs = jobsOf(schema)
 	output.Workers = workersOf(schema, opts.Dependencies)
 	output.Registration = IdentityRegistration(schema)
+	output.RoleReview = IdentityRoleReview(schema)
 	output.IndirectModules = goutil.UniqueModules([]string{output.TypesModule}, []string{upstreamTypesModule})
 	output.UpstreamVersionGraph = declaresVersionGraph(opts.UpstreamIR)
 	if opts.IsPublic && opts.UpstreamSchema != "" {
