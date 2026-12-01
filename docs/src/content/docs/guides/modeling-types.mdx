@@ -185,6 +185,13 @@ default that breaks them fails the build. A new order starts `Placed`:
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" from="export abstract class Order extends" to="status: Default" />
 
+A list and a map take one default each, the empty one:
+`Default<T[], '[]'>` and `Default<Record<string, T>, '{}'>`. A payload
+that leaves the key out then reads as an empty list or an empty map in
+all four languages, in the type's decoder and in the validating parse. A
+map without the default is read as before: Go leaves it nil, and
+TypeScript, Python and Rust refuse a payload without it.
+
 `Default<T, "now">` on a required `Temporal.DateTime`, `Temporal.Date` or
 `Temporal.Time` field of a DB table is the time of the insert, which the
 database writes: its column's `DEFAULT` is `CURRENT_TIMESTAMP`,

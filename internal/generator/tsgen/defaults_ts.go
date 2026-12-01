@@ -42,6 +42,8 @@ func formatTSDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field F
 		return fmt.Sprintf("%s as %s", jsonQuote(raw), field.Type), true
 	case codegen.DefaultLiteralEmptyArray:
 		return "[]", true
+	case codegen.DefaultLiteralEmptyMap:
+		return "{}", true
 	}
 	return "", false
 }

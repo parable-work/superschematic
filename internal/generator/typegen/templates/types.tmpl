@@ -1272,7 +1272,7 @@ func (t *{{.Name}}) applyDefaults() {
 	{{else if hasPrefix .GoType "*"}}if t.{{.GoName}} == nil {
 		t.{{.GoName}} = {{.DefaultLiteral}}
 	}
-	{{else if .IsArray}}if t.{{.GoName}} == nil {
+	{{else if or .IsArray .IsMap}}if t.{{.GoName}} == nil {
 		t.{{.GoName}} = {{.DefaultLiteral}}
 	}
 	{{else}}var zero{{.GoName}} {{.GoType}}

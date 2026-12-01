@@ -857,7 +857,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			kind := codegen.ClassifyDefault(f, enumLookup)
 			if kind != codegen.DefaultLiteralUnknown {
 				if literal, ok := formatTSDefaultLiteral(*f.Default, kind, field); ok && literal != "" {
-					if field.IsScalar && kind != codegen.DefaultLiteralEmptyArray {
+					if field.IsScalar && kind != codegen.DefaultLiteralEmptyArray && kind != codegen.DefaultLiteralEmptyMap {
 						// A literal does not assign to a branded scalar, so
 						// it is cast the way an enum default is.
 						literal += " as " + field.TSType
