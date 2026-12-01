@@ -350,6 +350,15 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/auth/keys/{id}",
 			Handler: identityHandler(cfg.Identity, "revokeApiKey"),
 		},
+		// Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+		{
+			Method:  "POST",
+			Path:    "/auth/keys/{id}/rotate",
+			Handler: identityHandler(cfg.Identity, "rotateApiKey"),
+			Middlewares: []runtimerouting.Middleware{
+				runtimemiddleware.RateLimit(10, time.Minute, LoggerFromContext, runtimemiddleware.WithClientRateLimits(cfg.ClientRateLimits, "POST /api/auth/keys/{id}/rotate")),
+			},
+		},
 		// Ends the caller's session and clears the session cookie. It answers true.
 		{
 			Method:  "POST",

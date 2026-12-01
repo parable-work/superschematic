@@ -723,9 +723,18 @@ pub struct UserApiKey {
     /// The SHA-256 of the key's token, which only its holder has.
     #[serde(rename = "tokenHash")]
     pub token_hash: CryptoSHA256,
+    /// The trailing characters of the key's token, shown so its user can recognize it.
+    #[serde(default, rename = "tokenHint", skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
     /// The permissions the key was made with, each held while its user holds it; null for every permission its user holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<String>>,
+    /// The HTTP origins allowed to use the key; null for any origin.
+    #[serde(default, rename = "allowedOrigins", skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<Vec<String>>,
+    /// The client IP addresses or CIDRs allowed to use the key; null for any address.
+    #[serde(default, rename = "allowedAddresses", skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<Vec<String>>,
     #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
     /// When the key ends.

@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use http::header::SET_COOKIE;
+use http::header::{ORIGIN, SET_COOKIE};
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use serde::Serialize;
@@ -17,6 +17,10 @@ use serde_json::{json, Map, Value};
 use crate::access::AccessLog;
 use crate::{has_any_permission, ApiError, Principal};
 
+use super::binding::{
+    address_matches, check_allowed_addresses, check_allowed_origins, client_ip_from_headers,
+    client_ip_from_parts, origin_matches,
+};
 use super::config::{Config, ConfigError};
 use super::cross_origin::{check_cross_origin, request_host};
 use super::errors::{
@@ -46,8 +50,8 @@ use super::store::{
 };
 use super::time::format_rfc3339;
 use super::token::{
-    extract_credential, hash_token, is_api_key, is_oauth_access_token, new_api_key, new_token,
-    CredentialOutcome, Transport,
+    api_key_hint, extract_credential, hash_token, is_api_key, is_oauth_access_token, new_api_key,
+    new_token, CredentialOutcome, Transport,
 };
 
 /// The administration routes' permissions, under the naming key
@@ -361,6 +365,12 @@ pub struct CreateApiKeyInput {
     /// The permissions the key names. `None` means every permission its
     /// user holds.
     pub permissions: Option<Vec<String>>,
+    /// The browser origins the key accepts (`Origin` header). `None` means
+    /// no origin restriction.
+    pub allowed_origins: Option<Vec<String>>,
+    /// The IPv4/IPv6 addresses or CIDRs the key accepts. `None` means no
+    /// address restriction.
+    pub allowed_addresses: Option<Vec<String>>,
 }
 
 /// Reads an input from its JSON body as every identity runtime reads one:
@@ -454,8 +464,16 @@ impl Input for RoleInput {
 
 impl Input for CreateApiKeyInput {
     fn from_json(value: &Value) -> Result<Self, String> {
-        let [name, expires, permissions] =
-            input_members(value, ["name", "expiresInSeconds", "permissions"])?;
+        let [name, expires, permissions, allowed_origins, allowed_addresses] = input_members(
+            value,
+            [
+                "name",
+                "expiresInSeconds",
+                "permissions",
+                "allowedOrigins",
+                "allowedAddresses",
+            ],
+        )?;
         Ok(CreateApiKeyInput {
             name: string_member(name, "name")?,
             expires_in_seconds: expires
@@ -463,6 +481,12 @@ impl Input for CreateApiKeyInput {
                 .transpose()?,
             permissions: permissions
                 .map(|v| json::strings(v, "permissions"))
+                .transpose()?,
+            allowed_origins: allowed_origins
+                .map(|v| json::strings(v, "allowedOrigins"))
+                .transpose()?,
+            allowed_addresses: allowed_addresses
+                .map(|v| json::strings(v, "allowedAddresses"))
                 .transpose()?,
         })
     }
@@ -583,10 +607,20 @@ pub struct IdentityRoleProposal {
 pub struct IdentityApiKey {
     pub id: String,
     pub name: String,
+    /// Trailing characters of the minted token; absent when the store has
+    /// no hint column or the row predates hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
     /// Absent, never null, for a key that holds every permission its user
     /// does; a list, an empty one included, is written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<String>>,
+    /// Absent when the key is not bound to specific browser origins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<Vec<String>>,
+    /// Absent when the key is not bound to specific IP addresses or CIDRs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<Vec<String>>,
     /// RFC 3339, in UTC, as [`LoginResult`]'s `expires_at` is, and so are
     /// the times after it.
     pub created_at: String,
@@ -596,16 +630,22 @@ pub struct IdentityApiKey {
     pub last_used_at: Option<String>,
 }
 
-/// `createApiKey`'s result (D114), the contract's `CreatedApiKey`: the one
-/// time the key's token is shown.
+/// `createApiKey`'s and `rotateApiKey`'s result (D114), the contract's
+/// `CreatedApiKey`: the one time the key's token is shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedApiKey {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
     /// Absent as [`IdentityApiKey`]'s is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_origins: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_addresses: Option<Vec<String>>,
     pub created_at: String,
     pub expires_at: String,
     pub token: String,
@@ -671,10 +711,27 @@ fn identity_api_key(key: ApiKey) -> IdentityApiKey {
     IdentityApiKey {
         id: key.id,
         name: key.name,
+        token_hint: key.token_hint,
         permissions: key.permissions,
+        allowed_origins: key.allowed_origins,
+        allowed_addresses: key.allowed_addresses,
         created_at: format_rfc3339(key.created_at),
         expires_at: format_rfc3339(key.expires_at),
         last_used_at: key.last_used_at.map(format_rfc3339),
+    }
+}
+
+fn created_api_key(key: ApiKey, token: String) -> CreatedApiKey {
+    CreatedApiKey {
+        id: key.id,
+        name: key.name,
+        token_hint: key.token_hint,
+        permissions: key.permissions,
+        allowed_origins: key.allowed_origins,
+        allowed_addresses: key.allowed_addresses,
+        created_at: format_rfc3339(key.created_at),
+        expires_at: format_rfc3339(key.expires_at),
+        token,
     }
 }
 
@@ -824,10 +881,10 @@ impl Service {
 
     /// The service with the session set's API key operations turned on
     /// (D114), as the API's `@userSessions({ apiKeys: true })` declares
-    /// them: `createApiKey`, `listApiKeys` and `revokeApiKey`, which
-    /// [`Service::routes`] leaves out without it. A request authenticates
-    /// with an API key whether they are on or not, whenever the store has
-    /// the table.
+    /// them: `createApiKey`, `listApiKeys`, `rotateApiKey` and
+    /// `revokeApiKey`, which [`Service::routes`] leaves out without it. A
+    /// request authenticates with an API key whether they are on or not,
+    /// whenever the store has the table.
     #[must_use]
     pub fn with_api_keys(mut self) -> Service {
         self.api_keys = true;
@@ -1182,8 +1239,13 @@ impl Service {
     /// same rules but the idle one, and its `lastUsedAt` is written as
     /// `lastSeenAt` is (D114).
     pub async fn authenticate(&self, parts: &Parts) -> Result<Option<IdentityPrincipal>, ApiError> {
-        self.authenticate_head(&parts.method, &request_host(parts), &parts.headers)
-            .await
+        self.authenticate_with_client_ip(
+            &parts.method,
+            &request_host(parts),
+            &parts.headers,
+            client_ip_from_parts(parts),
+        )
+        .await
     }
 
     /// [`Service::authenticate`] of a request's method, host (the `Host`
@@ -1194,6 +1256,17 @@ impl Service {
         method: &Method,
         host: &[u8],
         headers: &HeaderMap,
+    ) -> Result<Option<IdentityPrincipal>, ApiError> {
+        self.authenticate_with_client_ip(method, host, headers, client_ip_from_headers(headers))
+            .await
+    }
+
+    async fn authenticate_with_client_ip(
+        &self,
+        method: &Method,
+        host: &[u8],
+        headers: &HeaderMap,
+        client_ip: Option<String>,
     ) -> Result<Option<IdentityPrincipal>, ApiError> {
         let credential = match extract_credential(headers, self.config.cookie_name()) {
             CredentialOutcome::None => return Ok(None),
@@ -1214,10 +1287,16 @@ impl Service {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned),
         };
-        self.authenticate_token_with_audience(
+        let origin = headers
+            .get(ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        self.authenticate_token_with_context(
             &credential.token,
             credential.transport,
             Some(&audience),
+            origin.as_deref(),
+            client_ip.as_deref(),
         )
         .await
         .map(Some)
@@ -1248,18 +1327,22 @@ impl Service {
         token: &str,
         transport: Transport,
     ) -> Result<IdentityPrincipal, ApiError> {
-        self.authenticate_token_with_audience(token, transport, None)
+        self.authenticate_token_with_context(token, transport, None, None, None)
             .await
     }
 
-    async fn authenticate_token_with_audience(
+    async fn authenticate_token_with_context(
         &self,
         token: &str,
         transport: Transport,
         audience: Option<&OAuthAudience>,
+        request_origin: Option<&str>,
+        client_ip: Option<&str>,
     ) -> Result<IdentityPrincipal, ApiError> {
         if transport == Transport::Bearer && is_api_key(token.as_bytes()) {
-            return self.authenticate_api_key(token).await;
+            return self
+                .authenticate_api_key(token, request_origin, client_ip)
+                .await;
         }
         if transport == Transport::Bearer && is_oauth_access_token(token.as_bytes()) {
             let Some(oauth) = &self.oauth else {
@@ -1318,15 +1401,20 @@ impl Service {
     }
 
     /// The caller an API key signs in (D114). In this order, the key must
-    /// exist, be neither revoked nor expired, and belong to a user who is
-    /// neither disabled nor pending; every other outcome is the 401
-    /// `unauthorized` a session's is. No idle timeout ends a key. Its
-    /// `lastUsedAt` is written when it is null or older than the touch
-    /// interval, as a session's `lastSeenAt` is. A key made with
-    /// permissions holds its user's roles narrowed to them
-    /// ([`narrow_roles`]); one made with none holds them whole, as a
-    /// session does.
-    async fn authenticate_api_key(&self, token: &str) -> Result<IdentityPrincipal, ApiError> {
+    /// exist, be neither revoked nor expired, belong to a user who is
+    /// neither disabled nor pending, and match any origin or address
+    /// bindings on the key; every other outcome is the 401 `unauthorized`
+    /// a session's is. No idle timeout ends a key. Its `lastUsedAt` is
+    /// written when it is null or older than the touch interval, as a
+    /// session's `lastSeenAt` is. A key made with permissions holds its
+    /// user's roles narrowed to them ([`narrow_roles`]); one made with none
+    /// holds them whole, as a session does.
+    async fn authenticate_api_key(
+        &self,
+        token: &str,
+        request_origin: Option<&str>,
+        client_ip: Option<&str>,
+    ) -> Result<IdentityPrincipal, ApiError> {
         let record = match self.store.find_api_key(&hash_token(token)).await {
             Ok(record) => record,
             Err(StoreError::NotFound) => return Err(unauthenticated()),
@@ -1340,6 +1428,16 @@ impl Service {
             || record.user.pending
         {
             return Err(unauthenticated());
+        }
+        if let Some(allowed) = &key.allowed_origins {
+            if !origin_matches(request_origin, allowed) {
+                return Err(unauthenticated());
+            }
+        }
+        if let Some(allowed) = &key.allowed_addresses {
+            if !address_matches(client_ip, allowed) {
+                return Err(unauthenticated());
+            }
         }
         let interval = self.config.touch_interval();
         if key
@@ -2061,6 +2159,9 @@ impl Service {
             ),
             _ => {}
         }
+        let allowed_origins = check_allowed_origins(&mut errors, input.allowed_origins.as_deref());
+        let allowed_addresses =
+            check_allowed_addresses(&mut errors, input.allowed_addresses.as_deref());
         errors.check()?;
         // A permission that has not a permission's form, and each one that
         // repeats an earlier one, in the order given.
@@ -2082,6 +2183,7 @@ impl Service {
             return Err(api_key_not_held(missing));
         }
         let token = new_api_key().map_err(|err| internal(&err))?;
+        let hint = api_key_hint(&token);
         // To the millisecond, as the row keeps a time.
         let now = to_millisecond(self.now());
         let lifetime = Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
@@ -2091,7 +2193,10 @@ impl Service {
                 user_id: caller.id.clone(),
                 name: name.to_owned(),
                 token_hash: hash_token(&token),
+                token_hint: Some(hint),
                 permissions: input.permissions.clone(),
+                allowed_origins,
+                allowed_addresses,
                 created_at: now,
                 expires_at: expiry(now, lifetime),
             })
@@ -2101,14 +2206,33 @@ impl Service {
             Err(StoreError::NotFound) => return Err(unauthenticated()),
             Err(err) => return Err(store_error(err, "User")),
         };
-        Ok(CreatedApiKey {
-            id: key.id,
-            name: key.name,
-            permissions: key.permissions,
-            created_at: format_rfc3339(key.created_at),
-            expires_at: format_rfc3339(key.expires_at),
-            token,
-        })
+        Ok(created_api_key(key, token))
+    }
+
+    /// Atomically replaces the secret of the caller's live, non-revoked,
+    /// non-expired API key with `key_id` in place (D114) and returns the new
+    /// token, this once. Missing, other-user, revoked, or expired keys are
+    /// 404. The caller must be signed in with a session.
+    pub async fn rotate_api_key(
+        &self,
+        caller: &IdentityPrincipal,
+        key_id: &str,
+    ) -> Result<CreatedApiKey, ApiError> {
+        self.own_api_keys(caller)?;
+        let token = new_api_key().map_err(|err| internal(&err))?;
+        let hint = api_key_hint(&token);
+        let key = self
+            .store
+            .rotate_api_key(
+                &caller.id,
+                key_id,
+                &hash_token(&token),
+                Some(&hint),
+                to_millisecond(self.now()),
+            )
+            .await
+            .map_err(|err| store_error(err, "API key"))?;
+        Ok(created_api_key(key, token))
     }
 
     /// The caller's API keys that are not revoked, expired ones included,

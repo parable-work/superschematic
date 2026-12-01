@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-user-model-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model 55cc48dde839918c7077aff528c1434d5ed9a13ba2750321e5f3baeace147b45.
+-- It is the migration plan from an empty database to model 611e47ba759b9140ed401e6f4932c5e7d3761d6667b214ca7e37b757c5896741.
 
 CREATE TABLE "oauth_client" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -104,7 +104,10 @@ CREATE TABLE "user_api_key" (
   "user_id" TEXT NOT NULL,
   "name" TEXT NOT NULL CHECK (length("name") >= 1 AND length("name") <= 100),
   "token_hash" TEXT NOT NULL,
+  "token_hint" TEXT,
   "permissions" TEXT,
+  "allowed_origins" TEXT,
+  "allowed_addresses" TEXT,
   "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
   "last_used_at" TEXT,

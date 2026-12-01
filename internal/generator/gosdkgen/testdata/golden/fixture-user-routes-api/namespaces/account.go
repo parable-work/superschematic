@@ -21,6 +21,7 @@ import (
 // - Register: Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does.
 // - RevokeApiKey: Revokes an API key of the caller's, which authenticates no request after. It answers true. Requires authentication.
 // - RevokeSession: Revokes a session of the caller's, which authenticates no request after. It answers true. Requires authentication.
+// - RotateApiKey: Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. Requires authentication.
 type AccountNamespace struct {
 	client jsonClient
 }
@@ -314,6 +315,30 @@ func (n *AccountNamespace) RevokeSession(
 		&out,
 	); err != nil {
 		var zero bool
+		return zero, err
+	}
+	return out, nil
+}
+
+// RotateApiKey Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+// Requires authentication.
+func (n *AccountNamespace) RotateApiKey(
+	ctx context.Context,
+	Id string,
+) (types.CreatedApiKey, error) {
+	path := fmt.Sprintf("/api/auth/keys/%v/rotate", pathSegment(Id))
+
+	var requestBody any
+	var out types.CreatedApiKey
+	if err := n.client.DoJSON(
+		ctx,
+		"POST",
+		path,
+		nil,
+		requestBody,
+		&out,
+	); err != nil {
+		var zero types.CreatedApiKey
 		return zero, err
 	}
 	return out, nil

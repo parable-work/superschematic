@@ -116,9 +116,18 @@ pub struct ApiKeyColumns {
     pub user: String,
     pub name: String,
     pub token_hash: String,
+    /// Optional trailing token hint column (absent in older v1 descriptors).
+    #[serde(default)]
+    pub token_hint: Option<String>,
     /// Null for a key that holds every permission of its user, and the
     /// list a key names otherwise, stored as a role's are.
     pub permissions: String,
+    /// Optional allowed origins column (absent in older v1 descriptors).
+    #[serde(default)]
+    pub allowed_origins: Option<String>,
+    /// Optional allowed addresses column (absent in older v1 descriptors).
+    #[serde(default)]
+    pub allowed_addresses: Option<String>,
     pub created_at: String,
     pub expires_at: String,
     pub last_used_at: String,
@@ -349,6 +358,15 @@ impl Descriptor {
                 ("apiKey.columns.lastUsedAt", &k.columns.last_used_at),
                 ("apiKey.columns.revokedAt", &k.columns.revoked_at),
             ]);
+            if let Some(col) = &k.columns.token_hint {
+                names.push(("apiKey.columns.tokenHint", col));
+            }
+            if let Some(col) = &k.columns.allowed_origins {
+                names.push(("apiKey.columns.allowedOrigins", col));
+            }
+            if let Some(col) = &k.columns.allowed_addresses {
+                names.push(("apiKey.columns.allowedAddresses", col));
+            }
         }
         if let Some(o) = &self.oauth {
             let (c, g, k, t) = (&o.client, &o.grant, &o.code, &o.token);

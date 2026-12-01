@@ -2711,7 +2711,13 @@ type UserApiKey struct {
 
 	TokenHash CryptoSHA256 `json:"tokenHash"`
 
+	TokenHint string `json:"tokenHint,omitempty"`
+
 	Permissions []string `json:"permissions,omitzero"`
+
+	AllowedOrigins []string `json:"allowedOrigins,omitzero"`
+
+	AllowedAddresses []string `json:"allowedAddresses,omitzero"`
 
 	CreatedAt TemporalDateTime `json:"createdAt"`
 
@@ -2746,10 +2752,26 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 
 	masked.TokenHash = t.TokenHash
 
+	masked.TokenHint = t.TokenHint
+
 	if t.Permissions != nil {
 		masked.Permissions = make([]string, len(t.Permissions))
 
 		copy(masked.Permissions, t.Permissions)
+
+	}
+
+	if t.AllowedOrigins != nil {
+		masked.AllowedOrigins = make([]string, len(t.AllowedOrigins))
+
+		copy(masked.AllowedOrigins, t.AllowedOrigins)
+
+	}
+
+	if t.AllowedAddresses != nil {
+		masked.AllowedAddresses = make([]string, len(t.AllowedAddresses))
+
+		copy(masked.AllowedAddresses, t.AllowedAddresses)
 
 	}
 
@@ -2768,7 +2790,7 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 // route refuses an input body with any other top-level key, as every
 // generated server does.
 func (*UserApiKey) JSONFieldNames() []string {
-	return []string{"id", "user", "name", "tokenHash", "permissions", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
+	return []string{"id", "user", "name", "tokenHash", "tokenHint", "permissions", "allowedOrigins", "allowedAddresses", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
 }
 
 // Validate validates all fields in UserApiKey
@@ -2851,6 +2873,8 @@ func (t *UserApiKey) MarshalJSON() ([]byte, error) {
 // refuses a null element in them.
 var listFieldsOfUserApiKey = []jsonListField{
 	{name: "permissions", depth: 1},
+	{name: "allowedOrigins", depth: 1},
+	{name: "allowedAddresses", depth: 1},
 }
 
 // UnmarshalJSON unmarshals UserApiKey from JSON with validation

@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -23,28 +24,34 @@ type UserApiKeyRepository struct {
 
 // Allowed fields for UserApiKey (for validation and ordering)
 var UserApiKeyAllowedFields = map[string]bool{
-	"id":           true,
-	"name":         true,
-	"token_hash":   true,
-	"permissions":  true,
-	"created_at":   true,
-	"expires_at":   true,
-	"last_used_at": true,
-	"revoked_at":   true,
-	"user_id":      true,
+	"id":                true,
+	"name":              true,
+	"token_hash":        true,
+	"token_hint":        true,
+	"permissions":       true,
+	"allowed_origins":   true,
+	"allowed_addresses": true,
+	"created_at":        true,
+	"expires_at":        true,
+	"last_used_at":      true,
+	"revoked_at":        true,
+	"user_id":           true,
 }
 
 // Quoted field names for UserApiKey (for SQL generation)
 var UserApiKeyQuotedFields = map[string]string{
-	"id":           `id`,
-	"name":         `"name"`,
-	"token_hash":   `token_hash`,
-	"permissions":  `permissions`,
-	"created_at":   `created_at`,
-	"expires_at":   `expires_at`,
-	"last_used_at": `last_used_at`,
-	"revoked_at":   `revoked_at`,
-	"user_id":      `user_id`,
+	"id":                `id`,
+	"name":              `"name"`,
+	"token_hash":        `token_hash`,
+	"token_hint":        `token_hint`,
+	"permissions":       `permissions`,
+	"allowed_origins":   `allowed_origins`,
+	"allowed_addresses": `allowed_addresses`,
+	"created_at":        `created_at`,
+	"expires_at":        `expires_at`,
+	"last_used_at":      `last_used_at`,
+	"revoked_at":        `revoked_at`,
+	"user_id":           `user_id`,
 }
 
 // userApiKeySortColumns are the columns of UserApiKey's sort fields, by
@@ -59,6 +66,7 @@ var userApiKeySortColumns = map[UserApiKeySortField]struct {
 	UserApiKeySortById:         {`user_api_key.id`, `page_key.id`, false},
 	UserApiKeySortByName:       {`user_api_key."name"`, `page_key."name"`, false},
 	UserApiKeySortByTokenHash:  {`user_api_key.token_hash`, `page_key.token_hash`, false},
+	UserApiKeySortByTokenHint:  {`user_api_key.token_hint`, `page_key.token_hint`, true},
 	UserApiKeySortByCreatedAt:  {`user_api_key.created_at`, `page_key.created_at`, false},
 	UserApiKeySortByExpiresAt:  {`user_api_key.expires_at`, `page_key.expires_at`, false},
 	UserApiKeySortByLastUsedAt: {`user_api_key.last_used_at`, `page_key.last_used_at`, true},
@@ -215,8 +223,17 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 		if opts.Fields.TokenHash {
 			fieldStrings = append(fieldStrings, "token_hash")
 		}
+		if opts.Fields.TokenHint {
+			fieldStrings = append(fieldStrings, "token_hint")
+		}
 		if opts.Fields.Permissions {
 			fieldStrings = append(fieldStrings, "permissions")
+		}
+		if opts.Fields.AllowedOrigins {
+			fieldStrings = append(fieldStrings, "allowed_origins")
+		}
+		if opts.Fields.AllowedAddresses {
+			fieldStrings = append(fieldStrings, "allowed_addresses")
 		}
 		if opts.Fields.CreatedAt {
 			fieldStrings = append(fieldStrings, "created_at")
@@ -238,7 +255,7 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 		query = fmt.Sprintf(`SELECT %s FROM user_api_key WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE id = $1`
+		query = `SELECT "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE id = $1`
 	}
 
 	// Execute query
@@ -253,7 +270,10 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 	result := &types.UserApiKey{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempTokenHint sql.NullString
 	var tempPermissions []*string
+	var tempAllowedOrigins []*string
+	var tempAllowedAddresses []*string
 	var tempLastUsedAt *types.TemporalDateTime
 	var tempRevokedAt *types.TemporalDateTime
 
@@ -266,6 +286,7 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 		// Dynamic scanning for partial field selection
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedTokenHint bool
 		var selectedLastUsedAt bool
 		var selectedRevokedAt bool
 
@@ -278,8 +299,15 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 				scanDest[i] = &result.Name
 			case "token_hash":
 				scanDest[i] = &result.TokenHash
+			case "token_hint":
+				scanDest[i] = &tempTokenHint
+				selectedTokenHint = true
 			case "permissions":
 				scanDest[i] = &tempPermissions
+			case "allowed_origins":
+				scanDest[i] = &tempAllowedOrigins
+			case "allowed_addresses":
+				scanDest[i] = &tempAllowedAddresses
 			case "created_at":
 				scanDest[i] = &result.CreatedAt
 			case "expires_at":
@@ -303,8 +331,17 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
+			if selectedTokenHint && tempTokenHint.Valid {
+				result.TokenHint = tempTokenHint.String
+			}
 			if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 				jsonFieldDecodeErr = fmt.Errorf("failed to decode field permissions: %w", err)
+			}
+			if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+				jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+			}
+			if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+				jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 			}
 			if selectedLastUsedAt && tempLastUsedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -332,7 +369,13 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 
 			&result.TokenHash,
 
+			&tempTokenHint,
+
 			&tempPermissions,
+
+			&tempAllowedOrigins,
+
+			&tempAllowedAddresses,
 
 			&result.CreatedAt,
 
@@ -346,8 +389,17 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 		if err == nil {
 			// Copy nullable fields when present
 
+			if tempTokenHint.Valid {
+				result.TokenHint = tempTokenHint.String
+			}
 			if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 				return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+			}
+			if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+				return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+			}
+			if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+				return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 			}
 			if tempLastUsedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -442,7 +494,7 @@ func (r *UserApiKeyRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -464,7 +516,10 @@ func (r *UserApiKeyRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 
 		// Create temporary variables for nullable fields that need pointer scanning
 
+		var tempTokenHint sql.NullString
 		var tempPermissions []*string
+		var tempAllowedOrigins []*string
+		var tempAllowedAddresses []*string
 		var tempLastUsedAt *types.TemporalDateTime
 		var tempRevokedAt *types.TemporalDateTime
 
@@ -482,7 +537,13 @@ func (r *UserApiKeyRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 
 			&entity.TokenHash,
 
+			&tempTokenHint,
+
 			&tempPermissions,
+
+			&tempAllowedOrigins,
+
+			&tempAllowedAddresses,
 
 			&entity.CreatedAt,
 
@@ -498,8 +559,17 @@ func (r *UserApiKeyRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 
 		// Copy nullable fields when present
 
+		if tempTokenHint.Valid {
+			entity.TokenHint = tempTokenHint.String
+		}
 		if err := copyListElements("permissions", tempPermissions, &entity.Permissions); err != nil {
 			return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+		}
+		if err := copyListElements("allowedOrigins", tempAllowedOrigins, &entity.AllowedOrigins); err != nil {
+			return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+		}
+		if err := copyListElements("allowedAddresses", tempAllowedAddresses, &entity.AllowedAddresses); err != nil {
+			return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 		}
 		if tempLastUsedAt != nil {
 			entity.LastUsedAt = tempLastUsedAt
@@ -547,8 +617,17 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 		if opts.Fields.TokenHash {
 			fieldStrings = append(fieldStrings, "token_hash")
 		}
+		if opts.Fields.TokenHint {
+			fieldStrings = append(fieldStrings, "token_hint")
+		}
 		if opts.Fields.Permissions {
 			fieldStrings = append(fieldStrings, "permissions")
+		}
+		if opts.Fields.AllowedOrigins {
+			fieldStrings = append(fieldStrings, "allowed_origins")
+		}
+		if opts.Fields.AllowedAddresses {
+			fieldStrings = append(fieldStrings, "allowed_addresses")
 		}
 		if opts.Fields.CreatedAt {
 			fieldStrings = append(fieldStrings, "created_at")
@@ -569,7 +648,7 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 		selectFields = buildSelectFieldsTyped(fieldStrings, "user_api_key")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at"`
+		selectFields = `"id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at"`
 		if opts == nil {
 			opts = &UserApiKeyFindOptions{}
 		}
@@ -597,7 +676,10 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 	result := &types.UserApiKey{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempTokenHint sql.NullString
 	var tempPermissions []*string
+	var tempAllowedOrigins []*string
+	var tempAllowedAddresses []*string
 	var tempLastUsedAt *types.TemporalDateTime
 	var tempRevokedAt *types.TemporalDateTime
 
@@ -609,6 +691,7 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 		// Dynamic scanning for partial field selection
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedTokenHint bool
 		var selectedLastUsedAt bool
 		var selectedRevokedAt bool
 		var selectedRelUser bool
@@ -622,8 +705,15 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 				scanDest[i] = &result.Name
 			case "token_hash":
 				scanDest[i] = &result.TokenHash
+			case "token_hint":
+				scanDest[i] = &tempTokenHint
+				selectedTokenHint = true
 			case "permissions":
 				scanDest[i] = &tempPermissions
+			case "allowed_origins":
+				scanDest[i] = &tempAllowedOrigins
+			case "allowed_addresses":
+				scanDest[i] = &tempAllowedAddresses
 			case "created_at":
 				scanDest[i] = &result.CreatedAt
 			case "expires_at":
@@ -647,8 +737,17 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
+			if selectedTokenHint && tempTokenHint.Valid {
+				result.TokenHint = tempTokenHint.String
+			}
 			if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 				jsonFieldDecodeErr = fmt.Errorf("failed to decode field permissions: %w", err)
+			}
+			if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+				jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+			}
+			if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+				jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 			}
 			if selectedLastUsedAt && tempLastUsedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -679,7 +778,13 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 
 			&result.TokenHash,
 
+			&tempTokenHint,
+
 			&tempPermissions,
+
+			&tempAllowedOrigins,
+
+			&tempAllowedAddresses,
 
 			&result.CreatedAt,
 
@@ -693,8 +798,17 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 		if err == nil {
 			// Copy nullable fields when present
 
+			if tempTokenHint.Valid {
+				result.TokenHint = tempTokenHint.String
+			}
 			if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 				return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+			}
+			if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+				return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+			}
+			if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+				return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 			}
 			if tempLastUsedAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -845,8 +959,17 @@ func userApiKeyFieldStrings(fields UserApiKeyFields) []string {
 	if fields.TokenHash {
 		fieldStrings = append(fieldStrings, "token_hash")
 	}
+	if fields.TokenHint {
+		fieldStrings = append(fieldStrings, "token_hint")
+	}
 	if fields.Permissions {
 		fieldStrings = append(fieldStrings, "permissions")
+	}
+	if fields.AllowedOrigins {
+		fieldStrings = append(fieldStrings, "allowed_origins")
+	}
+	if fields.AllowedAddresses {
+		fieldStrings = append(fieldStrings, "allowed_addresses")
 	}
 	if fields.CreatedAt {
 		fieldStrings = append(fieldStrings, "created_at")
@@ -887,7 +1010,10 @@ func (r *UserApiKeyRepository) findRows(ctx context.Context, method, query strin
 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
+		var tempTokenHint sql.NullString
 		var tempPermissions []*string
+		var tempAllowedOrigins []*string
+		var tempAllowedAddresses []*string
 		var tempLastUsedAt *types.TemporalDateTime
 		var tempRevokedAt *types.TemporalDateTime
 
@@ -896,6 +1022,7 @@ func (r *UserApiKeyRepository) findRows(ctx context.Context, method, query strin
 
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedTokenHint bool
 		var selectedLastUsedAt bool
 		var selectedRevokedAt bool
 		var selectedRelUser bool
@@ -909,8 +1036,15 @@ func (r *UserApiKeyRepository) findRows(ctx context.Context, method, query strin
 				scanDest[i] = &result.Name
 			case "token_hash":
 				scanDest[i] = &result.TokenHash
+			case "token_hint":
+				scanDest[i] = &tempTokenHint
+				selectedTokenHint = true
 			case "permissions":
 				scanDest[i] = &tempPermissions
+			case "allowed_origins":
+				scanDest[i] = &tempAllowedOrigins
+			case "allowed_addresses":
+				scanDest[i] = &tempAllowedAddresses
 			case "created_at":
 				scanDest[i] = &result.CreatedAt
 			case "expires_at":
@@ -936,8 +1070,17 @@ func (r *UserApiKeyRepository) findRows(ctx context.Context, method, query strin
 		// Copy nullable fields when present
 		var jsonFieldDecodeErr error
 
+		if selectedTokenHint && tempTokenHint.Valid {
+			result.TokenHint = tempTokenHint.String
+		}
 		if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 			jsonFieldDecodeErr = fmt.Errorf("failed to decode field permissions: %w", err)
+		}
+		if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+			jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+		}
+		if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+			jsonFieldDecodeErr = fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 		}
 		if selectedLastUsedAt && tempLastUsedAt != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1034,7 +1177,7 @@ func (r *UserApiKeyRepository) FindPage(ctx context.Context, filter *UserApiKeyF
 	}
 	column, ok := userApiKeySortColumns[field]
 	if !ok {
-		return nil, fmt.Errorf("orm: UserApiKey sorts by id, name, tokenHash, createdAt, expiresAt, lastUsedAt and revokedAt, not %q", string(field))
+		return nil, fmt.Errorf("orm: UserApiKey sorts by id, name, tokenHash, tokenHint, createdAt, expiresAt, lastUsedAt and revokedAt, not %q", string(field))
 	}
 	byKey := field == UserApiKeySortById
 
@@ -1166,6 +1309,15 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 	values = append(values, input.TokenHash)
+	// Optional field: tokenHint - only add if set
+	{
+		if !reflect.ValueOf(input.TokenHint).IsZero() {
+			fields = append(fields, `token_hint`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.TokenHint)
+		}
+	}
 	// Optional field: permissions - only add if set
 	{
 		if !reflect.ValueOf(input.Permissions).IsZero() {
@@ -1173,6 +1325,24 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			values = append(values, input.Permissions)
+		}
+	}
+	// Optional field: allowedOrigins - only add if set
+	{
+		if !reflect.ValueOf(input.AllowedOrigins).IsZero() {
+			fields = append(fields, `allowed_origins`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.AllowedOrigins)
+		}
+	}
+	// Optional field: allowedAddresses - only add if set
+	{
+		if !reflect.ValueOf(input.AllowedAddresses).IsZero() {
+			fields = append(fields, `allowed_addresses`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.AllowedAddresses)
 		}
 	}
 	// Required field: expiresAt
@@ -1212,7 +1382,7 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
-	returningClause := `"id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at"`
+	returningClause := `"id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at"`
 	query := fmt.Sprintf(
 		`INSERT INTO user_api_key (%s) VALUES (%s) RETURNING %s`,
 		strings.Join(fields, ", "),
@@ -1232,7 +1402,10 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 	result := &types.UserApiKey{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempTokenHint sql.NullString
 	var tempPermissions []*string
+	var tempAllowedOrigins []*string
+	var tempAllowedAddresses []*string
 	var tempLastUsedAt *types.TemporalDateTime
 	var tempRevokedAt *types.TemporalDateTime
 
@@ -1250,7 +1423,13 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 
 		&result.TokenHash,
 
+		&tempTokenHint,
+
 		&tempPermissions,
+
+		&tempAllowedOrigins,
+
+		&tempAllowedAddresses,
 
 		&result.CreatedAt,
 
@@ -1265,8 +1444,17 @@ func (r *UserApiKeyRepository) CreateOne(ctx context.Context, input *types.UserA
 
 	// Copy nullable fields when present
 
+	if tempTokenHint.Valid {
+		result.TokenHint = tempTokenHint.String
+	}
 	if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 		return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+	}
+	if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+	}
+	if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 	}
 	if tempLastUsedAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1296,8 +1484,8 @@ var userApiKeyUniqueKeys = map[UserApiKeyUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	UserApiKeyUniqueById:        {`(id)`, `id = user_api_key.id`, `SELECT "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE (id) IN (%s)`, ``, []string{`id`}},
-	UserApiKeyUniqueByTokenHash: {`(token_hash)`, `token_hash = user_api_key.token_hash`, `SELECT "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE (token_hash) IN (%s)`, ``, []string{`token_hash`}},
+	UserApiKeyUniqueById:        {`(id)`, `id = user_api_key.id`, `SELECT "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE (id) IN (%s)`, ``, []string{`id`}},
+	UserApiKeyUniqueByTokenHash: {`(token_hash)`, `token_hash = user_api_key.token_hash`, `SELECT "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at" FROM user_api_key WHERE (token_hash) IN (%s)`, ``, []string{`token_hash`}},
 }
 
 // userApiKeyKeyOf is the text of row's values of the unique key on, as
@@ -1327,7 +1515,10 @@ func (r *UserApiKeyRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 	result := &types.UserApiKey{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempTokenHint sql.NullString
 	var tempPermissions []*string
+	var tempAllowedOrigins []*string
+	var tempAllowedAddresses []*string
 	var tempLastUsedAt *types.TemporalDateTime
 	var tempRevokedAt *types.TemporalDateTime
 
@@ -1345,7 +1536,13 @@ func (r *UserApiKeyRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 
 		&result.TokenHash,
 
+		&tempTokenHint,
+
 		&tempPermissions,
+
+		&tempAllowedOrigins,
+
+		&tempAllowedAddresses,
 
 		&result.CreatedAt,
 
@@ -1364,8 +1561,17 @@ func (r *UserApiKeyRepository) scanReturned(row pgx.Row, inserted *bool) (*types
 
 	// Copy nullable fields when present
 
+	if tempTokenHint.Valid {
+		result.TokenHint = tempTokenHint.String
+	}
 	if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 		return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+	}
+	if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+	}
+	if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 	}
 	if tempLastUsedAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -1475,6 +1681,15 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 	values = append(values, input.TokenHash)
+	// Optional field: tokenHint - only add if set
+	{
+		if !reflect.ValueOf(input.TokenHint).IsZero() {
+			fields = append(fields, `token_hint`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.TokenHint)
+		}
+	}
 	// Optional field: permissions - only add if set
 	{
 		if !reflect.ValueOf(input.Permissions).IsZero() {
@@ -1482,6 +1697,24 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			values = append(values, input.Permissions)
+		}
+	}
+	// Optional field: allowedOrigins - only add if set
+	{
+		if !reflect.ValueOf(input.AllowedOrigins).IsZero() {
+			fields = append(fields, `allowed_origins`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.AllowedOrigins)
+		}
+	}
+	// Optional field: allowedAddresses - only add if set
+	{
+		if !reflect.ValueOf(input.AllowedAddresses).IsZero() {
+			fields = append(fields, `allowed_addresses`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.AllowedAddresses)
 		}
 	}
 	// Required field: expiresAt
@@ -1537,6 +1770,20 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.TokenHash)
 	}
+	if update.TokenHint != nil && update.TokenHintSetNull {
+		return nil, fmt.Errorf("token_hint cannot be updated with both value and null assignment")
+	}
+	if update.TokenHintSetNull {
+		setClauses = append(setClauses, `token_hint = NULL`)
+		compareCurrent = append(compareCurrent, `user_api_key.token_hint`)
+		compareNext = append(compareNext, `NULL`)
+	} else if update.TokenHint != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`token_hint = $%d`, paramNum))
+		compareCurrent = append(compareCurrent, `user_api_key.token_hint`)
+		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
+		values = append(values, *update.TokenHint)
+	}
 	if update.Permissions != nil && update.PermissionsSetNull {
 		return nil, fmt.Errorf("permissions cannot be updated with both value and null assignment")
 	}
@@ -1550,6 +1797,34 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 		compareCurrent = append(compareCurrent, `user_api_key.permissions`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.Permissions)
+	}
+	if update.AllowedOrigins != nil && update.AllowedOriginsSetNull {
+		return nil, fmt.Errorf("allowed_origins cannot be updated with both value and null assignment")
+	}
+	if update.AllowedOriginsSetNull {
+		setClauses = append(setClauses, `allowed_origins = NULL`)
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_origins`)
+		compareNext = append(compareNext, `NULL`)
+	} else if update.AllowedOrigins != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_origins = $%d`, paramNum))
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_origins`)
+		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
+		values = append(values, *update.AllowedOrigins)
+	}
+	if update.AllowedAddresses != nil && update.AllowedAddressesSetNull {
+		return nil, fmt.Errorf("allowed_addresses cannot be updated with both value and null assignment")
+	}
+	if update.AllowedAddressesSetNull {
+		setClauses = append(setClauses, `allowed_addresses = NULL`)
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_addresses`)
+		compareNext = append(compareNext, `NULL`)
+	} else if update.AllowedAddresses != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_addresses = $%d`, paramNum))
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_addresses`)
+		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
+		values = append(values, *update.AllowedAddresses)
 	}
 	if update.ExpiresAt != nil {
 		paramNum++
@@ -1609,7 +1884,7 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at", (xmax = 0) AS _inserted`,
+		`INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -1687,7 +1962,7 @@ func (r *UserApiKeyRepository) UpsertMany(ctx context.Context, inputs []*types.U
 	if update.CreatedAt {
 		return nil, fmt.Errorf("orm: UpsertMany of UserApiKey sets the fields an update sets, not createdAt")
 	}
-	batch, err := upsertBatch("UserApiKey", opts.Batch, 8191)
+	batch, err := upsertBatch("UserApiKey", opts.Batch, 5957)
 	if err != nil {
 		return nil, err
 	}
@@ -1724,10 +1999,25 @@ func (r *UserApiKeyRepository) upsertBatches(ctx context.Context, inputs []*type
 		compareCurrent = append(compareCurrent, `user_api_key.token_hash`)
 		compareNext = append(compareNext, `EXCLUDED.token_hash`)
 	}
+	if update.TokenHint {
+		setClauses = append(setClauses, `token_hint = EXCLUDED.token_hint`)
+		compareCurrent = append(compareCurrent, `user_api_key.token_hint`)
+		compareNext = append(compareNext, `EXCLUDED.token_hint`)
+	}
 	if update.Permissions {
 		setClauses = append(setClauses, `permissions = EXCLUDED.permissions`)
 		compareCurrent = append(compareCurrent, `user_api_key.permissions`)
 		compareNext = append(compareNext, `EXCLUDED.permissions`)
+	}
+	if update.AllowedOrigins {
+		setClauses = append(setClauses, `allowed_origins = EXCLUDED.allowed_origins`)
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_origins`)
+		compareNext = append(compareNext, `EXCLUDED.allowed_origins`)
+	}
+	if update.AllowedAddresses {
+		setClauses = append(setClauses, `allowed_addresses = EXCLUDED.allowed_addresses`)
+		compareCurrent = append(compareCurrent, `user_api_key.allowed_addresses`)
+		compareNext = append(compareNext, `EXCLUDED.allowed_addresses`)
 	}
 	if update.ExpiresAt {
 		setClauses = append(setClauses, `expires_at = EXCLUDED.expires_at`)
@@ -1781,11 +2071,38 @@ func (r *UserApiKeyRepository) upsertBatches(ctx context.Context, inputs []*type
 				cell.value = input.TokenHash
 				row = append(row, cell)
 			}
+			// Optional field: tokenHint
+			{
+				cell := batchInsertCell{column: `token_hint`}
+				if !reflect.ValueOf(input.TokenHint).IsZero() {
+					cell.value = input.TokenHint
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 			// Optional field: permissions
 			{
 				cell := batchInsertCell{column: `permissions`}
 				if !reflect.ValueOf(input.Permissions).IsZero() {
 					cell.value = input.Permissions
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
+			// Optional field: allowedOrigins
+			{
+				cell := batchInsertCell{column: `allowed_origins`}
+				if !reflect.ValueOf(input.AllowedOrigins).IsZero() {
+					cell.value = input.AllowedOrigins
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
+			// Optional field: allowedAddresses
+			{
+				cell := batchInsertCell{column: `allowed_addresses`}
+				if !reflect.ValueOf(input.AllowedAddresses).IsZero() {
+					cell.value = input.AllowedAddresses
 					cell.set = true
 				}
 				row = append(row, cell)
@@ -1837,7 +2154,7 @@ func (r *UserApiKeyRepository) upsertBatches(ctx context.Context, inputs []*type
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at", (xmax = 0) AS _inserted`,
+			`INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,
@@ -2017,7 +2334,7 @@ func (r *UserApiKeyRepository) heldOfKey(ctx context.Context, on UserApiKeyUniqu
 }
 
 // CreateMany inserts multiple UserApiKey records and returns them in the
-// inputs' order: a statement of at most 8191 rows, in a transaction of its
+// inputs' order: a statement of at most 5957 rows, in a transaction of its
 // own when it takes more than one and none is open.
 func (r *UserApiKeyRepository) CreateMany(ctx context.Context, inputs []*types.UserApiKey) ([]*types.UserApiKey, error) {
 	if len(inputs) == 0 {
@@ -2055,11 +2372,38 @@ func (r *UserApiKeyRepository) CreateMany(ctx context.Context, inputs []*types.U
 			cell.value = input.TokenHash
 			row = append(row, cell)
 		}
+		// Optional field: tokenHint
+		{
+			cell := batchInsertCell{column: `token_hint`}
+			if !reflect.ValueOf(input.TokenHint).IsZero() {
+				cell.value = input.TokenHint
+				cell.set = true
+			}
+			row = append(row, cell)
+		}
 		// Optional field: permissions
 		{
 			cell := batchInsertCell{column: `permissions`}
 			if !reflect.ValueOf(input.Permissions).IsZero() {
 				cell.value = input.Permissions
+				cell.set = true
+			}
+			row = append(row, cell)
+		}
+		// Optional field: allowedOrigins
+		{
+			cell := batchInsertCell{column: `allowed_origins`}
+			if !reflect.ValueOf(input.AllowedOrigins).IsZero() {
+				cell.value = input.AllowedOrigins
+				cell.set = true
+			}
+			row = append(row, cell)
+		}
+		// Optional field: allowedAddresses
+		{
+			cell := batchInsertCell{column: `allowed_addresses`}
+			if !reflect.ValueOf(input.AllowedAddresses).IsZero() {
+				cell.value = input.AllowedAddresses
 				cell.set = true
 			}
 			row = append(row, cell)
@@ -2103,7 +2447,7 @@ func (r *UserApiKeyRepository) CreateMany(ctx context.Context, inputs []*types.U
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
-	if len(batch) <= 8191 {
+	if len(batch) <= 5957 {
 		return r.createBatches(ctx, batch)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]*types.UserApiKey, error) {
@@ -2112,12 +2456,12 @@ func (r *UserApiKeyRepository) CreateMany(ctx context.Context, inputs []*types.U
 }
 
 // createBatches is CreateMany of batch on the repository's connection: a
-// statement of at most 8191 rows at a time, as many as Postgres binds the
+// statement of at most 5957 rows at a time, as many as Postgres binds the
 // parameters of, each returning its rows in the order of its VALUES.
 func (r *UserApiKeyRepository) createBatches(ctx context.Context, batch [][]batchInsertCell) ([]*types.UserApiKey, error) {
 	results := make([]*types.UserApiKey, 0, len(batch))
-	for start := 0; start < len(batch); start += 8191 {
-		created, err := r.createBatch(ctx, batch[start:min(start+8191, len(batch))])
+	for start := 0; start < len(batch); start += 5957 {
+		created, err := r.createBatch(ctx, batch[start:min(start+5957, len(batch))])
 		if err != nil {
 			return nil, err
 		}
@@ -2133,7 +2477,7 @@ func (r *UserApiKeyRepository) createBatch(ctx context.Context, batch [][]batchI
 		`INSERT INTO user_api_key (%s) VALUES %s RETURNING %s`,
 		strings.Join(fieldNames, ", "),
 		strings.Join(valuePlaceholders, ", "),
-		`"id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at"`,
+		`"id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at"`,
 	)
 	var rows pgx.Rows
 	var err error
@@ -2176,6 +2520,16 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		setClauses = append(setClauses, fmt.Sprintf(`token_hash = $%d`, paramNum))
 		values = append(values, *update.TokenHash)
 	}
+	if update.TokenHint != nil && update.TokenHintSetNull {
+		return nil, fmt.Errorf("token_hint cannot be updated with both value and null assignment")
+	}
+	if update.TokenHintSetNull {
+		setClauses = append(setClauses, `token_hint = NULL`)
+	} else if update.TokenHint != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`token_hint = $%d`, paramNum))
+		values = append(values, *update.TokenHint)
+	}
 	if update.Permissions != nil && update.PermissionsSetNull {
 		return nil, fmt.Errorf("permissions cannot be updated with both value and null assignment")
 	}
@@ -2185,6 +2539,26 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`permissions = $%d`, paramNum))
 		values = append(values, *update.Permissions)
+	}
+	if update.AllowedOrigins != nil && update.AllowedOriginsSetNull {
+		return nil, fmt.Errorf("allowed_origins cannot be updated with both value and null assignment")
+	}
+	if update.AllowedOriginsSetNull {
+		setClauses = append(setClauses, `allowed_origins = NULL`)
+	} else if update.AllowedOrigins != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_origins = $%d`, paramNum))
+		values = append(values, *update.AllowedOrigins)
+	}
+	if update.AllowedAddresses != nil && update.AllowedAddressesSetNull {
+		return nil, fmt.Errorf("allowed_addresses cannot be updated with both value and null assignment")
+	}
+	if update.AllowedAddressesSetNull {
+		setClauses = append(setClauses, `allowed_addresses = NULL`)
+	} else if update.AllowedAddresses != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_addresses = $%d`, paramNum))
+		values = append(values, *update.AllowedAddresses)
 	}
 	if update.ExpiresAt != nil {
 		paramNum++
@@ -2236,7 +2610,7 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
-	query += ` RETURNING "id", "user_id", "name", "token_hash", "permissions", "created_at", "expires_at", "last_used_at", "revoked_at"`
+	query += ` RETURNING "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at"`
 
 	// Execute query
 	var row pgx.Row
@@ -2250,7 +2624,10 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	result := &types.UserApiKey{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempTokenHint sql.NullString
 	var tempPermissions []*string
+	var tempAllowedOrigins []*string
+	var tempAllowedAddresses []*string
 	var tempLastUsedAt *types.TemporalDateTime
 	var tempRevokedAt *types.TemporalDateTime
 
@@ -2268,7 +2645,13 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 
 		&result.TokenHash,
 
+		&tempTokenHint,
+
 		&tempPermissions,
+
+		&tempAllowedOrigins,
+
+		&tempAllowedAddresses,
 
 		&result.CreatedAt,
 
@@ -2286,8 +2669,17 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 
 	// Copy nullable fields when present
 
+	if tempTokenHint.Valid {
+		result.TokenHint = tempTokenHint.String
+	}
 	if err := copyListElements("permissions", tempPermissions, &result.Permissions); err != nil {
 		return nil, fmt.Errorf("failed to decode field permissions: %w", err)
+	}
+	if err := copyListElements("allowedOrigins", tempAllowedOrigins, &result.AllowedOrigins); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedOrigins: %w", err)
+	}
+	if err := copyListElements("allowedAddresses", tempAllowedAddresses, &result.AllowedAddresses); err != nil {
+		return nil, fmt.Errorf("failed to decode field allowedAddresses: %w", err)
 	}
 	if tempLastUsedAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
@@ -2322,6 +2714,16 @@ func (r *UserApiKeyRepository) UpdateMany(ctx context.Context, filter *UserApiKe
 		setClauses = append(setClauses, fmt.Sprintf(`token_hash = $%d`, paramNum))
 		values = append(values, *update.TokenHash)
 	}
+	if update.TokenHint != nil && update.TokenHintSetNull {
+		return 0, fmt.Errorf("token_hint cannot be updated with both value and null assignment")
+	}
+	if update.TokenHintSetNull {
+		setClauses = append(setClauses, `token_hint = NULL`)
+	} else if update.TokenHint != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`token_hint = $%d`, paramNum))
+		values = append(values, *update.TokenHint)
+	}
 	if update.Permissions != nil && update.PermissionsSetNull {
 		return 0, fmt.Errorf("permissions cannot be updated with both value and null assignment")
 	}
@@ -2331,6 +2733,26 @@ func (r *UserApiKeyRepository) UpdateMany(ctx context.Context, filter *UserApiKe
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`permissions = $%d`, paramNum))
 		values = append(values, *update.Permissions)
+	}
+	if update.AllowedOrigins != nil && update.AllowedOriginsSetNull {
+		return 0, fmt.Errorf("allowed_origins cannot be updated with both value and null assignment")
+	}
+	if update.AllowedOriginsSetNull {
+		setClauses = append(setClauses, `allowed_origins = NULL`)
+	} else if update.AllowedOrigins != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_origins = $%d`, paramNum))
+		values = append(values, *update.AllowedOrigins)
+	}
+	if update.AllowedAddresses != nil && update.AllowedAddressesSetNull {
+		return 0, fmt.Errorf("allowed_addresses cannot be updated with both value and null assignment")
+	}
+	if update.AllowedAddressesSetNull {
+		setClauses = append(setClauses, `allowed_addresses = NULL`)
+	} else if update.AllowedAddresses != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`allowed_addresses = $%d`, paramNum))
+		values = append(values, *update.AllowedAddresses)
 	}
 	if update.ExpiresAt != nil {
 		paramNum++

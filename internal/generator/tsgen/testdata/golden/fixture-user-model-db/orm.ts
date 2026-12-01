@@ -1109,7 +1109,10 @@ export interface UserApiKeyRow {
   userId: T.IdentityUUID;
   name: string;
   tokenHash: T.CryptoSHA256;
+  tokenHint: string | null;
   permissions: string[] | null;
+  allowedOrigins: string[] | null;
+  allowedAddresses: string[] | null;
   createdAt: T.TemporalDateTime;
   expiresAt: T.TemporalDateTime;
   lastUsedAt: T.TemporalDateTime | null;
@@ -1122,7 +1125,10 @@ export interface UserApiKeyCreate {
   userId: T.IdentityUUID;
   name: string;
   tokenHash: T.CryptoSHA256;
+  tokenHint?: string | null;
   permissions?: string[] | null;
+  allowedOrigins?: string[] | null;
+  allowedAddresses?: string[] | null;
   expiresAt: T.TemporalDateTime;
   lastUsedAt?: T.TemporalDateTime | null;
   revokedAt?: T.TemporalDateTime | null;
@@ -1133,7 +1139,10 @@ export interface UserApiKeyUpdate {
   userId?: T.IdentityUUID;
   name?: string;
   tokenHash?: T.CryptoSHA256;
+  tokenHint?: string | null;
   permissions?: string[] | null;
+  allowedOrigins?: string[] | null;
+  allowedAddresses?: string[] | null;
   expiresAt?: T.TemporalDateTime;
   lastUsedAt?: T.TemporalDateTime | null;
   revokedAt?: T.TemporalDateTime | null;
@@ -1145,7 +1154,10 @@ export interface UserApiKeyFilter {
   userId?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
   tokenHash?: StringFilter<T.CryptoSHA256>;
+  tokenHint?: StringFilter<string> & NullFilter;
   permissions?: ListFilter<string> & NullFilter;
+  allowedOrigins?: ListFilter<string> & NullFilter;
+  allowedAddresses?: ListFilter<string> & NullFilter;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   expiresAt?: DateTimeFilter<T.TemporalDateTime>;
   lastUsedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -1159,10 +1171,10 @@ export interface UserApiKeyFilter {
 }
 
 /** The members findOne and findMany order rows of UserApiKey by. */
-export type UserApiKeyOrderField = "id" | "name" | "tokenHash" | "permissions" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
+export type UserApiKeyOrderField = "id" | "name" | "tokenHash" | "tokenHint" | "permissions" | "allowedOrigins" | "allowedAddresses" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
 
 /** The members findPage orders rows of UserApiKey by (D60, amended); ties break by id. */
-export type UserApiKeySortField = "id" | "name" | "tokenHash" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
+export type UserApiKeySortField = "id" | "name" | "tokenHash" | "tokenHint" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
 
 /** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
 export type UserApiKeyUniqueKey = readonly ["id"] | readonly ["tokenHash"];
@@ -1201,19 +1213,22 @@ export const userApiKeyTable: TableDefinition = {
     { name: "userId", column: "user_id", field: "user", qualified: "user_api_key.user_id", uuid: true, required: true, relation: "User", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "name", column: "\"name\"", field: "name", qualified: "user_api_key.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "tokenHash", column: "token_hash", field: "tokenHash", qualified: "user_api_key.token_hash", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "tokenHint", column: "token_hint", field: "tokenHint", qualified: "user_api_key.token_hint", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "permissions", column: "permissions", field: "permissions", qualified: "user_api_key.permissions", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "allowedOrigins", column: "allowed_origins", field: "allowedOrigins", qualified: "user_api_key.allowed_origins", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "allowedAddresses", column: "allowed_addresses", field: "allowedAddresses", qualified: "user_api_key.allowed_addresses", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "user_api_key.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "expiresAt", column: "expires_at", field: "expiresAt", qualified: "user_api_key.expires_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "lastUsedAt", column: "last_used_at", field: "lastUsedAt", qualified: "user_api_key.last_used_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "revokedAt", column: "revoked_at", field: "revokedAt", qualified: "user_api_key.revoked_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
   ],
   statements: {
-    columns: "\"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
-    qualifiedColumns: "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"permissions\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
+    columns: "\"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+    qualifiedColumns: "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"token_hint\", \"user_api_key\".\"permissions\", \"user_api_key\".\"allowed_origins\", \"user_api_key\".\"allowed_addresses\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
     selectColumn: "\"user_api_key\".\"%s\"",
-    getOne: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
+    getOne: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
     getOneFields: "SELECT %s FROM user_api_key WHERE id = $1",
-    getMany: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -1231,19 +1246,19 @@ export const userApiKeyTable: TableDefinition = {
     insert: "INSERT INTO user_api_key (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO user_api_key (%s) VALUES %s RETURNING %s",
     update: "UPDATE user_api_key SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+    returning: " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
     updateMany: "UPDATE user_api_key SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM user_api_key WHERE id = $1",
     deleteMany: "DELETE FROM user_api_key%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = user_api_key.id", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)" },
-    "tokenHash": { conflict: "(token_hash)", keep: "token_hash = user_api_key.token_hash", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = user_api_key.id", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)" },
+    "tokenHash": { conflict: "(token_hash)", keep: "token_hash = user_api_key.token_hash", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)" },
   },
   relations: [
     { field: "user", column: "userId", target: "user", probe: "user_api_key.user_id IN (SELECT \"user\".id FROM \"user\"%s)" },

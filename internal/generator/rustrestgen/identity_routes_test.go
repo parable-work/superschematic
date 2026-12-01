@@ -39,8 +39,8 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	if len(output.Endpoints) != 1 || output.Endpoints[0].Name != "greet" || !slices.Equal(output.Namespaces, []string{"greeting"}) {
 		t.Errorf("endpoints %+v, namespaces %v; want greet alone", output.Endpoints, output.Namespaces)
 	}
-	if len(output.IdentityEndpoints) != 26 || output.Identity == nil || output.Identity.AuthDB != "fixture-user-model-db" {
-		t.Fatalf("%d identity endpoints, identity %+v; want the 26 of the user model's routes over fixture-user-model-db", len(output.IdentityEndpoints), output.Identity)
+	if len(output.IdentityEndpoints) != 27 || output.Identity == nil || output.Identity.AuthDB != "fixture-user-model-db" {
+		t.Fatalf("%d identity endpoints, identity %+v; want the 27 of the user model's routes over fixture-user-model-db", len(output.IdentityEndpoints), output.Identity)
 	}
 	generated := writeGoldenAPI(t, userRoutesAPI, output)
 	for _, absent := range []string{"login", "change_password", "account", "Login", "api_key", "ApiKey"} {
@@ -65,6 +65,7 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 			// and a caller, the others behind a caller.
 			"let route = RouteControls::under(transport)\n        .rate_limiter(limits.of(&crate::operations::ACCOUNT_CREATE_API_KEY))\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"createApiKey\")\n        .apply(identity_handler(&identity_service, identity::OP_CREATE_API_KEY));\n    router = router.route(\"/api/auth/keys\", route);",
 			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"listApiKeys\")\n        .apply(identity_handler(&identity_service, identity::OP_LIST_API_KEYS));\n    router = router.route(\"/api/auth/keys\", route);",
+			"let route = RouteControls::under(transport)\n        .rate_limiter(limits.of(&crate::operations::ACCOUNT_ROTATE_API_KEY))\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"rotateApiKey\")\n        .apply(identity_handler(&identity_service, identity::OP_ROTATE_API_KEY));\n    router = router.route(\"/api/auth/keys/{id}/rotate\", route);",
 			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"revokeApiKey\")\n        .apply(identity_handler(&identity_service, identity::OP_REVOKE_API_KEY));\n    router = router.route(\"/api/auth/keys/{id}\", route);",
 			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"listUserApiKeys\")\n        .apply(identity_handler(&identity_service, identity::OP_LIST_USER_API_KEYS));\n    router = router.route(\"/api/auth/admin/users/{id}/keys\", route);",
 			"let route = RouteControls::under(transport)\n        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"revokeUserApiKey\")\n        .apply(identity_handler(&identity_service, identity::OP_REVOKE_USER_API_KEY));\n    router = router.route(\"/api/auth/admin/users/{id}/keys/{keyId}\", route);",
@@ -114,7 +115,7 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	}
 
 	alone := generateRustAPI(t, userRoutesAPI, false, "", nil, routesOnly)
-	if len(alone.Endpoints) != 0 || len(alone.Namespaces) != 0 || len(alone.IdentityEndpoints) != 26 || !alone.HasAuth || alone.Identity == nil {
+	if len(alone.Endpoints) != 0 || len(alone.Namespaces) != 0 || len(alone.IdentityEndpoints) != 27 || !alone.HasAuth || alone.Identity == nil {
 		t.Errorf("the route sets alone: endpoints %+v, namespaces %v, %d identity endpoints, HasAuth %v, identity %+v", alone.Endpoints, alone.Namespaces, len(alone.IdentityEndpoints), alone.HasAuth, alone.Identity)
 	}
 }
@@ -215,8 +216,8 @@ func TestWriteRustAPIUserRoutesWithOAuth(t *testing.T) {
 	if got := output.RuntimeFeatures(); !slices.Equal(got, []string{"identity", "http-client"}) {
 		t.Errorf("RuntimeFeatures() = %v, want [identity http-client]", got)
 	}
-	if len(output.IdentityEndpoints) != 33 {
-		t.Errorf("got %d identity endpoints, want 33", len(output.IdentityEndpoints))
+	if len(output.IdentityEndpoints) != 34 {
+		t.Errorf("got %d identity endpoints, want 34", len(output.IdentityEndpoints))
 	}
 	crateDir := t.TempDir()
 	if err := WriteAPI(output, crateDir); err != nil {

@@ -2,6 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { hasAnyPermission, type PermissionMatcher } from '../auth.js';
 import { HttpProblem } from '../problem.js';
 import { parseIdentityConfig, type Argon2Params, type IdentityConfig } from './config.js';
+import {
+  API_KEY_MAX_ALLOWED_ADDRESSES,
+  API_KEY_MAX_ALLOWED_ORIGINS,
+  addressMatches,
+  checkAllowedAddresses,
+  checkAllowedOrigins,
+  clientIpFromHeaders,
+  originMatches,
+} from './binding.js';
 import { clearCookie, sessionCookie } from './cookie.js';
 import { crossOriginAllowed, type CrossOriginRequest } from './crossorigin.js';
 import {
@@ -16,6 +25,7 @@ import {
   identityNotFound,
   invalidCredentials,
   invalidPermissions,
+  noApiKeyBindings,
   noApiKeys,
   noRoleProposals,
   notCovered,
@@ -39,7 +49,7 @@ import {
   type StoredSession,
   type StoredUser,
 } from './store.js';
-import { extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
+import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
 import type { AccessLog } from '../access.js';
 
@@ -64,6 +74,7 @@ export const DEFAULT_PERMISSION_PREFIX = 'identity';
 /** The bounds of createApiKey's input (D114): the most characters a key's name holds, and the most permissions a key names. */
 export const API_KEY_NAME_MAX_LENGTH = 100;
 export const API_KEY_MAX_PERMISSIONS = 100;
+export { API_KEY_MAX_ALLOWED_ADDRESSES, API_KEY_MAX_ALLOWED_ORIGINS };
 
 /** An authenticated caller: the user and their roles, and the session or the API key the request carried. */
 export interface IdentityPrincipal {
@@ -211,26 +222,42 @@ export interface CreateApiKeyInput {
   readonly expiresInSeconds?: number;
   /** The permissions the key names. Absent means every permission its user holds. */
   readonly permissions?: readonly string[];
+  /** HTTP origins allowed to use the key. Absent means any origin. */
+  readonly allowedOrigins?: readonly string[];
+  /** Client IPs or CIDRs allowed to use the key. Absent means any address. */
+  readonly allowedAddresses?: readonly string[];
 }
 
 /** The contract's ApiKey (D114): an API key as the lists show one, never its token or its hash. */
 export interface IdentityApiKey {
   readonly id: string;
   readonly name: string;
+  /** Trailing display hint of the key's token; absent on legacy descriptors without the column. */
+  readonly tokenHint?: string;
   /** Absent, never null, for a key that holds every permission its user does; a list, an empty one included, otherwise. */
   readonly permissions?: readonly string[];
+  /** HTTP origins allowed to use the key; absent for any origin. */
+  readonly allowedOrigins?: readonly string[];
+  /** Client IPs or CIDRs allowed to use the key; absent for any address. */
+  readonly allowedAddresses?: readonly string[];
   readonly createdAt: string;
   readonly expiresAt: string;
   /** Absent until the key's first request. */
   readonly lastUsedAt?: string;
 }
 
-/** The contract's CreatedApiKey (D114): createApiKey's answer, the one time the key's token is shown. */
+/** The contract's CreatedApiKey (D114): createApiKey's and rotateApiKey's answer, the one time the key's token is shown. */
 export interface CreatedApiKey {
   readonly id: string;
   readonly name: string;
+  /** Trailing display hint of the key's token; absent on legacy descriptors without the column. */
+  readonly tokenHint?: string;
   /** Absent as IdentityApiKey's is. */
   readonly permissions?: readonly string[];
+  /** HTTP origins allowed to use the key; absent for any origin. */
+  readonly allowedOrigins?: readonly string[];
+  /** Client IPs or CIDRs allowed to use the key; absent for any address. */
+  readonly allowedAddresses?: readonly string[];
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly token: string;
@@ -270,8 +297,10 @@ export interface RegistrationOptions {
   readonly firstUser?: { readonly role: string; readonly permissions: readonly string[] };
 }
 
-/** What the service reads of a request it authenticates: its method, Host and headers. */
-export type IdentityRequest = CrossOriginRequest;
+/** What the service reads of a request it authenticates: its method, Host, headers and optional resolved client IP. */
+export interface IdentityRequest extends CrossOriginRequest {
+  readonly clientIp?: string;
+}
 
 export interface IdentityServiceOptions {
   readonly store: IdentityStore;
@@ -367,10 +396,27 @@ function identityApiKeyOf(key: StoredApiKey): IdentityApiKey {
   return {
     id: key.id,
     name: key.name,
+    ...(key.tokenHint !== null && key.tokenHint !== '' ? { tokenHint: key.tokenHint } : {}),
     ...(key.permissions !== null ? { permissions: [...key.permissions] } : {}),
+    ...(key.allowedOrigins !== null ? { allowedOrigins: [...key.allowedOrigins] } : {}),
+    ...(key.allowedAddresses !== null ? { allowedAddresses: [...key.allowedAddresses] } : {}),
     createdAt: formatDateTime(key.createdAt),
     expiresAt: formatDateTime(key.expiresAt),
     ...(key.lastUsedAt !== null ? { lastUsedAt: formatDateTime(key.lastUsedAt) } : {}),
+  };
+}
+
+function createdApiKeyOf(key: StoredApiKey, token: string): CreatedApiKey {
+  return {
+    id: key.id,
+    name: key.name,
+    ...(key.tokenHint !== null && key.tokenHint !== '' ? { tokenHint: key.tokenHint } : {}),
+    ...(key.permissions !== null ? { permissions: [...key.permissions] } : {}),
+    ...(key.allowedOrigins !== null ? { allowedOrigins: [...key.allowedOrigins] } : {}),
+    ...(key.allowedAddresses !== null ? { allowedAddresses: [...key.allowedAddresses] } : {}),
+    createdAt: formatDateTime(key.createdAt),
+    expiresAt: formatDateTime(key.expiresAt),
+    token,
   };
 }
 
@@ -429,6 +475,7 @@ function storeProblem(error: unknown, what: string): unknown {
   if (isStoreError(error, 'not_found')) return identityNotFound(what, error);
   if (isStoreError(error, 'no_roles')) return identityNotFound('The schema has no roles', error);
   if (isStoreError(error, 'no_api_keys')) return noApiKeys(error);
+  if (isStoreError(error, 'no_api_key_bindings')) return noApiKeyBindings(error);
   if (isStoreError(error, 'no_role_proposals')) return noRoleProposals(error);
   if (isStoreError(error, 'self_approval')) return identityForbidden(SELF_APPROVAL_MESSAGE);
   if (isStoreError(error, 'role_name_taken')) return identityConflict('The role name is taken');
@@ -708,7 +755,7 @@ export class IdentityService {
    * resource when request says which host it reached.
    */
   async authenticateToken(token: string, transport: Transport, request?: IdentityRequest): Promise<IdentityPrincipal> {
-    if (transport === 'bearer' && isApiKey(token)) return this.authenticateApiKey(token);
+    if (transport === 'bearer' && isApiKey(token)) return this.authenticateApiKey(token, request);
     if (transport === 'bearer' && isOAuthAccessToken(token)) {
       if (!this.oauth) throw unauthenticated(new Error('the API serves no OAuth'));
       // A token is held to this API's resource when the request says
@@ -762,7 +809,7 @@ export class IdentityService {
    * roles narrowed to them (narrowRoles); one made with none holds them
    * whole, as a session does.
    */
-  private async authenticateApiKey(token: string): Promise<IdentityPrincipal> {
+  private async authenticateApiKey(token: string, request?: IdentityRequest): Promise<IdentityPrincipal> {
     let rec;
     try {
       rec = await this.store.findApiKey(hashToken(token));
@@ -776,6 +823,19 @@ export class IdentityService {
     if (now >= key.expiresAt.getTime()) throw unauthenticated(new Error('the API key is expired'));
     if (user.disabled) throw unauthenticated(new Error('the user is disabled'));
     if (user.pending) throw unauthenticated(new Error('the user waits for approval'));
+    if (key.allowedOrigins !== null && key.allowedOrigins.length > 0) {
+      const rawOrigin = request ? headerOf(request.headers, 'origin') ?? '' : '';
+      const origin = rawOrigin.includes(',') ? rawOrigin.slice(0, rawOrigin.indexOf(',')) : rawOrigin;
+      if (!originMatches(origin, key.allowedOrigins)) {
+        throw unauthenticated(new Error('the request origin is not allowed for this API key'));
+      }
+    }
+    if (key.allowedAddresses !== null && key.allowedAddresses.length > 0) {
+      const clientIp = request?.clientIp ?? (request ? clientIpFromHeaders(request.headers) : '');
+      if (!addressMatches(clientIp, key.allowedAddresses)) {
+        throw unauthenticated(new Error('the client address is not allowed for this API key'));
+      }
+    }
     const interval = this.config.touchIntervalSeconds * 1000;
     if (key.lastUsedAt === null || now - key.lastUsedAt.getTime() >= interval) {
       await this.store.touchApiKey(key.id, new Date(now), new Date(now - interval));
@@ -1270,6 +1330,8 @@ export class IdentityService {
         f.add('permissions', 'listMax', `permissions must contain at most ${API_KEY_MAX_PERMISSIONS} items`);
       }
     }
+    const allowedOrigins = checkAllowedOrigins(f, input.allowedOrigins ?? null);
+    const allowedAddresses = checkAllowedAddresses(f, input.allowedAddresses ?? null);
     f.throwIfAny();
     // A permission that has not a permission's form, and each one that
     // repeats an earlier one, in the order given.
@@ -1290,7 +1352,10 @@ export class IdentityService {
         userId: p.id,
         name,
         tokenHash: hashToken(token),
+        tokenHint: apiKeyHint(token),
         permissions: named === null ? null : [...named],
+        allowedOrigins,
+        allowedAddresses,
         createdAt: now,
         expiresAt: new Date(now.getTime() + seconds * 1000),
       });
@@ -1298,14 +1363,24 @@ export class IdentityService {
       if (isStoreError(error, 'not_found')) throw unauthenticated(error);
       throw storeProblem(error, 'User');
     }
-    return {
-      id: key.id,
-      name: key.name,
-      ...(key.permissions !== null ? { permissions: [...key.permissions] } : {}),
-      createdAt: formatDateTime(key.createdAt),
-      expiresAt: formatDateTime(key.expiresAt),
-      token,
-    };
+    return createdApiKeyOf(key, token);
+  }
+
+  /**
+   * Replaces the token of the caller's live API key with keyId in place and
+   * answers the new token, this once (D114). A key that does not exist, is
+   * another user's, is revoked or is expired is 404. The caller is signed in
+   * with a session.
+   */
+  async rotateApiKey(p: IdentityPrincipal, keyId: string): Promise<CreatedApiKey> {
+    this.ownApiKeys(p);
+    const token = newApiKey(this.random);
+    try {
+      const key = await this.store.rotateApiKey(p.id, keyId, hashToken(token), apiKeyHint(token), this.now());
+      return createdApiKeyOf(key, token);
+    } catch (error) {
+      throw storeProblem(error, 'API key');
+    }
   }
 
   /**

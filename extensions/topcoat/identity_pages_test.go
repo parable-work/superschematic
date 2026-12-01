@@ -82,6 +82,38 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 			t.Errorf("the default pages lack %s", want)
 		}
 	}
+	for _, unwanted := range []string{
+		`#[page(POST "/console/account/keys")]`,
+		`#[page(POST "/console/users/{user_id}/keys/revoke")]`,
+	} {
+		if strings.Contains(pages, unwanted) {
+			t.Errorf("the default pages unexpectedly contain %s", unwanted)
+		}
+	}
+	withAPIKeys := identityPagesCopy(t, func(schema string) string {
+		return strings.Replace(
+			schema,
+			"  - name: Account\n    userSessions: {}\n    operations: []",
+			"  - name: Account\n    userSessions: { apiKeys: true }\n    operations: []\n  - name: Admin\n    userAdministration: { apiKeys: true }\n    operations: []",
+			1,
+		)
+	})
+	_, apiKeyPages, apiKeyOK := build(withAPIKeys, pagesOutputs())
+	if !apiKeyOK {
+		t.Fatalf("apiKeys: identity pages not written")
+	}
+	for _, want := range []string{
+		"const CREATE_API_KEY_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_CREATE_API_KEY;",
+		"const ROTATE_API_KEY_LIMIT: &OperationInfo = &crate::api::operations::ACCOUNT_ROTATE_API_KEY;",
+		`#[page(POST "/console/account/keys")]`,
+		`#[page(POST "/console/account/keys/rotate")]`,
+		`#[page(POST "/console/account/keys/revoke")]`,
+		`#[page(POST "/console/users/{user_id}/keys/revoke")]`,
+	} {
+		if !strings.Contains(apiKeyPages, want) {
+			t.Errorf("@userSessions/@userAdministration({ apiKeys: true }): the pages lack %s", want)
+		}
+	}
 	log, pages, ok = build(fixture, signUpOutputs())
 	if !ok || !strings.Contains(pages, signUp) || strings.Contains(log, "no sign-up page") {
 		t.Errorf("pages.identity { signUp: true }: identity pages written %v, sign-up in them %v, log:\n%s", ok, strings.Contains(pages, signUp), log)
@@ -157,18 +189,28 @@ func TestTheConsoleSignsInAndAdministers(t *testing.T) {
 	noLogin := identityPagesCopy(t, func(schema string) string {
 		return strings.Replace(schema, "userSessions: {}", "userSessions: { noLogin: true }", 1)
 	})
+	apiKeys := identityPagesCopy(t, func(schema string) string {
+		return strings.Replace(
+			schema,
+			"  - name: Account\n    userSessions: {}\n    operations: []",
+			"  - name: Account\n    userSessions: { apiKeys: true }\n    operations: []\n  - name: Admin\n    userAdministration: { apiKeys: true }\n    operations: []",
+			1,
+		)
+	})
 	for _, variant := range []struct {
 		name     string
 		dir      string
 		outputs  map[string]any
 		signUp   string
 		apiLogin string
+		apiKeys  string
 	}{
-		{"without sign-up", "", pagesOutputs(), "false", "true"},
-		{"with sign-up, without the API's login", noLogin, signUpOutputs(), "true", "false"},
+		{"without sign-up", "", pagesOutputs(), "false", "true", "false"},
+		{"with sign-up, without the API's login", noLogin, signUpOutputs(), "true", "false", "false"},
+		{"with API keys", apiKeys, pagesOutputs(), "false", "true", "true"},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
-			consts := "\nconst SIGN_UP: bool = " + variant.signUp + ";\nconst API_LOGIN: bool = " + variant.apiLogin + ";\n"
+			consts := "\nconst SIGN_UP: bool = " + variant.signUp + ";\nconst API_LOGIN: bool = " + variant.apiLogin + ";\nconst API_KEYS: bool = " + variant.apiKeys + ";\n"
 			cargoTestCrateWith(t, identityPagesService, identityPagesAppTest+consts, crateOptions{
 				dir:             variant.dir,
 				features:        []string{"identity-sqlite"},
@@ -786,5 +828,265 @@ async fn a_member_is_refused_administration() {
     assert!(!reply.body.contains(PASSWORD), "{}", reply.body);
     let reply = send(&router, "POST", "/console/roles/new", member, &[("name", "mine"), ("permissions", "")]).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+}
+
+fn minted_token(body: &str) -> String {
+    let needle = r#"<code data-field="token">"#;
+    let start = body.find(needle).expect("minted token code element") + needle.len();
+    let end = start + body[start..].find("</code>").expect("closing code tag");
+    body[start..end].to_string()
+}
+
+fn key_ids(body: &str, action: &str) -> Vec<String> {
+    let marker = format!(r#"action="{action}" class="ss-action""#);
+    let needle = r#"<input type="hidden" name="key" value=""#;
+    let mut ids = Vec::new();
+    let mut rest = body;
+    while let Some(pos) = rest.find(&marker) {
+        let after_form = &rest[pos + marker.len()..];
+        let input_pos = after_form.find(needle).expect("hidden key input");
+        let after = &after_form[input_pos + needle.len()..];
+        let end = after.find('"').expect("closing quote on key input");
+        ids.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    ids
+}
+
+async fn api_notes_with_key(router: &Router, token: &str, origin: Option<&str>, ip: Option<&str>) -> StatusCode {
+    let mut request = http::Request::builder()
+        .method("GET")
+        .uri("/api/notes")
+        .header("host", "app.example.com")
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(origin) = origin {
+        request = request.header("origin", origin);
+    }
+    if let Some(ip) = ip {
+        request = request.header("x-forwarded-for", ip);
+    }
+    router.handle(request.body(Body::empty()).unwrap()).await.status()
+}
+
+#[tokio::test]
+async fn the_account_page_creates_lists_rotates_and_revokes_api_keys() {
+    let router = app().await;
+    let admin = sign_in(&router, "admin@example.com", PASSWORD).await;
+
+    let account = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert_eq!(account.status, StatusCode::OK, "{}", account.body);
+    if !API_KEYS {
+        assert!(!account.body.contains("identity-account-api-keys"), "{}", account.body);
+        let missing = send(&router, "POST", "/console/account/keys", Some(&admin), &[("name", "ci")]).await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+        return;
+    }
+
+    assert!(account.body.contains("There are no API keys."), "{}", account.body);
+    assert!(account.body.contains(r#"action="/console/account/keys""#), "{}", account.body);
+
+    // Invalid inputs re-render the account page with field errors.
+    let empty = send(&router, "POST", "/console/account/keys", Some(&admin), &[("name", "  ")]).await;
+    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", empty.body);
+    assert!(empty.body.contains("name is required"), "{}", empty.body);
+
+    let bad_ttl = send(&router, "POST", "/console/account/keys", Some(&admin), &[("name", "ci"), ("expiresInSeconds", "abc")]).await;
+    assert_eq!(bad_ttl.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", bad_ttl.body);
+    assert!(bad_ttl.body.contains("expiresInSeconds must be a whole number"), "{}", bad_ttl.body);
+
+    let bad_origin = send(
+        &router,
+        "POST",
+        "/console/account/keys",
+        Some(&admin),
+        &[("name", "ci"), ("allowedOrigins", "app.example.com")],
+    )
+    .await;
+    assert_eq!(bad_origin.status, StatusCode::BAD_REQUEST, "{}", bad_origin.body);
+    assert!(bad_origin.body.contains("allowedOrigins contains an invalid origin"), "{}", bad_origin.body);
+
+    let bad_addr = send(
+        &router,
+        "POST",
+        "/console/account/keys",
+        Some(&admin),
+        &[("name", "ci"), ("allowedAddresses", "not-an-ip")],
+    )
+    .await;
+    assert_eq!(bad_addr.status, StatusCode::BAD_REQUEST, "{}", bad_addr.body);
+    assert!(bad_addr.body.contains("allowedAddresses contains an invalid address"), "{}", bad_addr.body);
+
+    let unheld = send(
+        &router,
+        "POST",
+        "/console/account/keys",
+        Some(&admin),
+        &[("name", "ci"), ("permissions", "billing.write")],
+    )
+    .await;
+    assert_eq!(unheld.status, StatusCode::FORBIDDEN, "{}", unheld.body);
+    assert!(unheld.body.contains("billing.write"), "{}", unheld.body);
+
+    // Create a bound key: token shown once, hint + scopes + bindings listed.
+    let created = send(
+        &router,
+        "POST",
+        "/console/account/keys",
+        Some(&admin),
+        &[
+            ("name", "ci runner"),
+            ("expiresInSeconds", "3600"),
+            ("permissions", "notes.read"),
+            ("allowedOrigins", "https://app.example.com"),
+            ("allowedAddresses", "192.0.2.0/24"),
+        ],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert!(created.body.contains(r#"data-type="CreatedApiKey""#), "{}", created.body);
+    let token = minted_token(&created.body);
+    assert!(token.starts_with("key_"), "{token}");
+    let hint = &token[token.len() - 4..];
+    assert!(created.body.contains(&format!("...{hint}")), "{}", created.body);
+    assert!(created.body.contains("notes.read"), "{}", created.body);
+    assert!(created.body.contains("https://app.example.com"), "{}", created.body);
+    assert!(created.body.contains("192.0.2.0/24"), "{}", created.body);
+    assert!(created.body.contains(r#"<td data-field="lastUsedAt">Never</td>"#), "{}", created.body);
+
+    // Subsequent GET does not show the token again, only the hint.
+    let after = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.body);
+    assert!(!after.body.contains(&token), "{}", after.body);
+    assert!(after.body.contains(&format!("...{hint}")), "{}", after.body);
+
+    // The minted token authenticates against the API when bindings match and fails when they do not.
+    assert_eq!(api_notes_with_key(&router, &token, Some("https://evil.example"), Some("192.0.2.5")).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(api_notes_with_key(&router, &token, Some("https://app.example.com"), Some("192.0.2.5")).await, StatusCode::OK);
+    let used = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert!(!used.body.contains(r#"<td data-field="lastUsedAt">Never</td>"#), "{}", used.body);
+
+    let rotate_ids = key_ids(&used.body, "/console/account/keys/rotate");
+    assert_eq!(rotate_ids.len(), 1, "{}", used.body);
+    let key_id = &rotate_ids[0];
+
+    // Cross-origin POST to rotate is refused 403.
+    let cross = http::Request::builder()
+        .method("POST")
+        .uri("/console/account/keys/rotate")
+        .header("host", "app.example.com")
+        .header("cookie", admin.as_str())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("origin", "https://evil.example.com")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::from(format!("key={}", encode(key_id))))
+        .unwrap();
+    assert_eq!(router.handle(cross).await.status(), StatusCode::FORBIDDEN);
+
+    // Rotate replaces the secret and hint in place and shows the new token once.
+    let rotated = send(&router, "POST", "/console/account/keys/rotate", Some(&admin), &[("key", key_id)]).await;
+    assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
+    let new_token = minted_token(&rotated.body);
+    assert_ne!(new_token, token);
+    let new_hint = &new_token[new_token.len() - 4..];
+    assert!(rotated.body.contains(&format!("...{new_hint}")), "{}", rotated.body);
+    assert_eq!(api_notes_with_key(&router, &token, Some("https://app.example.com"), Some("192.0.2.5")).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(api_notes_with_key(&router, &new_token, Some("https://app.example.com"), Some("192.0.2.5")).await, StatusCode::OK);
+
+    let after_rotate = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert!(!after_rotate.body.contains(&new_token), "{}", after_rotate.body);
+    assert!(after_rotate.body.contains(&format!("...{new_hint}")), "{}", after_rotate.body);
+
+    // Revoke redirects 303, removes the key from the account page, and invalidates the token.
+    let revoked = send(&router, "POST", "/console/account/keys/revoke", Some(&admin), &[("key", key_id)]).await;
+    assert_eq!(revoked.status, StatusCode::SEE_OTHER, "{}", revoked.body);
+    assert_eq!(revoked.location.as_deref(), Some("/console/account"));
+    assert_eq!(api_notes_with_key(&router, &new_token, Some("https://app.example.com"), Some("192.0.2.5")).await, StatusCode::UNAUTHORIZED);
+    let empty_after = send(&router, "GET", "/console/account", Some(&admin), &[]).await;
+    assert!(empty_after.body.contains("There are no API keys."), "{}", empty_after.body);
+}
+
+#[tokio::test]
+async fn an_admin_lists_and_revokes_a_users_api_keys() {
+    if !API_KEYS {
+        return;
+    }
+    let router = app().await;
+    let admin = sign_in(&router, "admin@example.com", PASSWORD).await;
+    let member = sign_in(&router, "member@example.com", PASSWORD).await;
+
+    // Member creates an API key on their account page.
+    let created = send(
+        &router,
+        "POST",
+        "/console/account/keys",
+        Some(&member),
+        &[
+            ("name", "member-ci"),
+            ("allowedOrigins", "https://member.example.com"),
+        ],
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let token = minted_token(&created.body);
+    let hint = &token[token.len() - 4..];
+
+    // Admin sees member's API key on member's user page.
+    let users = send(&router, "GET", "/console/users", Some(&admin), &[]).await;
+    let member_page = href_of(&users.body, "member@example.com").to_string();
+    let user_view = send(&router, "GET", &member_page, Some(&admin), &[]).await;
+    assert_eq!(user_view.status, StatusCode::OK, "{}", user_view.body);
+    assert!(user_view.body.contains("identity-user-api-keys"), "{}", user_view.body);
+    assert!(user_view.body.contains("member-ci"), "{}", user_view.body);
+    assert!(user_view.body.contains(&format!("...{hint}")), "{}", user_view.body);
+    assert!(user_view.body.contains("https://member.example.com"), "{}", user_view.body);
+
+    let revoke_action = format!("{member_page}/keys/revoke");
+    let ids = key_ids(&user_view.body, &revoke_action);
+    assert_eq!(ids.len(), 1, "{}", user_view.body);
+    let key_id = ids[0].clone();
+
+    // Auditor with users.read alone sees the key but no revoke button, and POST revoke is 403.
+    let role_reply = send(&router, "POST", "/console/roles/new", Some(&admin), &[("name", "auditor"), ("permissions", "identity.users.read")]).await;
+    assert_eq!(role_reply.status, StatusCode::SEE_OTHER, "{}", role_reply.body);
+    let roles = send(&router, "GET", "/console/roles", Some(&admin), &[]).await;
+    let auditor_role = href_of(&roles.body, "auditor").strip_prefix("/console/roles/").unwrap().to_string();
+    let auditor_user = send(&router, "POST", "/console/users/new", Some(&admin), &[("login", "auditor@example.com"), ("name", "Auditor"), ("password", PASSWORD)]).await;
+    assert_eq!(auditor_user.status, StatusCode::SEE_OTHER, "{}", auditor_user.body);
+    let auditor_page = auditor_user.location.clone().unwrap();
+    assert_eq!(send(&router, "POST", &format!("{auditor_page}/grant"), Some(&admin), &[("role", &auditor_role)]).await.status, StatusCode::SEE_OTHER);
+    let auditor = sign_in(&router, "auditor@example.com", PASSWORD).await;
+
+    let audit_view = send(&router, "GET", &member_page, Some(&auditor), &[]).await;
+    assert_eq!(audit_view.status, StatusCode::OK, "{}", audit_view.body);
+    assert!(audit_view.body.contains("member-ci"), "{}", audit_view.body);
+    assert!(!audit_view.body.contains(&revoke_action), "{}", audit_view.body);
+    let audit_revoke = send(&router, "POST", &revoke_action, Some(&auditor), &[("key", &key_id)]).await;
+    assert_eq!(audit_revoke.status, StatusCode::FORBIDDEN, "{}", audit_revoke.body);
+
+    // Admin revokes member's key: 303 redirect, key gone, token no longer valid.
+    let revoked = send(&router, "POST", &revoke_action, Some(&admin), &[("key", &key_id)]).await;
+    assert_eq!(revoked.status, StatusCode::SEE_OTHER, "{}", revoked.body);
+    assert_eq!(revoked.location.as_deref(), Some(member_page.as_str()));
+    let after = send(&router, "GET", &member_page, Some(&admin), &[]).await;
+    assert!(after.body.contains("The user has no API keys."), "{}", after.body);
+    let member_account = send(&router, "GET", "/console/account", Some(&member), &[]).await;
+    assert!(member_account.body.contains("There are no API keys."), "{}", member_account.body);
+    assert_eq!(api_notes_with_key(&router, &token, Some("https://member.example.com"), None).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_eleventh_api_key_create_in_a_minute_is_refused() {
+    if !API_KEYS {
+        return;
+    }
+    let router = app().await;
+    let member = sign_in(&router, "member@example.com", PASSWORD).await;
+    for i in 0..10 {
+        let name = format!("key-{i}");
+        let reply = send(&router, "POST", "/console/account/keys", Some(&member), &[("name", &name)]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+    let eleventh = send(&router, "POST", "/console/account/keys", Some(&member), &[("name", "key-10")]).await;
+    assert_limited(&eleventh);
 }
 `

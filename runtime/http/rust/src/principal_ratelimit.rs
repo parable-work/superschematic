@@ -7,7 +7,7 @@
 //! it fails closed. Past the limit the route answers 429 with `Retry-After`
 //! in whole seconds, at least 1.
 
-use crate::{error_response, ApiError, Principal};
+use crate::{error_response, ApiError, CredentialKind, Principal};
 use async_trait::async_trait;
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -59,8 +59,18 @@ impl PrincipalLimit {
         let principal = request
             .extensions()
             .get::<Principal>()
-            .map(|principal| principal.subject.clone())
-            .filter(|subject| !subject.is_empty());
+            .and_then(|principal| {
+                if let Some(credential) = &principal.credential {
+                    if credential.kind == CredentialKind::ApiKey && !credential.id.is_empty() {
+                        return Some(format!("key:{}", credential.id));
+                    }
+                }
+                if principal.subject.is_empty() {
+                    None
+                } else {
+                    Some(principal.subject.clone())
+                }
+            });
         let Some(principal) = principal else {
             return error_response(ApiError::new(
                 StatusCode::BAD_REQUEST,

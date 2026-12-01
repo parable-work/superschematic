@@ -51,6 +51,18 @@
           "required": false,
           "kind": "input",
           "target": "input.permissions"
+        },
+        {
+          "toolParameter": "allowedOrigins",
+          "required": false,
+          "kind": "input",
+          "target": "input.allowedOrigins"
+        },
+        {
+          "toolParameter": "allowedAddresses",
+          "required": false,
+          "kind": "input",
+          "target": "input.allowedAddresses"
         }
       ],
       "methodArgs": [
@@ -58,7 +70,7 @@
           "position": 0,
           "kind": "input",
           "target": "input",
-          "sources": ["name", "expiresInSeconds", "permissions"]
+          "sources": ["name", "expiresInSeconds", "permissions", "allowedOrigins", "allowedAddresses"]
         }
       ]
     },
@@ -67,6 +79,29 @@
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
       "methodName": "revokeApiKey",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "account.rotateApiKey",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account",
+      "methodName": "rotateApiKey",
       "isScoped": false,
       "arguments": [
         {

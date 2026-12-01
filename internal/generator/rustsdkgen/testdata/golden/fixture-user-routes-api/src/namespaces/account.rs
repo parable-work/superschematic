@@ -66,6 +66,11 @@ pub const REVOKE_SESSION_HTTP_METHOD: &str = "DELETE";
 /// The path of `AccountNamespace::revoke_session` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const REVOKE_SESSION_PATH_TEMPLATE: &str = "/api/auth/sessions/{id}";
+/// The HTTP method of `AccountNamespace::rotate_api_key`.
+pub const ROTATE_API_KEY_HTTP_METHOD: &str = "POST";
+/// The path of `AccountNamespace::rotate_api_key` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const ROTATE_API_KEY_PATH_TEMPLATE: &str = "/api/auth/keys/{id}/rotate";
 
 impl AccountNamespace {
     pub(crate) fn new(
@@ -263,6 +268,23 @@ impl AccountNamespace {
         let query_params: Vec<(String, String)> = Vec::new();
         self.client
             .request_json("DELETE", &path, &query_params, None, options)
+            .await
+    }
+    /// Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn rotate_api_key(
+        &self,
+        id: types::IdentityUUID,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<types::CreatedApiKey, SDKError> {
+        let path = format!("/api/auth/keys/{}/rotate", runtime::path_segment(&id));
+        let query_params: Vec<(String, String)> = Vec::new();
+        self.client
+            .request_json("POST", &path, &query_params, None, options)
             .await
     }
 }

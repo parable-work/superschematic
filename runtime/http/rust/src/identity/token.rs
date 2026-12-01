@@ -21,6 +21,8 @@ pub const API_KEY_PREFIX: &str = "key_";
 /// The length of an API key's text: the prefix, then [`TOKEN_BYTES`] random
 /// bytes as [`TOKEN_LENGTH`] characters of base64url without padding.
 pub const API_KEY_LENGTH: usize = API_KEY_PREFIX.len() + TOKEN_LENGTH;
+/// The trailing characters shown as an API key's display hint.
+pub const API_KEY_HINT_LENGTH: usize = 4;
 
 /// What starts an OAuth access token's text (#695).
 pub const OAUTH_ACCESS_TOKEN_PREFIX: &str = "oat_";
@@ -95,6 +97,17 @@ pub fn new_api_key() -> Result<String, NoRandomness> {
 /// test's own keys.
 pub fn api_key_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
     format!("{API_KEY_PREFIX}{}", token_from_bytes(bytes))
+}
+
+/// The display hint for an API key token: its last [`API_KEY_HINT_LENGTH`]
+/// characters (or the full token if shorter).
+pub fn api_key_hint(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() <= API_KEY_HINT_LENGTH {
+        token.to_owned()
+    } else {
+        chars[chars.len() - API_KEY_HINT_LENGTH..].iter().collect()
+    }
 }
 
 /// A new OAuth access token (#695): [`OAUTH_ACCESS_TOKEN_PREFIX`], then 32

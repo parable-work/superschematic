@@ -87,6 +87,7 @@ var userRouteOperations = map[string]userRouteOperation{
 	"register":         {"account", "POST", "/api/auth/register", "", true, false},
 	"createApiKey":     {"account", "POST", "/api/auth/keys", "", false, true},
 	"listApiKeys":      {"account", "GET", "/api/auth/keys", "", false, false},
+	"rotateApiKey":     {"account", "POST", "/api/auth/keys/{id}/rotate", "", false, true},
 	"revokeApiKey":     {"account", "DELETE", "/api/auth/keys/{id}", "", false, false},
 	"createUser":       {"account-admin", "POST", "/api/auth/admin/users", "identity.users.write", true, false},
 	"listUsers":        {"account-admin", "GET", "/api/auth/admin/users", "identity.users.read", false, false},
@@ -176,8 +177,8 @@ func TestUserRoutesTools(t *testing.T) {
 		} `json:"tools"`
 	}
 	readJSON(t, filepath.Join(outDir, "tools", "schema.json"), &document)
-	if len(userRouteOperations) != 27 {
-		t.Fatalf("userRouteOperations lists %d operations, want the 26 of the user model and greet", len(userRouteOperations))
+	if len(userRouteOperations) != 28 {
+		t.Fatalf("userRouteOperations lists %d operations, want the 27 of the user model and greet", len(userRouteOperations))
 	}
 	if len(document.Tools) != len(userRouteOperations) {
 		t.Errorf("tools/schema.json has %d tools, want %d", len(document.Tools), len(userRouteOperations))
@@ -217,8 +218,8 @@ func TestUserRoutesTools(t *testing.T) {
 			hidden++
 		}
 	}
-	if hidden != 6 {
-		t.Errorf("tools/schema.json hides %d tools, want the five that carry a password and createApiKey", hidden)
+	if hidden != 7 {
+		t.Errorf("tools/schema.json hides %d tools, want the five that carry a password, createApiKey and rotateApiKey", hidden)
 	}
 	requireToolSchemasMatchToolsutil(t, outDir, userRoutesAPI)
 }

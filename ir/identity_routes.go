@@ -68,14 +68,15 @@ const (
 	IdentityRegisterRateLimit       = 5
 	IdentityChangePasswordRateLimit = 10
 	IdentityCreateAPIKeyRateLimit   = 10
+	IdentityRotateAPIKeyRateLimit   = 10
 )
 
 // IdentityPasswordToolReason is the @mcp hidden reason of the operations
 // that carry a password.
 const IdentityPasswordToolReason = "It carries a password, which an agent does not hold."
 
-// IdentityAPIKeyToolReason is the @mcp hidden reason of createApiKey
-// (D114), whose answer is a credential.
+// IdentityAPIKeyToolReason is the @mcp hidden reason of createApiKey and
+// rotateApiKey (D114), whose answer is a credential.
 const IdentityAPIKeyToolReason = "It answers a credential, which an agent's context should not hold."
 
 // IdentityOAuthToolReason is the @mcp hidden reason of the OAuth routes
@@ -323,6 +324,11 @@ const (
 	// with APIKeys; the caller's keys that are not revoked, newest first,
 	// never a token.
 	IdentityOpListAPIKeys = "listApiKeys"
+	// IdentityOpRotateAPIKey is POST <path>/keys/{id}/rotate, to
+	// CreatedApiKey: @auth and rate-limited, only with APIKeys (D114). It
+	// needs a caller signed in with a session, replaces the live key's
+	// token in place, and answers the new token this once.
+	IdentityOpRotateAPIKey = "rotateApiKey"
 	// IdentityOpRevokeAPIKey is DELETE <path>/keys/{id}, to true: @auth,
 	// only with APIKeys; revokes a key of the caller's.
 	IdentityOpRevokeAPIKey = "revokeApiKey"
@@ -548,12 +554,15 @@ const (
 	// (optional; the config's longest when absent), permissions (string[],
 	// optional; every permission its user holds when absent).
 	IdentityCreateAPIKeyInputType = "CreateApiKeyInput"
-	// IdentityAPIKeyType (D114): id, name, permissions (string[], absent
-	// for a key that holds every permission of its user), createdAt,
-	// expiresAt, lastUsedAt (absent until its first request).
+	// IdentityAPIKeyType (D114): id, name, tokenHint (optional),
+	// permissions (string[], absent for a key that holds every permission
+	// of its user), allowedOrigins (string[], optional), allowedAddresses
+	// (string[], optional), createdAt, expiresAt, lastUsedAt (absent until
+	// its first request).
 	IdentityAPIKeyType = "ApiKey"
-	// IdentityCreatedAPIKeyType (D114): an ApiKey's id, name, permissions,
-	// createdAt and expiresAt, and token, a Secret string answered once.
+	// IdentityCreatedAPIKeyType (D114): an ApiKey's id, name, tokenHint,
+	// permissions, allowedOrigins, allowedAddresses, createdAt and
+	// expiresAt, and token, a Secret string answered once.
 	IdentityCreatedAPIKeyType = "CreatedApiKey"
 )
 
@@ -714,6 +723,7 @@ var identityOperationErrors = func() map[string][]IdentityRouteError {
 			invalidPermission,
 		},
 		IdentityOpListAPIKeys:          {unauthorized, byKey},
+		IdentityOpRotateAPIKey:         {unauthorized, byKey, crossOrigin, noKey},
 		IdentityOpRevokeAPIKey:         {unauthorized, byKey, crossOrigin, noKey},
 		IdentityOpGetOAuthRequest:      {unauthorized, byToken, noRequest},
 		IdentityOpApproveOAuthRequest:  {unauthorized, {403, IdentityCodeForbidden, "The caller is authenticated by an API key or an OAuth token, or names a permission the request does not ask for or they do not hold."}, crossOrigin, noRequest, badNonce, invalidPermission},

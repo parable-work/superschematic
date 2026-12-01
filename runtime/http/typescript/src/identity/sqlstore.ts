@@ -216,7 +216,10 @@ interface Names {
   apiKeyUser: string;
   apiKeyName: string;
   apiKeyTokenHash: string;
+  apiKeyTokenHint: string;
   apiKeyPermissions: string;
+  apiKeyAllowedOrigins: string;
+  apiKeyAllowedAddresses: string;
   apiKeyCreatedAt: string;
   apiKeyExpiresAt: string;
   apiKeyLastUsedAt: string;
@@ -304,7 +307,10 @@ export class SqlIdentityStore implements IdentityStore {
       apiKeyUser: k ? quote(k.columns.user) : '',
       apiKeyName: k ? quote(k.columns.name) : '',
       apiKeyTokenHash: k ? quote(k.columns.tokenHash) : '',
+      apiKeyTokenHint: k?.columns.tokenHint ? quote(k.columns.tokenHint) : '',
       apiKeyPermissions: k ? quote(k.columns.permissions) : '',
+      apiKeyAllowedOrigins: k?.columns.allowedOrigins ? quote(k.columns.allowedOrigins) : '',
+      apiKeyAllowedAddresses: k?.columns.allowedAddresses ? quote(k.columns.allowedAddresses) : '',
       apiKeyCreatedAt: k ? quote(k.columns.createdAt) : '',
       apiKeyExpiresAt: k ? quote(k.columns.expiresAt) : '',
       apiKeyLastUsedAt: k ? quote(k.columns.lastUsedAt) : '',
@@ -359,14 +365,18 @@ export class SqlIdentityStore implements IdentityStore {
     return new IdentityStoreError('no_api_keys', 'the schema has no API keys');
   }
 
+  private noApiKeyBindings(): IdentityStoreError {
+    return new IdentityStoreError('no_api_key_bindings', 'the API key table has no binding columns');
+  }
+
   /** The expression that reads a role's permissions as a JSON array. */
   private permissionsRead(alias: string): string {
     return this.listRead(alias, this.t.rolePermissions);
   }
 
-  /** The expression that reads a column of permissions as a JSON array, and as null when the column is. */
+  /** The expression that reads a column of strings as a JSON array, and as null when the column is. */
   private listRead(alias: string, name: string): string {
-    const column = `${alias}.${name}`;
+    const column = alias === '' ? name : `${alias}.${name}`;
     return this.dialect === 'postgres' ? `array_to_json(${column})::text` : column;
   }
 
@@ -776,45 +786,51 @@ export class SqlIdentityStore implements IdentityStore {
   }
 
   /**
-   * An API key's columns as apiKeyOf reads them, of the table aliased k: its
-   * id, user, name, permissions as a JSON array or null, createdAt,
-   * expiresAt, lastUsedAt and revokedAt.
+   * An API key's columns as apiKeyOf reads them (default alias `k`, or empty
+   * for RETURNING clauses), substituting NULL for optional columns omitted by
+   * older v1 descriptors.
    */
-  private apiKeyColumns(): string {
+  private apiKeyColumns(alias = 'k'): string {
     const t = this.t;
+    const ref = (col: string) => (alias === '' ? col : `${alias}.${col}`);
+    const hint = t.apiKeyTokenHint === '' ? 'NULL' : ref(t.apiKeyTokenHint);
+    const origins = t.apiKeyAllowedOrigins === '' ? 'NULL' : this.listRead(alias, t.apiKeyAllowedOrigins);
+    const addresses = t.apiKeyAllowedAddresses === '' ? 'NULL' : this.listRead(alias, t.apiKeyAllowedAddresses);
     return (
-      `k.${t.apiKeyId} AS "key_id", k.${t.apiKeyUser} AS "user_key", k.${t.apiKeyName} AS "key_name", ${this.listRead('k', t.apiKeyPermissions)} AS "key_permissions", ` +
-      `k.${t.apiKeyCreatedAt} AS "created_at", k.${t.apiKeyExpiresAt} AS "expires_at", k.${t.apiKeyLastUsedAt} AS "last_used_at", k.${t.apiKeyRevokedAt} AS "revoked_at"`
+      `${ref(t.apiKeyId)} AS "key_id", ${ref(t.apiKeyUser)} AS "user_key", ${ref(t.apiKeyName)} AS "key_name", ${hint} AS "token_hint", ` +
+      `${this.listRead(alias, t.apiKeyPermissions)} AS "key_permissions", ${origins} AS "allowed_origins", ${addresses} AS "allowed_addresses", ` +
+      `${ref(t.apiKeyCreatedAt)} AS "created_at", ${ref(t.apiKeyExpiresAt)} AS "expires_at", ${ref(t.apiKeyLastUsedAt)} AS "last_used_at", ${ref(t.apiKeyRevokedAt)} AS "revoked_at"`
     );
   }
 
-  /** The API key a row of apiKeyColumns holds. Null permissions stay null, every permission its user holds; anything else is the list the key names. */
+  private parseNullableList(raw: unknown, id: string, what: string): string[] | null {
+    if (raw === null || raw === undefined) return null;
+    if (raw === '') return [];
+    let parsed: unknown;
+    try {
+      parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (error) {
+      throw new Error(`identity: read API key ${id}'s ${what}: ${(error as Error).message}`, { cause: error });
+    }
+    if (parsed === null) return null;
+    if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) {
+      throw new Error(`identity: read API key ${id}'s ${what}: they are not a list of strings`);
+    }
+    return parsed as string[];
+  }
+
+  /** The API key a row of apiKeyColumns holds. Null list columns stay null. */
   private apiKeyOf(row: SqlRow): StoredApiKey {
     const id = this.apiKeyKey.toWire(row.key_id);
-    let permissions: string[] | null = null;
-    const raw = row.key_permissions;
-    if (raw !== null && raw !== undefined) {
-      permissions = [];
-      if (raw !== '') {
-        let parsed: unknown;
-        try {
-          parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        } catch (error) {
-          throw new Error(`identity: read API key ${id}'s permissions: ${(error as Error).message}`, { cause: error });
-        }
-        if (parsed !== null) {
-          if (!Array.isArray(parsed) || parsed.some(p => typeof p !== 'string')) {
-            throw new Error(`identity: read API key ${id}'s permissions: they are not a list of strings`);
-          }
-          permissions = parsed as string[];
-        }
-      }
-    }
+    const hint = row.token_hint === null || row.token_hint === undefined ? null : textOf(row.token_hint);
     return {
       id,
       userId: this.userKey.toWire(row.user_key),
       name: textOf(row.key_name),
-      permissions,
+      tokenHint: hint === '' ? null : hint,
+      permissions: this.parseNullableList(row.key_permissions, id, 'permissions'),
+      allowedOrigins: this.parseNullableList(row.allowed_origins, id, 'allowedOrigins'),
+      allowedAddresses: this.parseNullableList(row.allowed_addresses, id, 'allowedAddresses'),
       createdAt: timeOf(row.created_at)!,
       expiresAt: timeOf(row.expires_at)!,
       lastUsedAt: timeOf(row.last_used_at),
@@ -824,27 +840,72 @@ export class SqlIdentityStore implements IdentityStore {
 
   createApiKey(key: NewApiKeyRow): Promise<StoredApiKey> {
     if (!this.hasApiKeys()) return Promise.reject(this.noApiKeys());
+    const t = this.t;
+    const allowedOrigins = key.allowedOrigins === undefined || key.allowedOrigins === null ? null : [...key.allowedOrigins];
+    const allowedAddresses = key.allowedAddresses === undefined || key.allowedAddresses === null ? null : [...key.allowedAddresses];
+    if ((allowedOrigins !== null && allowedOrigins.length > 0 && t.apiKeyAllowedOrigins === '') || (allowedAddresses !== null && allowedAddresses.length > 0 && t.apiKeyAllowedAddresses === '')) {
+      return Promise.reject(this.noApiKeyBindings());
+    }
     const user = this.userKey.toDB(key.userId);
     if (user === undefined) return Promise.reject(this.notFound('user'));
     const store = this;
-    const t = this.t;
-    // Null permissions are written as null, which no placeholder of the
-    // array's expression carries.
     const permissions = key.permissions === null ? null : [...key.permissions];
+    const cols = [t.apiKeyUser, t.apiKeyName, t.apiKeyTokenHash];
+    const vals = ['?', '?', '?'];
     const params: SqlParam[] = [user, key.name, key.tokenHash];
-    if (permissions !== null) params.push(JSON.stringify(permissions));
+    const rawHint = key.tokenHint ?? null;
+    let storedHint: string | null = null;
+    if (t.apiKeyTokenHint !== '') {
+      cols.push(t.apiKeyTokenHint);
+      if (rawHint === null || rawHint === '') {
+        vals.push('NULL');
+      } else {
+        vals.push('?');
+        params.push(rawHint);
+        storedHint = rawHint;
+      }
+    }
+    cols.push(t.apiKeyPermissions);
+    if (permissions === null) {
+      vals.push('NULL');
+    } else {
+      vals.push(this.permissionsWrite());
+      params.push(JSON.stringify(permissions));
+    }
+    if (t.apiKeyAllowedOrigins !== '') {
+      cols.push(t.apiKeyAllowedOrigins);
+      if (allowedOrigins === null) {
+        vals.push('NULL');
+      } else {
+        vals.push(this.permissionsWrite());
+        params.push(JSON.stringify(allowedOrigins));
+      }
+    }
+    if (t.apiKeyAllowedAddresses !== '') {
+      cols.push(t.apiKeyAllowedAddresses);
+      if (allowedAddresses === null) {
+        vals.push('NULL');
+      } else {
+        vals.push(this.permissionsWrite());
+        params.push(JSON.stringify(allowedAddresses));
+      }
+    }
+    cols.push(t.apiKeyCreatedAt, t.apiKeyExpiresAt);
+    vals.push('?', '?');
     params.push(timeParam(key.createdAt), timeParam(key.expiresAt));
     return this.run(function* () {
       const inserted = yield* rows(
-        `INSERT INTO ${t.apiKey} (${t.apiKeyUser}, ${t.apiKeyName}, ${t.apiKeyTokenHash}, ${t.apiKeyPermissions}, ${t.apiKeyCreatedAt}, ${t.apiKeyExpiresAt}) ` +
-          `VALUES (?, ?, ?, ${permissions === null ? 'NULL' : store.permissionsWrite()}, ?, ?) RETURNING ${t.apiKeyId} AS "key_id"`,
+        `INSERT INTO ${t.apiKey} (${cols.join(', ')}) VALUES (${vals.join(', ')}) RETURNING ${t.apiKeyId} AS "key_id"`,
         params
       );
       return {
         id: store.apiKeyKey.toWire(inserted[0]!.key_id),
         userId: store.userKey.toWire(user),
         name: key.name,
+        tokenHint: storedHint,
         permissions,
+        allowedOrigins,
+        allowedAddresses,
         createdAt: key.createdAt,
         expiresAt: key.expiresAt,
         lastUsedAt: null,
@@ -926,6 +987,37 @@ export class SqlIdentityStore implements IdentityStore {
         [timeParam(at), id, user]
       );
       if (changed === 0) throw store.notFound('API key');
+    });
+  }
+
+  rotateApiKey(userId: string, keyId: string, tokenHash: string, tokenHint: string | null, now: Date): Promise<StoredApiKey> {
+    if (!this.hasApiKeys()) return Promise.reject(this.noApiKeys());
+    const user = this.userKey.toDB(userId);
+    if (user === undefined) return Promise.reject(this.notFound('user'));
+    const id = this.apiKeyKey.toDB(keyId);
+    if (id === undefined) return Promise.reject(this.notFound('API key'));
+    const store = this;
+    const t = this.t;
+    const sets = [`${t.apiKeyTokenHash} = ?`];
+    const params: SqlParam[] = [tokenHash];
+    if (t.apiKeyTokenHint !== '') {
+      if (tokenHint === null || tokenHint === '') {
+        sets.push(`${t.apiKeyTokenHint} = NULL`);
+      } else {
+        sets.push(`${t.apiKeyTokenHint} = ?`);
+        params.push(tokenHint);
+      }
+    }
+    params.push(id, user, timeParam(now));
+    return this.run(function* () {
+      const updated = yield* rows(
+        `UPDATE ${t.apiKey} SET ${sets.join(', ')} ` +
+          `WHERE ${t.apiKeyId} = ? AND ${t.apiKeyUser} = ? AND ${t.apiKeyRevokedAt} IS NULL AND ${t.apiKeyExpiresAt} > ? ` +
+          `RETURNING ${store.apiKeyColumns('')}`,
+        params
+      );
+      if (updated.length === 0) throw store.notFound('API key');
+      return store.apiKeyOf(updated[0]!);
     });
   }
 

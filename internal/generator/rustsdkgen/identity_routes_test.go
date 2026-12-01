@@ -63,7 +63,7 @@ var userRoutesPasswordTools = []string{"login", "register", "changePassword", "c
 // userRoutesCredentialTools are the operations whose answer is a
 // credential, which the user model's sets hide from an agent with a reason
 // of their own (D114).
-var userRoutesCredentialTools = []string{"createApiKey"}
+var userRoutesCredentialTools = []string{"createApiKey", "rotateApiKey"}
 
 // TestUserRoutesAreSDKMethodsAndTools: the Rust SDK treats the user
 // model's operations as any other, though the identity runtime serves
@@ -89,7 +89,7 @@ func TestUserRoutesAreSDKMethodsAndTools(t *testing.T) {
 		"account-admin.grant_role", "account-admin.list_roles", "account-admin.list_user_api_keys", "account-admin.list_users",
 		"account-admin.revoke_role", "account-admin.revoke_user_api_key", "account-admin.set_user_password", "account-admin.update_role",
 		"account.capabilities", "account.change_password", "account.create_api_key", "account.list_api_keys", "account.list_sessions", "account.login", "account.logout",
-		"account.me", "account.register", "account.revoke_api_key", "account.revoke_session",
+		"account.me", "account.register", "account.revoke_api_key", "account.revoke_session", "account.rotate_api_key",
 		"greeting.greet",
 	}
 	if !slices.Equal(methods, want) {
@@ -136,7 +136,7 @@ func TestUserRoutesAreSDKMethodsAndTools(t *testing.T) {
 		}
 	}
 	slices.Sort(hiddenTools)
-	if want := []string{"changePassword", "createApiKey", "createUser", "login", "register", "setUserPassword"}; !slices.Equal(hiddenTools, want) {
+	if want := []string{"changePassword", "createApiKey", "createUser", "login", "register", "rotateApiKey", "setUserPassword"}; !slices.Equal(hiddenTools, want) {
 		t.Errorf("hidden tools = %v, want %v", hiddenTools, want)
 	}
 	slices.Sort(tools)

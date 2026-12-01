@@ -64,6 +64,14 @@ pub async fn can_account_revoke_api_key(cx: &Cx) -> Result<Option<Principal>, Ap
     crate::admit(cx, &operations::ACCOUNT_REVOKE_API_KEY).await
 }
 
+/// Admits the caller of account.rotateApiKey as its route does: 401 without one, 403
+/// never. The caller, for the implementation.
+/// It has no in-process call: the identity runtime serves it, as one of the
+/// user model's operations (D50).
+pub async fn can_account_rotate_api_key(cx: &Cx) -> Result<Option<Principal>, ApiError> {
+    crate::admit(cx, &operations::ACCOUNT_ROTATE_API_KEY).await
+}
+
 /// Admits the caller of account.login as its route does: it needs none, so
 /// `Ok(None)`.
 /// It has no in-process call: the identity runtime serves it, as one of the

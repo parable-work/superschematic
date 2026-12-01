@@ -42,11 +42,11 @@ func TestBuildCommand_FillsTheUserRouteSets(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, map[string]int{"Account": 11, "AccountAdmin": 15}, counts)
+	assert.Equal(t, map[string]int{"Account": 12, "AccountAdmin": 15}, counts)
 	assert.Equal(t, map[string][]string{
 		"Account": {
 			"login", "logout", "me", "capabilities", "changePassword", "listSessions", "revokeSession", "register",
-			"createApiKey", "listApiKeys", "revokeApiKey",
+			"createApiKey", "listApiKeys", "rotateApiKey", "revokeApiKey",
 		},
 		"AccountAdmin": {
 			"createUser", "listUsers", "getUser", "disableUser", "enableUser", "approveUser", "setUserPassword",
@@ -78,7 +78,7 @@ func TestBuildCommand_WithDepsBuildsTheUserRoutes(t *testing.T) {
 	openapi, err := os.ReadFile(filepath.Join(apiDir, "openapi.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(openapi), `"/api/auth/login"`)
-	for _, path := range []string{"/api/auth/keys", "/api/auth/keys/{id}", "/api/auth/admin/users/{id}/keys", "/api/auth/admin/users/{id}/keys/{keyId}"} {
+	for _, path := range []string{"/api/auth/keys", "/api/auth/keys/{id}/rotate", "/api/auth/keys/{id}", "/api/auth/admin/users/{id}/keys", "/api/auth/admin/users/{id}/keys/{keyId}"} {
 		assert.Contains(t, string(openapi), `"`+path+`"`, "the OpenAPI document describes the API key route")
 	}
 	catalog, err := os.ReadFile(filepath.Join(apiDir, "permissions.json"))

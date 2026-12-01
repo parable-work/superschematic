@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/middleware"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -119,5 +120,39 @@ func TestPrincipalRateLimit(t *testing.T) {
 		w := httptest.NewRecorder()
 		principalLimited(&countingStore{err: context.Canceled}, 10).ServeHTTP(w, r)
 		assert.Empty(t, w.Body.String())
+	})
+	t.Run("API keys of the same user spend independent budgets", func(t *testing.T) {
+		store := &countingStore{retry: time.Second}
+		h := principalLimited(store, 2)
+		asCaller := func(caller session.Caller) *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/api/orders", nil)
+			return r.WithContext(session.ContextWithCaller(r.Context(), caller))
+		}
+		key1 := session.Caller{Subject: "ana", Kind: access.KindUser, Credential: &access.Credential{Kind: access.CredentialAPIKey, ID: "key-1"}}
+		key2 := session.Caller{Subject: "ana", Kind: access.KindUser, Credential: &access.Credential{Kind: access.CredentialAPIKey, ID: "key-2"}}
+		oauth := session.Caller{Subject: "ana", Kind: access.KindUser, Credential: &access.Credential{Kind: access.CredentialOAuth, ID: "grant-1"}}
+
+		for range 2 {
+			w, _ := serve(t, h, asCaller(key1))
+			assert.Equal(t, http.StatusNoContent, w.Code)
+		}
+		w, _ := serve(t, h, asCaller(key1))
+		assert.Equal(t, http.StatusTooManyRequests, w.Code)
+
+		// Second API key of the same user has its own budget.
+		w, _ = serve(t, h, asCaller(key2))
+		assert.Equal(t, http.StatusNoContent, w.Code)
+
+		// Session and OAuth callers still share the subject bucket.
+		w, _ = serve(t, h, requestAs("ana"))
+		assert.Equal(t, http.StatusNoContent, w.Code)
+		w, _ = serve(t, h, asCaller(oauth))
+		assert.Equal(t, http.StatusNoContent, w.Code)
+		w, _ = serve(t, h, requestAs("ana"))
+		assert.Equal(t, http.StatusTooManyRequests, w.Code)
+
+		assert.Equal(t, 3, store.counts[[2]string{"POST /api/orders", "key:key-1"}])
+		assert.Equal(t, 1, store.counts[[2]string{"POST /api/orders", "key:key-2"}])
+		assert.Equal(t, 3, store.counts[[2]string{"POST /api/orders", "ana"}])
 	})
 }

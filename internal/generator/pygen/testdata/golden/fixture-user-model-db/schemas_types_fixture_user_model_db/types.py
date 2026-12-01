@@ -1803,8 +1803,17 @@ class UserApiKey(BaseModel):
     # The SHA-256 of the key's token, which only its holder has.
     token_hash: CryptoSHA256 = Field(..., alias="tokenHash", serialization_alias="tokenHash")
 
+    # The trailing characters of the key's token, shown so its user can recognize it.
+    token_hint: Optional[str] = Field(default=None, alias="tokenHint", serialization_alias="tokenHint")
+
     # The permissions the key was made with, each held while its user holds it; null for every permission its user holds.
     permissions: Optional[List[str]] = Field(default=None, alias="permissions", serialization_alias="permissions")
+
+    # The HTTP origins allowed to use the key; null for any origin.
+    allowed_origins: Optional[List[str]] = Field(default=None, alias="allowedOrigins", serialization_alias="allowedOrigins")
+
+    # The client IP addresses or CIDRs allowed to use the key; null for any address.
+    allowed_addresses: Optional[List[str]] = Field(default=None, alias="allowedAddresses", serialization_alias="allowedAddresses")
 
     created_at: TemporalDateTime = Field(..., alias="createdAt", serialization_alias="createdAt")
 
@@ -1881,6 +1890,13 @@ class UserApiKey(BaseModel):
             if re.search(r"^[0-9a-f]{64}\Z", str(self.token_hash)) is None:
                 errors.add_field_error("token_hash", "pattern", "invalid format")
 
+        # Validate tokenHint
+        if self.token_hint is not None:
+            try:
+                TypeAdapter(str).validate_python(self.token_hint)
+            except PydanticValidationError as e:
+                errors.add_field_error("token_hint", "invalid", str(e))
+
         # Validate permissions
         if self.permissions is not None:
             # A None entry is reported at its own index below; the whole-value
@@ -1895,6 +1911,36 @@ class UserApiKey(BaseModel):
                 for index, item in enumerate(self.permissions):
                     if item is None:
                         errors.add_field_error(f"permissions[{index}]", "required", "required field")
+
+        # Validate allowedOrigins
+        if self.allowed_origins is not None:
+            # A None entry is reported at its own index below; the whole-value
+            # check would repeat it at the field.
+            if not (isinstance(self.allowed_origins, list) and None in self.allowed_origins):
+                try:
+                    TypeAdapter(List[str]).validate_python(self.allowed_origins)
+                except PydanticValidationError as e:
+                    errors.add_field_error("allowed_origins", "invalid", str(e))
+
+            if isinstance(self.allowed_origins, list):
+                for index, item in enumerate(self.allowed_origins):
+                    if item is None:
+                        errors.add_field_error(f"allowed_origins[{index}]", "required", "required field")
+
+        # Validate allowedAddresses
+        if self.allowed_addresses is not None:
+            # A None entry is reported at its own index below; the whole-value
+            # check would repeat it at the field.
+            if not (isinstance(self.allowed_addresses, list) and None in self.allowed_addresses):
+                try:
+                    TypeAdapter(List[str]).validate_python(self.allowed_addresses)
+                except PydanticValidationError as e:
+                    errors.add_field_error("allowed_addresses", "invalid", str(e))
+
+            if isinstance(self.allowed_addresses, list):
+                for index, item in enumerate(self.allowed_addresses):
+                    if item is None:
+                        errors.add_field_error(f"allowed_addresses[{index}]", "required", "required field")
 
         # Validate createdAt
         if self.created_at is None:
@@ -1921,6 +1967,9 @@ class UserApiKey(BaseModel):
         if by_alias:
             return errors._with_field_names({
                 "token_hash": "tokenHash",
+                "token_hint": "tokenHint",
+                "allowed_origins": "allowedOrigins",
+                "allowed_addresses": "allowedAddresses",
                 "created_at": "createdAt",
                 "expires_at": "expiresAt",
                 "last_used_at": "lastUsedAt",

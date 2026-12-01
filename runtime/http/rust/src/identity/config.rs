@@ -385,7 +385,7 @@ fn take<'a, const N: usize>(
 /// Refuses an origin that is not `scheme://host[:port]`, the form a
 /// browser's `Origin` header has and the cross-origin check compares with:
 /// no path (a trailing slash included), query, fragment or user.
-fn check_origin(origin: &str) -> Result<(), String> {
+pub(crate) fn check_origin(origin: &str) -> Result<(), String> {
     let parts = origin_parts(origin).ok_or_else(|| format!("{origin:?} is not a URL"))?;
     if parts.scheme.is_empty() || parts.host.is_empty() || parts.opaque {
         return Err(format!("{origin:?} is not scheme://host[:port]"));

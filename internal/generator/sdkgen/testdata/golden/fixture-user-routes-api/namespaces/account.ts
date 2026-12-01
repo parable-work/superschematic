@@ -135,6 +135,29 @@ export class AccountNamespace {
   }
 
   /**
+   * Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns CreatedApiKey
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async rotateApiKey(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<CreatedApiKey> {
+    // Make POST request
+    const result = await this.client.post<CreatedApiKey>(
+      `/api/auth/keys/${encodeURIComponent(id)}/rotate`,
+      undefined,
+      { ...toRequestOptions(signal) }
+    );
+    return parseCreatedApiKeyFromJSON(result);
+  }
+
+  /**
    * Signs a user in with their login and password and starts a session. A bearer session answers its token; a cookie session sets the session cookie and answers none.
    * @param input - Request payload
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward

@@ -97,6 +97,8 @@ const OAUTH_TOKEN_NOT_HELD_MESSAGE: &str =
 const API_KEY_NOT_HELD_MESSAGE: &str = "An API key names only permissions its user holds";
 const NO_API_KEYS_MESSAGE: &str =
     "API keys are not available: this database's types hold no API key table";
+const NO_API_KEY_BINDINGS_MESSAGE: &str =
+    "API key bindings are not available: this database's API key table holds no binding columns";
 const NO_ROLE_PROPOSALS_MESSAGE: &str =
     "Role proposals are not available: this database's types hold no role proposal table";
 const SELF_APPROVAL_MESSAGE: &str = "The proposer cannot approve their own role proposal";
@@ -119,6 +121,10 @@ pub(crate) fn api_key_not_held(permissions: Vec<String>) -> ApiError {
 
 pub(crate) fn no_api_keys() -> ApiError {
     ApiError::not_found(NO_API_KEYS_MESSAGE)
+}
+
+pub(crate) fn no_api_key_bindings() -> ApiError {
+    ApiError::not_found(NO_API_KEY_BINDINGS_MESSAGE)
 }
 
 pub(crate) fn no_role_proposals() -> ApiError {
@@ -177,6 +183,7 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::NotFound => not_found(what),
         StoreError::NoRoles => ApiError::not_found("The schema has no roles"),
         StoreError::NoApiKeys => no_api_keys(),
+        StoreError::NoApiKeyBindings => no_api_key_bindings(),
         StoreError::NoRoleProposals => no_role_proposals(),
         StoreError::NoOAuth => no_oauth(),
         StoreError::RoleNameTaken => ApiError::conflict("The role name is taken"),

@@ -174,11 +174,17 @@ func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.Fie
 			"Lists the caller's API keys that are not revoked, newest first, each without its token.")
 		list.TypeRef.IsArray = true
 		list.Auth = true
+		rotate := e.operation(ir.IdentityOpRotateAPIKey, "POST", keys+"/{id}/rotate", ir.IdentityCreatedAPIKeyType,
+			"Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.")
+		e.pathArgument(rotate, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
+		rotate.Auth = true
+		rateLimited(rotate, ir.IdentityRotateAPIKeyRateLimit)
+		rotate.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: ir.IdentityAPIKeyToolReason}
 		revoke := e.operation(ir.IdentityOpRevokeAPIKey, "DELETE", keys+"/{id}", "boolean",
 			"Revokes an API key of the caller's, which authenticates no request after. It answers true.")
 		e.pathArgument(revoke, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
 		revoke.Auth = true
-		ops = append(ops, create, list, revoke)
+		ops = append(ops, create, list, rotate, revoke)
 	}
 	if cfg.OAuth != nil && !cfg.NoLogin {
 		ops = append(ops, e.oauthOperations(path)...)
@@ -583,8 +589,12 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 		expires := field("expiresInSeconds", "Generic.Int64", false, "How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.")
 		subset := field("permissions", "string", false, "The permissions the key holds, each of which the caller holds; every permission the caller holds, as their roles change, when absent.")
 		subset.TypeRef.IsArray = true
-		td = input(name, "What createApiKey takes: the key's name, how long it lives, and the subset of the caller's permissions it holds.",
-			keyName, expires, subset)
+		origins := field("allowedOrigins", "string", false, "HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.")
+		origins.TypeRef.IsArray = true
+		addresses := field("allowedAddresses", "string", false, "Client IP addresses or CIDRs allowed to use the key; any address when absent.")
+		addresses.TypeRef.IsArray = true
+		td = input(name, "What createApiKey takes: the key's name, how long it lives, the subset of the caller's permissions it holds, and optional origin and address bindings.",
+			keyName, expires, subset, origins, addresses)
 	case ir.IdentityAPIKeyType:
 		td = output(name, "An API key as its user and an administrator see it: never its token.",
 			apiKeyFields()...)
@@ -655,15 +665,23 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 	return td
 }
 
-// apiKeyFields are an ApiKey's fields (D114): its id, its name, the
-// permissions it was made with, and its times, lastUsedAt last.
+// apiKeyFields are an ApiKey's fields (D114): its id, its name, its token
+// hint, the permissions and bindings it was made with, and its times,
+// lastUsedAt last.
 func apiKeyFields() []*ir.FieldDef {
 	subset := field("permissions", "string", false, "The permissions the key was made with, each held while its user holds it; absent for a key that holds every permission of its user.")
 	subset.TypeRef.IsArray = true
+	origins := field("allowedOrigins", "string", false, "HTTP origins allowed to use the key; absent for any origin.")
+	origins.TypeRef.IsArray = true
+	addresses := field("allowedAddresses", "string", false, "Client IP addresses or CIDRs allowed to use the key; absent for any address.")
+	addresses.TypeRef.IsArray = true
 	return []*ir.FieldDef{
 		field("id", ir.IdentityAPIKeyKeyScalar, true, ""),
 		field("name", "string", true, "What its user calls the key."),
+		field("tokenHint", "string", false, "The trailing characters of the key's token, for display."),
 		subset,
+		origins,
+		addresses,
 		field("createdAt", "Temporal.DateTime", true, "When the key was made."),
 		field("expiresAt", "Temporal.DateTime", true, "When the key ends."),
 		field("lastUsedAt", "Temporal.DateTime", false, "When the key last authenticated a request; absent until it has."),

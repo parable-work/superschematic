@@ -22,6 +22,7 @@ type FixtureUserRoutesApiSDK struct {
 	// - Register: Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does.
 	// - RevokeApiKey: Revokes an API key of the caller's, which authenticates no request after. It answers true. Requires authentication.
 	// - RevokeSession: Revokes a session of the caller's, which authenticates no request after. It answers true. Requires authentication.
+	// - RotateApiKey: Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. Requires authentication.
 	AccountNamespace *namespaces.AccountNamespace
 	// AccountAdminNamespace exposes account-admin namespace operations.
 	//

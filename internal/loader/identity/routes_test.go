@@ -350,9 +350,10 @@ func TestExpandRoutesAPIKeys(t *testing.T) {
 	wantSessions := []route{
 		{name: "createApiKey", method: "POST", path: "auth/keys", result: "CreatedApiKey", args: "input:CreateApiKeyInput", rule: "auth", rateLimit: 10, credential: true},
 		{name: "listApiKeys", method: "GET", path: "auth/keys", result: "ApiKey", array: true, rule: "auth"},
+		{name: "rotateApiKey", method: "POST", path: "auth/keys/{id}/rotate", result: "CreatedApiKey", args: "id:Identity.UUID", rule: "auth", rateLimit: 10, credential: true},
 		{name: "revokeApiKey", method: "DELETE", path: "auth/keys/{id}", result: "boolean", args: "id:Identity.UUID", rule: "auth"},
 	}
-	if len(sessions) != 10 || !reflect.DeepEqual(sessions[7:], wantSessions) {
+	if len(sessions) != 11 || !reflect.DeepEqual(sessions[7:], wantSessions) {
 		t.Errorf("@userSessions({ apiKeys: true }) operations after its seven:\n got %+v\nwant %+v", sessions, wantSessions)
 	}
 
@@ -366,9 +367,9 @@ func TestExpandRoutesAPIKeys(t *testing.T) {
 	}
 
 	for name, fields := range map[string]string{
-		"CreateApiKeyInput": "name:string!,expiresInSeconds:Generic.Int64,permissions:string[]",
-		"ApiKey":            "id:Identity.UUID!,name:string!,permissions:string[],createdAt:Temporal.DateTime!,expiresAt:Temporal.DateTime!,lastUsedAt:Temporal.DateTime",
-		"CreatedApiKey":     "id:Identity.UUID!,name:string!,permissions:string[],createdAt:Temporal.DateTime!,expiresAt:Temporal.DateTime!,token:string!*",
+		"CreateApiKeyInput": "name:string!,expiresInSeconds:Generic.Int64,permissions:string[],allowedOrigins:string[],allowedAddresses:string[]",
+		"ApiKey":            "id:Identity.UUID!,name:string!,tokenHint:string,permissions:string[],allowedOrigins:string[],allowedAddresses:string[],createdAt:Temporal.DateTime!,expiresAt:Temporal.DateTime!,lastUsedAt:Temporal.DateTime",
+		"CreatedApiKey":     "id:Identity.UUID!,name:string!,tokenHint:string,permissions:string[],allowedOrigins:string[],allowedAddresses:string[],createdAt:Temporal.DateTime!,expiresAt:Temporal.DateTime!,token:string!*",
 	} {
 		td := api.Types[name]
 		if got := fieldsOf(td); got != fields {

@@ -2598,11 +2598,33 @@
           "type": "TEXT"
         },
         {
+          "name": "token_hint",
+          "nullable": true,
+          "origin": "UserApiKey.tokenHint",
+          "type": "TEXT"
+        },
+        {
           "element": "TEXT",
           "holds": "list",
           "name": "permissions",
           "nullable": true,
           "origin": "UserApiKey.permissions",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "allowed_origins",
+          "nullable": true,
+          "origin": "UserApiKey.allowedOrigins",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "allowed_addresses",
+          "nullable": true,
+          "origin": "UserApiKey.allowedAddresses",
           "type": "TEXT"
         },
         {

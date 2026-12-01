@@ -4,6 +4,22 @@
       "ApiKey": {
         "description": "An API key as its user and an administrator see it: never its token.",
         "properties": {
+          "allowedAddresses": {
+            "description": "Client IP addresses or CIDRs allowed to use the key; absent for any address.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "allowedOrigins": {
+            "description": "HTTP origins allowed to use the key; absent for any origin.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "createdAt": {
             "description": "When the key was made.",
             "format": "date-time",
@@ -36,6 +52,11 @@
             },
             "nullable": true,
             "type": "array"
+          },
+          "tokenHint": {
+            "description": "The trailing characters of the key's token, for display.",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -85,8 +106,24 @@
         "type": "object"
       },
       "CreateApiKeyInput": {
-        "description": "What createApiKey takes: the key's name, how long it lives, and the subset of the caller's permissions it holds.",
+        "description": "What createApiKey takes: the key's name, how long it lives, the subset of the caller's permissions it holds, and optional origin and address bindings.",
         "properties": {
+          "allowedAddresses": {
+            "description": "Client IP addresses or CIDRs allowed to use the key; any address when absent.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "allowedOrigins": {
+            "description": "HTTP origins (scheme://host[:port]) allowed to use the key; any origin when absent.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "expiresInSeconds": {
             "description": "How long the key lives, in seconds, from 1 to the longest the API's identity config allows; that longest when absent.",
             "format": "int64",
@@ -147,6 +184,22 @@
       "CreatedApiKey": {
         "description": "An API key just made, with its token, which is answered once.",
         "properties": {
+          "allowedAddresses": {
+            "description": "Client IP addresses or CIDRs allowed to use the key; absent for any address.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "allowedOrigins": {
+            "description": "HTTP origins allowed to use the key; absent for any origin.",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "createdAt": {
             "description": "When the key was made.",
             "format": "date-time",
@@ -176,6 +229,11 @@
           },
           "token": {
             "description": "The key's token, sent as Authorization: Bearer. It is answered this once; the database keeps its hash.",
+            "type": "string"
+          },
+          "tokenHint": {
+            "description": "The trailing characters of the key's token, for display.",
+            "nullable": true,
             "type": "string"
           }
         },
@@ -2545,6 +2603,107 @@
           }
         ],
         "summary": "revokeApiKey",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/auth/keys/{id}/rotate": {
+      "post": {
+        "description": "Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.",
+        "operationId": "AccountRotateApiKeyHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CreatedApiKey"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "unauthorized: The request carries no usable session or API key."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "forbidden: The caller is authenticated by an API key, which does not act on its own account. cross_origin: The cross-origin check refused a cookie request."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: No API key of the caller's has the id, or it is revoked."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "rotateApiKey",
         "tags": [
           "account"
         ]

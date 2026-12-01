@@ -100,6 +100,12 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .apply(identity_handler(&identity_service, identity::OP_REVOKE_API_KEY));
     router = router.route("/api/auth/keys/{id}", route);
     let route = RouteControls::under(transport)
+        .rate_limiter(limits.of(&crate::operations::ACCOUNT_ROTATE_API_KEY))
+        .authorize(Arc::clone(&authenticator), &[])
+        .operation("rotateApiKey")
+        .apply(identity_handler(&identity_service, identity::OP_ROTATE_API_KEY));
+    router = router.route("/api/auth/keys/{id}/rotate", route);
+    let route = RouteControls::under(transport)
         .rate_limiter(limits.of(&crate::operations::ACCOUNT_LOGIN))
         .apply(identity_handler(&identity_service, identity::OP_LOGIN));
     router = router.route("/api/auth/login", route);

@@ -18,12 +18,14 @@ const (
 	TokenLength = 43
 )
 
-// APIKeyPrefix starts an API key's text (D114), and APIKeyLength is the
+// APIKeyPrefix starts an API key's text (D114), APIKeyLength is the
 // text's length: the prefix, then TokenBytes random bytes as TokenLength
-// characters of base64url without padding.
+// characters of base64url without padding, and APIKeyHintLength is the
+// trailing suffix shown as tokenHint.
 const (
-	APIKeyPrefix = "key_"
-	APIKeyLength = len(APIKeyPrefix) + TokenLength
+	APIKeyPrefix     = "key_"
+	APIKeyLength     = len(APIKeyPrefix) + TokenLength
+	APIKeyHintLength = 4
 )
 
 // OAuthAccessTokenPrefix and OAuthRefreshTokenPrefix start OAuth access
@@ -65,6 +67,15 @@ func NewAPIKey(r io.Reader) (string, error) {
 		return "", err
 	}
 	return APIKeyPrefix + token, nil
+}
+
+// APIKeyHint returns the display hint for an API key token: its last
+// APIKeyHintLength characters (or the full token if shorter).
+func APIKeyHint(token string) string {
+	if len(token) <= APIKeyHintLength {
+		return token
+	}
+	return token[len(token)-APIKeyHintLength:]
 }
 
 // NewOAuthAccessToken returns a new OAuth access token (#695):

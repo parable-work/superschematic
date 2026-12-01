@@ -755,6 +755,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_principal_limit_partitions_api_key_callers_by_key_id() {
+        struct CredentialTokens;
+
+        #[async_trait]
+        impl Authenticator for CredentialTokens {
+            async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+                let Some(token) = crate::bearer_token(&request.headers) else {
+                    return Ok(None);
+                };
+                match token {
+                    "session" => Ok(Some(Principal::new("alice", Vec::<String>::new()))),
+                    "key-a" => Ok(Some(
+                        Principal::new("alice", Vec::<String>::new()).with_credential(
+                            crate::Credential {
+                                kind: crate::CredentialKind::ApiKey,
+                                id: "key-a".to_owned(),
+                            },
+                        ),
+                    )),
+                    "key-b" => Ok(Some(
+                        Principal::new("alice", Vec::<String>::new()).with_credential(
+                            crate::Credential {
+                                kind: crate::CredentialKind::ApiKey,
+                                id: "key-b".to_owned(),
+                            },
+                        ),
+                    )),
+                    "oauth" => Ok(Some(
+                        Principal::new("alice", Vec::<String>::new()).with_credential(
+                            crate::Credential {
+                                kind: crate::CredentialKind::OAuth,
+                                id: "grant-1".to_owned(),
+                            },
+                        ),
+                    )),
+                    _ => Ok(None),
+                }
+            }
+        }
+
+        let log = Log::default();
+        let store = Arc::new(Counts::default());
+        let auth: Arc<dyn Authenticator> = Arc::new(CredentialTokens);
+        let app = app(
+            RouteControls::new()
+                .authorize(auth, &[])
+                .principal_rate_limit(store.clone(), "POST /op", 2),
+            &log,
+        );
+
+        // Two API keys of the same user get independent budgets (`key:<id>`).
+        assert_eq!(send(&app, Some("key-a"), "").await.0, StatusCode::OK);
+        assert_eq!(send(&app, Some("key-a"), "").await.0, StatusCode::OK);
+        assert_eq!(
+            send(&app, Some("key-a"), "").await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(send(&app, Some("key-b"), "").await.0, StatusCode::OK);
+
+        // Session and OAuth callers continue sharing the user's subject budget.
+        assert_eq!(send(&app, Some("session"), "").await.0, StatusCode::OK);
+        assert_eq!(send(&app, Some("oauth"), "").await.0, StatusCode::OK);
+        assert_eq!(
+            send(&app, Some("session"), "").await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        let keys: std::collections::BTreeSet<String> = store
+            .counts
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|(_, principal)| principal.clone())
+            .collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from([
+                "alice".to_owned(),
+                "key:key-a".to_owned(),
+                "key:key-b".to_owned(),
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn past_the_rate_limit_the_route_answers_429_with_retry_after() {
         let log = Log::default();
         let app = app(RouteControls::new().rate_limit(2), &log);

@@ -90,6 +90,7 @@ func TestUserRoutesAreSDKMethods(t *testing.T) {
 			"Register":       {"POST", "/api/auth/register"},
 			"CreateApiKey":   {"POST", "/api/auth/keys"},
 			"ListApiKeys":    {"GET", "/api/auth/keys"},
+			"RotateApiKey":   {"POST", "/api/auth/keys/%v/rotate"},
 			"RevokeApiKey":   {"DELETE", "/api/auth/keys/%v"},
 		},
 		"AccountAdminNamespace": {
@@ -175,11 +176,11 @@ func TestUserRoutesAreTools(t *testing.T) {
 	hidden := map[string]string{
 		"account.login": password, "account.register": password, "account.changePassword": password,
 		"account-admin.createUser": password, "account-admin.setUserPassword": password,
-		"account.createApiKey": credential,
+		"account.createApiKey": credential, "account.rotateApiKey": credential,
 	}
 	want := []string{
 		"account.login", "account.logout", "account.me", "account.capabilities", "account.changePassword", "account.listSessions", "account.revokeSession", "account.register",
-		"account.createApiKey", "account.listApiKeys", "account.revokeApiKey",
+		"account.createApiKey", "account.listApiKeys", "account.rotateApiKey", "account.revokeApiKey",
 		"account-admin.createUser", "account-admin.listUsers", "account-admin.getUser", "account-admin.disableUser",
 		"account-admin.enableUser", "account-admin.approveUser", "account-admin.setUserPassword", "account-admin.listRoles", "account-admin.createRole",
 		"account-admin.updateRole", "account-admin.deleteRole", "account-admin.grantRole", "account-admin.revokeRole",

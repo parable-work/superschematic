@@ -36,10 +36,10 @@ func TestLoadUserRoutesExpandsFromTheAuthDb(t *testing.T) {
 	}
 	// Account has login, logout, me, capabilities, changePassword,
 	// listSessions, revokeSession and register, and createApiKey,
-	// listApiKeys and revokeApiKey with apiKeys (D114); AccountAdmin its
-	// thirteen, and listUserApiKeys and revokeUserApiKey.
-	if counts["Account"] != 11 || counts["AccountAdmin"] != 15 || counts["GreetingQueries"] != 1 {
-		t.Errorf("operations per set = %v, want 11, 15 and 1", counts)
+	// listApiKeys, rotateApiKey and revokeApiKey with apiKeys (D114);
+	// AccountAdmin its thirteen, and listUserApiKeys and revokeUserApiKey.
+	if counts["Account"] != 12 || counts["AccountAdmin"] != 15 || counts["GreetingQueries"] != 1 {
+		t.Errorf("operations per set = %v, want 12, 15 and 1", counts)
 	}
 	for _, name := range ir.IdentityAPIKeyTypes {
 		if td := schema.Types[name]; td == nil || td.Origin != ir.OriginIdentity {
@@ -318,7 +318,7 @@ func TestLoadUserRoutesAPIKeysAreOptIn(t *testing.T) {
 		}
 		return schema
 	}
-	sessionKeyOps := append(slices.Clone(sessionOps), "createApiKey", "listApiKeys", "revokeApiKey")
+	sessionKeyOps := append(slices.Clone(sessionOps), "createApiKey", "listApiKeys", "rotateApiKey", "revokeApiKey")
 	adminKeyOps := append(slices.Clone(adminOps), "listUserApiKeys", "revokeUserApiKey")
 	for _, tc := range []struct {
 		name, sessions, admin   string

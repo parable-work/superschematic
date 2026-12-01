@@ -61,6 +61,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `GET` | `/api/auth/keys` | `account.listApiKeys` (identity) | authenticated |
 | `POST` | `/api/auth/keys` | `account.createApiKey` (identity) | authenticated |
 | `DELETE` | `/api/auth/keys/{id}` | `account.revokeApiKey` (identity) | authenticated |
+| `POST` | `/api/auth/keys/{id}/rotate` | `account.rotateApiKey` (identity) | authenticated |
 | `POST` | `/api/auth/login` | `account.login` (identity) | public |
 | `POST` | `/api/auth/logout` | `account.logout` (identity) | authenticated |
 | `GET` | `/api/auth/me` | `account.me` (identity) | authenticated |

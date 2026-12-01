@@ -109,13 +109,13 @@ func TestGenerateUserRoutes(t *testing.T) {
 	if len(output.Namespaces) != 1 || output.Namespaces[0].Name != "greeting" || len(output.ManualEndpoints) != 0 {
 		t.Errorf("namespaces %+v, manual endpoints %+v; want greeting alone", output.Namespaces, output.ManualEndpoints)
 	}
-	if output.Identity == nil || *output.Identity != (IdentityInfo{AuthDB: userModelDB, DescriptorModule: "@schemas/fixture-user-model-db-types/identity", HasRoles: true, Routes: 26,
+	if output.Identity == nil || *output.Identity != (IdentityInfo{AuthDB: userModelDB, DescriptorModule: "@schemas/fixture-user-model-db-types/identity", HasRoles: true, Routes: 27,
 		Registration: "{ approval: true, defaultRoles: ['member'], firstUser: { role: 'admin', permissions: ['identity'] } }"}) {
 		t.Errorf("identity = %+v", output.Identity)
 	}
 	byName := endpointsByName(output)
-	if len(byName) != 27 {
-		t.Errorf("%d endpoints, want the 26 operations of the user model and greet", len(byName))
+	if len(byName) != 28 {
+		t.Errorf("%d endpoints, want the 27 operations of the user model and greet", len(byName))
 	}
 	for name, want := range map[string]struct {
 		rateLimit int
@@ -132,6 +132,7 @@ func TestGenerateUserRoutes(t *testing.T) {
 		// The API key routes (D114).
 		"createApiKey":     {rateLimit: ir.IdentityCreateAPIKeyRateLimit},
 		"listApiKeys":      {},
+		"rotateApiKey":     {rateLimit: ir.IdentityRotateAPIKeyRateLimit},
 		"revokeApiKey":     {},
 		"listUserApiKeys":  {perms: "identity.users.read"},
 		"revokeUserApiKey": {perms: "identity.users.write"},
@@ -202,6 +203,7 @@ func TestGenerateUserRoutes(t *testing.T) {
 		"mountManualOperation(router, operationSpecs.revokeSession, identityHandler(runtime.identity, 'revokeSession'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.createApiKey, identityHandler(runtime.identity, 'createApiKey'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.listApiKeys, identityHandler(runtime.identity, 'listApiKeys'), identityRuntime, {",
+		"mountManualOperation(router, operationSpecs.rotateApiKey, identityHandler(runtime.identity, 'rotateApiKey'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.revokeApiKey, identityHandler(runtime.identity, 'revokeApiKey'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.listUserApiKeys, identityHandler(runtime.identity, 'listUserApiKeys'), identityRuntime, {",
 		"mountManualOperation(router, operationSpecs.revokeUserApiKey, identityHandler(runtime.identity, 'revokeUserApiKey'), identityRuntime, {",
@@ -224,7 +226,7 @@ func TestGenerateUserRoutes(t *testing.T) {
 	}
 
 	alone := generateFixture(t, userRoutesFixture(t, routeSetsAlone))
-	if len(alone.Endpoints) != 26 || len(alone.Namespaces) != 0 || alone.Identity == nil || alone.Identity.Routes != 26 {
+	if len(alone.Endpoints) != 27 || len(alone.Namespaces) != 0 || alone.Identity == nil || alone.Identity.Routes != 27 {
 		t.Errorf("the route sets alone: endpoints %d, namespaces %+v, identity %+v", len(alone.Endpoints), alone.Namespaces, alone.Identity)
 	}
 }

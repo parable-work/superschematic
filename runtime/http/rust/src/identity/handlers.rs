@@ -56,10 +56,12 @@ pub const OP_REVOKE_SESSION: &str = "revokeSession";
 pub const OP_REGISTER: &str = "register";
 /// The API key operations of `@userSessions` (D114), each a caller's who
 /// is signed in with a session: `POST <path>/keys`, `CreateApiKeyInput` to
-/// `CreatedApiKey`; `GET <path>/keys`, to `ApiKey[]`; and `DELETE
+/// `CreatedApiKey`; `GET <path>/keys`, to `ApiKey[]`; `POST
+/// <path>/keys/{id}/rotate`, to `CreatedApiKey`; and `DELETE
 /// <path>/keys/{id}`, to `true`.
 pub const OP_CREATE_API_KEY: &str = "createApiKey";
 pub const OP_LIST_API_KEYS: &str = "listApiKeys";
+pub const OP_ROTATE_API_KEY: &str = "rotateApiKey";
 pub const OP_REVOKE_API_KEY: &str = "revokeApiKey";
 /// The operations of `@userAdministration`.
 pub const OP_CREATE_USER: &str = "createUser";
@@ -203,6 +205,7 @@ pub const OPERATIONS: &[Operation] = &[
     op(OP_REGISTER, false, "POST", "register"),
     key_op(OP_CREATE_API_KEY, false, "POST", "keys"),
     key_op(OP_LIST_API_KEYS, false, "GET", "keys"),
+    key_op(OP_ROTATE_API_KEY, false, "POST", "keys/{id}/rotate"),
     key_op(OP_REVOKE_API_KEY, false, "DELETE", "keys/{id}"),
     op(OP_CREATE_USER, true, "POST", "users"),
     op(OP_LIST_USERS, true, "GET", "users"),
@@ -559,6 +562,7 @@ impl Service {
             }
             OP_CREATE_API_KEY
             | OP_LIST_API_KEYS
+            | OP_ROTATE_API_KEY
             | OP_REVOKE_API_KEY
             | OP_LIST_USER_API_KEYS
             | OP_REVOKE_USER_API_KEY => {
@@ -735,6 +739,7 @@ impl Service {
             _ => {
                 let id = path_param(parts, "id").await?;
                 match op {
+                    OP_ROTATE_API_KEY => return Ok(ok(&self.rotate_api_key(caller, &id).await?)),
                     OP_REVOKE_API_KEY => self.revoke_api_key(caller, &id).await?,
                     OP_LIST_USER_API_KEYS => {
                         return Ok(ok(&self.list_user_api_keys(caller, &id).await?))

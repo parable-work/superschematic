@@ -626,9 +626,27 @@
           "type": "VARCHAR(64)"
         },
         {
+          "name": "token_hint",
+          "nullable": true,
+          "origin": "UserApiKey.tokenHint",
+          "type": "TEXT"
+        },
+        {
           "name": "permissions",
           "nullable": true,
           "origin": "UserApiKey.permissions",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "allowed_origins",
+          "nullable": true,
+          "origin": "UserApiKey.allowedOrigins",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "allowed_addresses",
+          "nullable": true,
+          "origin": "UserApiKey.allowedAddresses",
           "type": "TEXT[]"
         },
         {

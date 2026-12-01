@@ -91,6 +91,8 @@ export function validateUserApiKey(value: UserApiKey | null | undefined): Valida
     }
   }
 
+  expectString(errors, "tokenHint", value.tokenHint);
+
   expectList(errors, "permissions", value.permissions);
 
   if (Array.isArray(value.permissions)) {
@@ -103,6 +105,38 @@ export function validateUserApiKey(value: UserApiKey | null | undefined): Valida
     value.permissions.forEach((item, index) => {
       if (item === null || item === undefined) {
         setFieldErrors(errors, `permissions[${index}]`, [{ validator: "required", message: "required field" }]);
+      }
+    });
+  }
+
+  expectList(errors, "allowedOrigins", value.allowedOrigins);
+
+  if (Array.isArray(value.allowedOrigins)) {
+    value.allowedOrigins.forEach((item, index) => expectString(errors, `allowedOrigins[${index}]`, item));
+  }
+
+  // A list element is never null: its one error is "required", in place of
+  // whatever the element checks above made of it.
+  if (Array.isArray(value.allowedOrigins)) {
+    value.allowedOrigins.forEach((item, index) => {
+      if (item === null || item === undefined) {
+        setFieldErrors(errors, `allowedOrigins[${index}]`, [{ validator: "required", message: "required field" }]);
+      }
+    });
+  }
+
+  expectList(errors, "allowedAddresses", value.allowedAddresses);
+
+  if (Array.isArray(value.allowedAddresses)) {
+    value.allowedAddresses.forEach((item, index) => expectString(errors, `allowedAddresses[${index}]`, item));
+  }
+
+  // A list element is never null: its one error is "required", in place of
+  // whatever the element checks above made of it.
+  if (Array.isArray(value.allowedAddresses)) {
+    value.allowedAddresses.forEach((item, index) => {
+      if (item === null || item === undefined) {
+        setFieldErrors(errors, `allowedAddresses[${index}]`, [{ validator: "required", message: "required field" }]);
       }
     });
   }
@@ -156,7 +190,10 @@ const UserApiKeyKnownFields = new Set<string>([
   'user',
   'name',
   'tokenHash',
+  'tokenHint',
   'permissions',
+  'allowedOrigins',
+  'allowedAddresses',
   'createdAt',
   'expiresAt',
   'lastUsedAt',
