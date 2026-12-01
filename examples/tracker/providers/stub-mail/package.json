@@ -1,0 +1,17 @@
+{
+  "name": "@tracker/stub-mail",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A stub email channel adapter for the tracker: it sends to no one and reports each message delivered.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "stub-mail",
+      "implements": "channel",
+      "operations": ["send", "health"],
+      "role": ["messages.relay"]
+    }
+  }
+}

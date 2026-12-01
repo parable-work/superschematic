@@ -1,0 +1,15 @@
+{
+  "name": "@tracker/text-files",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A file processor for the tracker: the text of plain text and Markdown files, which the search indexes. It makes no previews.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "text-files",
+      "implements": "files"
+    }
+  }
+}

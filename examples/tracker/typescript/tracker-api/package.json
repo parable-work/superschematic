@@ -1,0 +1,22 @@
+{
+  "name": "@tracker/tracker-api-implementation",
+  "version": "0.0.0",
+  "description": "The implementation of the tracker-api API: all of the tracker's hand-written code.",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@tracker/tracker-api-api": "workspace:*",
+    "@tracker/tracker-api-types": "workspace:*",
+    "@tracker/tracker-db-types": "workspace:*",
+    "@superschematic/http-runtime": "*"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.9",
+    "typescript": "7.0.2"
+  }
+}
