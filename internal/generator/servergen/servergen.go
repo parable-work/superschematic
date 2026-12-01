@@ -1689,9 +1689,6 @@ func templateFuncs() template.FuncMap {
 			}
 			return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 		},
-		"anyPrivate": func(apis []*API) bool {
-			return slices.ContainsFunc(apis, func(a *API) bool { return !a.Public })
-		},
 		"anyServiceAuth": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.ServiceAuth })
 		},

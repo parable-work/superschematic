@@ -9,7 +9,9 @@
 // member (section 3.4). It listens on $PORT, 8080 when unset, answers
 // GET /healthz while the process runs and GET /readyz while its databases
 // answer, and on SIGTERM or SIGINT stops taking requests and lets those in
-// flight finish. When the environment names an OTLP endpoint
+// flight finish. It closes a connection that was idle for 10 seconds, as
+// Bun does by default, and states that time in the Keep-Alive header of each
+// response. When the environment names an OTLP endpoint
 // (OTEL_EXPORTER_OTLP_ENDPOINT), it exports a span per request and per call
 // to another API (D67).
 //
@@ -36,6 +38,14 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 const DRAIN_POLL_MS = 20;
 
 /**
+ * How long Bun keeps an idle connection, in seconds, which is Bun's own
+ * default. The server sets it and each response states it in Keep-Alive, so
+ * the two read one value. A generated SDK keeps its idle connection for
+ * less, so it sends no request on a connection Bun is closing.
+ */
+const IDLE_TIMEOUT_SECONDS = 10;
+
+/**
  * What main.ts uses of Bun's server. It declares it rather than depend on
  * Bun's types, which only this file would read.
  */
@@ -50,6 +60,8 @@ interface BunRuntime {
   serve(options: {
     port: number;
     development: boolean;
+    /** Seconds Bun keeps a connection that sends and receives nothing. */
+    idleTimeout: number;
     fetch: (request: Request, server: BunServer) => Response | Promise<Response>;
   }): BunServer;
 }
@@ -67,6 +79,12 @@ async function main(): Promise<void> {
   const shopStorefrontConfig = configure('shop-storefront', () => shopStorefrontApi.loadEnvConfig());
 
   const app = new Hono();
+  // Tell a caller how long the server keeps an idle connection, so that a
+  // generated SDK drops its idle connection first.
+  app.use(async (c, next) => {
+    await next();
+    c.header('Keep-Alive', `timeout=${IDLE_TIMEOUT_SECONDS}`);
+  });
   // With trace export on, each request but the probes is a server span.
   app.use(telemetry.middleware());
   let draining = false;
@@ -92,7 +110,7 @@ async function main(): Promise<void> {
   try {
     // Hono hands Bun's server to the routes as their bindings, from which
     // the runtime reads the peer's address.
-    server = bun.serve({ port, development: false, fetch: (request, srv) => app.fetch(request, srv) });
+    server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => app.fetch(request, srv) });
   } catch (error) {
     throw new Error(`listen on :${port}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }

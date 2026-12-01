@@ -492,8 +492,9 @@ func installTypeScriptRuntime(t *testing.T, bun string, paths naming.LocalPaths)
 // ts-shop starts with no database up, answers /healthz and reports the
 // database in /readyz, answers a cart with ts-pricing's quote, which it
 // asks for with a token signed with its edge's key, refuses its protected
-// route without an end user, and answers its manual route with the handler
-// the implementation's createManualRoutes built from its Deps (D51). On
+// route without an end user, answers its manual route with the handler
+// the implementation's createManualRoutes built from its Deps (D51), and
+// states its idle timeout in each answer's Keep-Alive. On
 // SIGTERM it lets a request in flight finish, then stops cleanly. Built
 // for no environment on Cloud SQL, it refuses to start on a Cloud SQL
 // configuration. Before the implementations are written, each scaffold
@@ -596,6 +597,11 @@ func TestTypeScriptEntrypointCompilesAndServes(t *testing.T) {
 	shop.expect(t, http.MethodGet, "/api/me/cart", http.StatusUnauthorized)
 	exportCart(t, shop.base+"/api/carts/tea/export")
 	shop.expect(t, http.MethodGet, "/api/nowhere", http.StatusNotFound, "not_found")
+	// Every answer states the 10 seconds Bun keeps an idle connection: a
+	// probe's, a route's, an error's and a path's no API registers.
+	for _, path := range []string{"/healthz", "/readyz", "/api/carts/tea", "/api/carts/unpriced", "/api/nowhere"} {
+		shop.expectKeepAlive(t, path, "timeout=10")
+	}
 	if !strings.Contains(pricing.out.String(), `"msg":"quoted"`) || !strings.Contains(pricing.out.String(), `"caller":"ts-shop"`) {
 		t.Errorf("ts-pricing did not log the quote for ts-shop:\n%s", pricing.out.String())
 	}

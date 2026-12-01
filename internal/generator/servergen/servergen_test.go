@@ -848,6 +848,20 @@ func (s *started) send(t *testing.T, method, path, body string, status int, cont
 	}
 }
 
+// expectKeepAlive checks that the answer to a GET of path states the
+// server's idle timeout: Keep-Alive is want.
+func (s *started) expectKeepAlive(t *testing.T, path, want string) {
+	t.Helper()
+	resp, err := http.Get(s.base + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Keep-Alive"); got != want {
+		t.Errorf("GET %s answered Keep-Alive %q, want %q", path, got, want)
+	}
+}
+
 // checkCORS sends method to path from origin, a preflight asking for ask
 // when method is OPTIONS, and checks the status, unless status is 0, and
 // the Access-Control-Allow-Origin the answer carries, or none when
@@ -904,7 +918,8 @@ func (s *started) stop(t *testing.T) {
 // database up, answers /healthz and reports the database in /readyz, and
 // routes each API's requests to it, the scaffold answering 501, its
 // manual route's handler included, and its payload decryptor refusing an
-// encrypted body; shop-api's scaffolded auth middleware refuses its
+// encrypted body; each answer states the server's idle timeout in
+// Keep-Alive; shop-api's scaffolded auth middleware refuses its
 // protected route. Each stops cleanly on SIGTERM. Storefront, which no
 // environment places on Cloud SQL, refuses to start on a Cloud SQL
 // configuration. With shop-orders' manual route implemented, Storefront
@@ -967,6 +982,11 @@ func TestEntrypointCompilesAndServes(t *testing.T) {
 	storefront.send(t, http.MethodPost, "/api/orders", `{"algorithm":"RSA_OAEP_256","payload":"c2t1"}`, http.StatusBadRequest, "Failed to decrypt request payload")
 	storefront.expect(t, http.MethodGet, "/api/openapi.json", http.StatusOK, "/api/orders/{id}")
 	storefront.expect(t, http.MethodGet, "/api/nowhere", http.StatusNotFound)
+	// Every answer states the 620 seconds the server keeps an idle
+	// connection: a probe's, a route's and a path's no API registers.
+	for _, path := range []string{"/healthz", "/readyz", "/api/orders/o-1", "/api/nowhere"} {
+		storefront.expectKeepAlive(t, path, "timeout=620")
+	}
 	storefront.stop(t)
 
 	shopAPI := start(t, binaries["shop-api"], "SHOP_DB_DATABASE_URL="+unreachable)

@@ -18,7 +18,8 @@ import (
 // answer 400 at name[i] for a null inner list and at name[i][j] for a bad
 // element, answer 400 for a null element of an input body before the
 // implementation runs, and send lists of lists back with a nil inner list
-// as [].
+// as []; and with keepAliveAPIServerTest: the routes state their server's
+// idle timeout in Keep-Alive.
 func TestNestedArraysAPIServesNestedJSON(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
@@ -33,6 +34,9 @@ func TestNestedArraysAPIServesNestedJSON(t *testing.T) {
 	}
 	apiDir := writeGoAPIModule(t, schema, service)
 	if err := os.WriteFile(filepath.Join(apiDir, "nested_arrays_server_test.go"), []byte(nestedArraysAPIServerTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apiDir, "keep_alive_server_test.go"), []byte(keepAliveAPIServerTest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGoAPIModule(t, apiDir)
