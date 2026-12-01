@@ -25,9 +25,9 @@ use super::super::{
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
     code_hash, default_address_kind, looks_like_code, narrowed_permissions, normalise_address,
-    quiet_delay_seconds, read_reply, reply_allows, same_id, CODE_ATTEMPTS, CODE_TTL_SECONDS,
-    DEFAULT_DELIVERY_RETENTION_DAYS, DEFAULT_DELIVERY_TIMEOUT_SECONDS, DIGEST, HEALTH_TTL_MS,
-    INAPP, NORMAL, RECORD, ROLE_SUBJECT, UNDO_VERB, URGENT,
+    quiet_delay_at, read_reply, reference_in_text, reply_allows, same_id, CODE_ATTEMPTS,
+    CODE_TTL_SECONDS, DEFAULT_DELIVERY_RETENTION_DAYS, DEFAULT_DELIVERY_TIMEOUT_SECONDS, DIGEST,
+    HEALTH_TTL_MS, INAPP, NORMAL, RECORD, ROLE_SUBJECT, UNDO_VERB, URGENT,
 };
 use crate::access::{reaches_of, ActiveGrantsFilter};
 use crate::auth::{covers, GrantReach, Principal, PrincipalKind};
@@ -310,15 +310,15 @@ pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// The notifier's tables, by their types' names.
 #[derive(Clone, Debug)]
-struct Parts {
-    inbox: String,
-    deliveries: String,
+pub(super) struct Parts {
+    pub(super) inbox: String,
+    pub(super) deliveries: String,
     routes: String,
     preferences: Option<String>,
     subscriptions: Option<String>,
-    trust: Option<String>,
-    replies: Option<String>,
-    identities: Option<String>,
+    pub(super) trust: Option<String>,
+    pub(super) replies: Option<String>,
+    pub(super) identities: Option<String>,
 }
 
 #[derive(Clone)]
@@ -345,12 +345,12 @@ struct Preference {
     digest: Option<String>,
 }
 
-struct Inner {
+pub(super) struct Inner {
     tables: Store,
     queue: PartQueue<NoticeWork>,
     definition: &'static Definition,
     dispatch: QueueDefinition,
-    parts: Parts,
+    pub(super) parts: Parts,
     providers: Arc<Providers>,
     replies: BTreeMap<String, BTreeMap<String, Arc<dyn ReplyAction>>>,
     default_channels: Vec<String>,
@@ -362,7 +362,8 @@ struct Inner {
     retention_days: u64,
     now: Option<Clock>,
     health: Mutex<HashMap<String, Health>>,
-    agents: Option<QueueDefinition>,
+    pub(super) agents: Option<QueueDefinition>,
+    pub(super) interpret_agent: Option<String>,
 }
 
 /// The notifier (D153). Build one with [`Notifier::new`] and its `with_`
@@ -370,7 +371,7 @@ struct Inner {
 /// worker with [`Notifier::worker_queue`] and [`Notifier::handle`].
 #[derive(Clone)]
 pub struct Notifier {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
 impl fmt::Debug for Notifier {
@@ -382,22 +383,22 @@ impl fmt::Debug for Notifier {
     }
 }
 
-fn obj(value: Value) -> Values {
+pub(super) fn obj(value: Value) -> Values {
     match value {
         Value::Object(map) => map,
         _ => Values::new(),
     }
 }
 
-fn eq(value: impl Into<Value>) -> Value {
+pub(super) fn eq(value: impl Into<Value>) -> Value {
     json!({ "eq": value.into() })
 }
 
-fn text<'v>(row: &'v Values, member: &str) -> Option<&'v str> {
+pub(super) fn text<'v>(row: &'v Values, member: &str) -> Option<&'v str> {
     row.get(member).and_then(Value::as_str)
 }
 
-fn string(row: &Values, member: &str) -> String {
+pub(super) fn string(row: &Values, member: &str) -> String {
     match row.get(member) {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Null) | None => String::new(),
@@ -415,7 +416,7 @@ fn strings(value: Option<&Value>) -> Option<Vec<String>> {
     })
 }
 
-fn number(row: &Values, member: &str) -> i64 {
+pub(super) fn number(row: &Values, member: &str) -> i64 {
     match row.get(member) {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
         Some(Value::String(s)) => s.parse().unwrap_or(0),
@@ -423,7 +424,7 @@ fn number(row: &Values, member: &str) -> i64 {
     }
 }
 
-fn at_text(time: SystemTime) -> Value {
+pub(super) fn at_text(time: SystemTime) -> Value {
     Value::String(super::super::rfc3339_millis(time))
 }
 
@@ -447,15 +448,15 @@ fn ordered(limit: u32, order: OrderBy) -> FindOptions {
     }
 }
 
-fn none() -> WriteOptions {
+pub(super) fn none() -> WriteOptions {
     WriteOptions::default()
 }
 
-fn key(id: &str) -> Value {
+pub(super) fn key(id: &str) -> Value {
     Value::String(id.to_owned())
 }
 
-fn ended(state: &str) -> bool {
+pub(super) fn ended(state: &str) -> bool {
     matches!(state, "failed" | "acknowledged" | "read")
 }
 
@@ -583,6 +584,7 @@ impl Notifier {
                 now: None,
                 health: Mutex::new(HashMap::new()),
                 agents: None,
+                interpret_agent: None,
             }),
         })
     }
@@ -674,20 +676,31 @@ impl Notifier {
         self.edit(|inner| inner.agents = Some(requests))
     }
 
+    /// A reply interpreter other than keywords (#602, #607, D158): a reply
+    /// from a user's verified identity whose words name no verb a reply
+    /// takes goes to a run of `agent`, through `with_agents`, acting for
+    /// its sender; the run answers it with [`Notifier::reply_tool`], which
+    /// the agent's definition lists. Keywords alone unless set.
+    #[must_use]
+    pub fn with_reply_interpreter(self, agent: impl Into<String>) -> Self {
+        let agent = agent.into();
+        self.edit(|inner| inner.interpret_agent = (!agent.is_empty()).then_some(agent))
+    }
+
     /// The clock; the system's unless set, for a test.
     #[must_use]
     pub fn with_clock(self, now: Clock) -> Self {
         self.edit(|inner| inner.now = Some(now))
     }
 
-    fn now(&self) -> SystemTime {
+    pub(super) fn now(&self) -> SystemTime {
         self.inner
             .now
             .as_ref()
             .map_or_else(SystemTime::now, |now| now())
     }
 
-    fn store(&self) -> &Store {
+    pub(super) fn store(&self) -> &Store {
         &self.inner.tables
     }
 
@@ -698,7 +711,10 @@ impl Notifier {
 
     /// The repositories over `client` as the system, which reads every
     /// row, with the keys of the encrypted fields.
-    fn sys<'c, C: PgClient>(&'c self, client: Db<'c, C>) -> Result<StoreRepositories<'c, C>> {
+    pub(super) fn sys<'c, C: PgClient>(
+        &'c self,
+        client: Db<'c, C>,
+    ) -> Result<StoreRepositories<'c, C>> {
         let mut repositories = client.repositories(self.inner.definition)?.as_system();
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
@@ -1720,15 +1736,12 @@ impl Notifier {
         let delay = if urgency == URGENT {
             0
         } else {
-            let (minutes, second, _) = self
-                .wall_of(client, self.now(), &preference.time_zone)
-                .await?;
-            quiet_delay_seconds(
-                minutes,
-                second,
+            quiet_delay_at(
+                self.now(),
+                &preference.time_zone,
                 preference.quiet_start.as_deref(),
                 preference.quiet_end.as_deref(),
-            )
+            )?
         };
         self.queue_delivery(client, notice, recipient, first, 1, delay)
             .await
@@ -2671,7 +2684,7 @@ impl Notifier {
         Ok(())
     }
 
-    async fn acknowledge_in<C: PgClient>(
+    pub(super) async fn acknowledge_in<C: PgClient>(
         &self,
         client: Db<'_, C>,
         notice: &Values,
@@ -2689,7 +2702,7 @@ impl Notifier {
         .await
     }
 
-    async fn end_deliveries<C: PgClient>(
+    pub(super) async fn end_deliveries<C: PgClient>(
         &self,
         client: Db<'_, C>,
         notice: &str,
@@ -2953,14 +2966,22 @@ impl Notifier {
     // ---- replies ----
 
     async fn trust_of(&self, channel: &str) -> Result<(String, Option<Vec<String>>)> {
+        let client = self.store().client().await?;
+        self.trust_of_on(client.db(), channel).await
+    }
+
+    pub(super) async fn trust_of_on<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        channel: &str,
+    ) -> Result<(String, Option<Vec<String>>)> {
         let Some(trust) = &self.inner.parts.trust else {
             return Ok(("low".to_owned(), Some(Vec::new())));
         };
-        let client = self.store().client().await?;
         let mut filter = Values::new();
         filter.insert("channelKind".to_owned(), eq(channel));
         let row = self
-            .sys(client.db())?
+            .sys(client)?
             .table(trust)?
             .find_one(Some(&filter), &FindOptions::default())
             .await?;
@@ -2972,7 +2993,7 @@ impl Notifier {
         })
     }
 
-    async fn record<C: PgClient>(
+    pub(super) async fn record<C: PgClient>(
         &self,
         client: Db<'_, C>,
         values: Values,
@@ -2993,7 +3014,13 @@ impl Notifier {
         self.record(client.db(), values).await
     }
 
-    async fn echo(&self, input: &ReplyInput, address: &str, text: &str, recipient: Option<&str>) {
+    pub(super) async fn echo(
+        &self,
+        input: &ReplyInput,
+        address: &str,
+        text: &str,
+        recipient: Option<&str>,
+    ) {
         let sent = async {
             let Some(channel) = self
                 .channel_of_kind(&input.channel, input.slot.as_deref())
@@ -3042,7 +3069,65 @@ impl Notifier {
         }
     }
 
-    fn action_of(&self, kind: &str, verb: &str) -> Option<Arc<dyn ReplyAction>> {
+    pub(super) async fn echo_on<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        input: &ReplyInput,
+        address: &str,
+        text: &str,
+        recipient: Option<&str>,
+    ) {
+        let sent = async {
+            let Some(channel) = self
+                .channel_of_kind(&input.channel, input.slot.as_deref())
+                .await?
+            else {
+                return Ok::<_, NotifierError>(());
+            };
+            let row = self
+                .sys(client)?
+                .table(&self.inner.parts.deliveries)?
+                .create_one(&obj(json!({
+                    "purpose": "echo",
+                    "recipient": recipient,
+                    "channelKind": input.channel,
+                    "slot": channel.slot,
+                    "address": address,
+                    "attempt": 1,
+                    "state": "queued",
+                })))
+                .await?;
+            let id = string(&row, "id");
+            let message = OutboundMessage {
+                to: address.to_owned(),
+                body: text.to_owned(),
+                idempotency_key: Some(id.clone()),
+                ..OutboundMessage::default()
+            };
+            let answer = channel.adapter.send(&message).await.map_err(failed)?;
+            let now = at_text(self.now());
+            self.sys(client)?
+                .table(&self.inner.parts.deliveries)?
+                .update_one(
+                    &key(&id),
+                    &obj(json!({
+                        "state": wire_state(answer.state),
+                        "providerMessageId": answer.provider_message_id,
+                        "sentAt": now,
+                        "endedAt": now,
+                    })),
+                    &none(),
+                )
+                .await?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = sent {
+            tracing::warn!(detail = %err, "echo failed");
+        }
+    }
+
+    pub(super) fn action_of(&self, kind: &str, verb: &str) -> Option<Arc<dyn ReplyAction>> {
         self.inner
             .replies
             .get(kind)
@@ -3056,12 +3141,19 @@ impl Notifier {
             .cloned()
     }
 
+    fn keyword_verb(&self, verb: &str) -> bool {
+        self.inner
+            .replies
+            .values()
+            .any(|verbs| verbs.contains_key(verb))
+    }
+
     /// The repositories of `tx` acting as `principal`, for a reply's
     /// action: its reads and writes keep to what it sees, and its
     /// behaviors' commands run with its permissions, as having come over
     /// `channel`, the reply's channel kind (D157, #606), which Comments
     /// records as a message's via.
-    fn acting<'c, 't>(
+    pub(super) fn acting<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
         principal: &Principal,
@@ -3069,7 +3161,7 @@ impl Notifier {
     ) -> Result<StoreRepositories<'c, PoolTransaction<'t>>> {
         let mut repositories = tx
             .repositories(self.inner.definition)?
-            .acting(Some(principal.subject.clone()))
+            .acting(super::super::routes::acting(Some(principal)))
             .with_access(AccessCaller::of(Some(principal)))
             .with_caller(Caller {
                 channel: (!channel.is_empty()).then(|| channel.to_owned()),
@@ -3146,7 +3238,17 @@ impl Notifier {
         );
         let read = read_reply(&body_text);
         let verb = read.verb.clone();
-        let reference = read.reference;
+        // A reply no keyword reads may name its notice anywhere, as #142,
+        // when an agent run would interpret it (#602, #607).
+        let interpretable = !read.acknowledges()
+            && !read.undoes()
+            && !self.keyword_verb(&verb)
+            && self.can_interpret(identity, &recipient);
+        let reference = read.reference.or_else(|| {
+            interpretable
+                .then(|| reference_in_text(&body_text))
+                .flatten()
+        });
         let ctx = Replying {
             notifier: self,
             input: &input,
@@ -3189,7 +3291,16 @@ impl Notifier {
         }
 
         let kind = string(&notice, "eventKind");
-        let Some(action) = self.action_of(&kind, &verb) else {
+        let action = self.action_of(&kind, &verb);
+        // Words no keyword reads, from a verified user identity, about a
+        // notice of a record: an agent run interprets them (#602).
+        if action.is_none()
+            && interpretable
+            && self.can_interpret_notice(identity, &recipient, &notice)
+        {
+            return self.hand_to_interpreter(&ctx, &notice, &body_text).await;
+        }
+        let Some(action) = action else {
             return ctx
                 .refuse(
                     "refused",
@@ -3733,12 +3844,12 @@ impl Notifier {
 }
 
 /// What a reply's refusals share.
-struct Replying<'a> {
+pub(super) struct Replying<'a> {
     notifier: &'a Notifier,
-    input: &'a ReplyInput,
+    pub(super) input: &'a ReplyInput,
     address: &'a str,
-    recipient: &'a RecipientRef,
-    base: &'a Values,
+    pub(super) recipient: &'a RecipientRef,
+    pub(super) base: &'a Values,
     verb: &'a str,
     reference: Option<i64>,
 }

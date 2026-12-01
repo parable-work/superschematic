@@ -77,8 +77,29 @@ func refusal(w http.ResponseWriter, status int, code, detail string) {
 // and Pi compaction metadata.
 type turnBody struct {
 	Messages   []providers.ModelMessage `json:"messages"`
-	Stream     bool                     `json:"stream,omitempty"`
+	Stream     *bool                    `json:"stream,omitempty"`
 	Compaction map[string]any           `json:"compaction,omitempty"`
+}
+
+// wantsStream reports whether a /turn request asks for SSE streaming,
+// matching TypeScript's wantsStream: explicit body.stream wins; otherwise
+// text/event-stream in Accept streams only when application/json is absent
+// (RunAgentInstance sends "application/json, text/event-stream" for MCP).
+func wantsStream(accept string, stream *bool) bool {
+	if stream != nil {
+		return *stream
+	}
+	var hasSSE, hasJSON bool
+	for _, part := range strings.Split(strings.ToLower(accept), ",") {
+		media := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+		switch media {
+		case "text/event-stream":
+			hasSSE = true
+		case "application/json":
+			hasJSON = true
+		}
+	}
+	return hasSSE && !hasJSON
 }
 
 func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody) (int, any) {
@@ -476,7 +497,7 @@ func (a *Agents) Routes(opts RoutesOptions) http.Handler {
 			var body turnBody
 			_ = json.Unmarshal(data, &body)
 			status, answer := a.turn(ctx, *principal, body)
-			if body.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			if wantsStream(r.Header.Get("Accept"), body.Stream) {
 				writeTurnSSE(w, status, answer)
 				return
 			}

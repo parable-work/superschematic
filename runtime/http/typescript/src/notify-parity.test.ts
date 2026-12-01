@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { codeHash, looksLikeCode, narrowedPermissions, normaliseAddress, quietDelaySeconds, readReply, replyAllows, sameId, wallMinutes } from './notify';
+import { referenceInText } from './reply-interpreter';
 
 /*
 The notifier's pure parts (D153), which the Rust runtime's orm::notify runs
@@ -27,6 +28,28 @@ const addresses: [string, string][] = [
 ];
 
 const replies = ['ack', 'ACK 1', 'ok', 'Acknowledged #7', 'done 142', 'done 142 at the door', '  done   142  ', 'undo 3', 'UNDO', 'approve 12', 'deny 12 not now', '#5', '123456', 'A1B2', 'abc', 'ack 9x', '', 'done #'];
+
+// Free-text replies that may name a notice anywhere as #n (#602, #607).
+const referenceTexts = [
+  'the pump on #142 is fixed',
+  '#7, all done',
+  'close #142.',
+  'about #142: close it',
+  'done #42;',
+  'is #9 done?',
+  'yes #5!',
+  'first #12 then #34',
+  'see a#142',
+  'see a#142 and #99',
+  'yes (#142)',
+  '#142x',
+  '#142x #7!',
+  'fixed it.',
+  'room 142 is fixed',
+  'done #',
+  '  #007  ',
+  '',
+];
 
 const quiet: { at: string; zone: string; start: string | null; end: string | null }[] = [
   { at: '2027-03-10T23:30:00Z', zone: 'UTC', start: '22:00', end: '07:00' },
@@ -99,12 +122,13 @@ function hhmmss(at: Date, zone: string): string {
 function vectors() {
   return {
     comment:
-      "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, and Rust's quiet_delay_seconds of the wall time); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
+      "The notifier's pure parts (D153, D191): addresses is an address normalised by its kind (TypeScript's normaliseAddress, Rust's normalise_address); replies is a reply's words read (readReply, read_reply) and whether its text is shaped as a code (looksLikeCode, looks_like_code); referenceInText is the #n reference a free-text reply names anywhere in its words (referenceInText, Go's ReferenceInText, Rust's reference_in_text); quietHours is how many seconds a wall time waits out quiet hours (quietDelaySeconds at an instant in a zone, whose wall time is wall, Go's QuietDelayAt and Rust's quiet_delay_at); quietHoursAcrossChanges is the same on nights the clocks change inside the window, from an instant in a zone (quietDelaySeconds, Go's QuietDelayAt, Rust's quiet_delay_at); trust is a channel's trust over a principal's permissions (replyAllows, reply_allows; narrowedPermissions, narrowed_permissions), a null cap no cap; codeHashes is a code's stored hash (codeHash, code_hash); sameIds is an id in one form (sameId, same_id). runtime/http/typescript's notify-parity.test.ts writes the wants with NOTIFY_PARITY_WRITE=1.",
     addresses: addresses.map(([kind, address]) => ({ kind, address, want: normaliseAddress(kind, address) })),
     replies: replies.map(text => {
       const read = readReply(text);
       return { text, want: { verb: read.verb, reference: read.reference ?? null, args: read.args, ack: read.ack, undo: read.undo, code: looksLikeCode(text) } };
     }),
+    referenceInText: referenceTexts.map(text => ({ text, want: referenceInText(text) ?? null })),
     quietHours: quiet.map(tc => ({ ...tc, wall: hhmmss(new Date(tc.at), tc.zone), want: quietDelaySeconds(new Date(tc.at), tc.zone, tc.start, tc.end) })),
     quietHoursAcrossChanges: quietChanges.map(tc => ({ ...tc, want: quietDelaySeconds(new Date(tc.at), tc.zone, tc.start, tc.end) })),
     trust: trust.map(tc => ({ ...tc, allows: replyAllows(tc.held, tc.cap, tc.need), narrowed: narrowedPermissions(tc.held, tc.cap) })),

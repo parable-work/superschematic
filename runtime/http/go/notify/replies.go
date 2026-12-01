@@ -72,7 +72,8 @@ type ReplyInput struct {
 
 // ReplyOutcome is what a reply came to.
 type ReplyOutcome struct {
-	// Outcome is done, refused, unknown, ambiguous, failed or verified.
+	// Outcome is done, refused, unknown, ambiguous, failed, verified or
+	// interpreting.
 	Outcome string
 	// Reply is its row in the replies table.
 	Reply  string
@@ -90,10 +91,14 @@ type ReplyOutcome struct {
 // reply on it may use (nil: all its principal holds). A kind with no row
 // is low, and runs nothing past an acknowledgement.
 func (n *Notifier) trustOf(ctx context.Context, channelKind string) (string, []string, error) {
+	return n.trustOfOn(ctx, n.host, channelKind)
+}
+
+func (n *Notifier) trustOfOn(ctx context.Context, h notifications.Host, channelKind string) (string, []string, error) {
 	if n.trust == nil {
 		return "low", []string{}, nil
 	}
-	found, err := n.findOne(ctx, n.host, n.trust.where().eq("channelKind", channelKind), "")
+	found, err := n.findOne(ctx, h, n.trust.where().eq("channelKind", channelKind), "")
 	if err != nil {
 		return "", nil, err
 	}
@@ -126,17 +131,21 @@ func (n *Notifier) record(ctx context.Context, h notifications.Host, values map[
 // echo sends text back to address on the channel input came on; a
 // failure is logged.
 func (n *Notifier) echo(ctx context.Context, input ReplyInput, address, text, recipient string) {
-	if err := n.echoed(ctx, input, address, text, recipient); err != nil {
+	n.echoOn(ctx, n.host, input, address, text, recipient)
+}
+
+func (n *Notifier) echoOn(ctx context.Context, h notifications.Host, input ReplyInput, address, text, recipient string) {
+	if err := n.echoed(ctx, h, input, address, text, recipient); err != nil {
 		n.log.Warn("echo failed", zap.String("detail", err.Error()))
 	}
 }
 
-func (n *Notifier) echoed(ctx context.Context, input ReplyInput, address, text, recipient string) error {
+func (n *Notifier) echoed(ctx context.Context, h notifications.Host, input ReplyInput, address, text, recipient string) error {
 	c, ok, err := n.channelOfKind(ctx, input.Channel, input.Slot)
 	if err != nil || !ok {
 		return err
 	}
-	created, err := n.insert(ctx, n.host, n.deliveries, map[string]any{"purpose": "echo", "recipient": nullable(recipient), "channelKind": input.Channel, "slot": c.slot, "address": address, "attempt": 1, "state": "queued"})
+	created, err := n.insert(ctx, h, n.deliveries, map[string]any{"purpose": "echo", "recipient": nullable(recipient), "channelKind": input.Channel, "slot": c.slot, "address": address, "attempt": 1, "state": "queued"})
 	if err != nil {
 		return err
 	}
@@ -146,7 +155,7 @@ func (n *Notifier) echoed(ctx context.Context, input ReplyInput, address, text, 
 		return err
 	}
 	at := n.now()
-	return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": sentState(sent.State), "providerMessageId": nullable(sent.ProviderMessageID), "sentAt": at, "endedAt": at})
+	return n.update(ctx, h, n.deliveries, id, map[string]any{"state": sentState(sent.State), "providerMessageId": nullable(sent.ProviderMessageID), "sentAt": at, "endedAt": at})
 }
 
 func (n *Notifier) actionOf(kind, verb string) (ReplyAction, bool) {
@@ -155,6 +164,17 @@ func (n *Notifier) actionOf(kind, verb string) (ReplyAction, bool) {
 	}
 	action, ok := n.opts.Replies["*"][verb]
 	return action, ok
+}
+
+// keywordVerb reports whether verb is a reply action's of any event kind,
+// which the keyword reader takes rather than an agent interpreter.
+func (n *Notifier) keywordVerb(verb string) bool {
+	for _, actions := range n.opts.Replies {
+		if action, ok := actions[verb]; ok && action.Run != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // replying is one reply as it is read: its input, its sender, and the
@@ -265,6 +285,14 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 	if r.recipient.Kind == "" {
 		r.recipient.Kind = "user"
 	}
+	// A reply no keyword reads may name its notice anywhere, as #142, when
+	// an agent run would interpret it (#602, #607).
+	interpretable := !r.read.Acknowledges() && !r.read.Undoes() && !n.keywordVerb(r.read.Verb) && n.canInterpret(identity, r.recipient)
+	if !r.read.HasReference && interpretable {
+		if ref, ok := ReferenceInText(text); ok {
+			r.read.Reference, r.read.HasReference = ref, true
+		}
+	}
 
 	if r.read.Undoes() {
 		if !r.read.HasReference || n.reply == nil {
@@ -365,6 +393,11 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 
 	verb := r.read.Verb
 	action, ok := n.actionOf(notice.EventKind, verb)
+	// Words no keyword reads, from a verified user identity, about a
+	// notice of a record: an agent run interprets them (#602).
+	if (!ok || action.Run == nil) && interpretable && n.canInterpretNotice(identity, r.recipient, *notice) {
+		return n.handToInterpreter(ctx, r, *notice, text)
+	}
 	if !ok || action.Run == nil {
 		return n.refuse(ctx, r, "refused", fmt.Sprintf("%q is no reply %d takes.", verb, notice.Reference), notice.ID)
 	}

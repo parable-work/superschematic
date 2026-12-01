@@ -61,11 +61,12 @@ tokio-postgres = { version = "0.7.18", features = ["with-uuid-1"], optional = tr
 # The identity-sqlite feature's client, with the SQLite it bundles, as the
 # version graph's Rust engine binds it.
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
-# The sqlite feature's time zones (#618): a notice's quiet hours and
-# digests read a recipient's wall time, which Postgres reads from its own
-# zone database and a SQLite file has none of, so the IANA database is
-# bundled into the binary (tzdb-bundle-always), as the engine's calendar
-# bundles it, and neither the host's zone files nor its system zone.
+# Time zones for the postgres and sqlite features (#602, #618): a notice's
+# quiet hours resolve wall times to UTC instants in the recipient's zone
+# (handling DST transitions identically on both dialects), and SQLite
+# digests read the local date, so the IANA database is bundled into the
+# binary (tzdb-bundle-always), as the engine's calendar bundles it, and
+# neither the host's zone files nor its system zone.
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 # The postgres feature's pool (D57), over the tokio-postgres above, with the
 # TLS of the http-client feature (native-tls) for a connection string.
@@ -120,7 +121,7 @@ identity-sqlite = ["identity", "dep:rusqlite"]
 # With it, the queue client and the worker loop (D65): enqueue in a
 # caller's transaction, the claims of a queue its descriptor describes, and
 # the loop that claims and handles a worker's messages.
-postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "dep:native-tls", "dep:postgres-native-tls", "tokio/rt", "tokio-util/rt"]
+postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "dep:native-tls", "dep:postgres-native-tls", "dep:jiff", "tokio/rt", "tokio-util/rt"]
 # A queue's claims on a SQLite file (D53, amended): enqueue_sqlite in a
 # caller's rusqlite transaction, SqliteQueue's claims of a queue whose
 # descriptor carries its statements on SQLite, and the worker loop over

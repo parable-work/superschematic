@@ -1772,7 +1772,38 @@ impl Agents {
                 self.give_back(&run, &RowRef::new(table, key)).await?;
             }
         }
+        self.reply_ended(&run, outcome, detail).await;
         Ok(())
+    }
+
+    /// A run that interpreted a reply (#602) ended: the notifier ends a reply
+    /// it did not act on, and tells its sender.
+    async fn reply_ended(&self, run: &Values, outcome: &str, detail: Option<&str>) {
+        if string(run, "trigger") != "reply" {
+            return;
+        }
+        let reply = run
+            .get("input")
+            .and_then(Value::as_object)
+            .and_then(|input| input.get("reply"))
+            .and_then(Value::as_str);
+        self.reply_ended_id(&string(run, "id"), reply, outcome, detail)
+            .await;
+    }
+
+    async fn reply_ended_id(
+        &self,
+        run_id: &str,
+        reply_id: Option<&str>,
+        outcome: &str,
+        detail: Option<&str>,
+    ) {
+        let Some(notifier) = self.inner.notifier.get() else {
+            return;
+        };
+        if let Err(err) = notifier.reply_run_ended(reply_id, outcome, detail).await {
+            tracing::warn!(run = %run_id, detail = %err, "a reply run's end was not told");
+        }
     }
 
     async fn revoke_grants_of(&self, run: &str) -> Result<()> {
@@ -1875,6 +1906,14 @@ impl Agents {
     ) -> Result<()> {
         let Some(definition) = definition else {
             tracing::warn!(agent = ?request.agent, trigger = ?request.trigger, "a run request names no agent");
+            if request.trigger.as_deref() == Some("reply") {
+                let reply = request
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.get("reply"))
+                    .and_then(Value::as_str);
+                self.reply_ended_id("", reply, outcome, Some(detail)).await;
+            }
             return Ok(());
         };
         let refused = self
@@ -1889,6 +1928,7 @@ impl Agents {
             json!({ "outcome": outcome, "detail": detail, "endedAt": at_text(self.now()) }),
         )
         .await?;
+        self.reply_ended(&refused, outcome, Some(detail)).await;
         if request.trigger.as_deref() == Some("assigned") {
             if let (Some(table), Some(key)) = (&request.subject_table, &request.subject_key) {
                 let run = obj(json!({ "agent": definition.get("id"), "trigger": "assigned" }));

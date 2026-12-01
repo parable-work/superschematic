@@ -58,6 +58,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
@@ -215,6 +216,44 @@ func LooksLikeCode(text string) bool {
 		}
 	}
 	return true
+}
+
+// jsSpace reports whether r is white space as JavaScript's \s reads it:
+// Unicode white space and U+FEFF, excluding U+0085.
+func jsSpace(r rune) bool {
+	return r != 0x85 && (r == 0xfeff || unicode.IsSpace(r))
+}
+
+// ReferenceInText is the #<digits> reference a free-text reply names
+// anywhere in its words, at start or white-space boundaries and followed
+// by white space, punctuation (. , ; : ! ?), or end of text (#602, #607).
+func ReferenceInText(text string) (int64, bool) {
+	prevSpace := true
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '#' && prevSpace {
+			start := i + size
+			end := start
+			for end < len(text) && text[end] >= '0' && text[end] <= '9' {
+				end++
+			}
+			if end > start {
+				okEnd := end == len(text)
+				if !okEnd {
+					next, _ := utf8.DecodeRuneInString(text[end:])
+					okEnd = jsSpace(next) || strings.ContainsRune(".,;:!?", next)
+				}
+				if okEnd {
+					if n, err := strconv.ParseInt(text[start:end], 10, 64); err == nil {
+						return n, true
+					}
+				}
+			}
+		}
+		prevSpace = jsSpace(r)
+		i += size
+	}
+	return 0, false
 }
 
 // minutesOf is a time of day as minutes of the day, false for any other
