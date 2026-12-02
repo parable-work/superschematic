@@ -13,11 +13,14 @@
 //!
 //! which the entrypoint calls with the API's Deps.
 
+#[cfg(feature = "server")]
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::config::EnvConfig;
-use crate::interfaces::{Implementations, QuotesImplementation, WebhookVerifier};
+use crate::interfaces::{Implementations, QuotesImplementation};
+#[cfg(feature = "server")]
+use crate::interfaces::WebhookVerifier;
 use superschematic_http_runtime::Authenticator;
 
 /// What the implementation of deps-rust-pricing is built from. The server's
@@ -46,6 +49,7 @@ pub struct Handlers {
     pub authenticator: Arc<dyn Authenticator>,
     /// The verifier of each @hmacVerified provider, keyed by provider: github.
     /// `build_router` panics without one for every provider.
+    #[cfg(feature = "server")]
     pub webhook_verifiers: HashMap<String, Arc<dyn WebhookVerifier>>,
 }
 
@@ -56,6 +60,7 @@ impl Implementations {
         Self {
             quotes: handlers.quotes,
             authenticator: handlers.authenticator,
+            #[cfg(feature = "server")]
             webhook_verifiers: handlers.webhook_verifiers,
         }
     }
