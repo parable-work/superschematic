@@ -665,24 +665,82 @@ func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, de
 	}
 
 	// Only load dependencies whose imported symbols are actually referenced in
-	// positions where an enum can appear (type/input fields, operation
-	// arguments, or memory-store declarations). That avoids loading
-	// reference-only API dependencies prematurely before referenceDependenciesFor.
+	// positions where the loader or verifier inspects an external enum
+	// (@stateMachine fields, default values, @seedRoles/@seedRows, composite
+	// defaults, variant union discriminators, or FilterBy fields). Plain field
+	// references to imported object types (such as a fixture declaring a
+	// dependency whose directory is absent) never trigger a dependency read.
 	referenced := map[string]bool{}
-	collectFields := func(types map[string]*ir.TypeDef) {
+	fieldByName := func(td *ir.TypeDef, name string) *ir.FieldDef {
+		if td == nil {
+			return nil
+		}
+		for _, f := range td.Fields {
+			if f != nil && f.Name == name {
+				return f
+			}
+		}
+		return nil
+	}
+	mark := func(name string) {
+		if name != "" {
+			referenced[name] = true
+		}
+	}
+	hasCompositeDefaults := false
+	if files, err := compositeDefaultFiles(servicePath); err == nil && len(files) > 0 {
+		hasCompositeDefaults = true
+	}
+	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
 		for _, td := range types {
 			if td == nil {
 				continue
 			}
+			for _, sm := range td.StateMachines {
+				if sm == nil {
+					continue
+				}
+				if f := fieldByName(td, sm.Field); f != nil {
+					mark(f.TypeRef.Name)
+				}
+			}
 			for _, f := range td.Fields {
-				if f != nil && f.TypeRef.Name != "" {
-					referenced[f.TypeRef.Name] = true
+				if f == nil {
+					continue
+				}
+				if f.Default != nil {
+					mark(f.TypeRef.Name)
+				}
+				for _, arg := range f.Arguments {
+					if arg != nil && arg.Default != nil {
+						mark(arg.TypeRef.Name)
+					}
+				}
+				if u := schema.Unions[f.TypeRef.Name]; u != nil && u.IsVariant() {
+					if disc := fieldByName(td, u.By); disc != nil {
+						mark(disc.TypeRef.Name)
+					}
+				}
+				if hasCompositeDefaults {
+					mark(f.TypeRef.Name)
+				}
+			}
+			if len(td.SeedRoles) > 0 {
+				if f := fieldByName(td, ir.IdentityRoleNameField); f != nil {
+					mark(f.TypeRef.Name)
+				}
+			}
+			if td.SeedRows != nil {
+				for _, row := range td.SeedRows.Rows {
+					for col := range row {
+						if f := fieldByName(td, col); f != nil {
+							mark(f.TypeRef.Name)
+						}
+					}
 				}
 			}
 		}
 	}
-	collectFields(schema.Types)
-	collectFields(schema.Inputs)
 	for _, set := range schema.OperationSets {
 		if set == nil {
 			continue
@@ -692,22 +750,21 @@ func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, de
 				continue
 			}
 			for _, arg := range op.Arguments {
-				if arg != nil && arg.TypeRef.Name != "" {
-					referenced[arg.TypeRef.Name] = true
+				if arg != nil && arg.Default != nil {
+					mark(arg.TypeRef.Name)
 				}
 			}
-		}
-	}
-	for _, decl := range schema.MemoryStoreDeclarations {
-		if decl == nil {
-			continue
-		}
-		if decl.Payload != nil && decl.Payload.Name != "" {
-			referenced[decl.Payload.Name] = true
-		}
-		for _, part := range decl.Parts {
-			if part.Type.Name != "" {
-				referenced[part.Type.Name] = true
+			if op.Filter != nil {
+				if item := schema.Types[op.TypeRef.Name]; item != nil {
+					for _, ff := range op.Filter.Fields {
+						if ff == nil {
+							continue
+						}
+						if f := fieldByName(item, ff.Name); f != nil {
+							mark(f.TypeRef.Name)
+						}
+					}
+				}
 			}
 		}
 	}

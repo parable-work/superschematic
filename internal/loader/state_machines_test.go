@@ -372,17 +372,52 @@ types:
 			"a/schema.config.json": `{"name": "a", "kind": "General", "dependencies": [{"name": "b", "kind": "General"}], "outputs": {}}`,
 			"a/src/a.schema.json": `{
 				"imports": [{"package": "@schemas/b", "types": ["BState"]}],
-				"types": {"A": {"name": "A", "role": "EmbeddedStruct", "fields": [{"name": "s", "typeRef": {"name": "BState"}}]}}
+				"types": {"A": {
+					"name": "A", "role": "EmbeddedStruct",
+					"fields": [{"name": "s", "typeRef": {"name": "BState"}, "required": true}],
+					"stateMachines": [{"field": "s", "terminal": ["done"], "transitions": [{"from": "open", "to": ["done"]}]}]
+				}}
 			}`,
 			"b/schema.config.json": `{"name": "b", "kind": "General", "dependencies": [{"name": "a", "kind": "General"}], "outputs": {}}`,
 			"b/src/b.schema.json": `{
 				"imports": [{"package": "@schemas/a", "types": ["AState"]}],
-				"types": {"B": {"name": "B", "role": "EmbeddedStruct", "fields": [{"name": "s", "typeRef": {"name": "AState"}}]}}
+				"types": {"B": {
+					"name": "B", "role": "EmbeddedStruct",
+					"fields": [{"name": "s", "typeRef": {"name": "AState"}, "required": true}],
+					"stateMachines": [{"field": "s", "terminal": ["done"], "transitions": [{"from": "open", "to": ["done"]}]}]
+				}}
 			}`,
 		})
 		_, err := LoadService(filepath.Join(root, "a"))
 		if err == nil || !strings.Contains(err.Error(), "a is already being read (a -> b -> a), a cycle") {
 			t.Fatalf("LoadService cycle = %v, want cycle error", err)
+		}
+	})
+
+	// 7. Plain imported object-type fields without enum-inspecting features
+	// do not trigger a dependency load (e.g. writer round-trips with a
+	// dependency loader pointing at a shared fixture tree).
+	t.Run("plain-import-does-not-load-dependency", func(t *testing.T) {
+		dir := writeService(t, map[string]string{
+			"schema.config.json": `{"name": "comments", "kind": "API", "dependencies": [{"name": "web-db", "kind": "DB"}], "outputs": {}}`,
+			"src/widget.schema.json": `{
+				"imports": [{"package": "@schemas/web-db", "types": ["Tenant"]}],
+				"types": {"Widget": {
+					"name": "Widget", "role": "EmbeddedStruct",
+					"fields": [{"name": "tenant", "typeRef": {"name": "Tenant"}, "required": true}]
+				}}
+			}`,
+		})
+		called := false
+		_, err := LoadService(dir, WithDependencyLoader(func(name string) (*ir.Schema, error) {
+			called = true
+			return nil, os.ErrNotExist
+		}))
+		if err != nil {
+			t.Fatalf("LoadService = %v, want nil", err)
+		}
+		if called {
+			t.Fatal("dependency loader was called for a plain imported field type")
 		}
 	})
 }
