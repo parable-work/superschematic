@@ -32,6 +32,8 @@ func TestPaginatedDecorator(t *testing.T) {
 		{`{"defaultLimit": 1000, "maxLimit": 1000}`, ir.OperationPage{DefaultLimit: 1000, MaxLimit: 1000}},
 		{`{"defaultSort": "name"}`, ir.OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "name"}},
 		{`{"defaultLimit": 2, "maxLimit": 5, "defaultSort": "-placedAt"}`, ir.OperationPage{DefaultLimit: 2, MaxLimit: 5, DefaultSort: "-placedAt"}},
+		{`{"defaultSort": "name,id"}`, ir.OperationPage{DefaultLimit: 20, MaxLimit: 100, DefaultSort: "name,id"}},
+		{`{"defaultLimit": 2, "maxLimit": 5, "defaultSort": "-placedAt,id"}`, ir.OperationPage{DefaultLimit: 2, MaxLimit: 5, DefaultSort: "-placedAt,id"}},
 	} {
 		var args []any
 		if tc.arg != "" {
@@ -77,7 +79,10 @@ func TestPaginatedDecorator(t *testing.T) {
 		`{"defaultSort": ""}`,
 		`{"defaultSort": "--name"}`,
 		`{"defaultSort": "+name"}`,
-		`{"defaultSort": "name,id"}`,
+		`{"defaultSort": "name,"}`,
+		`{"defaultSort": ",name"}`,
+		`{"defaultSort": "name,,id"}`,
+		`{"defaultSort": "name,-"}`,
 		`{"defaultSort": 1}`,
 		`null`,
 		`10`,

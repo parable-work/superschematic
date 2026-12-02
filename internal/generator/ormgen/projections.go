@@ -189,8 +189,8 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 			Relation:       td.Projection.Relation(),
 			QuotedRelation: view.Quoted,
 			Doc:            codegen.DocText(td.Description, td.Comment),
-			SQL:      sqlutil.TableStatementsOf(view),
-			Source:   td.Projection.Source,
+			SQL:            sqlutil.TableStatementsOf(view),
+			Source:         td.Projection.Source,
 			// A view whose source has search fields searches the source's
 			// search column (D99).
 			SearchCondition: sqlutil.SearchConditionOf(view),
