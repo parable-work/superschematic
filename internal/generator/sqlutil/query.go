@@ -415,7 +415,7 @@ func selectQualifiers(words []queryWord) (map[string]string, map[string]bool, bo
 			start++
 			if start+1 < len(words) && words[start].depth == 0 && words[start].upper == "ON" && words[start+1].upper == "(" {
 				start += 2
-				for start < len(words) && !(words[start].depth == 0 && words[start].upper == ")") {
+				for start < len(words) && (words[start].depth != 0 || words[start].upper != ")") {
 					start++
 				}
 				if start < len(words) {
