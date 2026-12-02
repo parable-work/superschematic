@@ -186,16 +186,16 @@ func TestBehaviorOperationsExpand(t *testing.T) {
 		t.Error("expanding the expanded IR again changed it")
 	}
 
-	// An API without such a set reads no database.
+	// An API without such a set, worker or deriver reads no database.
 	asked = nil
-	if _, err := LoadService(filepath.FromSlash("tsreader/testdata/services/fixture-queue-api"), WithDependencyLoader(func(name string) (*ir.Schema, error) {
+	if _, err := LoadService(filepath.FromSlash("tsreader/testdata/services/fixture-api"), WithDependencyLoader(func(name string) (*ir.Schema, error) {
 		asked = append(asked, name)
 		return LoadService(filepath.Join("tsreader", "testdata", "services", name))
 	})); err != nil {
 		t.Fatal(err)
 	}
 	if len(asked) != 0 {
-		t.Errorf("an API without a @behaviorOperations set read %v", asked)
+		t.Errorf("an API without a @behaviorOperations set, worker or deriver read %v", asked)
 	}
 
 	failing := WithDependencyLoader(func(string) (*ir.Schema, error) { return nil, errors.New("no such service") })

@@ -146,11 +146,12 @@ func firstFieldName(td *ir.TypeDef) string {
 // checkWorkers checks an API service's workers (D53) in every form: only
 // an API declares one, each has a name no other worker, job, type or
 // operation set of the schema takes and whose Go method no other worker's
-// takes, each names a queue class the schema imports, and each worker's
-// arguments are what @worker takes (registry.CheckWorker). Whether the
-// queue is a queue of the API's database is the API's build's to check, and
-// resolution's: each reads that database's schema.
-func checkWorkers(schema *ir.Schema, r *Result) {
+// takes, each names a queue class the schema imports, each worker's
+// arguments are what @worker takes (registry.CheckWorker), an API with
+// non-behavior workers connects to one database (its authDb or its one DB
+// dependency), and when in.Database is loaded, each non-behavior worker's
+// queue is a @queue class of that database.
+func checkWorkers(schema *ir.Schema, in Input, r *Result) {
 	if len(schema.Workers) == 0 {
 		return
 	}
@@ -172,6 +173,7 @@ func checkWorkers(schema *ir.Schema, r *Result) {
 	}
 	seen := map[string]bool{}
 	methods := map[string]string{}
+	var nonBehavior []*ir.Worker
 	for _, worker := range schema.Workers {
 		if worker == nil {
 			continue
@@ -199,6 +201,7 @@ func checkWorkers(schema *ir.Schema, r *Result) {
 		if worker.BehaviorWorker != nil {
 			continue
 		}
+		nonBehavior = append(nonBehavior, worker)
 		if !imported[worker.Queue] {
 			r.errorf("", "worker %s handles queue %s, which the schema does not import; a queue is a @queue class of the API's database, which the schema imports from it", worker.Name, worker.Queue)
 		}
@@ -208,5 +211,45 @@ func checkWorkers(schema *ir.Schema, r *Result) {
 			continue
 		}
 		methods[method] = worker.Name
+	}
+	if len(nonBehavior) == 0 {
+		return
+	}
+	db, _, ok := schema.Database()
+	if !ok {
+		deps := 0
+		for _, dep := range schema.Dependencies {
+			if dep.Kind == ir.SchemaKindDB {
+				deps++
+			}
+		}
+		for _, worker := range nonBehavior {
+			if deps > 1 {
+				r.errorf("", "worker %s of %s handles queue %s, and %s names %d DB dependencies and no authDb: set its authDb to the DB service that declares %s (D53)", worker.Name, schema.Name, worker.Queue, schema.Name, deps, worker.Queue)
+				continue
+			}
+			r.errorf("", "worker %s of %s handles queue %s, and %s connects to no database: set its authDb, or give it one DB dependency, the DB service that declares %s (D53)", worker.Name, schema.Name, worker.Queue, schema.Name, worker.Queue)
+		}
+		return
+	}
+	if in.Database == nil {
+		return
+	}
+	var queues []string
+	for _, q := range in.Database.Queues() {
+		queues = append(queues, q.Name)
+	}
+	declared := "none"
+	if len(queues) > 0 {
+		declared = strings.Join(queues, ", ")
+	}
+	for _, worker := range nonBehavior {
+		if !imported[worker.Queue] {
+			continue
+		}
+		if td := in.Database.Types[worker.Queue]; td == nil || td.Queue == nil {
+			r.errorf("", "worker %s of %s handles %s, which is no @queue class of %s, the database %s connects to (its queues: %s); a worker's queue is a queue of its API's authDb, or of its one DB dependency (D53)",
+				worker.Name, schema.Name, worker.Queue, db, schema.Name, declared)
+		}
 	}
 }

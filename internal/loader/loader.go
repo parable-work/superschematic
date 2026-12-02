@@ -471,49 +471,71 @@ func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema, reg *regi
 
 // databaseFor reads the API's database (ir.Schema.Database), whose tables
 // its @behaviorOperations sets and @behaviorWorker classes name (D103),
-// its @tableOperation operations read and write (D106) and whose version
-// graphs its @graphOperations sets serve (D138):
+// its @tableOperation operations read and write (D106), whose version
+// graphs its @graphOperations sets serve (D138), whose @queue classes its
+// @worker classes handle (D53), and whose Derived tables its @deriver
+// classes fill (D146):
 // authDB when the database is the authDb and it is read already, else
 // through the dependency loader (WithDependencyLoader) or as the service
-// of that name beside this one. It reads nothing for a schema with no such
-// set, worker or operation, one that is not an API, one that connects to no one
-// database, or the load of a database itself; the verification pass
-// refuses the ones that need it.
+// of that name beside this one. For non-behavior workers and derivers,
+// standalone loads without WithDependencyLoader read the sibling directory
+// only when it exists. It reads nothing for a schema with no such
+// set, worker, deriver or operation, one that is not an API, one that
+// connects to no one database, or the load of a database itself; the
+// verification pass refuses the ones that need it.
 func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema, reg *registry.Registry) (*ir.Schema, error) {
 	if o.authDBRead || schema.Kind != ir.SchemaKindAPI {
 		return nil, nil
 	}
+	required := false
 	why := ""
 	for _, worker := range schema.Workers {
-		if worker != nil && worker.BehaviorWorker != nil {
-			why = "whose tables its @behaviorWorker classes name"
+		if worker == nil {
+			continue
 		}
+		if worker.BehaviorWorker != nil {
+			why = "whose tables its @behaviorWorker classes name"
+			required = true
+		} else if why == "" {
+			why = "whose queues its @worker classes handle"
+		}
+	}
+	if len(schema.Derivers) > 0 && why == "" {
+		why = "whose Derived tables its @deriver classes fill"
 	}
 	for _, set := range schema.OperationSets {
 		if set.IsBehaviorOperations() {
 			why = "whose tables its @behaviorOperations sets name"
+			required = true
 		}
 		if set.IsGraphOperations() {
 			why = "whose version graphs its @graphOperations sets serve"
+			required = true
 		}
 		if set.IsRowFeatureOperations() {
 			why = "whose tables' references and files its @rowFeatureOperations sets serve"
+			required = true
 		}
 		if set.IsTriageOperations() {
 			why = "whose inbound path's triage its @triageOperations set serves"
+			required = true
 		}
 		if set.IsAccessGrantsOperations() {
 			why = "whose active grants its @accessGrantsOperations set lists"
+			required = true
 		}
 	}
 	if schema.HasTableOperations() {
 		why = "whose tables its @tableOperation operations read and write"
+		required = true
 	}
 	if schema.HasSubscribableOperations() {
 		why = "whose tables its @subscribable operations watch"
+		required = true
 	}
 	if len(schema.IdempotentOperations()) > 0 {
 		why = "which keeps the keys of its @idempotent operations"
+		required = true
 	}
 	if why == "" {
 		return nil, nil
@@ -527,6 +549,12 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 	}
 	load := o.loadDependency
 	if load == nil {
+		if !required {
+			sibling := filepath.Join(servicePath, "..", db)
+			if info, err := os.Stat(sibling); err != nil || !info.IsDir() {
+				return nil, nil
+			}
+		}
 		load = func(name string) (*ir.Schema, error) {
 			return LoadService(filepath.Join(servicePath, "..", name),
 				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),

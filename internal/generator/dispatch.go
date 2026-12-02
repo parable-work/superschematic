@@ -998,19 +998,8 @@ func (r run) typeScriptQueuesPackage(db string) (string, error) {
 	if err := checkWorkerQueues(r.Schema, db, schema); err != nil {
 		return "", err
 	}
-	if r.Options.DependencyConfig != nil {
-		if cfg, ok := r.Options.DependencyConfig(db); ok {
-			outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-			if err != nil {
-				return "", fmt.Errorf("generator: schema config for %s: %w", db, err)
-			}
-			if !outputs.TypesEnabled(LangTypeScript) {
-				if len(r.Schema.Workers) == 0 {
-					return "", fmt.Errorf("generator: the TypeScript derivers of %s fill types of %s, whose TypeScript types type their methods, and %s generates none; enable outputs.types.%s in %s's config (D74)", r.Config.Name, db, db, LangTypeScript, db)
-				}
-				return "", fmt.Errorf("generator: the TypeScript workers of %s handle the queues of %s, whose TypeScript types declare the messages and the queues' definitions, and %s generates none; enable outputs.types.%s in %s's config (D53)", r.Config.Name, db, db, LangTypeScript, db)
-			}
-		}
+	if err := r.checkTypeScriptQueuesOutputs(db); err != nil {
+		return "", err
 	}
 	return r.Options.Naming.NpmTypesPackage(db), nil
 }
@@ -1881,19 +1870,8 @@ func (r run) rustQueueTypes(db, apiDir string, deps *rustrestgen.DepsInfo) error
 	if err := checkWorkerQueues(r.Schema, db, schema); err != nil {
 		return err
 	}
-	if r.Options.DependencyConfig != nil {
-		if cfg, ok := r.Options.DependencyConfig(db); ok {
-			outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-			if err != nil {
-				return fmt.Errorf("generator: schema config for %s: %w", db, err)
-			}
-			if !outputs.TypesEnabled(LangRust) && len(r.Schema.Workers) == 0 {
-				return fmt.Errorf("generator: the Rust derivers of %s fill tables of %s, whose Rust types type their methods, and %s generates none; enable outputs.types.%s in %s's config (D146)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) {
-				return fmt.Errorf("generator: the Rust workers of %s handle the queues of %s, whose Rust types declare the messages and hold the queues' descriptors, and %s generates none; enable outputs.types.%s in %s's config (D65)", r.Config.Name, db, db, LangRust, db)
-			}
-		}
+	if err := r.checkRustQueuesOutputs(db); err != nil {
+		return err
 	}
 	path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))
 	if err != nil {
@@ -1919,44 +1897,12 @@ func (r run) rustQueueTypes(db, apiDir string, deps *rustrestgen.DepsInfo) error
 // an @accessGrantsOperations set (#735), whose route reads the grants and
 // a target's owner through them.
 func (r run) rustTableTypes(db, apiDir string, deps *rustrestgen.DepsInfo) error {
-	graphs := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsGraphOperations() })
-	rows := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
-		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsTriageOperations())
-	})
-	files := r.rustFiles(db)
-	held := false
-	if slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsBehaviorOperations() }) {
-		schema, err := r.LoadDependency(db)
-		if err != nil {
-			return fmt.Errorf("generator: load %s, the database of %s, whose behavior operations keep to their caller's reach: %w", db, r.Config.Name, err)
-		}
-		held = schema != nil && (len(schema.AudienceTables()) > 0 || schema.AccessGrantsTable() != nil)
+	needed, err := r.checkRustTableTypesOutputs(db)
+	if err != nil {
+		return err
 	}
-	if !r.Schema.HasTableOperations() && !graphs && !rows && !files && !held && !r.rustWires(db) {
+	if !needed {
 		return nil
-	}
-	if r.Options.DependencyConfig != nil {
-		if cfg, ok := r.Options.DependencyConfig(db); ok {
-			outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-			if err != nil {
-				return fmt.Errorf("generator: schema config for %s: %w", db, err)
-			}
-			if !outputs.TypesEnabled(LangRust) && files && !rows && !r.Schema.HasTableOperations() && !graphs {
-				return fmt.Errorf("generator: the Rust server of %s runs the file processor's pass over the attachments of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#614)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && rows && !r.Schema.HasTableOperations() && !graphs {
-				return fmt.Errorf("generator: the Rust server of %s serves the references and files, or the active grants, of tables of %s through its repositories, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#723, #735)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && !r.Schema.HasTableOperations() && !graphs {
-				return fmt.Errorf("generator: the Rust server of %s checks the caller's reach of the rows its behavior operations run on through the repositories of %s, whose rows keep to a caller and which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D156, D181)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && !r.Schema.HasTableOperations() {
-				return fmt.Errorf("generator: the Rust server of %s serves the operations of a version graph of %s through its facade, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D138)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) {
-				return fmt.Errorf("generator: the Rust server of %s serves its @tableOperation operations from the repositories of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D106, D116)", r.Config.Name, db, db, LangRust, db)
-			}
-		}
 	}
 	path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))
 	if err != nil {
