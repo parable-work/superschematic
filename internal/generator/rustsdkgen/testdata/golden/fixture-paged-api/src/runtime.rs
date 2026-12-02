@@ -809,10 +809,66 @@ fn schema_name_from_ref(reference: &str) -> Option<&str> {
 /// next page, `None` after the last. Pass `next` back as the query's
 /// `cursor` for the next page, with the same other parameters. A page may
 /// hold fewer items than its limit, even none, while `next` is not `None`.
-#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<String>,
+}
+
+impl<T: Serialize> Serialize for Page<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Page", 2)?;
+        state.serialize_field("items", &self.items)?;
+        state.serialize_field("next", &self.next)?;
+        state.end()
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Page<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PageVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for PageVisitor<T> {
+            type Value = Page<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Page")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut items: Option<Vec<T>> = None;
+                let mut next: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "items" => {
+                            if items.is_some() {
+                                return Err(serde::de::Error::duplicate_field("items"));
+                            }
+                            items = Some(map.next_value()?);
+                        }
+                        "next" => {
+                            if next.is_some() {
+                                return Err(serde::de::Error::duplicate_field("next"));
+                            }
+                            next = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let items = items.ok_or_else(|| serde::de::Error::missing_field("items"))?;
+                let next = next.unwrap_or(None);
+                Ok(Page { items, next })
+            }
+        }
+
+        deserializer.deserialize_map(PageVisitor(std::marker::PhantomData))
+    }
 }
 
 /// The request of one page a [`Pager`] asks for.

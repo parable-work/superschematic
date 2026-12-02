@@ -116,6 +116,79 @@ func TestRustServersInCheck(t *testing.T) {
 	}
 }
 
+// TestRustServersWithCraneliftCodegen: outputs.ci.github.rustCodegen =
+// "cranelift" installs the pinned nightly rustc-codegen-cranelift-preview
+// component alongside stable Rust in check only and runs check's Rust compile
+// steps with cg_clif env vars, while prepare and deploy stay on stable LLVM.
+// Explicit "llvm" matches the default workflow byte for byte.
+func TestRustServersWithCraneliftCodegen(t *testing.T) {
+	base, err := cigen.GitHub().Render(stockRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	llvmReq := stockRequest()
+	llvmReq.Options.RustCodegen = publicregistry.CIRustCodegenLLVM
+	llvmFiles, err := cigen.GitHub().Render(llvmReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(base[0].Data, llvmFiles[0].Data) {
+		t.Error(`rustCodegen = "llvm" differs from the default workflow`)
+	}
+
+	req := stockRequest()
+	req.Options.RustCodegen = publicregistry.CIRustCodegenCranelift
+	files, err := cigen.GitHub().Render(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(t.TempDir(), "stock-stack-cranelift.yml")
+	if err := os.WriteFile(tmp, files[0].Data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lint(t, tmp)
+
+	w := parseWorkflow(t, files[0].Data)
+	check := w.jobs["check"]
+	setup := check.step("Set up Rust")
+	if setup == nil {
+		t.Fatal("check lacks Set up Rust")
+	}
+	wantNightly := "rustup toolchain install " + servergen.RustCraneliftNightly + " --profile minimal --component rustc-codegen-cranelift-preview"
+	if !strings.Contains(setup.Run, wantNightly) {
+		t.Errorf("check Set up Rust = %q, want %q", setup.Run, wantNightly)
+	}
+	if !strings.Contains(setup.Run, "rustup default "+servergen.RustVersion) {
+		t.Errorf("check Set up Rust should keep stable %s as default: %q", servergen.RustVersion, setup.Run)
+	}
+
+	wantCmd := "cargo +" + servergen.RustCraneliftNightly + " check --locked"
+	for _, name := range []string{
+		"Compile server pricing",
+		"Compile server stock",
+		"Compile job shop-stock-place-restock-orders",
+		"Compile worker shop-stock-reorder-stock",
+	} {
+		s := check.step(name)
+		if s == nil {
+			t.Fatalf("check lacks %q", name)
+		}
+		if s.Run != wantCmd {
+			t.Errorf("%s run = %q, want %q", name, s.Run, wantCmd)
+		}
+		if s.Env["CARGO_UNSTABLE_CODEGEN_BACKEND"] != "true" ||
+			s.Env["CARGO_PROFILE_DEV_CODEGEN_BACKEND"] != "cranelift" ||
+			s.Env["CARGO_PROFILE_DEV_DEBUG"] != "0" {
+			t.Errorf("%s env = %+v, want cranelift dev codegen env", name, s.Env)
+		}
+	}
+
+	// prepare builds release/deploy inputs and must stay on stable LLVM alone.
+	if prep := w.jobs["prepare"].step("Set up Rust"); prep == nil || strings.Contains(prep.Run, "cranelift") {
+		t.Errorf("prepare Set up Rust = %+v, want stable LLVM only", prep)
+	}
+}
+
 // TestTheRustLockfileStepRefusesAMissingOrStaleLockfile runs check's step
 // on the Cargo lockfile in a repository: a lockfile git does not track
 // fails, saying it is not committed; one the build changed fails, saying

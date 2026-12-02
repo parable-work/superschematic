@@ -215,12 +215,14 @@ type UnionValidator struct {
 }
 
 // UnionMemberValidator is one member of a UnionValidator: its variant, the
-// discriminator value that names it, and its prepare_<type>, which fills
-// its defaults and validates it.
+// discriminator value that names it, its prepare_<type> (which fills its
+// defaults and validates it), and its parse_<type>_bytes (for zero-DOM
+// discriminated union decoding).
 type UnionMemberValidator struct {
-	Variant   string
-	TagValue  string
-	PrepareFn string
+	Variant      string
+	TagValue     string
+	PrepareFn    string
+	ParseBytesFn string
 }
 
 // FieldValidator is one field's checks in validate_<type>.
@@ -487,9 +489,9 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				tv.Defaults = append(tv.Defaults, FieldDefault{Name: f.Name, JSON: literal})
 			}
 		}
-		tv.Stream = buildStreamTypeSpec(tv, rustTypesByName[t.Name], scalarsByCheck, scalarRustTypes, enumsByCheck)
 		info.Types = append(info.Types, tv)
 	}
+	annotateStreamTypeSpecs(info.Types, rustTypesByName, scalarsByCheck, scalarRustTypes, enumsByCheck)
 	return info
 }
 
@@ -529,15 +531,23 @@ func buildUnionValidator(u UnionInfo, generated map[string]bool, importedObjects
 		Arms:          u.Arms,
 	}
 	for _, m := range u.Members {
-		prepare := "prepare_" + codegen.ToSnakeCase(m.Name)
+		snake := codegen.ToSnakeCase(m.Name)
+		prepare := "prepare_" + snake
+		parseBytes := "parse_" + snake + "_bytes"
 		switch {
 		case generated[m.Name]:
 		case importedObjects[m.Name] != "":
 			prepare = importedObjects[m.Name] + "::" + prepare
+			parseBytes = importedObjects[m.Name] + "::" + parseBytes
 		default:
 			return UnionValidator{}, false
 		}
-		uv.Members = append(uv.Members, UnionMemberValidator{Variant: m.Name, TagValue: m.TagValue, PrepareFn: prepare})
+		uv.Members = append(uv.Members, UnionMemberValidator{
+			Variant:      m.Name,
+			TagValue:     m.TagValue,
+			PrepareFn:    prepare,
+			ParseBytesFn: parseBytes,
+		})
 	}
 	return uv, len(uv.Members) > 0
 }

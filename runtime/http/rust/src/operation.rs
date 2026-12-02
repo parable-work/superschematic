@@ -213,6 +213,9 @@ pub fn check_input<T: Serialize>(input: &T, prepare: ObjectPrepare) -> Result<()
 /// An input type's generated `parse_<type>`.
 pub type InputParse<T> = fn(Value, UnknownFields) -> Result<T, ParseError>;
 
+/// An input type's generated `parse_<type>_bytes`.
+pub type InputBytesParse<T> = fn(&[u8], UnknownFields) -> Result<T, ParseError>;
+
 /// The operation's optional input: `None` without a body, else the body
 /// parsed as the input type.
 pub fn input<T>(body: Option<Value>, parse: InputParse<T>) -> Result<Option<T>, ApiError> {
@@ -225,6 +228,39 @@ pub fn input<T>(body: Option<Value>, parse: InputParse<T>) -> Result<Option<T>, 
 pub fn required_input<T>(body: Option<Value>, parse: InputParse<T>) -> Result<T, ApiError> {
     let body = body.ok_or_else(|| ApiError::bad_request("Request body is required"))?;
     parse(body, UnknownFields::Refuse).map_err(input_refusal)
+}
+
+/// The operation's optional input decoded directly from raw request body bytes
+/// without building an intermediate `serde_json::Value` DOM: `None` on an
+/// empty or whitespace-only body, 400 `"Request body is not valid JSON"` on
+/// malformed JSON syntax/EOF, and [`input_refusal`] for schema or type errors.
+pub fn input_bytes<T>(bytes: &[u8], parse: InputBytesParse<T>) -> Result<Option<T>, ApiError> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    parse(bytes, UnknownFields::Refuse)
+        .map(Some)
+        .map_err(input_bytes_refusal)
+}
+
+/// The operation's required input decoded directly from raw request body bytes
+/// without building an intermediate `serde_json::Value` DOM: 400 without a
+/// body, 400 `"Request body is not valid JSON"` on malformed JSON syntax/EOF,
+/// and [`input_refusal`] for schema or type errors.
+pub fn required_input_bytes<T>(bytes: &[u8], parse: InputBytesParse<T>) -> Result<T, ApiError> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Err(ApiError::bad_request("Request body is required"));
+    }
+    parse(bytes, UnknownFields::Refuse).map_err(input_bytes_refusal)
+}
+
+fn input_bytes_refusal(err: ParseError) -> ApiError {
+    if let ParseError::Decode(ref decode) = err {
+        if decode.is_syntax() || decode.is_eof() {
+            return ApiError::bad_request("Request body is not valid JSON");
+        }
+    }
+    input_refusal(err)
 }
 
 /// The 400 of a body the input type refuses, with the same detail as the
@@ -845,6 +881,83 @@ mod tests {
         assert_eq!(
             body_limit_for(&ops, &Method::GET, "/api/unknown", DEFAULT_BODY_LIMIT),
             DEFAULT_BODY_LIMIT
+        );
+    }
+
+    fn parse_named_bytes(bytes: &[u8], unknown: UnknownFields) -> Result<String, ParseError> {
+        let value: Value = serde_json::from_slice(bytes).map_err(ParseError::Decode)?;
+        parse_named(value, unknown)
+    }
+
+    #[test]
+    fn input_bytes_matches_json_body_and_input_parity() {
+        assert_eq!(
+            required_input_bytes(br#"{"name":"a"}"#, parse_named_bytes).unwrap(),
+            "a"
+        );
+        assert_eq!(input_bytes(b"", parse_named_bytes).unwrap(), None);
+        assert_eq!(input_bytes(b"  \n\t", parse_named_bytes).unwrap(), None);
+
+        let err = required_input_bytes(b" \n", parse_named_bytes).unwrap_err();
+        assert_eq!(
+            (err.status, err.message.as_str()),
+            (StatusCode::BAD_REQUEST, "Request body is required")
+        );
+
+        for invalid_json in [
+            b"{nope".as_slice(),
+            b"{\"name\":\"a\"".as_slice(),
+            b"{\"name\":\"a\"} trailing".as_slice(),
+        ] {
+            let err = required_input_bytes(invalid_json, parse_named_bytes).unwrap_err();
+            assert_eq!(
+                (err.status, err.code.as_str(), err.message.as_str()),
+                (
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "Request body is not valid JSON"
+                )
+            );
+            let opt_err = input_bytes(invalid_json, parse_named_bytes).unwrap_err();
+            assert_eq!(opt_err.message, "Request body is not valid JSON");
+        }
+
+        let err = required_input_bytes(br#"{"name":"a","x":1}"#, parse_named_bytes).unwrap_err();
+        assert_eq!(
+            err.message,
+            "Request body does not match the declared input"
+        );
+        assert_eq!(
+            err.details.as_deref(),
+            Some(&json!({"location": "body", "reason": "unknown fields: x"}))
+        );
+        assert_eq!(
+            err.errors.as_deref(),
+            Some(&json!({"x": [{"validator": "unknown", "message": "unknown field"}]}))
+        );
+
+        let err = input_bytes(b"{}", parse_named_bytes).unwrap_err();
+        assert_eq!(err.details.unwrap()["reason"], "validation failed");
+        assert_eq!(
+            err.errors.as_deref(),
+            Some(&json!({"name": [{"validator": "required", "message": "required field"}]}))
+        );
+
+        let err = input_bytes(b"[]", parse_named_bytes).unwrap_err();
+        assert_eq!(err.details.unwrap()["reason"], "expected an object");
+        assert!(err.errors.is_none());
+
+        let data_err = required_input_bytes(b"\"wrong\"", |bytes, _| {
+            serde_json::from_slice::<u64>(bytes).map_err(ParseError::Decode)
+        })
+        .unwrap_err();
+        assert_eq!(
+            data_err.message,
+            "Request body does not match the declared input"
+        );
+        assert_eq!(
+            data_err.details.unwrap()["reason"],
+            "does not match the declared type"
         );
     }
 }

@@ -223,12 +223,17 @@ enums_package = "off"
 # the caller's with one method per field; optional_json_null is what a
 # struct reads JSON null as in an optional single Generic.JSON field:
 # "value" reads it as Some(Value::Null), apart from an absent key, and
-# "absent" reads it as None, so the struct's writer leaves the key out.
+# "absent" reads it as None, so the struct's writer leaves the key out;
+# dev_codegen_backend is the default Rust codegen backend for local `stack dev`
+# builds ("llvm", or opt-in "cranelift" using the pinned nightly cg_clif
+# backend in a separate dev target directory; production release builds and
+# Dockerfiles always remain on stable LLVM).
 [rust]
 limit_constants = "off"
 validate_methods = "off"
 env_fragment_macros = "off"
 optional_json_null = "value"
+dev_codegen_backend = "llvm"
 
 # How the generated Go API routers answer a request they refuse, and the
 # symbols they write beside the routes. Each key left out keeps the core's

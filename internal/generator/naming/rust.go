@@ -46,6 +46,14 @@ type RustConfig struct {
 	// so the struct's writer leaves the key out. The field's type is the
 	// same under both, and so is every other shape of Generic.JSON.
 	OptionalJSONNull string `toml:"optional_json_null"`
+
+	// DevCodegenBackend is "llvm" (default) or "cranelift": the default
+	// Rust codegen backend for local `superschematic stack dev` builds when
+	// neither `--rust-codegen` nor `SUPERSCHEMATIC_RUST_CODEGEN` is set.
+	// "cranelift" uses the pinned nightly `rustc_codegen_cranelift` backend
+	// in a separate dev target directory; production Dockerfiles and release
+	// builds always remain on stable LLVM.
+	DevCodegenBackend string `toml:"dev_codegen_backend"`
 }
 
 // The values of the [rust] keys.
@@ -60,8 +68,20 @@ const (
 	RustOptionalJSONNullAbsent = "absent"
 )
 
+// The values of dev_codegen_backend.
+const (
+	RustCodegenLLVM      = "llvm"
+	RustCodegenCranelift = "cranelift"
+)
+
 func defaultRustConfig() RustConfig {
-	return RustConfig{LimitConstants: RustOff, ValidateMethods: RustOff, EnvFragmentMacros: RustOff, OptionalJSONNull: RustOptionalJSONNullValue}
+	return RustConfig{
+		LimitConstants:    RustOff,
+		ValidateMethods:   RustOff,
+		EnvFragmentMacros: RustOff,
+		OptionalJSONNull:  RustOptionalJSONNullValue,
+		DevCodegenBackend: RustCodegenLLVM,
+	}
 }
 
 // fill gives each empty key its default.
@@ -70,6 +90,7 @@ func (c *RustConfig) fill(d RustConfig, fill func(dst *string, def string)) {
 	fill(&c.ValidateMethods, d.ValidateMethods)
 	fill(&c.EnvFragmentMacros, d.EnvFragmentMacros)
 	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
+	fill(&c.DevCodegenBackend, d.DevCodegenBackend)
 }
 
 // check refuses a value the [rust] table does not take.
@@ -81,6 +102,9 @@ func (c RustConfig) check() error {
 	}
 	if c.OptionalJSONNull != "" && c.OptionalJSONNull != RustOptionalJSONNullValue && c.OptionalJSONNull != RustOptionalJSONNullAbsent {
 		return fmt.Errorf("rust.optional_json_null is %q: use %q or %q", c.OptionalJSONNull, RustOptionalJSONNullValue, RustOptionalJSONNullAbsent)
+	}
+	if c.DevCodegenBackend != "" && c.DevCodegenBackend != RustCodegenLLVM && c.DevCodegenBackend != RustCodegenCranelift {
+		return fmt.Errorf("rust.dev_codegen_backend is %q: use %q or %q", c.DevCodegenBackend, RustCodegenLLVM, RustCodegenCranelift)
 	}
 	return nil
 }
@@ -98,4 +122,9 @@ func (c RustConfig) WritesEnvFragmentMacros() bool { return c.EnvFragmentMacros 
 // "absent".
 func (c RustConfig) ReadsOptionalJSONNullAsAbsent() bool {
 	return c.OptionalJSONNull == RustOptionalJSONNullAbsent
+}
+
+// UsesCraneliftDevCodegen reports whether dev_codegen_backend is "cranelift".
+func (c RustConfig) UsesCraneliftDevCodegen() bool {
+	return c.DevCodegenBackend == RustCodegenCranelift
 }

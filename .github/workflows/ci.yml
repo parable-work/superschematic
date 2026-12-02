@@ -101,6 +101,10 @@ on:
         description: "full runs every step and job; anything else the quick tier a pull request runs"
         type: string
         default: full
+      rust_codegen:
+        description: "Rust codegen backend for compile-dominated full-tier generator tests: llvm (default) or cranelift"
+        type: string
+        default: llvm
 
 # Least-privilege GITHUB_TOKEN: this workflow only reads the checkout.
 permissions:
@@ -422,6 +426,15 @@ jobs:
         with:
           pulumi-version: ${{ env.PULUMI_VERSION }}
 
+      - name: Install Cranelift nightly toolchain (opt-in)
+        # Only when a full-tier caller explicitly passes rust_codegen=cranelift
+        # on the compile-dominated generators shard. Installed after all stable
+        # static archives and wasm32 packages above so those always stay on
+        # stable LLVM ($RUST_VERSION).
+        if: inputs.tier == 'full' && inputs.rust_codegen == 'cranelift' && matrix.shard == 'generators'
+        run: |
+          rustup toolchain install "$RUST_CRANELIFT_NIGHTLY" --profile minimal --component rustc-codegen-cranelift-preview
+
       - name: Build, vet, test (this shard's part of every module)
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
@@ -492,8 +505,22 @@ jobs:
           # thirty-eight minutes each.
           GO_TEST_TIMEOUT: ${{ inputs.tier != 'full' && '30m' || '90m' }}
           SHARD: ${{ matrix.shard }}
+          RUST_CODEGEN: ${{ inputs.rust_codegen || 'llvm' }}
         run: |
           export CGO_LDFLAGS="$(scripts/superscalar-dep.sh --print) $(scripts/versiongraph-archive.sh --print) $(scripts/rules-archive.sh --print)"
+          if [ "$RUST_CODEGEN" = "cranelift" ] && [ "${GO_TEST_SHORT}" = "false" ] && [ "$SHARD" = "generators" ]; then
+            REAL_CARGO="$(command -v cargo)"
+            SHIM_DIR="$RUNNER_TEMP/cranelift-bin"
+            mkdir -p "$SHIM_DIR"
+            cat > "$SHIM_DIR/cargo" <<EOF
+          #!/usr/bin/env bash
+          export CARGO_CRANELIFT_REAL_CARGO="$REAL_CARGO"
+          export CARGO_CRANELIFT_TARGET_DIR="$RUNNER_TEMP/generated-crates-target-cranelift"
+          exec "$PWD/scripts/cargo-cranelift.sh" --auto "\$@"
+          EOF
+            chmod +x "$SHIM_DIR/cargo"
+            export PATH="$SHIM_DIR:$PATH"
+          fi
           scripts/go-test-shard.sh "$SHARD"
 
       - name: Save the Go build cache

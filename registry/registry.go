@@ -381,12 +381,16 @@ const (
 
 	// CIPlanner and CIDeployer are the roles a CI job signs in as;
 	// PackageManagerBun and PackageManagerNPM the package managers a
-	// CIStack names; DefaultCIBranch the branch CIOptions default to.
-	CIPlanner         = registry.CIPlanner
-	CIDeployer        = registry.CIDeployer
-	PackageManagerBun = registry.PackageManagerBun
-	PackageManagerNPM = registry.PackageManagerNPM
-	DefaultCIBranch   = registry.DefaultCIBranch
+	// CIStack names; DefaultCIBranch the branch CIOptions default to;
+	// CIRustCodegenLLVM and CIRustCodegenCranelift the values of
+	// CIOptions.RustCodegen.
+	CIPlanner              = registry.CIPlanner
+	CIDeployer             = registry.CIDeployer
+	PackageManagerBun      = registry.PackageManagerBun
+	PackageManagerNPM      = registry.PackageManagerNPM
+	DefaultCIBranch        = registry.DefaultCIBranch
+	CIRustCodegenLLVM      = registry.CIRustCodegenLLVM
+	CIRustCodegenCranelift = registry.CIRustCodegenCranelift
 
 	// OpenAPIDocsKey is the vendor-extension key an operation's @docs record
 	// is written under in the OpenAPI document; an OpenAPIHook renames it.

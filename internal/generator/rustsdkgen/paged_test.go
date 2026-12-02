@@ -425,6 +425,7 @@ func TestPagedSDKCrateBuildsAndRuns(t *testing.T) {
 
 	appendToFile(t, filepath.Join(sdkDir, "Cargo.toml"), `
 [dev-dependencies]
+base64 = "0.22"
 tokio = { version = "1", features = ["macros", "rt"] }
 
 `+testpaths.RustPatch(paths, naming.Default()))

@@ -36,15 +36,17 @@ use http::{HeaderMap, Method};
 use {{ .RuntimeCrateIdent }}::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use {{ .RuntimeCrateIdent }}::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 {{- if and .HasPages (or .HasSortedPages .HasUnpagedSorts) }}
 use {{ .RuntimeCrateIdent }}::page::{PageSpec, SortSpec};
@@ -540,6 +542,8 @@ fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName
 {{- with .Input }}
 {{- if $endpoint.Uploads }}
         input: {{ if .Required }}required_upload_input(decoded, {{ $endpoint.ArgsName }}::UPLOADS, {{ .PrepareOption }}, {{ .UnknownFieldsExpr }}){{ else }}parse_upload_input(decoded, false, {{ $endpoint.ArgsName }}::UPLOADS, {{ .PrepareOption }}, {{ .UnknownFieldsExpr }}){{ end }}?,
+{{- else if $endpoint.UsesBytesBody }}
+        input: {{ if .Required }}required_input_bytes{{ else }}input_bytes{{ end }}(body, {{ .ParseBytes }})?,
 {{- else }}
         input: {{ if .Required }}required_input{{ else }}input{{ end }}({{ if $endpoint.BodyArgs }}body.clone(){{ else }}body{{ end }}, {{ .Parse }})?,
 {{- end }}
@@ -848,6 +852,14 @@ async fn handle_{{ .SnakeName }}(
         Ok(decoded) => decoded,
         Err(err) => return error_response(err),
     };
+{{- else if .UsesBytesBody }}
+    // The body is JSON whatever its Content-Type, as the Go and TypeScript
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
 {{- else if .ReadsBody }}
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
     // servers read it; an empty body is none.
@@ -856,7 +868,7 @@ async fn handle_{{ .SnakeName }}(
         Err(err) => return error_response(err),
     };
 {{- end }}
-{{- if and (or .AllowsService .RequiresAuth) .ReadsBody }}
+{{- if and (or .AllowsService .RequiresAuth) .ReadsBody (not .UsesBytesBody) }}
     let gate_body = if state.route_gate.is_some() {
         {{ if .Uploads }}decoded.body.clone(){{ else }}body.clone(){{ end }}
     } else {
@@ -872,6 +884,16 @@ async fn handle_{{ .SnakeName }}(
     let args = match decode_{{ .SnakeName }}({{ .DecodeCall }}) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+{{- end }}
+{{- if and (or .AllowsService .RequiresAuth) .UsesBytesBody }}
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
 {{- end }}
     let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), "{{ .Path }}".to_string());
@@ -1132,6 +1154,8 @@ async fn dispatch_{{ .SnakeName }}(
             Ok(decoded) => decoded,
             Err(err) => return error_bytes_response(err),
         };
+{{- else if .UsesBytesBody }}
+        // decode_<op> streams directly from raw request bytes without a DOM.
 {{- else if .ReadsBody }}
         let body = match json_body_bytes(&body) {
             Ok(body) => body,
@@ -1140,7 +1164,7 @@ async fn dispatch_{{ .SnakeName }}(
 {{- else }}
         let _ = &body;
 {{- end }}
-{{- if and (or .AllowsService .RequiresAuth) .ReadsBody }}
+{{- if and (or .AllowsService .RequiresAuth) .ReadsBody (not .UsesBytesBody) }}
         let gate_body = if state.route_gate.is_some() {
             {{ if .Uploads }}decoded.body.clone(){{ else }}body.clone(){{ end }}
         } else {
@@ -1154,6 +1178,16 @@ async fn dispatch_{{ .SnakeName }}(
         let args = match decode_{{ .SnakeName }}({{ .DecodeCall }}) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
+        };
+{{- end }}
+{{- if and (or .AllowsService .RequiresAuth) .UsesBytesBody }}
+        let gate_body = if state.route_gate.is_some() {
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
+        } else {
+            None
         };
 {{- end }}
         let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), "{{ .Path }}".to_string());

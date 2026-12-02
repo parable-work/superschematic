@@ -21,15 +21,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -915,10 +917,10 @@ async fn dispatch_recipe_entity_history(
 
 /// Decodes the arguments of recipe.branch in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_branch(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeBranchArgs, ApiError> {
+fn decode_recipe_branch(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeBranchArgs, ApiError> {
     Ok(RecipeBranchArgs {
         id: RECIPE_BRANCH_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_branch_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_branch_input_bytes)?,
     })
 }
 
@@ -980,19 +982,23 @@ async fn handle_recipe_branch(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_branch(&path_params, body) {
+    let args = match decode_recipe_branch(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1057,18 +1063,18 @@ async fn dispatch_recipe_branch(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_branch(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_branch(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1107,11 +1113,11 @@ async fn dispatch_recipe_branch(
 
 /// Decodes the arguments of recipe.arrange in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_arrange(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeArrangeArgs, ApiError> {
+fn decode_recipe_arrange(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeArrangeArgs, ApiError> {
     Ok(RecipeArrangeArgs {
         id: RECIPE_ARRANGE_ID.path(captures)?,
         r#ref: RECIPE_ARRANGE_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_arrange_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_arrange_input_bytes)?,
     })
 }
 
@@ -1174,19 +1180,23 @@ async fn handle_recipe_arrange(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_arrange(&path_params, body) {
+    let args = match decode_recipe_arrange(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/arrange".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1251,18 +1261,18 @@ async fn dispatch_recipe_arrange(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_arrange(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_arrange(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/arrange".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1301,11 +1311,11 @@ async fn dispatch_recipe_arrange(
 
 /// Decodes the arguments of recipe.commit in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_commit(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeCommitArgs, ApiError> {
+fn decode_recipe_commit(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeCommitArgs, ApiError> {
     Ok(RecipeCommitArgs {
         id: RECIPE_COMMIT_ID.path(captures)?,
         r#ref: RECIPE_COMMIT_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_commit_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_commit_input_bytes)?,
     })
 }
 
@@ -1368,19 +1378,23 @@ async fn handle_recipe_commit(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_commit(&path_params, body) {
+    let args = match decode_recipe_commit(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/commit".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1445,18 +1459,18 @@ async fn dispatch_recipe_commit(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_commit(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_commit(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/commit".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1495,11 +1509,11 @@ async fn dispatch_recipe_commit(
 
 /// Decodes the arguments of recipe.discard in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_discard(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeDiscardArgs, ApiError> {
+fn decode_recipe_discard(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeDiscardArgs, ApiError> {
     Ok(RecipeDiscardArgs {
         id: RECIPE_DISCARD_ID.path(captures)?,
         r#ref: RECIPE_DISCARD_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_discard_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_discard_input_bytes)?,
     })
 }
 
@@ -1562,19 +1576,23 @@ async fn handle_recipe_discard(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_discard(&path_params, body) {
+    let args = match decode_recipe_discard(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/discard".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1639,18 +1657,18 @@ async fn dispatch_recipe_discard(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_discard(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_discard(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/discard".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1689,11 +1707,11 @@ async fn dispatch_recipe_discard(
 
 /// Decodes the arguments of recipe.save in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_save(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeSaveArgs, ApiError> {
+fn decode_recipe_save(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeSaveArgs, ApiError> {
     Ok(RecipeSaveArgs {
         id: RECIPE_SAVE_ID.path(captures)?,
         r#ref: RECIPE_SAVE_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_save_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_save_input_bytes)?,
     })
 }
 
@@ -1756,19 +1774,23 @@ async fn handle_recipe_save(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_save(&path_params, body) {
+    let args = match decode_recipe_save(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("put"), "/api/recipes/{id}/refs/{ref}/edits".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1833,18 +1855,18 @@ async fn dispatch_recipe_save(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_save(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_save(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("put"), "/api/recipes/{id}/refs/{ref}/edits".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2055,11 +2077,11 @@ async fn dispatch_recipe_history(
 
 /// Decodes the arguments of recipe.merge in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_merge(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeMergeArgs, ApiError> {
+fn decode_recipe_merge(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeMergeArgs, ApiError> {
     Ok(RecipeMergeArgs {
         id: RECIPE_MERGE_ID.path(captures)?,
         r#ref: RECIPE_MERGE_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_merge_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_merge_input_bytes)?,
     })
 }
 
@@ -2122,19 +2144,23 @@ async fn handle_recipe_merge(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_merge(&path_params, body) {
+    let args = match decode_recipe_merge(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/merge".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2199,18 +2225,18 @@ async fn dispatch_recipe_merge(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_merge(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_merge(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/merge".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2249,11 +2275,11 @@ async fn dispatch_recipe_merge(
 
 /// Decodes the arguments of recipe.rebase in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_rebase(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeRebaseArgs, ApiError> {
+fn decode_recipe_rebase(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeRebaseArgs, ApiError> {
     Ok(RecipeRebaseArgs {
         id: RECIPE_REBASE_ID.path(captures)?,
         r#ref: RECIPE_REBASE_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_rebase_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_rebase_input_bytes)?,
     })
 }
 
@@ -2316,19 +2342,23 @@ async fn handle_recipe_rebase(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_rebase(&path_params, body) {
+    let args = match decode_recipe_rebase(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/rebase".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2393,18 +2423,18 @@ async fn dispatch_recipe_rebase(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_rebase(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_rebase(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/rebase".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2443,11 +2473,11 @@ async fn dispatch_recipe_rebase(
 
 /// Decodes the arguments of recipe.revert in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_revert(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeRevertArgs, ApiError> {
+fn decode_recipe_revert(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeRevertArgs, ApiError> {
     Ok(RecipeRevertArgs {
         id: RECIPE_REVERT_ID.path(captures)?,
         r#ref: RECIPE_REVERT_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_revert_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_revert_input_bytes)?,
     })
 }
 
@@ -2510,19 +2540,23 @@ async fn handle_recipe_revert(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_revert(&path_params, body) {
+    let args = match decode_recipe_revert(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/revert".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2587,18 +2621,18 @@ async fn dispatch_recipe_revert(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_revert(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_revert(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/revert".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2637,11 +2671,11 @@ async fn dispatch_recipe_revert(
 
 /// Decodes the arguments of recipe.seal in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_seal(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeSealArgs, ApiError> {
+fn decode_recipe_seal(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeSealArgs, ApiError> {
     Ok(RecipeSealArgs {
         id: RECIPE_SEAL_ID.path(captures)?,
         r#ref: RECIPE_SEAL_REF.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_seal_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_seal_input_bytes)?,
     })
 }
 
@@ -2704,19 +2738,23 @@ async fn handle_recipe_seal(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_seal(&path_params, body) {
+    let args = match decode_recipe_seal(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/seal".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2781,18 +2819,18 @@ async fn dispatch_recipe_seal(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_seal(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_seal(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/seal".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3003,10 +3041,10 @@ async fn dispatch_recipe_compose(
 
 /// Decodes the arguments of recipe.release in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_recipe_release(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RecipeReleaseArgs, ApiError> {
+fn decode_recipe_release(captures: &HashMap<String, String>, body: &[u8]) -> Result<RecipeReleaseArgs, ApiError> {
     Ok(RecipeReleaseArgs {
         id: RECIPE_RELEASE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_recipe_graph_release_input)?,
+        input: required_input_bytes(body, types::validators::parse_recipe_graph_release_input_bytes)?,
     })
 }
 
@@ -3068,19 +3106,23 @@ async fn handle_recipe_release(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_recipe_release(&path_params, body) {
+    let args = match decode_recipe_release(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/release".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3145,18 +3187,18 @@ async fn dispatch_recipe_release(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_recipe_release(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_recipe_release(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/release".to_string());
         ctx.headers = headers_to_map(&parts.headers);

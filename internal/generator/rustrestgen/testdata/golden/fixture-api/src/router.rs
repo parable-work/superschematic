@@ -23,15 +23,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -466,9 +468,9 @@ async fn dispatch_tenant_list_tenants(
 
 /// Decodes the arguments of tenant.createTenant in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_tenant_create_tenant(body: Option<Value>) -> Result<TenantCreateTenantArgs, ApiError> {
+fn decode_tenant_create_tenant(body: &[u8]) -> Result<TenantCreateTenantArgs, ApiError> {
     Ok(TenantCreateTenantArgs {
-        input: required_input(body, types::validators::parse_create_tenant_input)?,
+        input: required_input_bytes(body, types::validators::parse_create_tenant_input_bytes)?,
     })
 }
 
@@ -512,19 +514,23 @@ async fn handle_tenant_create_tenant(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_tenant_create_tenant(body) {
+    let args = match decode_tenant_create_tenant(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/tenants".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -585,18 +591,18 @@ async fn dispatch_tenant_create_tenant(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_tenant_create_tenant(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_tenant_create_tenant(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/tenants".to_string());
         ctx.headers = headers_to_map(&parts.headers);

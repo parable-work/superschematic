@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -530,10 +532,10 @@ async fn dispatch_booking_holds_holds_retake_holds(
 
 /// Decodes the arguments of booking-holds.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_booking_holds_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<BookingHoldsStatusTransitionArgs, ApiError> {
+fn decode_booking_holds_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<BookingHoldsStatusTransitionArgs, ApiError> {
     Ok(BookingHoldsStatusTransitionArgs {
         id: BOOKING_HOLDS_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_booking_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_booking_status_transition_input_bytes)?,
     })
 }
 
@@ -598,19 +600,23 @@ async fn handle_booking_holds_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_booking_holds_status_transition(&path_params, body) {
+    let args = match decode_booking_holds_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/booking/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -675,18 +681,18 @@ async fn dispatch_booking_holds_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_booking_holds_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_booking_holds_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/booking/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -725,9 +731,9 @@ async fn dispatch_booking_holds_status_transition(
 
 /// Decodes the arguments of desk-calendar.calendarFindAvailability in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_find_availability(body: Option<Value>) -> Result<DeskCalendarCalendarFindAvailabilityArgs, ApiError> {
+fn decode_desk_calendar_calendar_find_availability(body: &[u8]) -> Result<DeskCalendarCalendarFindAvailabilityArgs, ApiError> {
     Ok(DeskCalendarCalendarFindAvailabilityArgs {
-        input: required_input(body, types::validators::parse_desk_calendar_find_availability_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_find_availability_input_bytes)?,
     })
 }
 
@@ -778,19 +784,23 @@ async fn handle_desk_calendar_calendar_find_availability(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_find_availability(body) {
+    let args = match decode_desk_calendar_calendar_find_availability(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/calendar/find-availability".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -851,18 +861,18 @@ async fn dispatch_desk_calendar_calendar_find_availability(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_find_availability(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_find_availability(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/calendar/find-availability".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -900,10 +910,10 @@ async fn dispatch_desk_calendar_calendar_find_availability(
 
 /// Decodes the arguments of desk-calendar.calendarAddClosure in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_add_closure(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarAddClosureArgs, ApiError> {
+fn decode_desk_calendar_calendar_add_closure(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarAddClosureArgs, ApiError> {
     Ok(DeskCalendarCalendarAddClosureArgs {
         id: DESK_CALENDAR_CALENDAR_ADD_CLOSURE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_add_closure_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_add_closure_input_bytes)?,
     })
 }
 
@@ -968,19 +978,23 @@ async fn handle_desk_calendar_calendar_add_closure(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_add_closure(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_add_closure(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/add-closure".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1045,18 +1059,18 @@ async fn dispatch_desk_calendar_calendar_add_closure(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_add_closure(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_add_closure(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/add-closure".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1095,10 +1109,10 @@ async fn dispatch_desk_calendar_calendar_add_closure(
 
 /// Decodes the arguments of desk-calendar.calendarCheckHold in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_check_hold(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarCheckHoldArgs, ApiError> {
+fn decode_desk_calendar_calendar_check_hold(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarCheckHoldArgs, ApiError> {
     Ok(DeskCalendarCalendarCheckHoldArgs {
         id: DESK_CALENDAR_CALENDAR_CHECK_HOLD_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_check_hold_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_check_hold_input_bytes)?,
     })
 }
 
@@ -1163,19 +1177,23 @@ async fn handle_desk_calendar_calendar_check_hold(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_check_hold(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_check_hold(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/check-hold".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1240,18 +1258,18 @@ async fn dispatch_desk_calendar_calendar_check_hold(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_check_hold(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_check_hold(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/check-hold".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1290,10 +1308,10 @@ async fn dispatch_desk_calendar_calendar_check_hold(
 
 /// Decodes the arguments of desk-calendar.calendarCommitFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_commit_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarCommitForArgs, ApiError> {
+fn decode_desk_calendar_calendar_commit_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarCommitForArgs, ApiError> {
     Ok(DeskCalendarCalendarCommitForArgs {
         id: DESK_CALENDAR_CALENDAR_COMMIT_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_commit_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_commit_for_input_bytes)?,
     })
 }
 
@@ -1358,19 +1376,23 @@ async fn handle_desk_calendar_calendar_commit_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_commit_for(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_commit_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/commit-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1435,18 +1457,18 @@ async fn dispatch_desk_calendar_calendar_commit_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_commit_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_commit_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/commit-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1485,10 +1507,10 @@ async fn dispatch_desk_calendar_calendar_commit_for(
 
 /// Decodes the arguments of desk-calendar.calendarHoldFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_hold_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarHoldForArgs, ApiError> {
+fn decode_desk_calendar_calendar_hold_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarHoldForArgs, ApiError> {
     Ok(DeskCalendarCalendarHoldForArgs {
         id: DESK_CALENDAR_CALENDAR_HOLD_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_hold_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_hold_for_input_bytes)?,
     })
 }
 
@@ -1553,19 +1575,23 @@ async fn handle_desk_calendar_calendar_hold_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_hold_for(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_hold_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/hold-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1630,18 +1656,18 @@ async fn dispatch_desk_calendar_calendar_hold_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_hold_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_hold_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/hold-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1680,10 +1706,10 @@ async fn dispatch_desk_calendar_calendar_hold_for(
 
 /// Decodes the arguments of desk-calendar.calendarListBookings in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_list_bookings(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarListBookingsArgs, ApiError> {
+fn decode_desk_calendar_calendar_list_bookings(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarListBookingsArgs, ApiError> {
     Ok(DeskCalendarCalendarListBookingsArgs {
         id: DESK_CALENDAR_CALENDAR_LIST_BOOKINGS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_list_bookings_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_list_bookings_input_bytes)?,
     })
 }
 
@@ -1748,19 +1774,23 @@ async fn handle_desk_calendar_calendar_list_bookings(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_list_bookings(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_list_bookings(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/list-bookings".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1825,18 +1855,18 @@ async fn dispatch_desk_calendar_calendar_list_bookings(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_list_bookings(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_list_bookings(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/list-bookings".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1875,10 +1905,10 @@ async fn dispatch_desk_calendar_calendar_list_bookings(
 
 /// Decodes the arguments of desk-calendar.calendarReleaseFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_release_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarReleaseForArgs, ApiError> {
+fn decode_desk_calendar_calendar_release_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarReleaseForArgs, ApiError> {
     Ok(DeskCalendarCalendarReleaseForArgs {
         id: DESK_CALENDAR_CALENDAR_RELEASE_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_release_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_release_for_input_bytes)?,
     })
 }
 
@@ -1943,19 +1973,23 @@ async fn handle_desk_calendar_calendar_release_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_release_for(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_release_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/release-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2020,18 +2054,18 @@ async fn dispatch_desk_calendar_calendar_release_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_release_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_release_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/release-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2070,10 +2104,10 @@ async fn dispatch_desk_calendar_calendar_release_for(
 
 /// Decodes the arguments of desk-calendar.calendarRemoveClosure in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_remove_closure(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarRemoveClosureArgs, ApiError> {
+fn decode_desk_calendar_calendar_remove_closure(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarRemoveClosureArgs, ApiError> {
     Ok(DeskCalendarCalendarRemoveClosureArgs {
         id: DESK_CALENDAR_CALENDAR_REMOVE_CLOSURE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_remove_closure_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_remove_closure_input_bytes)?,
     })
 }
 
@@ -2138,19 +2172,23 @@ async fn handle_desk_calendar_calendar_remove_closure(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_remove_closure(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_remove_closure(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/remove-closure".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2215,18 +2253,18 @@ async fn dispatch_desk_calendar_calendar_remove_closure(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_remove_closure(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_remove_closure(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/remove-closure".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2265,10 +2303,10 @@ async fn dispatch_desk_calendar_calendar_remove_closure(
 
 /// Decodes the arguments of desk-calendar.calendarSetOpeningHours in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_desk_calendar_calendar_set_opening_hours(captures: &HashMap<String, String>, body: Option<Value>) -> Result<DeskCalendarCalendarSetOpeningHoursArgs, ApiError> {
+fn decode_desk_calendar_calendar_set_opening_hours(captures: &HashMap<String, String>, body: &[u8]) -> Result<DeskCalendarCalendarSetOpeningHoursArgs, ApiError> {
     Ok(DeskCalendarCalendarSetOpeningHoursArgs {
         id: DESK_CALENDAR_CALENDAR_SET_OPENING_HOURS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_desk_calendar_set_opening_hours_input)?,
+        input: required_input_bytes(body, types::validators::parse_desk_calendar_set_opening_hours_input_bytes)?,
     })
 }
 
@@ -2333,19 +2371,23 @@ async fn handle_desk_calendar_calendar_set_opening_hours(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_desk_calendar_calendar_set_opening_hours(&path_params, body) {
+    let args = match decode_desk_calendar_calendar_set_opening_hours(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/set-opening-hours".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2410,18 +2452,18 @@ async fn dispatch_desk_calendar_calendar_set_opening_hours(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_desk_calendar_calendar_set_opening_hours(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_desk_calendar_calendar_set_opening_hours(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/set-opening-hours".to_string());
         ctx.headers = headers_to_map(&parts.headers);

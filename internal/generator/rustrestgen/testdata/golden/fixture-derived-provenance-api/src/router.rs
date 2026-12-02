@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -185,9 +187,9 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of article-summaries.derivedFailedDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_article_summaries_derived_failed_derivations(body: Option<Value>) -> Result<ArticleSummariesDerivedFailedDerivationsArgs, ApiError> {
+fn decode_article_summaries_derived_failed_derivations(body: &[u8]) -> Result<ArticleSummariesDerivedFailedDerivationsArgs, ApiError> {
     Ok(ArticleSummariesDerivedFailedDerivationsArgs {
-        input: required_input(body, types::validators::parse_article_derived_failed_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_article_derived_failed_derivations_input_bytes)?,
     })
 }
 
@@ -238,19 +240,23 @@ async fn handle_article_summaries_derived_failed_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_article_summaries_derived_failed_derivations(body) {
+    let args = match decode_article_summaries_derived_failed_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/failed-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -311,18 +317,18 @@ async fn dispatch_article_summaries_derived_failed_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_article_summaries_derived_failed_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_article_summaries_derived_failed_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/failed-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -360,9 +366,9 @@ async fn dispatch_article_summaries_derived_failed_derivations(
 
 /// Decodes the arguments of article-summaries.derivedSettleDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_article_summaries_derived_settle_derivations(body: Option<Value>) -> Result<ArticleSummariesDerivedSettleDerivationsArgs, ApiError> {
+fn decode_article_summaries_derived_settle_derivations(body: &[u8]) -> Result<ArticleSummariesDerivedSettleDerivationsArgs, ApiError> {
     Ok(ArticleSummariesDerivedSettleDerivationsArgs {
-        input: required_input(body, types::validators::parse_article_derived_settle_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_article_derived_settle_derivations_input_bytes)?,
     })
 }
 
@@ -413,19 +419,23 @@ async fn handle_article_summaries_derived_settle_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_article_summaries_derived_settle_derivations(body) {
+    let args = match decode_article_summaries_derived_settle_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/settle-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -486,18 +496,18 @@ async fn dispatch_article_summaries_derived_settle_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_article_summaries_derived_settle_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_article_summaries_derived_settle_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/settle-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -535,9 +545,9 @@ async fn dispatch_article_summaries_derived_settle_derivations(
 
 /// Decodes the arguments of article-summaries.derivedStaleDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_article_summaries_derived_stale_derivations(body: Option<Value>) -> Result<ArticleSummariesDerivedStaleDerivationsArgs, ApiError> {
+fn decode_article_summaries_derived_stale_derivations(body: &[u8]) -> Result<ArticleSummariesDerivedStaleDerivationsArgs, ApiError> {
     Ok(ArticleSummariesDerivedStaleDerivationsArgs {
-        input: required_input(body, types::validators::parse_article_derived_stale_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_article_derived_stale_derivations_input_bytes)?,
     })
 }
 
@@ -588,19 +598,23 @@ async fn handle_article_summaries_derived_stale_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_article_summaries_derived_stale_derivations(body) {
+    let args = match decode_article_summaries_derived_stale_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/stale-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -661,18 +675,18 @@ async fn dispatch_article_summaries_derived_stale_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_article_summaries_derived_stale_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_article_summaries_derived_stale_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/stale-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -710,10 +724,10 @@ async fn dispatch_article_summaries_derived_stale_derivations(
 
 /// Decodes the arguments of article-summaries.derivedApplyDerived in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_article_summaries_derived_apply_derived(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ArticleSummariesDerivedApplyDerivedArgs, ApiError> {
+fn decode_article_summaries_derived_apply_derived(captures: &HashMap<String, String>, body: &[u8]) -> Result<ArticleSummariesDerivedApplyDerivedArgs, ApiError> {
     Ok(ArticleSummariesDerivedApplyDerivedArgs {
         id: ARTICLE_SUMMARIES_DERIVED_APPLY_DERIVED_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_article_derived_apply_derived_input)?,
+        input: required_input_bytes(body, types::validators::parse_article_derived_apply_derived_input_bytes)?,
     })
 }
 
@@ -778,19 +792,23 @@ async fn handle_article_summaries_derived_apply_derived(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_article_summaries_derived_apply_derived(&path_params, body) {
+    let args = match decode_article_summaries_derived_apply_derived(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/apply-derived".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -855,18 +873,18 @@ async fn dispatch_article_summaries_derived_apply_derived(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_article_summaries_derived_apply_derived(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_article_summaries_derived_apply_derived(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/apply-derived".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -905,10 +923,10 @@ async fn dispatch_article_summaries_derived_apply_derived(
 
 /// Decodes the arguments of article-summaries.derivedRederive in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_article_summaries_derived_rederive(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ArticleSummariesDerivedRederiveArgs, ApiError> {
+fn decode_article_summaries_derived_rederive(captures: &HashMap<String, String>, body: &[u8]) -> Result<ArticleSummariesDerivedRederiveArgs, ApiError> {
     Ok(ArticleSummariesDerivedRederiveArgs {
         id: ARTICLE_SUMMARIES_DERIVED_REDERIVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_article_derived_rederive_input)?,
+        input: required_input_bytes(body, types::validators::parse_article_derived_rederive_input_bytes)?,
     })
 }
 
@@ -973,19 +991,23 @@ async fn handle_article_summaries_derived_rederive(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_article_summaries_derived_rederive(&path_params, body) {
+    let args = match decode_article_summaries_derived_rederive(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/rederive".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1050,18 +1072,18 @@ async fn dispatch_article_summaries_derived_rederive(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_article_summaries_derived_rederive(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_article_summaries_derived_rederive(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/rederive".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1100,9 +1122,9 @@ async fn dispatch_article_summaries_derived_rederive(
 
 /// Decodes the arguments of ticket-triage.derivedFailedDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_derived_failed_derivations(body: Option<Value>) -> Result<TicketTriageDerivedFailedDerivationsArgs, ApiError> {
+fn decode_ticket_triage_derived_failed_derivations(body: &[u8]) -> Result<TicketTriageDerivedFailedDerivationsArgs, ApiError> {
     Ok(TicketTriageDerivedFailedDerivationsArgs {
-        input: required_input(body, types::validators::parse_ticket_derived_failed_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_derived_failed_derivations_input_bytes)?,
     })
 }
 
@@ -1153,19 +1175,23 @@ async fn handle_ticket_triage_derived_failed_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_derived_failed_derivations(body) {
+    let args = match decode_ticket_triage_derived_failed_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/failed-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1226,18 +1252,18 @@ async fn dispatch_ticket_triage_derived_failed_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_derived_failed_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_derived_failed_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/failed-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1275,9 +1301,9 @@ async fn dispatch_ticket_triage_derived_failed_derivations(
 
 /// Decodes the arguments of ticket-triage.derivedSettleDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_derived_settle_derivations(body: Option<Value>) -> Result<TicketTriageDerivedSettleDerivationsArgs, ApiError> {
+fn decode_ticket_triage_derived_settle_derivations(body: &[u8]) -> Result<TicketTriageDerivedSettleDerivationsArgs, ApiError> {
     Ok(TicketTriageDerivedSettleDerivationsArgs {
-        input: required_input(body, types::validators::parse_ticket_derived_settle_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_derived_settle_derivations_input_bytes)?,
     })
 }
 
@@ -1328,19 +1354,23 @@ async fn handle_ticket_triage_derived_settle_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_derived_settle_derivations(body) {
+    let args = match decode_ticket_triage_derived_settle_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/settle-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1401,18 +1431,18 @@ async fn dispatch_ticket_triage_derived_settle_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_derived_settle_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_derived_settle_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/settle-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1450,9 +1480,9 @@ async fn dispatch_ticket_triage_derived_settle_derivations(
 
 /// Decodes the arguments of ticket-triage.derivedStaleDerivations in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_derived_stale_derivations(body: Option<Value>) -> Result<TicketTriageDerivedStaleDerivationsArgs, ApiError> {
+fn decode_ticket_triage_derived_stale_derivations(body: &[u8]) -> Result<TicketTriageDerivedStaleDerivationsArgs, ApiError> {
     Ok(TicketTriageDerivedStaleDerivationsArgs {
-        input: required_input(body, types::validators::parse_ticket_derived_stale_derivations_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_derived_stale_derivations_input_bytes)?,
     })
 }
 
@@ -1503,19 +1533,23 @@ async fn handle_ticket_triage_derived_stale_derivations(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_derived_stale_derivations(body) {
+    let args = match decode_ticket_triage_derived_stale_derivations(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/stale-derivations".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1576,18 +1610,18 @@ async fn dispatch_ticket_triage_derived_stale_derivations(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_derived_stale_derivations(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_derived_stale_derivations(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/stale-derivations".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1625,10 +1659,10 @@ async fn dispatch_ticket_triage_derived_stale_derivations(
 
 /// Decodes the arguments of ticket-triage.derivedApplyDerived in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_derived_apply_derived(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketTriageDerivedApplyDerivedArgs, ApiError> {
+fn decode_ticket_triage_derived_apply_derived(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageDerivedApplyDerivedArgs, ApiError> {
     Ok(TicketTriageDerivedApplyDerivedArgs {
         id: TICKET_TRIAGE_DERIVED_APPLY_DERIVED_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_derived_apply_derived_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_derived_apply_derived_input_bytes)?,
     })
 }
 
@@ -1693,19 +1727,23 @@ async fn handle_ticket_triage_derived_apply_derived(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_derived_apply_derived(&path_params, body) {
+    let args = match decode_ticket_triage_derived_apply_derived(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/apply-derived".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1770,18 +1808,18 @@ async fn dispatch_ticket_triage_derived_apply_derived(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_derived_apply_derived(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_derived_apply_derived(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/apply-derived".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1820,10 +1858,10 @@ async fn dispatch_ticket_triage_derived_apply_derived(
 
 /// Decodes the arguments of ticket-triage.derivedRederive in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_derived_rederive(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketTriageDerivedRederiveArgs, ApiError> {
+fn decode_ticket_triage_derived_rederive(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageDerivedRederiveArgs, ApiError> {
     Ok(TicketTriageDerivedRederiveArgs {
         id: TICKET_TRIAGE_DERIVED_REDERIVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_derived_rederive_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_derived_rederive_input_bytes)?,
     })
 }
 
@@ -1888,19 +1926,23 @@ async fn handle_ticket_triage_derived_rederive(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_derived_rederive(&path_params, body) {
+    let args = match decode_ticket_triage_derived_rederive(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/rederive".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1965,18 +2007,18 @@ async fn dispatch_ticket_triage_derived_rederive(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_derived_rederive(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_derived_rederive(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/rederive".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2015,10 +2057,10 @@ async fn dispatch_ticket_triage_derived_rederive(
 
 /// Decodes the arguments of ticket-triage.provenanceAccept in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_provenance_accept(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketTriageProvenanceAcceptArgs, ApiError> {
+fn decode_ticket_triage_provenance_accept(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageProvenanceAcceptArgs, ApiError> {
     Ok(TicketTriageProvenanceAcceptArgs {
         id: TICKET_TRIAGE_PROVENANCE_ACCEPT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_provenance_accept_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_provenance_accept_input_bytes)?,
     })
 }
 
@@ -2083,19 +2125,23 @@ async fn handle_ticket_triage_provenance_accept(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_provenance_accept(&path_params, body) {
+    let args = match decode_ticket_triage_provenance_accept(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/accept".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2160,18 +2206,18 @@ async fn dispatch_ticket_triage_provenance_accept(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_provenance_accept(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_provenance_accept(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/accept".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2210,10 +2256,10 @@ async fn dispatch_ticket_triage_provenance_accept(
 
 /// Decodes the arguments of ticket-triage.provenanceReject in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_provenance_reject(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketTriageProvenanceRejectArgs, ApiError> {
+fn decode_ticket_triage_provenance_reject(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageProvenanceRejectArgs, ApiError> {
     Ok(TicketTriageProvenanceRejectArgs {
         id: TICKET_TRIAGE_PROVENANCE_REJECT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_provenance_reject_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_provenance_reject_input_bytes)?,
     })
 }
 
@@ -2278,19 +2324,23 @@ async fn handle_ticket_triage_provenance_reject(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_provenance_reject(&path_params, body) {
+    let args = match decode_ticket_triage_provenance_reject(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/reject".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2355,18 +2405,18 @@ async fn dispatch_ticket_triage_provenance_reject(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_provenance_reject(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_provenance_reject(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/reject".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2405,10 +2455,10 @@ async fn dispatch_ticket_triage_provenance_reject(
 
 /// Decodes the arguments of ticket-triage.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_triage_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketTriageStatusTransitionArgs, ApiError> {
+fn decode_ticket_triage_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketTriageStatusTransitionArgs, ApiError> {
     Ok(TicketTriageStatusTransitionArgs {
         id: TICKET_TRIAGE_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_status_transition_input_bytes)?,
     })
 }
 
@@ -2473,19 +2523,23 @@ async fn handle_ticket_triage_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_triage_status_transition(&path_params, body) {
+    let args = match decode_ticket_triage_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2550,18 +2604,18 @@ async fn dispatch_ticket_triage_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_triage_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_triage_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);

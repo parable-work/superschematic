@@ -453,8 +453,14 @@ func (g github) check() job {
 	}
 	rulesGo := g.req.Version == "" && linksRules(goModules, st.RulesGo)
 	rulesTypeScript := linksRules(tsPackages, st.RulesTypeScript)
+	binaries := g.binaries()
+	craneliftRust := (len(rustCrates) > 0 || len(binaries) > 0) && g.req.Options.RustCodegen == registry.CIRustCodegenCranelift
 	if len(rustCrates) > 0 || rulesGo || rulesTypeScript {
-		steps = append(steps, setupRust())
+		if craneliftRust {
+			steps = append(steps, setupRustCranelift())
+		} else {
+			steps = append(steps, setupRust())
+		}
 	}
 	packages := g.packages()
 	if workspace && st.PackageManager != registry.PackageManagerBun {
@@ -507,22 +513,20 @@ func (g github) check() job {
 	if len(rustCrates) > 0 {
 		steps = append(steps, g.rustLockfile())
 		for _, c := range rustCrates {
-			steps = append(steps, step{
-				name: "Compile " + string(c.kind) + " " + c.name,
-				dir:  path.Join(st.OutputRoot, "server", st.Name, c.name),
-				run:  rustCheck,
-			})
+			steps = append(steps, g.rustCheckStep(
+				"Compile "+string(c.kind)+" "+c.name,
+				path.Join(st.OutputRoot, "server", st.Name, c.name),
+			))
 		}
 	}
 	// An environment that builds as one binary (D116): the plans its
 	// releases recorded are committed and as they were recorded, and its
 	// crate compiles, frozen to the lockfile, with nothing carried.
-	for _, environment := range g.binaries() {
-		steps = append(steps, g.recordedPlans(environment), step{
-			name: "Compile the binary of " + environment,
-			dir:  path.Join(st.OutputRoot, servergen.EmbeddedRoot, st.Name, environment),
-			run:  rustCheck,
-		})
+	for _, environment := range binaries {
+		steps = append(steps, g.recordedPlans(environment), g.rustCheckStep(
+			"Compile the binary of "+environment,
+			path.Join(st.OutputRoot, servergen.EmbeddedRoot, st.Name, environment),
+		))
 	}
 	for _, site := range sites {
 		steps = append(steps, step{
@@ -581,6 +585,26 @@ const goBuild = "go build -mod=mod -o /dev/null ."
 // workspace's lockfile.
 const rustCheck = "cargo check --locked"
 
+// rustCheckStep compiles a Rust server, job, worker, or binary crate in the
+// check job. When outputs.ci.github.rustCodegen is "cranelift", it runs on the
+// opt-in pinned nightly with rustc-codegen-cranelift-preview enabled for dev
+// profile codegen; production builds and Dockerfiles remain on stable LLVM.
+func (g github) rustCheckStep(name, dir string) step {
+	if g.req.Options.RustCodegen == registry.CIRustCodegenCranelift {
+		return step{
+			name: name,
+			dir:  dir,
+			env: [][2]string{
+				{"CARGO_UNSTABLE_CODEGEN_BACKEND", "true"},
+				{"CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift"},
+				{"CARGO_PROFILE_DEV_DEBUG", "0"},
+			},
+			run: fmt.Sprintf("cargo +%s check --locked", servergen.RustCraneliftNightly),
+		}
+	}
+	return step{name: name, dir: dir, run: rustCheck}
+}
+
 // setupRust installs the Rust release tools.env pins,
 // servergen.RustVersion, the one a Rust server's image builds with, as the
 // default toolchain: the build's cargo update --workspace and the
@@ -588,6 +612,22 @@ const rustCheck = "cargo check --locked"
 func setupRust() step {
 	v := servergen.RustVersion
 	return step{name: "Set up Rust", run: fmt.Sprintf("rustup toolchain install %s --profile minimal\nrustup default %s", v, v)}
+}
+
+// setupRustCranelift installs stable Rust as the default toolchain (for
+// cargo update --workspace, wasm32, and static archives) alongside the opt-in
+// pinned nightly carrying rustc-codegen-cranelift-preview for check's Rust
+// compile steps.
+func setupRustCranelift() step {
+	v := servergen.RustVersion
+	n := servergen.RustCraneliftNightly
+	return step{
+		name: "Set up Rust",
+		run: fmt.Sprintf(
+			"rustup toolchain install %s --profile minimal\nrustup default %s\nrustup toolchain install %s --profile minimal --component rustc-codegen-cranelift-preview",
+			v, v, n,
+		),
+	}
 }
 
 // workflowCurrent checks that the committed workflow matches what the

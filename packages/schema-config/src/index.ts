@@ -245,6 +245,10 @@ export type CiRendererConfig = {
    * The directory, relative to the repository root, the build installs the workflow into when it exists. Unset is the renderer's own, .github/workflows for github.
    */
   readonly install?: string;
+  /**
+   * Rust codegen backend for the check job's Rust compile steps: "llvm" (default, stable toolchain) or "cranelift" (opt-in pinned nightly with rustc-codegen-cranelift-preview). Release builds and Dockerfiles always remain on stable LLVM.
+   */
+  readonly rustCodegen?: "llvm" | "cranelift";
 };
 
 /**

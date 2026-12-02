@@ -66,10 +66,24 @@ pub const LIST_USERS_HTTP_METHOD: &str = "GET";
 /// The path of `AccountAdminNamespace::list_users` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const LIST_USERS_PATH_TEMPLATE: &str = "/api/auth/admin/users";
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ListUsersInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<bool>,
+}
+
+impl Serialize for ListUsersInput {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut count = 0usize;
+        if self.pending.is_some() {
+            count += 1;
+        }
+        let mut state = serializer.serialize_struct("ListUsersInput", count)?;
+        if let Some(ref value) = self.pending {
+            state.serialize_field("pending", value)?;
+        }
+        state.end()
+    }
 }
 
 

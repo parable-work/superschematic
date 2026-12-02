@@ -209,28 +209,156 @@ pub trait TriageTicketsDeriver: Send + Sync {
 
 /// The inputs of Article.summary: each field it is derived from, absent when it
 /// holds no value.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct ArticleSummaryInputs {
-    #[serde(default)]
     pub body: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ArticleSummaryInputs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InputsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for InputsVisitor {
+            type Value = ArticleSummaryInputs;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct ArticleSummaryInputs")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut field_0: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "body" => {
+                            if field_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            field_0 = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ArticleSummaryInputs {
+                    body: field_0.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(InputsVisitor)
+    }
 }
 
 /// The inputs of Ticket.category: each field it is derived from, absent when it
 /// holds no value.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct TicketCategoryInputs {
-    #[serde(default)]
     pub subject: Option<String>,
-    #[serde(default)]
     pub body: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for TicketCategoryInputs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InputsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for InputsVisitor {
+            type Value = TicketCategoryInputs;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCategoryInputs")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut field_0: Option<Option<String>> = None;
+                let mut field_1: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "subject" => {
+                            if field_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            field_0 = Some(map.next_value()?);
+                        }
+                        "body" => {
+                            if field_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            field_1 = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(TicketCategoryInputs {
+                    subject: field_0.unwrap_or_default(),
+                    body: field_1.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(InputsVisitor)
+    }
 }
 
 /// The inputs of Ticket.priority: each field it is derived from, absent when it
 /// holds no value.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct TicketPriorityInputs {
-    #[serde(default)]
     pub subject: Option<String>,
-    #[serde(default)]
     pub body: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for TicketPriorityInputs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InputsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for InputsVisitor {
+            type Value = TicketPriorityInputs;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketPriorityInputs")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut field_0: Option<Option<String>> = None;
+                let mut field_1: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "subject" => {
+                            if field_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            field_0 = Some(map.next_value()?);
+                        }
+                        "body" => {
+                            if field_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            field_1 = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(TicketPriorityInputs {
+                    subject: field_0.unwrap_or_default(),
+                    body: field_1.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(InputsVisitor)
+    }
 }

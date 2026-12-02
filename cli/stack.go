@@ -367,7 +367,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
 	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
-	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; also set via SUPERSCHEMATIC_RUST_CODEGEN)")
+	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
 	cmd.Flags().BoolVar(&flags.removeData, "remove-database", false, "")
@@ -469,16 +469,33 @@ type (
 // cleanupTimeout bounds stopping an environment after Ctrl-C or a failure.
 const cleanupTimeout = 2 * time.Minute
 
+// resolveStackDevRustCodegen picks the Rust codegen backend for `stack dev` in
+// precedence order: --rust-codegen flag > SUPERSCHEMATIC_RUST_CODEGEN env >
+// superschematic.toml [rust] dev_codegen_backend > default ("llvm").
+func resolveStackDevRustCodegen(flagVal, envVal string, rust naming.RustConfig) (string, error) {
+	if strings.TrimSpace(flagVal) != "" {
+		return local.ValidateRustCodegen(flagVal)
+	}
+	if strings.TrimSpace(envVal) != "" {
+		return local.ValidateRustCodegen(envVal)
+	}
+	if rust.UsesCraneliftDevCodegen() {
+		return local.RustCodegenCranelift, nil
+	}
+	return local.RustCodegenLLVM, nil
+}
+
 func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) error {
-	rustCodegen := flags.rustCodegen
-	if rustCodegen != "" {
-		validated, err := local.ValidateRustCodegen(rustCodegen)
-		if err != nil {
+	if strings.TrimSpace(flags.rustCodegen) != "" {
+		if _, err := local.ValidateRustCodegen(flags.rustCodegen); err != nil {
 			return err
 		}
-		rustCodegen = validated
 	}
 	p, err := openStackProject(cmd, a, dir, flags.out, flags.namingPath)
+	if err != nil {
+		return err
+	}
+	rustCodegen, err := resolveStackDevRustCodegen(flags.rustCodegen, os.Getenv(local.RustCodegenEnv), p.names.Rust)
 	if err != nil {
 		return err
 	}

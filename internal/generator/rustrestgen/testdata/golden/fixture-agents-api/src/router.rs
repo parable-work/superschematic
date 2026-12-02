@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -250,10 +252,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of account.budgetCheckReserve in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_check_reserve(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetCheckReserveArgs, ApiError> {
+fn decode_account_budget_check_reserve(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetCheckReserveArgs, ApiError> {
     Ok(AccountBudgetCheckReserveArgs {
         id: ACCOUNT_BUDGET_CHECK_RESERVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_check_reserve_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_check_reserve_input_bytes)?,
     })
 }
 
@@ -318,19 +320,23 @@ async fn handle_account_budget_check_reserve(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_check_reserve(&path_params, body) {
+    let args = match decode_account_budget_check_reserve(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/check-reserve".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -395,18 +401,18 @@ async fn dispatch_account_budget_check_reserve(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_check_reserve(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_check_reserve(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/check-reserve".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -445,10 +451,10 @@ async fn dispatch_account_budget_check_reserve(
 
 /// Decodes the arguments of account.budgetObserve in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_observe(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetObserveArgs, ApiError> {
+fn decode_account_budget_observe(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetObserveArgs, ApiError> {
     Ok(AccountBudgetObserveArgs {
         id: ACCOUNT_BUDGET_OBSERVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_observe_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_observe_input_bytes)?,
     })
 }
 
@@ -513,19 +519,23 @@ async fn handle_account_budget_observe(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_observe(&path_params, body) {
+    let args = match decode_account_budget_observe(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/observe".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -590,18 +600,18 @@ async fn dispatch_account_budget_observe(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_observe(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_observe(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/observe".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -640,10 +650,10 @@ async fn dispatch_account_budget_observe(
 
 /// Decodes the arguments of account.budgetRecordUsage in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_record_usage(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetRecordUsageArgs, ApiError> {
+fn decode_account_budget_record_usage(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetRecordUsageArgs, ApiError> {
     Ok(AccountBudgetRecordUsageArgs {
         id: ACCOUNT_BUDGET_RECORD_USAGE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_record_usage_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_record_usage_input_bytes)?,
     })
 }
 
@@ -708,19 +718,23 @@ async fn handle_account_budget_record_usage(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_record_usage(&path_params, body) {
+    let args = match decode_account_budget_record_usage(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -785,18 +799,18 @@ async fn dispatch_account_budget_record_usage(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_record_usage(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_record_usage(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -835,10 +849,10 @@ async fn dispatch_account_budget_record_usage(
 
 /// Decodes the arguments of account.budgetRecordUsageFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_record_usage_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetRecordUsageForArgs, ApiError> {
+fn decode_account_budget_record_usage_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetRecordUsageForArgs, ApiError> {
     Ok(AccountBudgetRecordUsageForArgs {
         id: ACCOUNT_BUDGET_RECORD_USAGE_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_record_usage_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_record_usage_for_input_bytes)?,
     })
 }
 
@@ -903,19 +917,23 @@ async fn handle_account_budget_record_usage_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_record_usage_for(&path_params, body) {
+    let args = match decode_account_budget_record_usage_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -980,18 +998,18 @@ async fn dispatch_account_budget_record_usage_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_record_usage_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_record_usage_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1030,10 +1048,10 @@ async fn dispatch_account_budget_record_usage_for(
 
 /// Decodes the arguments of account.budgetReserve in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_reserve(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetReserveArgs, ApiError> {
+fn decode_account_budget_reserve(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetReserveArgs, ApiError> {
     Ok(AccountBudgetReserveArgs {
         id: ACCOUNT_BUDGET_RESERVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_reserve_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_reserve_input_bytes)?,
     })
 }
 
@@ -1098,19 +1116,23 @@ async fn handle_account_budget_reserve(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_reserve(&path_params, body) {
+    let args = match decode_account_budget_reserve(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1175,18 +1197,18 @@ async fn dispatch_account_budget_reserve(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_reserve(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_reserve(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1225,10 +1247,10 @@ async fn dispatch_account_budget_reserve(
 
 /// Decodes the arguments of account.budgetReserveFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_reserve_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetReserveForArgs, ApiError> {
+fn decode_account_budget_reserve_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetReserveForArgs, ApiError> {
     Ok(AccountBudgetReserveForArgs {
         id: ACCOUNT_BUDGET_RESERVE_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_reserve_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_reserve_for_input_bytes)?,
     })
 }
 
@@ -1293,19 +1315,23 @@ async fn handle_account_budget_reserve_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_reserve_for(&path_params, body) {
+    let args = match decode_account_budget_reserve_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1370,18 +1396,18 @@ async fn dispatch_account_budget_reserve_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_reserve_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_reserve_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1420,10 +1446,10 @@ async fn dispatch_account_budget_reserve_for(
 
 /// Decodes the arguments of account.budgetSetLimit in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_set_limit(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetSetLimitArgs, ApiError> {
+fn decode_account_budget_set_limit(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetSetLimitArgs, ApiError> {
     Ok(AccountBudgetSetLimitArgs {
         id: ACCOUNT_BUDGET_SET_LIMIT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_set_limit_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_set_limit_input_bytes)?,
     })
 }
 
@@ -1488,19 +1514,23 @@ async fn handle_account_budget_set_limit(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_set_limit(&path_params, body) {
+    let args = match decode_account_budget_set_limit(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/set-limit".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1565,18 +1595,18 @@ async fn dispatch_account_budget_set_limit(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_set_limit(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_set_limit(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/set-limit".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1615,10 +1645,10 @@ async fn dispatch_account_budget_set_limit(
 
 /// Decodes the arguments of account.budgetSettle in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_settle(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetSettleArgs, ApiError> {
+fn decode_account_budget_settle(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetSettleArgs, ApiError> {
     Ok(AccountBudgetSettleArgs {
         id: ACCOUNT_BUDGET_SETTLE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_settle_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_settle_input_bytes)?,
     })
 }
 
@@ -1683,19 +1713,23 @@ async fn handle_account_budget_settle(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_settle(&path_params, body) {
+    let args = match decode_account_budget_settle(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1760,18 +1794,18 @@ async fn dispatch_account_budget_settle(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_settle(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_settle(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1810,10 +1844,10 @@ async fn dispatch_account_budget_settle(
 
 /// Decodes the arguments of account.budgetSettleFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_budget_settle_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountBudgetSettleForArgs, ApiError> {
+fn decode_account_budget_settle_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountBudgetSettleForArgs, ApiError> {
     Ok(AccountBudgetSettleForArgs {
         id: ACCOUNT_BUDGET_SETTLE_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_budget_settle_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_budget_settle_for_input_bytes)?,
     })
 }
 
@@ -1878,19 +1912,23 @@ async fn handle_account_budget_settle_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_budget_settle_for(&path_params, body) {
+    let args = match decode_account_budget_settle_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1955,18 +1993,18 @@ async fn dispatch_account_budget_settle_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_budget_settle_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_budget_settle_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2005,10 +2043,10 @@ async fn dispatch_account_budget_settle_for(
 
 /// Decodes the arguments of account.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_account_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<AccountStatusTransitionArgs, ApiError> {
+fn decode_account_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountStatusTransitionArgs, ApiError> {
     Ok(AccountStatusTransitionArgs {
         id: ACCOUNT_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_account_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_account_status_transition_input_bytes)?,
     })
 }
 
@@ -2073,19 +2111,23 @@ async fn handle_account_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_account_status_transition(&path_params, body) {
+    let args = match decode_account_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2150,18 +2192,18 @@ async fn dispatch_account_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_account_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_account_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2200,9 +2242,9 @@ async fn dispatch_account_status_transition(
 
 /// Decodes the arguments of job.leaseExpireHolder in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_expire_holder(body: Option<Value>) -> Result<JobLeaseExpireHolderArgs, ApiError> {
+fn decode_job_lease_expire_holder(body: &[u8]) -> Result<JobLeaseExpireHolderArgs, ApiError> {
     Ok(JobLeaseExpireHolderArgs {
-        input: required_input(body, types::validators::parse_job_lease_expire_holder_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_expire_holder_input_bytes)?,
     })
 }
 
@@ -2253,19 +2295,23 @@ async fn handle_job_lease_expire_holder(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_expire_holder(body) {
+    let args = match decode_job_lease_expire_holder(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/lease/expire-holder".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2326,18 +2372,18 @@ async fn dispatch_job_lease_expire_holder(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_expire_holder(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_expire_holder(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/lease/expire-holder".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2375,10 +2421,10 @@ async fn dispatch_job_lease_expire_holder(
 
 /// Decodes the arguments of job.leaseAcknowledge in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_acknowledge(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseAcknowledgeArgs, ApiError> {
+fn decode_job_lease_acknowledge(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseAcknowledgeArgs, ApiError> {
     Ok(JobLeaseAcknowledgeArgs {
         id: JOB_LEASE_ACKNOWLEDGE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_acknowledge_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_acknowledge_input_bytes)?,
     })
 }
 
@@ -2443,19 +2489,23 @@ async fn handle_job_lease_acknowledge(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_acknowledge(&path_params, body) {
+    let args = match decode_job_lease_acknowledge(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acknowledge".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2520,18 +2570,18 @@ async fn dispatch_job_lease_acknowledge(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_acknowledge(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_acknowledge(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acknowledge".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2570,10 +2620,10 @@ async fn dispatch_job_lease_acknowledge(
 
 /// Decodes the arguments of job.leaseAcquire in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_acquire(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseAcquireArgs, ApiError> {
+fn decode_job_lease_acquire(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseAcquireArgs, ApiError> {
     Ok(JobLeaseAcquireArgs {
         id: JOB_LEASE_ACQUIRE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_acquire_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_acquire_input_bytes)?,
     })
 }
 
@@ -2638,19 +2688,23 @@ async fn handle_job_lease_acquire(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_acquire(&path_params, body) {
+    let args = match decode_job_lease_acquire(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acquire".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2715,18 +2769,18 @@ async fn dispatch_job_lease_acquire(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_acquire(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_acquire(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acquire".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2765,10 +2819,10 @@ async fn dispatch_job_lease_acquire(
 
 /// Decodes the arguments of job.leaseDirect in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_direct(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseDirectArgs, ApiError> {
+fn decode_job_lease_direct(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseDirectArgs, ApiError> {
     Ok(JobLeaseDirectArgs {
         id: JOB_LEASE_DIRECT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_direct_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_direct_input_bytes)?,
     })
 }
 
@@ -2833,19 +2887,23 @@ async fn handle_job_lease_direct(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_direct(&path_params, body) {
+    let args = match decode_job_lease_direct(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/direct".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2910,18 +2968,18 @@ async fn dispatch_job_lease_direct(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_direct(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_direct(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/direct".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2960,10 +3018,10 @@ async fn dispatch_job_lease_direct(
 
 /// Decodes the arguments of job.leaseExpire in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_expire(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseExpireArgs, ApiError> {
+fn decode_job_lease_expire(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseExpireArgs, ApiError> {
     Ok(JobLeaseExpireArgs {
         id: JOB_LEASE_EXPIRE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_expire_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_expire_input_bytes)?,
     })
 }
 
@@ -3028,19 +3086,23 @@ async fn handle_job_lease_expire(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_expire(&path_params, body) {
+    let args = match decode_job_lease_expire(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/expire".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3105,18 +3167,18 @@ async fn dispatch_job_lease_expire(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_expire(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_expire(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/expire".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3155,10 +3217,10 @@ async fn dispatch_job_lease_expire(
 
 /// Decodes the arguments of job.leaseHeartbeat in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_heartbeat(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseHeartbeatArgs, ApiError> {
+fn decode_job_lease_heartbeat(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseHeartbeatArgs, ApiError> {
     Ok(JobLeaseHeartbeatArgs {
         id: JOB_LEASE_HEARTBEAT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_heartbeat_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_heartbeat_input_bytes)?,
     })
 }
 
@@ -3223,19 +3285,23 @@ async fn handle_job_lease_heartbeat(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_heartbeat(&path_params, body) {
+    let args = match decode_job_lease_heartbeat(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/heartbeat".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3300,18 +3366,18 @@ async fn dispatch_job_lease_heartbeat(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_heartbeat(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_heartbeat(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/heartbeat".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3350,10 +3416,10 @@ async fn dispatch_job_lease_heartbeat(
 
 /// Decodes the arguments of job.leaseRelease in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_release(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseReleaseArgs, ApiError> {
+fn decode_job_lease_release(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseReleaseArgs, ApiError> {
     Ok(JobLeaseReleaseArgs {
         id: JOB_LEASE_RELEASE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_release_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_release_input_bytes)?,
     })
 }
 
@@ -3418,19 +3484,23 @@ async fn handle_job_lease_release(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_release(&path_params, body) {
+    let args = match decode_job_lease_release(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/release".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3495,18 +3565,18 @@ async fn dispatch_job_lease_release(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_release(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_release(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/release".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3545,10 +3615,10 @@ async fn dispatch_job_lease_release(
 
 /// Decodes the arguments of job.leaseResetExpiries in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_lease_reset_expiries(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobLeaseResetExpiriesArgs, ApiError> {
+fn decode_job_lease_reset_expiries(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobLeaseResetExpiriesArgs, ApiError> {
     Ok(JobLeaseResetExpiriesArgs {
         id: JOB_LEASE_RESET_EXPIRIES_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_lease_reset_expiries_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_lease_reset_expiries_input_bytes)?,
     })
 }
 
@@ -3613,19 +3683,23 @@ async fn handle_job_lease_reset_expiries(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_lease_reset_expiries(&path_params, body) {
+    let args = match decode_job_lease_reset_expiries(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/reset-expiries".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3690,18 +3764,18 @@ async fn dispatch_job_lease_reset_expiries(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_lease_reset_expiries(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_lease_reset_expiries(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/reset-expiries".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3740,10 +3814,10 @@ async fn dispatch_job_lease_reset_expiries(
 
 /// Decodes the arguments of job.retriesRecordAttempt in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_retries_record_attempt(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobRetriesRecordAttemptArgs, ApiError> {
+fn decode_job_retries_record_attempt(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobRetriesRecordAttemptArgs, ApiError> {
     Ok(JobRetriesRecordAttemptArgs {
         id: JOB_RETRIES_RECORD_ATTEMPT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_retries_record_attempt_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_retries_record_attempt_input_bytes)?,
     })
 }
 
@@ -3808,19 +3882,23 @@ async fn handle_job_retries_record_attempt(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_retries_record_attempt(&path_params, body) {
+    let args = match decode_job_retries_record_attempt(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/retries/record-attempt".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3885,18 +3963,18 @@ async fn dispatch_job_retries_record_attempt(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_retries_record_attempt(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_retries_record_attempt(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/retries/record-attempt".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3935,10 +4013,10 @@ async fn dispatch_job_retries_record_attempt(
 
 /// Decodes the arguments of job.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_job_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<JobStatusTransitionArgs, ApiError> {
+fn decode_job_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobStatusTransitionArgs, ApiError> {
     Ok(JobStatusTransitionArgs {
         id: JOB_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_job_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_job_status_transition_input_bytes)?,
     })
 }
 
@@ -4003,19 +4081,23 @@ async fn handle_job_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_job_status_transition(&path_params, body) {
+    let args = match decode_job_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -4080,18 +4162,18 @@ async fn dispatch_job_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_job_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_job_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -4476,10 +4558,10 @@ async fn dispatch_session_presence_miss(
 
 /// Decodes the arguments of session.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_session_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<SessionStatusTransitionArgs, ApiError> {
+fn decode_session_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<SessionStatusTransitionArgs, ApiError> {
     Ok(SessionStatusTransitionArgs {
         id: SESSION_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_session_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_session_status_transition_input_bytes)?,
     })
 }
 
@@ -4544,19 +4626,23 @@ async fn handle_session_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_session_status_transition(&path_params, body) {
+    let args = match decode_session_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/session/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -4621,18 +4707,18 @@ async fn dispatch_session_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_session_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_session_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/session/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);

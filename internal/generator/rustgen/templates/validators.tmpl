@@ -447,11 +447,38 @@ pub fn {{.ParseFn}}(value: Value, unknown_fields: rt::UnknownFields) -> Result<{
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
+{{- if .Discriminator}}
+
+/// Parses raw JSON bytes as `{{.Name}}` by scanning the `{{.Discriminator}}`
+/// discriminator directly from the byte stream and dispatching to the matching
+/// member's streaming parser without building an intermediate
+/// `serde_json::Value` DOM on the happy path.
+pub fn {{.ParseFn}}_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<{{.RustPath}}, rt::ParseError> {
+    let tag = rt::stream::find_discriminator_str(bytes, {{rustString .Discriminator}})?;
+    let streamed = match tag.as_deref() {
+{{- range .Members}}
+        Some({{rustString .TagValue}}) => {{.ParseBytesFn}}(bytes, rt::UnknownFields::Allow).map({{$union.RustPath}}::{{.Variant}}),
+{{- end}}
+        _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::custom(
+            "no member of {{.Name}} reads the payload",
+        ))),
+    };
+    match streamed {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+            {{.ParseFn}}(value, unknown_fields)
+        }
+    }
+}
+{{- else}}
+
 /// Parses raw JSON bytes as `{{.Name}}`.
 pub fn {{.ParseFn}}_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<{{.RustPath}}, rt::ParseError> {
     let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
     {{.ParseFn}}(value, unknown_fields)
 }
+{{- end}}
 {{- if .By}}
 
 /// Validates a field's `{{.Name}}`, a variant union (D149), as the member its

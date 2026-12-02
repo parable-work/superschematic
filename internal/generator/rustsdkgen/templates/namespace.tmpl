@@ -70,17 +70,38 @@ pub const {{.RouteConstPrefix}}_HTTP_METHOD: &str = "{{.HTTPMethod}}";
 /// it, with a `{name}` placeholder for each path parameter.
 pub const {{.RouteConstPrefix}}_PATH_TEMPLATE: &str = "{{.PathTemplate}}";
 {{- if .HasScalarArgs}}
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct {{.ScalarInputStructName}} {
 {{- range .ScalarArgs}}
-{{- if ne .RustName .Name}}
-    #[serde(rename = "{{.Name}}")]
-{{- end}}
-{{- if not .Required}}
-    #[serde(skip_serializing_if = "Option::is_none")]
-{{- end}}
     pub {{.RustName}}: {{.RustType}},
 {{- end}}
+}
+
+impl Serialize for {{.ScalarInputStructName}} {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut count = 0usize;
+{{- range .ScalarArgs}}
+{{- if .Required}}
+        count += 1;
+{{- else}}
+        if self.{{.RustName}}.is_some() {
+            count += 1;
+        }
+{{- end}}
+{{- end}}
+        let mut state = serializer.serialize_struct("{{.ScalarInputStructName}}", count)?;
+{{- range .ScalarArgs}}
+{{- if .Required}}
+        state.serialize_field("{{.Name}}", &self.{{.RustName}})?;
+{{- else}}
+        if let Some(ref value) = self.{{.RustName}} {
+            state.serialize_field("{{.Name}}", value)?;
+        }
+{{- end}}
+{{- end}}
+        state.end()
+    }
 }
 
 {{end}}

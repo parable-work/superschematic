@@ -3,8 +3,15 @@
 # builds.
 #
 # Usage:
-#   scripts/cargo-cranelift.sh [--dry-run] <cargo-args...>
+#   scripts/cargo-cranelift.sh [--dry-run] [--auto] <cargo-args...>
 #   scripts/cargo-cranelift.sh --install
+#
+# In --auto mode (used by CI PATH shims when opt-in rust_codegen=cranelift is
+# enabled), invocations that hit any guardrail (clippy, fmt, metadata, update,
+# check, --release, wasm32 targets, +toolchain overrides, or catch_unwind crates)
+# transparently fall back to CARGO_CRANELIFT_REAL_CARGO (stable LLVM) instead
+# of failing, while dev/test build/test/run invocations use cg_clif with
+# CARGO_CRANELIFT_TARGET_DIR (when set).
 #
 # Guardrails enforced automatically:
 #   - Refuses --release / --profile release / --profile dist (production builds
@@ -49,8 +56,11 @@ LLVM_PIN_CANDIDATES=(
 )
 
 DRY_RUN=0
+AUTO_FALLBACK=0
+REAL_CARGO="${CARGO_CRANELIFT_REAL_CARGO:-cargo}"
+
 if [ $# -eq 0 ]; then
-  echo "usage: scripts/cargo-cranelift.sh [--dry-run] <cargo-args...>" >&2
+  echo "usage: scripts/cargo-cranelift.sh [--dry-run] [--auto] <cargo-args...>" >&2
   echo "       scripts/cargo-cranelift.sh --install" >&2
   exit 2
 fi
@@ -60,15 +70,48 @@ if [ "$1" = "--install" ]; then
   exec rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustc-codegen-cranelift-preview
 fi
 
-if [ "$1" = "--dry-run" ]; then
-  DRY_RUN=1
-  shift
-fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --auto)
+      AUTO_FALLBACK=1
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if [ $# -eq 0 ]; then
   echo "cargo-cranelift: missing cargo subcommand (e.g. test, build, run)" >&2
   exit 2
 fi
+
+# fallback_or_refuse either prints an error and exits 2 (strict mode) or
+# transparently passes the invocation through to REAL_CARGO (--auto mode).
+fallback_or_refuse() {
+  local reason="$1"
+  shift
+  if [ "$AUTO_FALLBACK" -eq 1 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "MODE=llvm-fallback"
+      echo "REASON=$reason"
+      printf 'CMD: %q' "$REAL_CARGO"
+      for a in "$@"; do
+        printf ' %q' "$a"
+      done
+      printf '\n'
+      exit 0
+    fi
+    exec "$REAL_CARGO" "$@"
+  fi
+  echo "cargo-cranelift: $reason" >&2
+  exit 2
+}
 
 # Inspect arguments for forbidden flags, forbidden subcommands, and --manifest-path.
 SUBCMD=""
@@ -82,8 +125,7 @@ for arg in "$@"; do
     EXPECT_PROFILE=0
     case "$arg" in
       release|dist|bench)
-        echo "cargo-cranelift: refusing --profile $arg; use stable LLVM for optimized/release builds" >&2
-        exit 2
+        fallback_or_refuse "refusing --profile $arg; use stable LLVM for optimized/release builds" "$@"
         ;;
     esac
     continue
@@ -92,8 +134,7 @@ for arg in "$@"; do
     EXPECT_TARGET=0
     case "$arg" in
       wasm32*)
-        echo "cargo-cranelift: refusing --target $arg; Cranelift does not target WebAssembly" >&2
-        exit 2
+        fallback_or_refuse "refusing --target $arg; Cranelift does not target WebAssembly" "$@"
         ;;
     esac
     continue
@@ -106,22 +147,19 @@ for arg in "$@"; do
 
   case "$arg" in
     --release|-r)
-      echo "cargo-cranelift: refusing $arg; use stable LLVM for release builds" >&2
-      exit 2
+      fallback_or_refuse "refusing $arg; use stable LLVM for release builds" "$@"
       ;;
     --profile)
       EXPECT_PROFILE=1
       ;;
     --profile=release|--profile=dist|--profile=bench)
-      echo "cargo-cranelift: refusing $arg; use stable LLVM for optimized/release builds" >&2
-      exit 2
+      fallback_or_refuse "refusing $arg; use stable LLVM for optimized/release builds" "$@"
       ;;
     --target)
       EXPECT_TARGET=1
       ;;
     --target=wasm32*)
-      echo "cargo-cranelift: refusing $arg; Cranelift does not target WebAssembly" >&2
-      exit 2
+      fallback_or_refuse "refusing $arg; Cranelift does not target WebAssembly" "$@"
       ;;
     --manifest-path)
       EXPECT_MANIFEST=1
@@ -130,8 +168,7 @@ for arg in "$@"; do
       MANIFEST_PATH="${arg#--manifest-path=}"
       ;;
     +*)
-      echo "cargo-cranelift: do not pass a +toolchain override; set RUST_CRANELIFT_TOOLCHAIN instead" >&2
-      exit 2
+      fallback_or_refuse "do not pass a +toolchain override; set RUST_CRANELIFT_TOOLCHAIN instead" "$@"
       ;;
     -*)
       ;;
@@ -145,10 +182,18 @@ done
 
 case "$SUBCMD" in
   clippy|llvm-cov|miri|fmt|doc|publish|package)
-    echo "cargo-cranelift: refusing subcommand '$SUBCMD'; run it on stable LLVM (tools.env RUST_VERSION)" >&2
-    exit 2
+    fallback_or_refuse "refusing subcommand '$SUBCMD'; run it on stable LLVM (tools.env RUST_VERSION)" "$@"
     ;;
 esac
+
+if [ "$AUTO_FALLBACK" -eq 1 ]; then
+  case "$SUBCMD" in
+    build|test|run) ;;
+    *)
+      fallback_or_refuse "passing non-codegen subcommand '$SUBCMD' to stable LLVM" "$@"
+      ;;
+  esac
+fi
 
 # Resolve target crate directory to check catch_unwind guardrails and locate Cargo.lock.
 if [ -n "$MANIFEST_PATH" ]; then
@@ -160,8 +205,7 @@ fi
 if [ "${ALLOW_CATCH_UNWIND_CRANELIFT:-0}" != "1" ]; then
   case "$TARGET_DIR" in
     *"/runtime/http/rust"|*"/runtime/http/rust/"*|*"/runtime/versiongraph/rust"|*"/runtime/versiongraph/rust/"*|*"/runtime/versiongraph/rust-engine"|*"/runtime/versiongraph/rust-engine/"*|*"/runtime/versiongraph/python"|*"/runtime/versiongraph/python/"*)
-      echo "cargo-cranelift: refusing $TARGET_DIR (contains catch_unwind panic-recovery tests or FFI/wasm archives; keep on stable LLVM, or set ALLOW_CATCH_UNWIND_CRANELIFT=1)" >&2
-      exit 2
+      fallback_or_refuse "refusing $TARGET_DIR (contains catch_unwind panic-recovery tests or FFI/wasm archives; keep on stable LLVM, or set ALLOW_CATCH_UNWIND_CRANELIFT=1)" "$@"
       ;;
   esac
 fi
@@ -204,6 +248,8 @@ for pkg in "${PINNED_PKGS[@]+"${PINNED_PKGS[@]}"}"; do
 done
 
 TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+EFFECTIVE_TARGET_DIR="${CARGO_CRANELIFT_TARGET_DIR:-${CARGO_TARGET_DIR:-}}"
 
 # On aarch64, rustc_codegen_cranelift omits fp-armv8 from crate target-feature
 # metadata even though AArch64 ABI always uses FP registers; silence the
@@ -224,14 +270,17 @@ case "$(uname -m)" in
 esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
+  echo "MODE=cranelift"
   echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN"
   echo "CARGO_UNSTABLE_CODEGEN_BACKEND=true"
   echo "CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift"
   echo "CARGO_PROFILE_TEST_CODEGEN_BACKEND=cranelift"
+  echo "CARGO_PROFILE_DEV_DEBUG=$DEV_DEBUG"
   echo "CARGO_PROFILE_TEST_DEBUG=$TEST_DEBUG"
+  [ -n "$EFFECTIVE_TARGET_DIR" ] && echo "CARGO_TARGET_DIR=$EFFECTIVE_TARGET_DIR"
   [ -n "$EXTRA_RUSTFLAGS" ] && echo "RUSTFLAGS=$EXTRA_RUSTFLAGS"
   [ -n "$EXTRA_RUSTDOCFLAGS" ] && echo "RUSTDOCFLAGS=$EXTRA_RUSTDOCFLAGS"
-  printf 'CMD: cargo'
+  printf 'CMD: %q' "$REAL_CARGO"
   for a in "${PIN_ARGS[@]+"${PIN_ARGS[@]}"}" "$@"; do
     printf ' %q' "$a"
   done
@@ -251,7 +300,11 @@ export RUSTUP_TOOLCHAIN="$TOOLCHAIN"
 export CARGO_UNSTABLE_CODEGEN_BACKEND=true
 export CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift
 export CARGO_PROFILE_TEST_CODEGEN_BACKEND=cranelift
+export CARGO_PROFILE_DEV_DEBUG="$DEV_DEBUG"
 export CARGO_PROFILE_TEST_DEBUG="$TEST_DEBUG"
+if [ -n "$EFFECTIVE_TARGET_DIR" ]; then
+  export CARGO_TARGET_DIR="$EFFECTIVE_TARGET_DIR"
+fi
 if [ -n "$EXTRA_RUSTFLAGS" ]; then
   export RUSTFLAGS="$EXTRA_RUSTFLAGS"
 fi
@@ -259,4 +312,4 @@ if [ -n "$EXTRA_RUSTDOCFLAGS" ]; then
   export RUSTDOCFLAGS="$EXTRA_RUSTDOCFLAGS"
 fi
 
-exec cargo "${PIN_ARGS[@]+"${PIN_ARGS[@]}"}" "$@"
+exec "$REAL_CARGO" "${PIN_ARGS[@]+"${PIN_ARGS[@]}"}" "$@"

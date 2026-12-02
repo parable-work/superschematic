@@ -30,6 +30,10 @@ func TestTheRustTableDefaultsToTheCore(t *testing.T) {
 			t.Errorf("%s: optional_json_null = %q, ReadsOptionalJSONNullAsAbsent() %t; want %q and false",
 				name, got.Rust.OptionalJSONNull, got.Rust.ReadsOptionalJSONNullAsAbsent(), RustOptionalJSONNullValue)
 		}
+		if got.Rust.DevCodegenBackend != RustCodegenLLVM || got.Rust.UsesCraneliftDevCodegen() {
+			t.Errorf("%s: dev_codegen_backend = %q, UsesCraneliftDevCodegen() %t; want %q and false",
+				name, got.Rust.DevCodegenBackend, got.Rust.UsesCraneliftDevCodegen(), RustCodegenLLVM)
+		}
 	}
 }
 
@@ -140,12 +144,40 @@ func TestTheDefaultFileListsEveryRustKey(t *testing.T) {
 	if !strings.Contains("\n"+table, "\noptional_json_null = \"value\"\n") {
 		t.Errorf("%s does not write rust.optional_json_null at its default, \"value\"", FileName)
 	}
+	if !strings.Contains("\n"+table, "\ndev_codegen_backend = \"llvm\"\n") {
+		t.Errorf("%s does not write rust.dev_codegen_backend at its default, \"llvm\"", FileName)
+	}
 	n, err := Parse(data, FileName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n.Rust != defaultRustConfig() {
 		t.Errorf("%s: [rust] = %+v, want %+v", FileName, n.Rust, defaultRustConfig())
+	}
+}
+
+// TestParseReadsTheRustTablesDevCodegenBackend reads dev_codegen_backend apart
+// from the table's other keys.
+func TestParseReadsTheRustTablesDevCodegenBackend(t *testing.T) {
+	n, err := Parse([]byte("[rust]\ndev_codegen_backend = \"cranelift\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := defaultRustConfig()
+	want.DevCodegenBackend = RustCodegenCranelift
+	if n.Rust != want {
+		t.Errorf("[rust] = %+v, want %+v", n.Rust, want)
+	}
+	if !n.Rust.UsesCraneliftDevCodegen() {
+		t.Error("UsesCraneliftDevCodegen() is false with the key at \"cranelift\"")
+	}
+
+	n, err = Parse([]byte("[rust]\ndev_codegen_backend = \"llvm\"\n"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Rust != defaultRustConfig() || n.Rust.UsesCraneliftDevCodegen() {
+		t.Errorf("[rust] = %+v with the key at \"llvm\", want the default", n.Rust)
 	}
 }
 
@@ -159,6 +191,8 @@ func TestParseRefusesAValueTheRustTableDoesNotTake(t *testing.T) {
 		{"[rust]\noptional_json_null = \"none\"\n", `rust.optional_json_null is "none": use "value" or "absent"`},
 		{"[rust]\noptional_json_null = \"Absent\"\n", `rust.optional_json_null is "Absent": use "value" or "absent"`},
 		{"[rust]\noptional_json_null = \"off\"\n", `rust.optional_json_null is "off": use "value" or "absent"`},
+		{"[rust]\ndev_codegen_backend = \"gcc\"\n", `rust.dev_codegen_backend is "gcc": use "llvm" or "cranelift"`},
+		{"[rust]\ndev_codegen_backend = \"Cranelift\"\n", `rust.dev_codegen_backend is "Cranelift": use "llvm" or "cranelift"`},
 		{"[rust]\nvalidate = \"on\"\n", "unknown keys: rust.validate"},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")

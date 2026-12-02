@@ -35,10 +35,12 @@ type ParamInfo struct {
 }
 
 // InputInfo is an operation's input type, which travels as the request
-// body and is parsed by its type's generated parse_<type>.
+// body and is parsed by its type's generated parse_<type> (or parse_<type>_bytes
+// when the handler streams directly from raw request bytes).
 type InputInfo struct {
-	RustType string // types::<Input>, in Option when the input is optional
-	Parse    string // the parse function, or a closure that only decodes
+	RustType   string // types::<Input>, in Option when the input is optional
+	Parse      string // the parse function, or a closure that only decodes
+	ParseBytes string // the parse_<type>_bytes function, or a closure that decodes from &[u8]
 	// Prepare is the type's prepare_<type>, which the Args struct's check
 	// runs on an input a caller built; empty for a type its crate emits
 	// without validators, which has no rules to check.
@@ -525,15 +527,19 @@ func (b *builder) input(typeName string, required, allowsUnknownFields bool) (*I
 	}
 	input.AllowsUnknownFields = allowsUnknownFields
 	if validators, ok := b.validatorsOf(typeName); ok {
-		input.Parse = validators + "::parse_" + codegen.ToSnakeCase(typeName)
-		input.Prepare = validators + "::prepare_" + codegen.ToSnakeCase(typeName)
+		snake := codegen.ToSnakeCase(typeName)
+		input.Parse = validators + "::parse_" + snake
+		input.ParseBytes = validators + "::parse_" + snake + "_bytes"
+		input.Prepare = validators + "::prepare_" + snake
 		if allowsUnknownFields {
 			input.Parse = "|value, _| " + input.Parse + "(value, schema::UnknownFields::Allow)"
+			input.ParseBytes = "|bytes, _| " + input.ParseBytes + "(bytes, schema::UnknownFields::Allow)"
 		}
 	} else {
 		// A type its crate emits without validators is only decoded.
 		b.usesSchemaRef = true
 		input.Parse = "|value, _| serde_json::from_value(value).map_err(schema::ParseError::Decode)"
+		input.ParseBytes = "|bytes, _| serde_json::from_slice(bytes).map_err(schema::ParseError::Decode)"
 	}
 	return input, nil
 }

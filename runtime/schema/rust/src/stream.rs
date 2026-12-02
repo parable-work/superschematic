@@ -17,7 +17,7 @@ use serde::de::{
     SeqAccess, Visitor,
 };
 
-use crate::errors::ValidationErrors;
+use crate::errors::{ScalarResult, ValidationError, ValidationErrors};
 use crate::parse::ParseError;
 use crate::rules::{decimal_digits_str, Rule};
 use crate::text::code_points;
@@ -88,6 +88,22 @@ where
     }
 }
 
+/// Parses raw JSON bytes using an [`ObjectVal`] `DeserializeSeed`, rejecting
+/// malformed syntax or trailing tokens with [`ParseError::Decode`] and
+/// non-object JSON values with [`ParseError::NotAnObject`].
+pub fn parse_object_seed<'de, S, T>(bytes: &'de [u8], seed: S) -> Result<T, ParseError>
+where
+    S: DeserializeSeed<'de, Value = ObjectVal<T>>,
+{
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let raw = seed.deserialize(&mut de).map_err(ParseError::Decode)?;
+    de.end().map_err(ParseError::Decode)?;
+    match raw {
+        ObjectVal::Object(v) => Ok(v),
+        ObjectVal::Absent | ObjectVal::Null | ObjectVal::WrongType => Err(ParseError::NotAnObject),
+    }
+}
+
 /// Drains any non-object JSON token inside a top-level `Visitor` and returns
 /// [`RawObject::NotAnObject`].
 #[inline]
@@ -153,6 +169,149 @@ pub fn decode_int_fail<T>(number: f64) -> Result<T, ParseError> {
     ))))
 }
 
+/// Reports a decode failure when a field passed validation with a non-matching
+/// JSON type (for example a wrong type on an optional map).
+#[inline]
+pub fn decode_type_fail<T>(expected: &str) -> Result<T, ParseError> {
+    Err(ParseError::Decode(de::Error::custom(format!(
+        "invalid type: expected {expected}"
+    ))))
+}
+
+/// Wraps nested validation errors into a single `object` error matching
+/// [`crate::require_object`].
+pub fn require_object_errors(nested: ValidationErrors) -> ScalarResult {
+    if nested.is_empty() {
+        return Ok(());
+    }
+    let message = serde_json::to_string(&nested).unwrap_or_default();
+    Err(vec![ValidationError::new("object", message)])
+}
+
+/// Scans raw JSON object bytes to extract the string value of `tag_key`
+/// without allocating a `serde_json::Value` DOM. Rejects malformed JSON with
+/// [`ParseError::Decode`] and non-object JSON values with
+/// [`ParseError::NotAnObject`].
+pub fn find_discriminator_str<'de>(
+    bytes: &'de [u8],
+    tag_key: &str,
+) -> Result<Option<Cow<'de, str>>, ParseError> {
+    struct TagValueSeed;
+    impl<'de> DeserializeSeed<'de> for TagValueSeed {
+        type Value = Option<Cow<'de, str>>;
+
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Option<Cow<'de, str>>;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a JSON value")
+                }
+
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                    Ok(Some(Cow::Borrowed(v)))
+                }
+
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(Some(Cow::Owned(v.to_owned())))
+                }
+
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                    Ok(Some(Cow::Owned(v)))
+                }
+
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(None)
+                }
+
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    drain_seq(seq)?;
+                    Ok(None)
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    drain_map(map)?;
+                    Ok(None)
+                }
+            }
+            deserializer.deserialize_any(V)
+        }
+    }
+
+    struct TagObjectVisitor<'a> {
+        tag_key: &'a str,
+    }
+    impl<'de> Visitor<'de> for TagObjectVisitor<'_> {
+        type Value = RawObject<Option<Cow<'de, str>>>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(RawObject::NotAnObject)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq_not_object(seq)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found: Option<Cow<'de, str>> = None;
+            while let Some(key) = map.next_key::<BorrowedStr<'de>>()? {
+                if key.as_str() == self.tag_key {
+                    found = map.next_value_seed(TagValueSeed)?;
+                } else {
+                    let _ = map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(RawObject::Object(found))
+        }
+    }
+
+    parse_object_bytes(bytes, TagObjectVisitor { tag_key })
+}
+
 /// Checks `@validate` rules applicable to a JSON string (`minLength`,
 /// `maxLength`, `pattern`, `precision`, `scale`) directly on `&str`.
 pub fn check_str_rules(errors: &mut ValidationErrors, path: &str, text: &str, rules: &[Rule]) {
@@ -214,12 +373,16 @@ fn try_arbitrary_precision_number<'de, A: MapAccess<'de>>(
     Ok(None)
 }
 
-fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+/// Drains a JSON object map without constructing a `serde_json::Value`.
+#[inline]
+pub fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
     while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(())
 }
 
-fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+/// Drains a JSON array sequence without constructing a `serde_json::Value`.
+#[inline]
+pub fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
     Ok(())
 }
@@ -235,6 +398,11 @@ pub enum StringVal {
 }
 
 impl StringVal {
+    #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
     #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
@@ -322,6 +490,11 @@ pub enum IntVal {
 }
 
 impl IntVal {
+    #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
     #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
@@ -434,6 +607,11 @@ pub enum FloatVal {
 
 impl FloatVal {
     #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
     }
@@ -526,6 +704,11 @@ pub enum BoolVal {
 
 impl BoolVal {
     #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
     }
@@ -606,6 +789,11 @@ pub enum EnumVal<E> {
 }
 
 impl<E> EnumVal<E> {
+    #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
     #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
@@ -707,6 +895,11 @@ pub enum ListVal<T> {
 
 impl<T> ListVal<T> {
     #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    #[inline]
     pub fn is_absent_or_null(&self) -> bool {
         matches!(self, Self::Absent | Self::Null)
     }
@@ -773,6 +966,134 @@ where
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 drain_map(map)?;
                 Ok(ListVal::WrongType)
+            }
+        }
+        deserializer.deserialize_any(V(self.0))
+    }
+}
+
+/// Streamed state of a nested JSON object field.
+#[derive(Debug, Default)]
+pub enum ObjectVal<T> {
+    #[default]
+    Absent,
+    Null,
+    Object(T),
+    WrongType,
+}
+
+impl<T> ObjectVal<T> {
+    #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    #[inline]
+    pub fn is_absent_or_null(&self) -> bool {
+        matches!(self, Self::Absent | Self::Null)
+    }
+
+    #[inline]
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+}
+
+/// Streamed state of a string-keyed JSON map field (`HashMap` / `BTreeMap`).
+#[derive(Debug, Default)]
+pub enum MapVal<T> {
+    #[default]
+    Absent,
+    Null,
+    Entries(Vec<(String, T)>),
+    WrongType,
+}
+
+impl<T> MapVal<T> {
+    #[inline]
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
+    #[inline]
+    pub fn is_absent_or_null(&self) -> bool {
+        matches!(self, Self::Absent | Self::Null)
+    }
+}
+
+/// `DeserializeSeed` streaming a JSON object map directly into
+/// `Vec<(String, S::Value)>` without building a `serde_json::Value` DOM,
+/// preserving `serde_json::Map` last-wins duplicate-key semantics and key
+/// ordering.
+#[derive(Clone, Copy)]
+pub struct MapSlot<S>(pub S);
+
+impl<'de, S> DeserializeSeed<'de> for MapSlot<S>
+where
+    S: DeserializeSeed<'de> + Copy,
+{
+    type Value = MapVal<S::Value>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct V<S>(S);
+        impl<'de, S> Visitor<'de> for V<S>
+        where
+            S: DeserializeSeed<'de> + Copy,
+        {
+            type Value = MapVal<S::Value>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries: Vec<(String, S::Value)> =
+                    Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value_seed(self.0)?;
+                    if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                        *existing = value;
+                    } else {
+                        entries.push((key, value));
+                    }
+                }
+                if entries.len() > 1 && map_sorts_keys() {
+                    entries.sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                Ok(MapVal::Entries(entries))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MapVal::Null)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MapVal::Null)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MapVal::WrongType)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MapVal::WrongType)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MapVal::WrongType)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MapVal::WrongType)
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(MapVal::WrongType)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(MapVal::WrongType)
             }
         }
         deserializer.deserialize_any(V(self.0))
@@ -874,5 +1195,45 @@ mod tests {
         check_num_rules(&mut errors, "b", 11.0, RULES);
         assert_eq!(errors.errors_at("a").map(<[_]>::len), Some(2));
         assert_eq!(errors.errors_at("b").map(<[_]>::len), Some(1));
+    }
+
+    #[test]
+    fn map_slot_and_discriminator_scanner_work_zero_dom() {
+        let map = feed(r#"{"z": 1, "a": 2, "z": 3, "n": null}"#, MapSlot(IntSlot));
+        let MapVal::Entries(entries) = map else {
+            panic!("expected map entries");
+        };
+        assert_eq!(entries.len(), 3);
+        let z = entries.iter().find(|(k, _)| k == "z").unwrap();
+        assert!(matches!(z.1, IntVal::Int(3)));
+        let n = entries.iter().find(|(k, _)| k == "n").unwrap();
+        assert!(matches!(n.1, IntVal::Null));
+        assert!(matches!(feed("[1,2]", MapSlot(IntSlot)), MapVal::WrongType));
+        assert!(matches!(feed("null", MapSlot(IntSlot)), MapVal::Null));
+
+        assert_eq!(
+            find_discriminator_str(br#"{"a":[1,2],"kind":"card","b":{"x":1}}"#, "kind")
+                .unwrap()
+                .as_deref(),
+            Some("card")
+        );
+        assert_eq!(
+            find_discriminator_str(br#"{"kind":"a","kind":"b"}"#, "kind")
+                .unwrap()
+                .as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            find_discriminator_str(br#"{"kind":123}"#, "kind").unwrap(),
+            None
+        );
+        assert!(matches!(
+            find_discriminator_str(br#"[1,2]"#, "kind"),
+            Err(ParseError::NotAnObject)
+        ));
+        assert!(matches!(
+            find_discriminator_str(br#"{"kind":"card""#, "kind"),
+            Err(ParseError::Decode(_))
+        ));
     }
 }

@@ -32,9 +32,20 @@ pub const REPLACE_LABELS_HTTP_METHOD: &str = "PUT";
 /// The path of `GridNamespace::replace_labels` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const REPLACE_LABELS_PATH_TEMPLATE: &str = "/api/grids/{id}/labels";
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ReplaceLabelsInput {
     pub labels: Vec<Vec<String>>,
+}
+
+impl Serialize for ReplaceLabelsInput {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut count = 0usize;
+        count += 1;
+        let mut state = serializer.serialize_struct("ReplaceLabelsInput", count)?;
+        state.serialize_field("labels", &self.labels)?;
+        state.end()
+    }
 }
 
 

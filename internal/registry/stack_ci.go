@@ -190,10 +190,22 @@ type CIOptions struct {
 	// workflow is installed into when it exists. Empty is the renderer's
 	// Dir.
 	Install string `json:"install,omitempty"`
+
+	// RustCodegen selects the Rust codegen backend for the check job's
+	// Rust compile checks: "llvm" (default, stable toolchain) or "cranelift"
+	// (opt-in pinned nightly with rustc-codegen-cranelift-preview).
+	// Production Dockerfiles and release builds always remain on stable LLVM.
+	RustCodegen string `json:"rustCodegen,omitempty"`
 }
 
 // DefaultCIBranch is the branch a renderer's options default to.
 const DefaultCIBranch = "main"
+
+// The values of CIOptions.RustCodegen.
+const (
+	CIRustCodegenLLVM      = "llvm"
+	CIRustCodegenCranelift = "cranelift"
+)
 
 // WithDefaults returns o with its defaults for the renderer spec.
 func (o CIOptions) WithDefaults(spec CIRendererSpec) CIOptions {
@@ -396,6 +408,9 @@ func parseCIOutputs(section json.RawMessage, reg *Registry) (map[string]CIOption
 			if err := checkRepositoryPath(opts.Install); err != nil {
 				return nil, fmt.Errorf("outputs.ci.%s.install: %w", name, err)
 			}
+		}
+		if opts.RustCodegen != "" && opts.RustCodegen != CIRustCodegenLLVM && opts.RustCodegen != CIRustCodegenCranelift {
+			return nil, fmt.Errorf("outputs.ci.%s.rustCodegen %q is not valid: use %q or %q", name, opts.RustCodegen, CIRustCodegenLLVM, CIRustCodegenCranelift)
 		}
 		out[name] = opts
 	}

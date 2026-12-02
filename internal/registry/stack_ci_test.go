@@ -153,6 +153,13 @@ func TestParseOutputsReadsCI(t *testing.T) {
 	if got := (CIOptions{}).WithDefaults(spec); got != (CIOptions{Branch: "main", Install: ".github/workflows"}) {
 		t.Errorf("defaults = %+v", got)
 	}
+	craneliftOutputs, err := ParseOutputs(ci(map[string]any{"github": map[string]any{"rustCodegen": "cranelift"}}), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := craneliftOutputs.CI["github"].WithDefaults(spec); got != (CIOptions{Branch: "main", Install: ".github/workflows", RustCodegen: CIRustCodegenCranelift}) {
+		t.Errorf("cranelift options = %+v", got)
+	}
 	for _, tc := range []struct {
 		name    string
 		section map[string]any
@@ -162,6 +169,7 @@ func TestParseOutputsReadsCI(t *testing.T) {
 		{"unknown option", map[string]any{"github": map[string]any{"brnach": "main"}}, `outputs.ci.github: json: unknown field "brnach"`},
 		{"a pattern", map[string]any{"github": map[string]any{"branch": "release/*"}}, `outputs.ci.github.branch "release/*" is not a branch name`},
 		{"install outside", map[string]any{"github": map[string]any{"install": "../workflows"}}, `outputs.ci.github.install: "../workflows" is not a slash-separated path inside the repository`},
+		{"invalid rustCodegen", map[string]any{"github": map[string]any{"rustCodegen": "gcc"}}, `outputs.ci.github.rustCodegen "gcc" is not valid: use "llvm" or "cranelift"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseOutputs(ci(tc.section), reg)

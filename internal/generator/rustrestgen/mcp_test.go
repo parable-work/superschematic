@@ -110,7 +110,7 @@ func TestMCPRouterGolden(t *testing.T) {
 		`    router = router.route("/api/orders/export", get(check_order_export_orders));`,
 		`    router = router.route("/api/orders/{id}", patch(check_order_update_order));`,
 		`    router = router.route("/api/orders/{id}", delete(check_order_delete_order));`,
-		"    if let Err(err) = decode_order_update_order(&path_params, body) {\n        return error_response(err);\n    }\n    reached()\n",
+		"    if let Err(err) = decode_order_update_order(&path_params, &body) {\n        return error_response(err);\n    }\n    reached()\n",
 		"        .fallback(|| async { reached() })\n",
 	} {
 		if !strings.Contains(module, want) {

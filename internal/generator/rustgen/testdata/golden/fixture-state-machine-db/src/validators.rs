@@ -253,54 +253,98 @@ pub fn parse_sign_off(value: Value, unknown_fields: rt::UnknownFields) -> Result
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
+mod stream_sign_off {
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Raw {
+        pub(super) f_0: rt::stream::EnumVal<crate::enums::SignOffStep>,
+        pub(super) f_1: rt::stream::StringVal,
+        pub(super) unknown: Vec<String>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Slot {
+        pub(super) track_unknown: bool,
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
+        type Value = rt::stream::ObjectVal<Raw>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            struct V(Slot);
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = rt::stream::ObjectVal<Raw>;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a JSON value")
+                }
+                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    rt::stream::drain_seq(seq)?;
+                    Ok(rt::stream::ObjectVal::WrongType)
+                }
+                #[allow(clippy::too_many_lines)]
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut raw = Raw::default();
+                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                        match key.as_str() {
+                            "step" => raw.f_0 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                            "note" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
+                            _ => {
+                                if self.0.track_unknown {
+                                    rt::stream::record_unknown(&mut raw.unknown, key);
+                                }
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(rt::stream::ObjectVal::Object(raw))
+                }
+            }
+            deserializer.deserialize_any(V(self))
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
+        let mut errors = ValidationErrors::new();
+        match &raw.f_0 {
+            rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => errors.set("step", vec![ValidationError::required()]),
+            rt::stream::EnumVal::WrongType => errors.set("step", vec![ValidationError::new("type", "expected a string")]),
+            rt::stream::EnumVal::InvalidEnum => errors.set("step", vec![ValidationError::new("enum", "must be a valid SignOffStep value")]),
+            rt::stream::EnumVal::Value(_) => {}
+        }
+        if matches!(&raw.f_1, rt::stream::StringVal::WrongType) {
+            errors.add("note", "type", "expected a string");
+        }
+        errors
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::SignOff, rt::ParseError> {
+        if fill_defaults {
+            if raw.f_0.is_absent() {
+                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"requested\"")) {
+                    raw.f_0 = def_val;
+                }
+            }
+        }
+        Ok(crate::types::SignOff {
+            step: match raw.f_0 { rt::stream::EnumVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("step"))) },
+            note: match raw.f_1 { rt::stream::StringVal::Value(text) => Some(text), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
+        })
+    }
+}
+
 /// Parses raw JSON bytes as `SignOff` in a single streaming pass without
 /// building an intermediate `serde_json::Value` DOM.
 pub fn parse_sign_off_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::SignOff, rt::ParseError> {
-    #[derive(Default)]
-    struct RawFields {
-        f_0: rt::stream::EnumVal<crate::enums::SignOffStep>,
-        f_1: rt::stream::StringVal,
-        unknown: Vec<String>,
-    }
-
-    struct ObjectVisitor {
-        track_unknown: bool,
-    }
-    impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
-        type Value = rt::stream::RawObject<RawFields>;
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a JSON value")
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-            rt::stream::drain_seq_not_object(seq)
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut raw = RawFields::default();
-            while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                match key.as_str() {
-                    "step" => raw.f_0 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)))?,
-                    "note" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
-                    _ => {
-                        if self.track_unknown {
-                            rt::stream::record_unknown(&mut raw.unknown, key);
-                        }
-                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-            }
-            Ok(rt::stream::RawObject::Object(raw))
-        }
-    }
-
     let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let mut raw = rt::stream::parse_object_bytes(bytes, ObjectVisitor { track_unknown })?;
+    let mut raw = rt::stream::parse_object_seed(bytes, stream_sign_off::Slot { track_unknown })?;
     if raw.f_0.is_absent_or_null() {
         if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::SignOffStep::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"requested\"")) {
             raw.f_0 = def_val;
@@ -311,23 +355,11 @@ pub fn parse_sign_off_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> 
         rt::stream::finalize_unknown(&mut unknown);
         return Err(rt::ParseError::UnknownFields(unknown));
     }
-    let mut errors = ValidationErrors::new();
-    match &raw.f_0 {
-        rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => errors.set("step", vec![ValidationError::required()]),
-        rt::stream::EnumVal::WrongType => errors.set("step", vec![ValidationError::new("type", "expected a string")]),
-        rt::stream::EnumVal::InvalidEnum => errors.set("step", vec![ValidationError::new("enum", "must be a valid SignOffStep value")]),
-        rt::stream::EnumVal::Value(_) => {}
-    }
-    if matches!(&raw.f_1, rt::stream::StringVal::WrongType) {
-        errors.add("note", "type", "expected a string");
-    }
+    let errors = stream_sign_off::check_raw(&raw);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
     }
-    Ok(crate::types::SignOff {
-        step: match raw.f_0 { rt::stream::EnumVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("step"))) },
-        note: match raw.f_1 { rt::stream::StringVal::Value(text) => Some(text), _ => None },
-    })
+    stream_sign_off::extract(raw, false)
 }
 
 /// The fields `Ticket` declares, by their wire names.
@@ -416,8 +448,174 @@ pub fn parse_ticket(value: Value, unknown_fields: rt::UnknownFields) -> Result<c
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-/// Parses raw JSON bytes as `Ticket`.
+mod stream_ticket {
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Raw {
+        pub(super) f_0: rt::stream::StringVal,
+        pub(super) f_1: rt::stream::StringVal,
+        pub(super) f_2: rt::stream::EnumVal<crate::enums::TicketState>,
+        pub(super) f_3: rt::stream::EnumVal<crate::enums::ReviewOutcome>,
+        pub(super) f_4: rt::stream::EnumVal<crate::enums::Escalation>,
+        pub(super) f_5: rt::stream::EnumVal<crate::types::AccountStatus>,
+        pub(super) f_6: rt::stream::ObjectVal<stream_sign_off::Raw>,
+        pub(super) f_7: rt::stream::StringVal,
+        pub(super) unknown: Vec<String>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Slot {
+        pub(super) track_unknown: bool,
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
+        type Value = rt::stream::ObjectVal<Raw>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            struct V(Slot);
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = rt::stream::ObjectVal<Raw>;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a JSON value")
+                }
+                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    rt::stream::drain_seq(seq)?;
+                    Ok(rt::stream::ObjectVal::WrongType)
+                }
+                #[allow(clippy::too_many_lines)]
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut raw = Raw::default();
+                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                        match key.as_str() {
+                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "subject" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "state" => raw.f_2 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::TicketState::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                            "review" => raw.f_3 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::ReviewOutcome::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                            "escalation" => raw.f_4 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::Escalation::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                            "accountStatus" => raw.f_5 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::types::AccountStatus::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                            "signOff" => raw.f_6 = map.next_value_seed(stream_sign_off::Slot { track_unknown: false })?,
+                            "updatedAt" => raw.f_7 = map.next_value_seed(rt::stream::StringSlot)?,
+                            _ => {
+                                if self.0.track_unknown {
+                                    rt::stream::record_unknown(&mut raw.unknown, key);
+                                }
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(rt::stream::ObjectVal::Object(raw))
+                }
+            }
+            deserializer.deserialize_any(V(self))
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
+        let mut errors = ValidationErrors::new();
+        match &raw.f_0 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
+            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
+        }
+        match &raw.f_1 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("subject", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("subject", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_2 {
+            rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => errors.set("state", vec![ValidationError::required()]),
+            rt::stream::EnumVal::WrongType => errors.set("state", vec![ValidationError::new("type", "expected a string")]),
+            rt::stream::EnumVal::InvalidEnum => errors.set("state", vec![ValidationError::new("enum", "must be a valid TicketState value")]),
+            rt::stream::EnumVal::Value(_) => {}
+        }
+        match &raw.f_3 {
+            rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => {}
+            rt::stream::EnumVal::WrongType => errors.set("review", vec![ValidationError::new("type", "expected a string")]),
+            rt::stream::EnumVal::InvalidEnum => errors.set("review", vec![ValidationError::new("enum", "must be a valid ReviewOutcome value")]),
+            rt::stream::EnumVal::Value(_) => {}
+        }
+        match &raw.f_4 {
+            rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => {}
+            rt::stream::EnumVal::WrongType => errors.set("escalation", vec![ValidationError::new("type", "expected a string")]),
+            rt::stream::EnumVal::InvalidEnum => errors.set("escalation", vec![ValidationError::new("enum", "must be a valid Escalation value")]),
+            rt::stream::EnumVal::Value(_) => {}
+        }
+        match &raw.f_5 {
+            rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => errors.set("accountStatus", vec![ValidationError::required()]),
+            rt::stream::EnumVal::WrongType => errors.set("accountStatus", vec![ValidationError::new("type", "expected a string")]),
+            rt::stream::EnumVal::InvalidEnum => errors.set("accountStatus", vec![ValidationError::new("enum", "must be a valid AccountStatus value")]),
+            rt::stream::EnumVal::Value(_) => {}
+        }
+        match &raw.f_6 {
+            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => {},
+            rt::stream::ObjectVal::WrongType => errors.add("signOff", "type", "expected an object"),
+            rt::stream::ObjectVal::Object(nested) => errors.nest("signOff", stream_sign_off::check_raw(nested)),
+        }
+        match &raw.f_7 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("updatedAt", vec![ValidationError::required()]),
+            rt::stream::StringVal::WrongType => errors.set("updatedAt", vec![ValidationError::new("type", "expected a date-time string")]),
+            rt::stream::StringVal::Value(text) => errors.set_result("updatedAt", scalars::validate_temporal_date_time_str(text)),
+        }
+        errors
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Ticket, rt::ParseError> {
+        if fill_defaults {
+            if raw.f_2.is_absent() {
+                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::TicketState::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"open\"")) {
+                    raw.f_2 = def_val;
+                }
+            }
+            if raw.f_5.is_absent() {
+                if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::types::AccountStatus::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"active\"")) {
+                    raw.f_5 = def_val;
+                }
+            }
+        }
+        Ok(crate::types::Ticket {
+            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
+            subject: match raw.f_1 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("subject"))) },
+            state: match raw.f_2 { rt::stream::EnumVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("state"))) },
+            review: match raw.f_3 { rt::stream::EnumVal::Value(v) => Some(v), rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => None, _ => return rt::stream::decode_type_fail("an enum string") },
+            escalation: match raw.f_4 { rt::stream::EnumVal::Value(v) => Some(v), rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => None, _ => return rt::stream::decode_type_fail("an enum string") },
+            account_status: match raw.f_5 { rt::stream::EnumVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("accountStatus"))) },
+            sign_off: match raw.f_6 { rt::stream::ObjectVal::Object(nested) => Some(stream_sign_off::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
+            updated_at: match raw.f_7 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("updatedAt"))) },
+        })
+    }
+}
+
+/// Parses raw JSON bytes as `Ticket` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
 pub fn parse_ticket_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Ticket, rt::ParseError> {
-    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
-    parse_ticket(value, unknown_fields)
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let mut raw = rt::stream::parse_object_seed(bytes, stream_ticket::Slot { track_unknown })?;
+    if raw.f_2.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::TicketState::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"open\"")) {
+            raw.f_2 = def_val;
+        }
+    }
+    if raw.f_5.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::types::AccountStatus::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"active\"")) {
+            raw.f_5 = def_val;
+        }
+    }
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let errors = stream_ticket::check_raw(&raw);
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    stream_ticket::extract(raw, false)
 }

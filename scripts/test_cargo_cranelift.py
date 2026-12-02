@@ -106,6 +106,48 @@ class CargoCraneliftGuardrailsTest(unittest.TestCase):
         self.assertEqual(override.returncode, 0, override.stderr)
         self.assertIn("RUSTUP_TOOLCHAIN=nightly\n", override.stdout)
 
+    def test_auto_mode_routes_dev_builds_to_cranelift_and_others_to_llvm(self):
+        # Dev test/build goes to Cranelift with dedicated target dir.
+        for subcmd in ("test", "build", "run"):
+            res = run_wrapper(
+                "--dry-run",
+                "--auto",
+                subcmd,
+                "--quiet",
+                cwd=ROOT / "runtime" / "schema" / "rust",
+                env_overrides={
+                    "CARGO_CRANELIFT_REAL_CARGO": "/usr/local/bin/real-cargo",
+                    "CARGO_CRANELIFT_TARGET_DIR": "/tmp/clif-target",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("MODE=cranelift", res.stdout)
+            self.assertIn("CARGO_TARGET_DIR=/tmp/clif-target", res.stdout)
+            self.assertIn("CMD: /usr/local/bin/real-cargo", res.stdout)
+
+        # clippy, fmt, metadata, update, check, --release, wasm32, and catch_unwind
+        # crates transparently fall back to stable LLVM.
+        for args, cwd in (
+            (["clippy", "--all-targets", "--", "-D", "warnings"], ROOT / "runtime" / "schema" / "rust"),
+            (["fmt", "--check"], ROOT / "runtime" / "schema" / "rust"),
+            (["metadata", "--locked"], ROOT / "runtime" / "schema" / "rust"),
+            (["update", "--workspace"], ROOT / "runtime" / "schema" / "rust"),
+            (["check", "--locked"], ROOT / "runtime" / "schema" / "rust"),
+            (["build", "--release"], ROOT / "runtime" / "schema" / "rust"),
+            (["build", "--target", "wasm32-unknown-unknown"], ROOT / "runtime" / "schema" / "rust"),
+            (["test"], ROOT / "runtime" / "http" / "rust"),
+        ):
+            res = run_wrapper(
+                "--dry-run",
+                "--auto",
+                *args,
+                cwd=cwd,
+                env_overrides={"CARGO_CRANELIFT_REAL_CARGO": "/usr/local/bin/real-cargo"},
+            )
+            self.assertEqual(res.returncode, 0, f"auto fallback failed for {args}: {res.stderr}")
+            self.assertIn("MODE=llvm-fallback", res.stdout)
+            self.assertIn("CMD: /usr/local/bin/real-cargo", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

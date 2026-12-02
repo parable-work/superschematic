@@ -27,15 +27,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -546,9 +548,9 @@ async fn dispatch_webhook_receive_github_event_inner(
 
 /// Decodes the arguments of webhook.receiveLedgerEvent in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_webhook_receive_ledger_event(body: Option<Value>) -> Result<WebhookReceiveLedgerEventArgs, ApiError> {
+fn decode_webhook_receive_ledger_event(body: &[u8]) -> Result<WebhookReceiveLedgerEventArgs, ApiError> {
     Ok(WebhookReceiveLedgerEventArgs {
-        input: required_input(body, types::validators::parse_ledger_event)?,
+        input: required_input_bytes(body, types::validators::parse_ledger_event_bytes)?,
     })
 }
 
@@ -590,12 +592,13 @@ async fn handle_webhook_receive_ledger_event(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let args = match decode_webhook_receive_ledger_event(body) {
+    let args = match decode_webhook_receive_ledger_event(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -625,11 +628,8 @@ async fn dispatch_webhook_receive_ledger_event(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_bytes_response(err),
-        };
-        let args = match decode_webhook_receive_ledger_event(body) {
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_webhook_receive_ledger_event(&body) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
@@ -649,9 +649,9 @@ async fn dispatch_webhook_receive_ledger_event(
 
 /// Decodes the arguments of webhook.receivePlaidEvent in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_webhook_receive_plaid_event(body: Option<Value>) -> Result<WebhookReceivePlaidEventArgs, ApiError> {
+fn decode_webhook_receive_plaid_event(body: &[u8]) -> Result<WebhookReceivePlaidEventArgs, ApiError> {
     Ok(WebhookReceivePlaidEventArgs {
-        input: required_input(body, |value, _| types::validators::parse_plaid_item_event(value, schema::UnknownFields::Allow))?,
+        input: required_input_bytes(body, |bytes, _| types::validators::parse_plaid_item_event_bytes(bytes, schema::UnknownFields::Allow))?,
     })
 }
 
@@ -693,12 +693,13 @@ async fn handle_webhook_receive_plaid_event(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let args = match decode_webhook_receive_plaid_event(body) {
+    let args = match decode_webhook_receive_plaid_event(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -728,11 +729,8 @@ async fn dispatch_webhook_receive_plaid_event(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_bytes_response(err),
-        };
-        let args = match decode_webhook_receive_plaid_event(body) {
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_webhook_receive_plaid_event(&body) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
@@ -752,9 +750,9 @@ async fn dispatch_webhook_receive_plaid_event(
 
 /// Decodes the arguments of webhook.receiveStripeEvent in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_webhook_receive_stripe_event(body: Option<Value>) -> Result<WebhookReceiveStripeEventArgs, ApiError> {
+fn decode_webhook_receive_stripe_event(body: &[u8]) -> Result<WebhookReceiveStripeEventArgs, ApiError> {
     Ok(WebhookReceiveStripeEventArgs {
-        input: required_input(body, |value, _| types::validators::parse_payment_event(value, schema::UnknownFields::Allow))?,
+        input: required_input_bytes(body, |bytes, _| types::validators::parse_payment_event_bytes(bytes, schema::UnknownFields::Allow))?,
     })
 }
 
@@ -796,12 +794,13 @@ async fn handle_webhook_receive_stripe_event(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let args = match decode_webhook_receive_stripe_event(body) {
+    let args = match decode_webhook_receive_stripe_event(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -864,11 +863,8 @@ async fn dispatch_webhook_receive_stripe_event_inner(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_bytes_response(err),
-        };
-        let args = match decode_webhook_receive_stripe_event(body) {
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_webhook_receive_stripe_event(&body) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };

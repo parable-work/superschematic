@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -219,9 +221,9 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of order-payments.paymentsListPaymentActions in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_list_payment_actions(body: Option<Value>) -> Result<OrderPaymentsPaymentsListPaymentActionsArgs, ApiError> {
+fn decode_order_payments_payments_list_payment_actions(body: &[u8]) -> Result<OrderPaymentsPaymentsListPaymentActionsArgs, ApiError> {
     Ok(OrderPaymentsPaymentsListPaymentActionsArgs {
-        input: required_input(body, types::validators::parse_order_payments_list_payment_actions_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_list_payment_actions_input_bytes)?,
     })
 }
 
@@ -272,19 +274,23 @@ async fn handle_order_payments_payments_list_payment_actions(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_list_payment_actions(body) {
+    let args = match decode_order_payments_payments_list_payment_actions(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/payments/list-payment-actions".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -345,18 +351,18 @@ async fn dispatch_order_payments_payments_list_payment_actions(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_list_payment_actions(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_list_payment_actions(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/payments/list-payment-actions".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -394,10 +400,10 @@ async fn dispatch_order_payments_payments_list_payment_actions(
 
 /// Decodes the arguments of order-payments.paymentsCapturePayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_capture_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsCapturePaymentArgs, ApiError> {
+fn decode_order_payments_payments_capture_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsCapturePaymentArgs, ApiError> {
     Ok(OrderPaymentsPaymentsCapturePaymentArgs {
         id: ORDER_PAYMENTS_PAYMENTS_CAPTURE_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_capture_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_capture_payment_input_bytes)?,
     })
 }
 
@@ -462,19 +468,23 @@ async fn handle_order_payments_payments_capture_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_capture_payment(&path_params, body) {
+    let args = match decode_order_payments_payments_capture_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/capture-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -539,18 +549,18 @@ async fn dispatch_order_payments_payments_capture_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_capture_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_capture_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/capture-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -589,10 +599,10 @@ async fn dispatch_order_payments_payments_capture_payment(
 
 /// Decodes the arguments of order-payments.paymentsOpenPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_open_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsOpenPaymentArgs, ApiError> {
+fn decode_order_payments_payments_open_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsOpenPaymentArgs, ApiError> {
     Ok(OrderPaymentsPaymentsOpenPaymentArgs {
         id: ORDER_PAYMENTS_PAYMENTS_OPEN_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_open_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_open_payment_input_bytes)?,
     })
 }
 
@@ -657,19 +667,23 @@ async fn handle_order_payments_payments_open_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_open_payment(&path_params, body) {
+    let args = match decode_order_payments_payments_open_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/open-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -734,18 +748,18 @@ async fn dispatch_order_payments_payments_open_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_open_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_open_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/open-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -784,10 +798,10 @@ async fn dispatch_order_payments_payments_open_payment(
 
 /// Decodes the arguments of order-payments.paymentsRecordPaymentEvent in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_record_payment_event(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsRecordPaymentEventArgs, ApiError> {
+fn decode_order_payments_payments_record_payment_event(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsRecordPaymentEventArgs, ApiError> {
     Ok(OrderPaymentsPaymentsRecordPaymentEventArgs {
         id: ORDER_PAYMENTS_PAYMENTS_RECORD_PAYMENT_EVENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_record_payment_event_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_record_payment_event_input_bytes)?,
     })
 }
 
@@ -852,19 +866,23 @@ async fn handle_order_payments_payments_record_payment_event(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_record_payment_event(&path_params, body) {
+    let args = match decode_order_payments_payments_record_payment_event(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/record-payment-event".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -929,18 +947,18 @@ async fn dispatch_order_payments_payments_record_payment_event(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_record_payment_event(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_record_payment_event(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/record-payment-event".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -979,10 +997,10 @@ async fn dispatch_order_payments_payments_record_payment_event(
 
 /// Decodes the arguments of order-payments.paymentsRefundFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_refund_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsRefundForArgs, ApiError> {
+fn decode_order_payments_payments_refund_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsRefundForArgs, ApiError> {
     Ok(OrderPaymentsPaymentsRefundForArgs {
         id: ORDER_PAYMENTS_PAYMENTS_REFUND_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_refund_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_refund_for_input_bytes)?,
     })
 }
 
@@ -1047,19 +1065,23 @@ async fn handle_order_payments_payments_refund_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_refund_for(&path_params, body) {
+    let args = match decode_order_payments_payments_refund_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1124,18 +1146,18 @@ async fn dispatch_order_payments_payments_refund_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_refund_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_refund_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1174,10 +1196,10 @@ async fn dispatch_order_payments_payments_refund_for(
 
 /// Decodes the arguments of order-payments.paymentsRefundPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_refund_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsRefundPaymentArgs, ApiError> {
+fn decode_order_payments_payments_refund_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsRefundPaymentArgs, ApiError> {
     Ok(OrderPaymentsPaymentsRefundPaymentArgs {
         id: ORDER_PAYMENTS_PAYMENTS_REFUND_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_refund_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_refund_payment_input_bytes)?,
     })
 }
 
@@ -1242,19 +1264,23 @@ async fn handle_order_payments_payments_refund_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_refund_payment(&path_params, body) {
+    let args = match decode_order_payments_payments_refund_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1319,18 +1345,18 @@ async fn dispatch_order_payments_payments_refund_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_refund_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_refund_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1369,10 +1395,10 @@ async fn dispatch_order_payments_payments_refund_payment(
 
 /// Decodes the arguments of order-payments.paymentsSettleRefundFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_settle_refund_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsSettleRefundForArgs, ApiError> {
+fn decode_order_payments_payments_settle_refund_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsSettleRefundForArgs, ApiError> {
     Ok(OrderPaymentsPaymentsSettleRefundForArgs {
         id: ORDER_PAYMENTS_PAYMENTS_SETTLE_REFUND_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_settle_refund_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_settle_refund_for_input_bytes)?,
     })
 }
 
@@ -1437,19 +1463,23 @@ async fn handle_order_payments_payments_settle_refund_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_settle_refund_for(&path_params, body) {
+    let args = match decode_order_payments_payments_settle_refund_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/settle-refund-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1514,18 +1544,18 @@ async fn dispatch_order_payments_payments_settle_refund_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_settle_refund_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_settle_refund_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/settle-refund-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1564,10 +1594,10 @@ async fn dispatch_order_payments_payments_settle_refund_for(
 
 /// Decodes the arguments of order-payments.paymentsVoidPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_payments_void_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsPaymentsVoidPaymentArgs, ApiError> {
+fn decode_order_payments_payments_void_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsPaymentsVoidPaymentArgs, ApiError> {
     Ok(OrderPaymentsPaymentsVoidPaymentArgs {
         id: ORDER_PAYMENTS_PAYMENTS_VOID_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_payments_void_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_payments_void_payment_input_bytes)?,
     })
 }
 
@@ -1632,19 +1662,23 @@ async fn handle_order_payments_payments_void_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_payments_void_payment(&path_params, body) {
+    let args = match decode_order_payments_payments_void_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/void-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1709,18 +1743,18 @@ async fn dispatch_order_payments_payments_void_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_payments_void_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_payments_void_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/void-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1759,10 +1793,10 @@ async fn dispatch_order_payments_payments_void_payment(
 
 /// Decodes the arguments of order-payments.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_order_payments_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<OrderPaymentsStatusTransitionArgs, ApiError> {
+fn decode_order_payments_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<OrderPaymentsStatusTransitionArgs, ApiError> {
     Ok(OrderPaymentsStatusTransitionArgs {
         id: ORDER_PAYMENTS_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_order_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_order_status_transition_input_bytes)?,
     })
 }
 
@@ -1827,19 +1861,23 @@ async fn handle_order_payments_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_order_payments_status_transition(&path_params, body) {
+    let args = match decode_order_payments_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1904,18 +1942,18 @@ async fn dispatch_order_payments_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_order_payments_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_order_payments_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1954,9 +1992,9 @@ async fn dispatch_order_payments_status_transition(
 
 /// Decodes the arguments of refund-payments.paymentsListPaymentActions in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_list_payment_actions(body: Option<Value>) -> Result<RefundPaymentsPaymentsListPaymentActionsArgs, ApiError> {
+fn decode_refund_payments_payments_list_payment_actions(body: &[u8]) -> Result<RefundPaymentsPaymentsListPaymentActionsArgs, ApiError> {
     Ok(RefundPaymentsPaymentsListPaymentActionsArgs {
-        input: required_input(body, types::validators::parse_refund_payments_list_payment_actions_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_list_payment_actions_input_bytes)?,
     })
 }
 
@@ -2007,19 +2045,23 @@ async fn handle_refund_payments_payments_list_payment_actions(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_list_payment_actions(body) {
+    let args = match decode_refund_payments_payments_list_payment_actions(&body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/payments/list-payment-actions".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2080,18 +2122,18 @@ async fn dispatch_refund_payments_payments_list_payment_actions(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_list_payment_actions(&body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_list_payment_actions(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/payments/list-payment-actions".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2129,10 +2171,10 @@ async fn dispatch_refund_payments_payments_list_payment_actions(
 
 /// Decodes the arguments of refund-payments.paymentsCapturePayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_capture_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsCapturePaymentArgs, ApiError> {
+fn decode_refund_payments_payments_capture_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsCapturePaymentArgs, ApiError> {
     Ok(RefundPaymentsPaymentsCapturePaymentArgs {
         id: REFUND_PAYMENTS_PAYMENTS_CAPTURE_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_capture_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_capture_payment_input_bytes)?,
     })
 }
 
@@ -2197,19 +2239,23 @@ async fn handle_refund_payments_payments_capture_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_capture_payment(&path_params, body) {
+    let args = match decode_refund_payments_payments_capture_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/capture-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2274,18 +2320,18 @@ async fn dispatch_refund_payments_payments_capture_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_capture_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_capture_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/capture-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2324,10 +2370,10 @@ async fn dispatch_refund_payments_payments_capture_payment(
 
 /// Decodes the arguments of refund-payments.paymentsOpenPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_open_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsOpenPaymentArgs, ApiError> {
+fn decode_refund_payments_payments_open_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsOpenPaymentArgs, ApiError> {
     Ok(RefundPaymentsPaymentsOpenPaymentArgs {
         id: REFUND_PAYMENTS_PAYMENTS_OPEN_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_open_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_open_payment_input_bytes)?,
     })
 }
 
@@ -2392,19 +2438,23 @@ async fn handle_refund_payments_payments_open_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_open_payment(&path_params, body) {
+    let args = match decode_refund_payments_payments_open_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/open-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2469,18 +2519,18 @@ async fn dispatch_refund_payments_payments_open_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_open_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_open_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/open-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2519,10 +2569,10 @@ async fn dispatch_refund_payments_payments_open_payment(
 
 /// Decodes the arguments of refund-payments.paymentsRecordPaymentEvent in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_record_payment_event(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsRecordPaymentEventArgs, ApiError> {
+fn decode_refund_payments_payments_record_payment_event(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsRecordPaymentEventArgs, ApiError> {
     Ok(RefundPaymentsPaymentsRecordPaymentEventArgs {
         id: REFUND_PAYMENTS_PAYMENTS_RECORD_PAYMENT_EVENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_record_payment_event_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_record_payment_event_input_bytes)?,
     })
 }
 
@@ -2587,19 +2637,23 @@ async fn handle_refund_payments_payments_record_payment_event(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_record_payment_event(&path_params, body) {
+    let args = match decode_refund_payments_payments_record_payment_event(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/record-payment-event".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2664,18 +2718,18 @@ async fn dispatch_refund_payments_payments_record_payment_event(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_record_payment_event(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_record_payment_event(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/record-payment-event".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2714,10 +2768,10 @@ async fn dispatch_refund_payments_payments_record_payment_event(
 
 /// Decodes the arguments of refund-payments.paymentsRefundFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_refund_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsRefundForArgs, ApiError> {
+fn decode_refund_payments_payments_refund_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsRefundForArgs, ApiError> {
     Ok(RefundPaymentsPaymentsRefundForArgs {
         id: REFUND_PAYMENTS_PAYMENTS_REFUND_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_refund_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_refund_for_input_bytes)?,
     })
 }
 
@@ -2782,19 +2836,23 @@ async fn handle_refund_payments_payments_refund_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_refund_for(&path_params, body) {
+    let args = match decode_refund_payments_payments_refund_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2859,18 +2917,18 @@ async fn dispatch_refund_payments_payments_refund_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_refund_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_refund_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2909,10 +2967,10 @@ async fn dispatch_refund_payments_payments_refund_for(
 
 /// Decodes the arguments of refund-payments.paymentsRefundPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_refund_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsRefundPaymentArgs, ApiError> {
+fn decode_refund_payments_payments_refund_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsRefundPaymentArgs, ApiError> {
     Ok(RefundPaymentsPaymentsRefundPaymentArgs {
         id: REFUND_PAYMENTS_PAYMENTS_REFUND_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_refund_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_refund_payment_input_bytes)?,
     })
 }
 
@@ -2977,19 +3035,23 @@ async fn handle_refund_payments_payments_refund_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_refund_payment(&path_params, body) {
+    let args = match decode_refund_payments_payments_refund_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3054,18 +3116,18 @@ async fn dispatch_refund_payments_payments_refund_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_refund_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_refund_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3104,10 +3166,10 @@ async fn dispatch_refund_payments_payments_refund_payment(
 
 /// Decodes the arguments of refund-payments.paymentsSettleRefundFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_settle_refund_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsSettleRefundForArgs, ApiError> {
+fn decode_refund_payments_payments_settle_refund_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsSettleRefundForArgs, ApiError> {
     Ok(RefundPaymentsPaymentsSettleRefundForArgs {
         id: REFUND_PAYMENTS_PAYMENTS_SETTLE_REFUND_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_settle_refund_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_settle_refund_for_input_bytes)?,
     })
 }
 
@@ -3172,19 +3234,23 @@ async fn handle_refund_payments_payments_settle_refund_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_settle_refund_for(&path_params, body) {
+    let args = match decode_refund_payments_payments_settle_refund_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/settle-refund-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3249,18 +3315,18 @@ async fn dispatch_refund_payments_payments_settle_refund_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_settle_refund_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_settle_refund_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/settle-refund-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3299,10 +3365,10 @@ async fn dispatch_refund_payments_payments_settle_refund_for(
 
 /// Decodes the arguments of refund-payments.paymentsVoidPayment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_payments_void_payment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsPaymentsVoidPaymentArgs, ApiError> {
+fn decode_refund_payments_payments_void_payment(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsPaymentsVoidPaymentArgs, ApiError> {
     Ok(RefundPaymentsPaymentsVoidPaymentArgs {
         id: REFUND_PAYMENTS_PAYMENTS_VOID_PAYMENT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_payments_void_payment_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_payments_void_payment_input_bytes)?,
     })
 }
 
@@ -3367,19 +3433,23 @@ async fn handle_refund_payments_payments_void_payment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_payments_void_payment(&path_params, body) {
+    let args = match decode_refund_payments_payments_void_payment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/void-payment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3444,18 +3514,18 @@ async fn dispatch_refund_payments_payments_void_payment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_payments_void_payment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_payments_void_payment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/void-payment".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3494,10 +3564,10 @@ async fn dispatch_refund_payments_payments_void_payment(
 
 /// Decodes the arguments of refund-payments.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_refund_payments_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<RefundPaymentsStatusTransitionArgs, ApiError> {
+fn decode_refund_payments_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<RefundPaymentsStatusTransitionArgs, ApiError> {
     Ok(RefundPaymentsStatusTransitionArgs {
         id: REFUND_PAYMENTS_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_refund_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_refund_status_transition_input_bytes)?,
     })
 }
 
@@ -3562,19 +3632,23 @@ async fn handle_refund_payments_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_refund_payments_status_transition(&path_params, body) {
+    let args = match decode_refund_payments_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3639,18 +3713,18 @@ async fn dispatch_refund_payments_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_refund_payments_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_refund_payments_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);

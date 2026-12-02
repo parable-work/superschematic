@@ -511,11 +511,8 @@ async fn direct_check_order_update_order(
         Ok(query) => query,
         Err(err) => return error_bytes_response(err),
     };
-    let body = match json_body_bytes(&body) {
-        Ok(body) => body,
-        Err(err) => return error_bytes_response(err),
-    };
-    if let Err(err) = decode_order_update_order(&path_params, body) {
+    // decode_<op> streams directly from raw request bytes without a DOM.
+    if let Err(err) = decode_order_update_order(&path_params, &body) {
         return error_bytes_response(err);
     }
     reached_bytes()
@@ -531,11 +528,8 @@ async fn direct_check_order_open_return(
         Ok(query) => query,
         Err(err) => return error_bytes_response(err),
     };
-    let body = match json_body_bytes(&body) {
-        Ok(body) => body,
-        Err(err) => return error_bytes_response(err),
-    };
-    if let Err(err) = decode_order_open_return(body) {
+    // decode_<op> streams directly from raw request bytes without a DOM.
+    if let Err(err) = decode_order_open_return(&body) {
         return error_bytes_response(err);
     }
     reached_bytes()
@@ -669,11 +663,11 @@ async fn check_order_update_order(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let body = match json_body(body) {
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = decode_order_update_order(&path_params, body) {
+    if let Err(err) = decode_order_update_order(&path_params, &body) {
         return error_response(err);
     }
     reached()
@@ -691,11 +685,11 @@ async fn check_order_open_return(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let body = match json_body(body) {
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = decode_order_open_return(body) {
+    if let Err(err) = decode_order_open_return(&body) {
         return error_response(err);
     }
     reached()

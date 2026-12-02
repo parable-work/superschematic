@@ -145,7 +145,7 @@ pub use auth::{
     PrincipalKind, RouteAutonomy, RouteGate,
 };
 #[cfg(feature = "server")]
-pub use body::{json_body, query_values};
+pub use body::{json_body, query_values, raw_body_bytes};
 pub use body::{json_body_bytes, query_values_from_uri};
 pub use context::RequestContext;
 #[cfg(feature = "server")]
@@ -176,8 +176,9 @@ pub use openapi::{
 #[cfg(feature = "server")]
 pub use operation::operation_response;
 pub use operation::{
-    body_fields, body_limit_for, check_input, input, input_refusal, operation_bytes_response,
-    required_input, InputParse, OperationInfo, ServiceClause, ServiceMode, DEFAULT_BODY_LIMIT,
+    body_fields, body_limit_for, check_input, input, input_bytes, input_refusal,
+    operation_bytes_response, required_input, required_input_bytes, InputBytesParse, InputParse,
+    OperationInfo, ServiceClause, ServiceMode, DEFAULT_BODY_LIMIT,
 };
 pub use params::{
     decode_json_param, decode_param, ObjectPrepare, ParamKind, ParamLocation, ParamSpec,

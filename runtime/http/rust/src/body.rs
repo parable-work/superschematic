@@ -99,16 +99,23 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+/// The raw request body bytes, turning an axum rejection (over its size limit,
+/// say) into an [`ApiError`] with its status.
+#[cfg(feature = "server")]
+pub fn raw_body_bytes(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|rejection| {
+        let status = rejection.status();
+        ApiError::new(status, status_code_name(status), rejection.body_text())
+    })
+}
+
 /// The request body as JSON. An empty body is `None`, which an operation
 /// without a required input or argument takes; a body that is not JSON is
 /// 400, "Request body is not valid JSON" as every generated server says,
 /// and one axum could not read (over its size limit, say) is its status.
 #[cfg(feature = "server")]
 pub fn json_body(body: Result<Bytes, BytesRejection>) -> Result<Option<Value>, ApiError> {
-    let bytes = body.map_err(|rejection| {
-        let status = rejection.status();
-        ApiError::new(status, status_code_name(status), rejection.body_text())
-    })?;
+    let bytes = raw_body_bytes(body)?;
     json_body_bytes(&bytes)
 }
 

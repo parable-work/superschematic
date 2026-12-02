@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -221,10 +223,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of ticket-comments.commentsDeleteMessage in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_delete_message(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsDeleteMessageArgs, ApiError> {
+fn decode_ticket_comments_comments_delete_message(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsDeleteMessageArgs, ApiError> {
     Ok(TicketCommentsCommentsDeleteMessageArgs {
         id: TICKET_COMMENTS_COMMENTS_DELETE_MESSAGE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_delete_message_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_delete_message_input_bytes)?,
     })
 }
 
@@ -289,19 +291,23 @@ async fn handle_ticket_comments_comments_delete_message(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_delete_message(&path_params, body) {
+    let args = match decode_ticket_comments_comments_delete_message(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/delete-message".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -366,18 +372,18 @@ async fn dispatch_ticket_comments_comments_delete_message(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_delete_message(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_delete_message(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/delete-message".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -416,10 +422,10 @@ async fn dispatch_ticket_comments_comments_delete_message(
 
 /// Decodes the arguments of ticket-comments.commentsEdit in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_edit(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsEditArgs, ApiError> {
+fn decode_ticket_comments_comments_edit(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsEditArgs, ApiError> {
     Ok(TicketCommentsCommentsEditArgs {
         id: TICKET_COMMENTS_COMMENTS_EDIT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_edit_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_edit_input_bytes)?,
     })
 }
 
@@ -484,19 +490,23 @@ async fn handle_ticket_comments_comments_edit(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_edit(&path_params, body) {
+    let args = match decode_ticket_comments_comments_edit(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/edit".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -561,18 +571,18 @@ async fn dispatch_ticket_comments_comments_edit(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_edit(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_edit(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/edit".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -611,10 +621,10 @@ async fn dispatch_ticket_comments_comments_edit(
 
 /// Decodes the arguments of ticket-comments.commentsFollow in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_follow(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsFollowArgs, ApiError> {
+fn decode_ticket_comments_comments_follow(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsFollowArgs, ApiError> {
     Ok(TicketCommentsCommentsFollowArgs {
         id: TICKET_COMMENTS_COMMENTS_FOLLOW_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_follow_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_follow_input_bytes)?,
     })
 }
 
@@ -679,19 +689,23 @@ async fn handle_ticket_comments_comments_follow(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_follow(&path_params, body) {
+    let args = match decode_ticket_comments_comments_follow(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/follow".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -756,18 +770,18 @@ async fn dispatch_ticket_comments_comments_follow(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_follow(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_follow(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/follow".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -806,10 +820,10 @@ async fn dispatch_ticket_comments_comments_follow(
 
 /// Decodes the arguments of ticket-comments.commentsGetMessage in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_get_message(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsGetMessageArgs, ApiError> {
+fn decode_ticket_comments_comments_get_message(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsGetMessageArgs, ApiError> {
     Ok(TicketCommentsCommentsGetMessageArgs {
         id: TICKET_COMMENTS_COMMENTS_GET_MESSAGE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_get_message_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_get_message_input_bytes)?,
     })
 }
 
@@ -874,19 +888,23 @@ async fn handle_ticket_comments_comments_get_message(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_get_message(&path_params, body) {
+    let args = match decode_ticket_comments_comments_get_message(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/get-message".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -951,18 +969,18 @@ async fn dispatch_ticket_comments_comments_get_message(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_get_message(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_get_message(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/get-message".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1001,10 +1019,10 @@ async fn dispatch_ticket_comments_comments_get_message(
 
 /// Decodes the arguments of ticket-comments.commentsListEdits in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_list_edits(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsListEditsArgs, ApiError> {
+fn decode_ticket_comments_comments_list_edits(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsListEditsArgs, ApiError> {
     Ok(TicketCommentsCommentsListEditsArgs {
         id: TICKET_COMMENTS_COMMENTS_LIST_EDITS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_list_edits_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_list_edits_input_bytes)?,
     })
 }
 
@@ -1069,19 +1087,23 @@ async fn handle_ticket_comments_comments_list_edits(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_list_edits(&path_params, body) {
+    let args = match decode_ticket_comments_comments_list_edits(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-edits".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1146,18 +1168,18 @@ async fn dispatch_ticket_comments_comments_list_edits(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_list_edits(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_list_edits(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-edits".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1196,10 +1218,10 @@ async fn dispatch_ticket_comments_comments_list_edits(
 
 /// Decodes the arguments of ticket-comments.commentsListMessages in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_list_messages(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsListMessagesArgs, ApiError> {
+fn decode_ticket_comments_comments_list_messages(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsListMessagesArgs, ApiError> {
     Ok(TicketCommentsCommentsListMessagesArgs {
         id: TICKET_COMMENTS_COMMENTS_LIST_MESSAGES_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_list_messages_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_list_messages_input_bytes)?,
     })
 }
 
@@ -1264,19 +1286,23 @@ async fn handle_ticket_comments_comments_list_messages(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_list_messages(&path_params, body) {
+    let args = match decode_ticket_comments_comments_list_messages(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-messages".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1341,18 +1367,18 @@ async fn dispatch_ticket_comments_comments_list_messages(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_list_messages(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_list_messages(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-messages".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1391,10 +1417,10 @@ async fn dispatch_ticket_comments_comments_list_messages(
 
 /// Decodes the arguments of ticket-comments.commentsListPinned in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_list_pinned(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsListPinnedArgs, ApiError> {
+fn decode_ticket_comments_comments_list_pinned(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsListPinnedArgs, ApiError> {
     Ok(TicketCommentsCommentsListPinnedArgs {
         id: TICKET_COMMENTS_COMMENTS_LIST_PINNED_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_list_pinned_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_list_pinned_input_bytes)?,
     })
 }
 
@@ -1459,19 +1485,23 @@ async fn handle_ticket_comments_comments_list_pinned(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_list_pinned(&path_params, body) {
+    let args = match decode_ticket_comments_comments_list_pinned(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-pinned".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1536,18 +1566,18 @@ async fn dispatch_ticket_comments_comments_list_pinned(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_list_pinned(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_list_pinned(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-pinned".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1586,10 +1616,10 @@ async fn dispatch_ticket_comments_comments_list_pinned(
 
 /// Decodes the arguments of ticket-comments.commentsListReactions in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_list_reactions(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsListReactionsArgs, ApiError> {
+fn decode_ticket_comments_comments_list_reactions(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsListReactionsArgs, ApiError> {
     Ok(TicketCommentsCommentsListReactionsArgs {
         id: TICKET_COMMENTS_COMMENTS_LIST_REACTIONS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_list_reactions_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_list_reactions_input_bytes)?,
     })
 }
 
@@ -1654,19 +1684,23 @@ async fn handle_ticket_comments_comments_list_reactions(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_list_reactions(&path_params, body) {
+    let args = match decode_ticket_comments_comments_list_reactions(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-reactions".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1731,18 +1765,18 @@ async fn dispatch_ticket_comments_comments_list_reactions(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_list_reactions(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_list_reactions(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-reactions".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1781,10 +1815,10 @@ async fn dispatch_ticket_comments_comments_list_reactions(
 
 /// Decodes the arguments of ticket-comments.commentsMarkRead in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_mark_read(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsMarkReadArgs, ApiError> {
+fn decode_ticket_comments_comments_mark_read(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsMarkReadArgs, ApiError> {
     Ok(TicketCommentsCommentsMarkReadArgs {
         id: TICKET_COMMENTS_COMMENTS_MARK_READ_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_mark_read_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_mark_read_input_bytes)?,
     })
 }
 
@@ -1849,19 +1883,23 @@ async fn handle_ticket_comments_comments_mark_read(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_mark_read(&path_params, body) {
+    let args = match decode_ticket_comments_comments_mark_read(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/mark-read".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1926,18 +1964,18 @@ async fn dispatch_ticket_comments_comments_mark_read(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_mark_read(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_mark_read(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/mark-read".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1976,10 +2014,10 @@ async fn dispatch_ticket_comments_comments_mark_read(
 
 /// Decodes the arguments of ticket-comments.commentsPin in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_pin(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsPinArgs, ApiError> {
+fn decode_ticket_comments_comments_pin(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsPinArgs, ApiError> {
     Ok(TicketCommentsCommentsPinArgs {
         id: TICKET_COMMENTS_COMMENTS_PIN_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_pin_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_pin_input_bytes)?,
     })
 }
 
@@ -2044,19 +2082,23 @@ async fn handle_ticket_comments_comments_pin(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_pin(&path_params, body) {
+    let args = match decode_ticket_comments_comments_pin(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/pin".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2121,18 +2163,18 @@ async fn dispatch_ticket_comments_comments_pin(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_pin(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_pin(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/pin".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2171,10 +2213,10 @@ async fn dispatch_ticket_comments_comments_pin(
 
 /// Decodes the arguments of ticket-comments.commentsPost in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_post(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsPostArgs, ApiError> {
+fn decode_ticket_comments_comments_post(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsPostArgs, ApiError> {
     Ok(TicketCommentsCommentsPostArgs {
         id: TICKET_COMMENTS_COMMENTS_POST_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_post_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_post_input_bytes)?,
     })
 }
 
@@ -2239,19 +2281,23 @@ async fn handle_ticket_comments_comments_post(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_post(&path_params, body) {
+    let args = match decode_ticket_comments_comments_post(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/post".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2316,18 +2362,18 @@ async fn dispatch_ticket_comments_comments_post(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_post(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_post(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/post".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2366,10 +2412,10 @@ async fn dispatch_ticket_comments_comments_post(
 
 /// Decodes the arguments of ticket-comments.commentsPurge in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_purge(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsPurgeArgs, ApiError> {
+fn decode_ticket_comments_comments_purge(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsPurgeArgs, ApiError> {
     Ok(TicketCommentsCommentsPurgeArgs {
         id: TICKET_COMMENTS_COMMENTS_PURGE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_purge_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_purge_input_bytes)?,
     })
 }
 
@@ -2434,19 +2480,23 @@ async fn handle_ticket_comments_comments_purge(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_purge(&path_params, body) {
+    let args = match decode_ticket_comments_comments_purge(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/purge".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2511,18 +2561,18 @@ async fn dispatch_ticket_comments_comments_purge(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_purge(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_purge(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/purge".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2561,10 +2611,10 @@ async fn dispatch_ticket_comments_comments_purge(
 
 /// Decodes the arguments of ticket-comments.commentsReact in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_react(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsReactArgs, ApiError> {
+fn decode_ticket_comments_comments_react(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsReactArgs, ApiError> {
     Ok(TicketCommentsCommentsReactArgs {
         id: TICKET_COMMENTS_COMMENTS_REACT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_react_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_react_input_bytes)?,
     })
 }
 
@@ -2629,19 +2679,23 @@ async fn handle_ticket_comments_comments_react(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_react(&path_params, body) {
+    let args = match decode_ticket_comments_comments_react(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/react".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2706,18 +2760,18 @@ async fn dispatch_ticket_comments_comments_react(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_react(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_react(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/react".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2756,10 +2810,10 @@ async fn dispatch_ticket_comments_comments_react(
 
 /// Decodes the arguments of ticket-comments.commentsReopen in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_reopen(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsReopenArgs, ApiError> {
+fn decode_ticket_comments_comments_reopen(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsReopenArgs, ApiError> {
     Ok(TicketCommentsCommentsReopenArgs {
         id: TICKET_COMMENTS_COMMENTS_REOPEN_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_reopen_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_reopen_input_bytes)?,
     })
 }
 
@@ -2824,19 +2878,23 @@ async fn handle_ticket_comments_comments_reopen(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_reopen(&path_params, body) {
+    let args = match decode_ticket_comments_comments_reopen(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/reopen".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2901,18 +2959,18 @@ async fn dispatch_ticket_comments_comments_reopen(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_reopen(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_reopen(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/reopen".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2951,10 +3009,10 @@ async fn dispatch_ticket_comments_comments_reopen(
 
 /// Decodes the arguments of ticket-comments.commentsResolve in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_resolve(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsResolveArgs, ApiError> {
+fn decode_ticket_comments_comments_resolve(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsResolveArgs, ApiError> {
     Ok(TicketCommentsCommentsResolveArgs {
         id: TICKET_COMMENTS_COMMENTS_RESOLVE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_resolve_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_resolve_input_bytes)?,
     })
 }
 
@@ -3019,19 +3077,23 @@ async fn handle_ticket_comments_comments_resolve(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_resolve(&path_params, body) {
+    let args = match decode_ticket_comments_comments_resolve(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/resolve".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3096,18 +3158,18 @@ async fn dispatch_ticket_comments_comments_resolve(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_resolve(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_resolve(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/resolve".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3146,10 +3208,10 @@ async fn dispatch_ticket_comments_comments_resolve(
 
 /// Decodes the arguments of ticket-comments.commentsUnpin in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_unpin(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsUnpinArgs, ApiError> {
+fn decode_ticket_comments_comments_unpin(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsUnpinArgs, ApiError> {
     Ok(TicketCommentsCommentsUnpinArgs {
         id: TICKET_COMMENTS_COMMENTS_UNPIN_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_unpin_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_unpin_input_bytes)?,
     })
 }
 
@@ -3214,19 +3276,23 @@ async fn handle_ticket_comments_comments_unpin(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_unpin(&path_params, body) {
+    let args = match decode_ticket_comments_comments_unpin(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unpin".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3291,18 +3357,18 @@ async fn dispatch_ticket_comments_comments_unpin(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_unpin(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_unpin(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unpin".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3341,10 +3407,10 @@ async fn dispatch_ticket_comments_comments_unpin(
 
 /// Decodes the arguments of ticket-comments.commentsUnreact in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_comments_comments_unreact(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCommentsCommentsUnreactArgs, ApiError> {
+fn decode_ticket_comments_comments_unreact(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCommentsCommentsUnreactArgs, ApiError> {
     Ok(TicketCommentsCommentsUnreactArgs {
         id: TICKET_COMMENTS_COMMENTS_UNREACT_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_ticket_comments_unreact_input)?,
+        input: required_input_bytes(body, types::validators::parse_ticket_comments_unreact_input_bytes)?,
     })
 }
 
@@ -3409,19 +3475,23 @@ async fn handle_ticket_comments_comments_unreact(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_comments_comments_unreact(&path_params, body) {
+    let args = match decode_ticket_comments_comments_unreact(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unreact".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3486,18 +3556,18 @@ async fn dispatch_ticket_comments_comments_unreact(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_comments_comments_unreact(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_comments_comments_unreact(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unreact".to_string());
         ctx.headers = headers_to_map(&parts.headers);

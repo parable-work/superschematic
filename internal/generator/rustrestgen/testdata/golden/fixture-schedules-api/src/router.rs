@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -155,10 +157,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of problem.schedulesCancelSchedule in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_cancel_schedule(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesCancelScheduleArgs, ApiError> {
+fn decode_problem_schedules_cancel_schedule(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesCancelScheduleArgs, ApiError> {
     Ok(ProblemSchedulesCancelScheduleArgs {
         id: PROBLEM_SCHEDULES_CANCEL_SCHEDULE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_cancel_schedule_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_cancel_schedule_input_bytes)?,
     })
 }
 
@@ -223,19 +225,23 @@ async fn handle_problem_schedules_cancel_schedule(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_cancel_schedule(&path_params, body) {
+    let args = match decode_problem_schedules_cancel_schedule(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/cancel-schedule".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -300,18 +306,18 @@ async fn dispatch_problem_schedules_cancel_schedule(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_cancel_schedule(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_cancel_schedule(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/cancel-schedule".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -350,10 +356,10 @@ async fn dispatch_problem_schedules_cancel_schedule(
 
 /// Decodes the arguments of problem.schedulesListSchedules in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_list_schedules(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesListSchedulesArgs, ApiError> {
+fn decode_problem_schedules_list_schedules(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesListSchedulesArgs, ApiError> {
     Ok(ProblemSchedulesListSchedulesArgs {
         id: PROBLEM_SCHEDULES_LIST_SCHEDULES_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_list_schedules_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_list_schedules_input_bytes)?,
     })
 }
 
@@ -418,19 +424,23 @@ async fn handle_problem_schedules_list_schedules(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_list_schedules(&path_params, body) {
+    let args = match decode_problem_schedules_list_schedules(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/list-schedules".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -495,18 +505,18 @@ async fn dispatch_problem_schedules_list_schedules(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_list_schedules(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_list_schedules(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/list-schedules".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -545,10 +555,10 @@ async fn dispatch_problem_schedules_list_schedules(
 
 /// Decodes the arguments of problem.schedulesPauseSchedule in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_pause_schedule(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesPauseScheduleArgs, ApiError> {
+fn decode_problem_schedules_pause_schedule(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesPauseScheduleArgs, ApiError> {
     Ok(ProblemSchedulesPauseScheduleArgs {
         id: PROBLEM_SCHEDULES_PAUSE_SCHEDULE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_pause_schedule_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_pause_schedule_input_bytes)?,
     })
 }
 
@@ -613,19 +623,23 @@ async fn handle_problem_schedules_pause_schedule(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_pause_schedule(&path_params, body) {
+    let args = match decode_problem_schedules_pause_schedule(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/pause-schedule".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -690,18 +704,18 @@ async fn dispatch_problem_schedules_pause_schedule(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_pause_schedule(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_pause_schedule(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/pause-schedule".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -740,10 +754,10 @@ async fn dispatch_problem_schedules_pause_schedule(
 
 /// Decodes the arguments of problem.schedulesReportRun in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_report_run(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesReportRunArgs, ApiError> {
+fn decode_problem_schedules_report_run(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesReportRunArgs, ApiError> {
     Ok(ProblemSchedulesReportRunArgs {
         id: PROBLEM_SCHEDULES_REPORT_RUN_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_report_run_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_report_run_input_bytes)?,
     })
 }
 
@@ -808,19 +822,23 @@ async fn handle_problem_schedules_report_run(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_report_run(&path_params, body) {
+    let args = match decode_problem_schedules_report_run(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/report-run".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -885,18 +903,18 @@ async fn dispatch_problem_schedules_report_run(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_report_run(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_report_run(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/report-run".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -935,10 +953,10 @@ async fn dispatch_problem_schedules_report_run(
 
 /// Decodes the arguments of problem.schedulesResumeSchedule in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_resume_schedule(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesResumeScheduleArgs, ApiError> {
+fn decode_problem_schedules_resume_schedule(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesResumeScheduleArgs, ApiError> {
     Ok(ProblemSchedulesResumeScheduleArgs {
         id: PROBLEM_SCHEDULES_RESUME_SCHEDULE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_resume_schedule_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_resume_schedule_input_bytes)?,
     })
 }
 
@@ -1003,19 +1021,23 @@ async fn handle_problem_schedules_resume_schedule(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_resume_schedule(&path_params, body) {
+    let args = match decode_problem_schedules_resume_schedule(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/resume-schedule".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1080,18 +1102,18 @@ async fn dispatch_problem_schedules_resume_schedule(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_resume_schedule(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_resume_schedule(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/resume-schedule".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1130,10 +1152,10 @@ async fn dispatch_problem_schedules_resume_schedule(
 
 /// Decodes the arguments of problem.schedulesSetSchedule in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_schedules_set_schedule(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemSchedulesSetScheduleArgs, ApiError> {
+fn decode_problem_schedules_set_schedule(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemSchedulesSetScheduleArgs, ApiError> {
     Ok(ProblemSchedulesSetScheduleArgs {
         id: PROBLEM_SCHEDULES_SET_SCHEDULE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_schedules_set_schedule_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_schedules_set_schedule_input_bytes)?,
     })
 }
 
@@ -1198,19 +1220,23 @@ async fn handle_problem_schedules_set_schedule(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_schedules_set_schedule(&path_params, body) {
+    let args = match decode_problem_schedules_set_schedule(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/set-schedule".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1275,18 +1301,18 @@ async fn dispatch_problem_schedules_set_schedule(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_schedules_set_schedule(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_schedules_set_schedule(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/set-schedule".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1325,10 +1351,10 @@ async fn dispatch_problem_schedules_set_schedule(
 
 /// Decodes the arguments of problem.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_problem_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<ProblemStatusTransitionArgs, ApiError> {
+fn decode_problem_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<ProblemStatusTransitionArgs, ApiError> {
     Ok(ProblemStatusTransitionArgs {
         id: PROBLEM_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_problem_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_problem_status_transition_input_bytes)?,
     })
 }
 
@@ -1393,19 +1419,23 @@ async fn handle_problem_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_problem_status_transition(&path_params, body) {
+    let args = match decode_problem_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1470,18 +1500,18 @@ async fn dispatch_problem_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_problem_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_problem_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);

@@ -417,6 +417,13 @@ func (e EndpointInfo) ReadsBody() bool {
 	return e.Input != nil || len(e.Uploads) > 0 || len(e.BodyArgs) > 0
 }
 
+// UsesBytesBody reports whether the handler decodes its JSON request body
+// directly from raw bytes via parse_<type>_bytes without allocating an
+// intermediate serde_json::Value DOM.
+func (e EndpointInfo) UsesBytesBody() bool {
+	return e.Input != nil && len(e.Uploads) == 0 && len(e.BodyArgs) == 0 && (e.Table == nil || e.Table.Input == "")
+}
+
 // DecodeParams are the parameters of the handler's decode function, one
 // per place it reads an argument from.
 func (e EndpointInfo) DecodeParams() []string {
@@ -429,6 +436,8 @@ func (e EndpointInfo) DecodeParams() []string {
 	}
 	if len(e.Uploads) > 0 {
 		params = append(params, "decoded: &DecodedUpload")
+	} else if e.UsesBytesBody() {
+		params = append(params, "body: &[u8]")
 	} else if e.ReadsBody() {
 		params = append(params, "body: Option<Value>")
 	}
@@ -446,6 +455,8 @@ func (e EndpointInfo) DecodeCall() string {
 	}
 	if len(e.Uploads) > 0 {
 		args = append(args, "&decoded")
+	} else if e.UsesBytesBody() {
+		args = append(args, "&body")
 	} else if e.ReadsBody() {
 		args = append(args, "body")
 	}

@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -531,10 +533,10 @@ async fn dispatch_checkout_holds_holds_retake_holds(
 
 /// Decodes the arguments of checkout-holds.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_checkout_holds_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<CheckoutHoldsStatusTransitionArgs, ApiError> {
+fn decode_checkout_holds_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<CheckoutHoldsStatusTransitionArgs, ApiError> {
     Ok(CheckoutHoldsStatusTransitionArgs {
         id: CHECKOUT_HOLDS_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_checkout_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_checkout_status_transition_input_bytes)?,
     })
 }
 
@@ -599,19 +601,23 @@ async fn handle_checkout_holds_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_checkout_holds_status_transition(&path_params, body) {
+    let args = match decode_checkout_holds_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/checkout/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -676,18 +682,18 @@ async fn dispatch_checkout_holds_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_checkout_holds_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_checkout_holds_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/checkout/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -726,10 +732,10 @@ async fn dispatch_checkout_holds_status_transition(
 
 /// Decodes the arguments of inventory-stock.stockAdjustStock in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_adjust_stock(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockAdjustStockArgs, ApiError> {
+fn decode_inventory_stock_stock_adjust_stock(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockAdjustStockArgs, ApiError> {
     Ok(InventoryStockStockAdjustStockArgs {
         id: INVENTORY_STOCK_STOCK_ADJUST_STOCK_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_adjust_stock_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_adjust_stock_input_bytes)?,
     })
 }
 
@@ -794,19 +800,23 @@ async fn handle_inventory_stock_stock_adjust_stock(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_adjust_stock(&path_params, body) {
+    let args = match decode_inventory_stock_stock_adjust_stock(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/adjust-stock".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -871,18 +881,18 @@ async fn dispatch_inventory_stock_stock_adjust_stock(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_adjust_stock(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_adjust_stock(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/adjust-stock".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -921,10 +931,10 @@ async fn dispatch_inventory_stock_stock_adjust_stock(
 
 /// Decodes the arguments of inventory-stock.stockCheckHold in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_check_hold(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockCheckHoldArgs, ApiError> {
+fn decode_inventory_stock_stock_check_hold(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockCheckHoldArgs, ApiError> {
     Ok(InventoryStockStockCheckHoldArgs {
         id: INVENTORY_STOCK_STOCK_CHECK_HOLD_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_check_hold_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_check_hold_input_bytes)?,
     })
 }
 
@@ -989,19 +999,23 @@ async fn handle_inventory_stock_stock_check_hold(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_check_hold(&path_params, body) {
+    let args = match decode_inventory_stock_stock_check_hold(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/check-hold".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1066,18 +1080,18 @@ async fn dispatch_inventory_stock_stock_check_hold(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_check_hold(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_check_hold(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/check-hold".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1116,10 +1130,10 @@ async fn dispatch_inventory_stock_stock_check_hold(
 
 /// Decodes the arguments of inventory-stock.stockCommitFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_commit_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockCommitForArgs, ApiError> {
+fn decode_inventory_stock_stock_commit_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockCommitForArgs, ApiError> {
     Ok(InventoryStockStockCommitForArgs {
         id: INVENTORY_STOCK_STOCK_COMMIT_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_commit_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_commit_for_input_bytes)?,
     })
 }
 
@@ -1184,19 +1198,23 @@ async fn handle_inventory_stock_stock_commit_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_commit_for(&path_params, body) {
+    let args = match decode_inventory_stock_stock_commit_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/commit-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1261,18 +1279,18 @@ async fn dispatch_inventory_stock_stock_commit_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_commit_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_commit_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/commit-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1311,10 +1329,10 @@ async fn dispatch_inventory_stock_stock_commit_for(
 
 /// Decodes the arguments of inventory-stock.stockCountStock in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_count_stock(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockCountStockArgs, ApiError> {
+fn decode_inventory_stock_stock_count_stock(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockCountStockArgs, ApiError> {
     Ok(InventoryStockStockCountStockArgs {
         id: INVENTORY_STOCK_STOCK_COUNT_STOCK_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_count_stock_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_count_stock_input_bytes)?,
     })
 }
 
@@ -1379,19 +1397,23 @@ async fn handle_inventory_stock_stock_count_stock(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_count_stock(&path_params, body) {
+    let args = match decode_inventory_stock_stock_count_stock(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/count-stock".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1456,18 +1478,18 @@ async fn dispatch_inventory_stock_stock_count_stock(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_count_stock(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_count_stock(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/count-stock".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1506,10 +1528,10 @@ async fn dispatch_inventory_stock_stock_count_stock(
 
 /// Decodes the arguments of inventory-stock.stockHoldFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_hold_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockHoldForArgs, ApiError> {
+fn decode_inventory_stock_stock_hold_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockHoldForArgs, ApiError> {
     Ok(InventoryStockStockHoldForArgs {
         id: INVENTORY_STOCK_STOCK_HOLD_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_hold_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_hold_for_input_bytes)?,
     })
 }
 
@@ -1574,19 +1596,23 @@ async fn handle_inventory_stock_stock_hold_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_hold_for(&path_params, body) {
+    let args = match decode_inventory_stock_stock_hold_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/hold-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1651,18 +1677,18 @@ async fn dispatch_inventory_stock_stock_hold_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_hold_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_hold_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/hold-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1701,10 +1727,10 @@ async fn dispatch_inventory_stock_stock_hold_for(
 
 /// Decodes the arguments of inventory-stock.stockListStockMovements in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_list_stock_movements(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockListStockMovementsArgs, ApiError> {
+fn decode_inventory_stock_stock_list_stock_movements(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockListStockMovementsArgs, ApiError> {
     Ok(InventoryStockStockListStockMovementsArgs {
         id: INVENTORY_STOCK_STOCK_LIST_STOCK_MOVEMENTS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_list_stock_movements_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_list_stock_movements_input_bytes)?,
     })
 }
 
@@ -1769,19 +1795,23 @@ async fn handle_inventory_stock_stock_list_stock_movements(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_list_stock_movements(&path_params, body) {
+    let args = match decode_inventory_stock_stock_list_stock_movements(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/list-stock-movements".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1846,18 +1876,18 @@ async fn dispatch_inventory_stock_stock_list_stock_movements(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_list_stock_movements(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_list_stock_movements(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/list-stock-movements".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1896,10 +1926,10 @@ async fn dispatch_inventory_stock_stock_list_stock_movements(
 
 /// Decodes the arguments of inventory-stock.stockReceiveStock in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_receive_stock(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockReceiveStockArgs, ApiError> {
+fn decode_inventory_stock_stock_receive_stock(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockReceiveStockArgs, ApiError> {
     Ok(InventoryStockStockReceiveStockArgs {
         id: INVENTORY_STOCK_STOCK_RECEIVE_STOCK_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_receive_stock_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_receive_stock_input_bytes)?,
     })
 }
 
@@ -1964,19 +1994,23 @@ async fn handle_inventory_stock_stock_receive_stock(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_receive_stock(&path_params, body) {
+    let args = match decode_inventory_stock_stock_receive_stock(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/receive-stock".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2041,18 +2075,18 @@ async fn dispatch_inventory_stock_stock_receive_stock(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_receive_stock(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_receive_stock(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/receive-stock".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2091,10 +2125,10 @@ async fn dispatch_inventory_stock_stock_receive_stock(
 
 /// Decodes the arguments of inventory-stock.stockReleaseFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_release_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockReleaseForArgs, ApiError> {
+fn decode_inventory_stock_stock_release_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockReleaseForArgs, ApiError> {
     Ok(InventoryStockStockReleaseForArgs {
         id: INVENTORY_STOCK_STOCK_RELEASE_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_release_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_release_for_input_bytes)?,
     })
 }
 
@@ -2159,19 +2193,23 @@ async fn handle_inventory_stock_stock_release_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_release_for(&path_params, body) {
+    let args = match decode_inventory_stock_stock_release_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/release-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2236,18 +2274,18 @@ async fn dispatch_inventory_stock_stock_release_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_release_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_release_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/release-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2286,10 +2324,10 @@ async fn dispatch_inventory_stock_stock_release_for(
 
 /// Decodes the arguments of inventory-stock.stockReturnFor in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_inventory_stock_stock_return_for(captures: &HashMap<String, String>, body: Option<Value>) -> Result<InventoryStockStockReturnForArgs, ApiError> {
+fn decode_inventory_stock_stock_return_for(captures: &HashMap<String, String>, body: &[u8]) -> Result<InventoryStockStockReturnForArgs, ApiError> {
     Ok(InventoryStockStockReturnForArgs {
         id: INVENTORY_STOCK_STOCK_RETURN_FOR_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_inventory_stock_return_for_input)?,
+        input: required_input_bytes(body, types::validators::parse_inventory_stock_return_for_input_bytes)?,
     })
 }
 
@@ -2354,19 +2392,23 @@ async fn handle_inventory_stock_stock_return_for(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_inventory_stock_stock_return_for(&path_params, body) {
+    let args = match decode_inventory_stock_stock_return_for(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/return-for".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2431,18 +2473,18 @@ async fn dispatch_inventory_stock_stock_return_for(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_inventory_stock_stock_return_for(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_inventory_stock_stock_return_for(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/return-for".to_string());
         ctx.headers = headers_to_map(&parts.headers);

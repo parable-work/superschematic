@@ -22,15 +22,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -143,10 +145,10 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 /// Decodes the arguments of task.approvalsListSignOffs in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_task_approvals_list_sign_offs(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TaskApprovalsListSignOffsArgs, ApiError> {
+fn decode_task_approvals_list_sign_offs(captures: &HashMap<String, String>, body: &[u8]) -> Result<TaskApprovalsListSignOffsArgs, ApiError> {
     Ok(TaskApprovalsListSignOffsArgs {
         id: TASK_APPROVALS_LIST_SIGN_OFFS_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_task_approvals_list_sign_offs_input)?,
+        input: required_input_bytes(body, types::validators::parse_task_approvals_list_sign_offs_input_bytes)?,
     })
 }
 
@@ -211,19 +213,23 @@ async fn handle_task_approvals_list_sign_offs(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_task_approvals_list_sign_offs(&path_params, body) {
+    let args = match decode_task_approvals_list_sign_offs(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/list-sign-offs".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -288,18 +294,18 @@ async fn dispatch_task_approvals_list_sign_offs(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_task_approvals_list_sign_offs(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_task_approvals_list_sign_offs(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/list-sign-offs".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -338,10 +344,10 @@ async fn dispatch_task_approvals_list_sign_offs(
 
 /// Decodes the arguments of task.approvalsSignOff in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_task_approvals_sign_off(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TaskApprovalsSignOffArgs, ApiError> {
+fn decode_task_approvals_sign_off(captures: &HashMap<String, String>, body: &[u8]) -> Result<TaskApprovalsSignOffArgs, ApiError> {
     Ok(TaskApprovalsSignOffArgs {
         id: TASK_APPROVALS_SIGN_OFF_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_task_approvals_sign_off_input)?,
+        input: required_input_bytes(body, types::validators::parse_task_approvals_sign_off_input_bytes)?,
     })
 }
 
@@ -406,19 +412,23 @@ async fn handle_task_approvals_sign_off(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_task_approvals_sign_off(&path_params, body) {
+    let args = match decode_task_approvals_sign_off(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/sign-off".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -483,18 +493,18 @@ async fn dispatch_task_approvals_sign_off(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_task_approvals_sign_off(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_task_approvals_sign_off(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/sign-off".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -533,10 +543,10 @@ async fn dispatch_task_approvals_sign_off(
 
 /// Decodes the arguments of task.approvalsWithdrawSignOff in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_task_approvals_withdraw_sign_off(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TaskApprovalsWithdrawSignOffArgs, ApiError> {
+fn decode_task_approvals_withdraw_sign_off(captures: &HashMap<String, String>, body: &[u8]) -> Result<TaskApprovalsWithdrawSignOffArgs, ApiError> {
     Ok(TaskApprovalsWithdrawSignOffArgs {
         id: TASK_APPROVALS_WITHDRAW_SIGN_OFF_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_task_approvals_withdraw_sign_off_input)?,
+        input: required_input_bytes(body, types::validators::parse_task_approvals_withdraw_sign_off_input_bytes)?,
     })
 }
 
@@ -601,19 +611,23 @@ async fn handle_task_approvals_withdraw_sign_off(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_task_approvals_withdraw_sign_off(&path_params, body) {
+    let args = match decode_task_approvals_withdraw_sign_off(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/withdraw-sign-off".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -678,18 +692,18 @@ async fn dispatch_task_approvals_withdraw_sign_off(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_task_approvals_withdraw_sign_off(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_task_approvals_withdraw_sign_off(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/approvals/withdraw-sign-off".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -728,10 +742,10 @@ async fn dispatch_task_approvals_withdraw_sign_off(
 
 /// Decodes the arguments of task.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_task_status_transition(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TaskStatusTransitionArgs, ApiError> {
+fn decode_task_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<TaskStatusTransitionArgs, ApiError> {
     Ok(TaskStatusTransitionArgs {
         id: TASK_STATUS_TRANSITION_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_task_status_transition_input)?,
+        input: required_input_bytes(body, types::validators::parse_task_status_transition_input_bytes)?,
     })
 }
 
@@ -796,19 +810,23 @@ async fn handle_task_status_transition(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_task_status_transition(&path_params, body) {
+    let args = match decode_task_status_transition(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/status/transition".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -873,18 +891,18 @@ async fn dispatch_task_status_transition(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_task_status_transition(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_task_status_transition(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/status/transition".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -923,10 +941,10 @@ async fn dispatch_task_status_transition(
 
 /// Decodes the arguments of task-admin.reassignTask in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_task_admin_reassign_task(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TaskAdminReassignTaskArgs, ApiError> {
+fn decode_task_admin_reassign_task(captures: &HashMap<String, String>, body: &[u8]) -> Result<TaskAdminReassignTaskArgs, ApiError> {
     Ok(TaskAdminReassignTaskArgs {
         id: TASK_ADMIN_REASSIGN_TASK_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_task_assignment)?,
+        input: required_input_bytes(body, types::validators::parse_task_assignment_bytes)?,
     })
 }
 
@@ -984,19 +1002,23 @@ async fn handle_task_admin_reassign_task(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_task_admin_reassign_task(&path_params, body) {
+    let args = match decode_task_admin_reassign_task(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("patch"), "/api/tasks/{id}/assignment".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1061,18 +1083,18 @@ async fn dispatch_task_admin_reassign_task(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_task_admin_reassign_task(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_task_admin_reassign_task(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("patch"), "/api/tasks/{id}/assignment".to_string());
         ctx.headers = headers_to_map(&parts.headers);

@@ -67,9 +67,9 @@ func rustAPITableRouter(t *testing.T, schema *ir.Schema, table naming.RustAPICon
 // The lines of the router that read the inputs of rustAPITableSchema, and
 // the comment a route whose input keeps its undeclared keys carries.
 const (
-	openInputRefused = "input: required_input(body, types::validators::parse_place_order_input)?,"
-	openInputKept    = "input: required_input(body, |value, _| types::validators::parse_place_order_input(value, schema::UnknownFields::Allow))?,"
-	closedInput      = "input: required_input(body, types::validators::parse_save_grid_input)?,"
+	openInputRefused = "input: required_input_bytes(body, types::validators::parse_place_order_input_bytes)?,"
+	openInputKept    = "input: required_input_bytes(body, |bytes, _| types::validators::parse_place_order_input_bytes(bytes, schema::UnknownFields::Allow))?,"
+	closedInput      = "input: required_input_bytes(body, types::validators::parse_save_grid_input_bytes)?,"
 	keptInputNote    = "/// As the naming file's `[rust_api]` table says, a key the input's type\n/// does not declare goes on to its decoder, which ignores it.\n"
 )
 

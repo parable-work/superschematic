@@ -6,7 +6,7 @@ import { defineConfig, SchemaKind } from "./index";
 export const github = defineConfig({
   name: "shop-stack",
   kind: SchemaKind.Stack,
-  outputs: { ci: { github: { branch: "main", install: ".github/workflows" } } }
+  outputs: { ci: { github: { branch: "main", install: ".github/workflows", rustCodegen: "cranelift" } } }
 });
 
 // A renderer an extension registers takes the same options.
@@ -23,9 +23,16 @@ export const refusedBranch = defineConfig({
   outputs: { ci: { github: { branch: 1 } } }
 });
 
+export const refusedRustCodegen = defineConfig({
+  name: "shop-stack",
+  kind: SchemaKind.Stack,
+  // @ts-expect-error rustCodegen takes "llvm" or "cranelift" only
+  outputs: { ci: { github: { rustCodegen: "gcc" } } }
+});
+
 export const refusedOption = defineConfig({
   name: "shop-stack",
   kind: SchemaKind.Stack,
-  // @ts-expect-error a renderer takes branch and install only
+  // @ts-expect-error a renderer takes branch, install, and rustCodegen only
   outputs: { ci: { github: { brnach: "main" } } }
 });

@@ -318,6 +318,8 @@ async fn direct_check_{{ .SnakeName }}(
         Ok(decoded) => decoded,
         Err(err) => return error_bytes_response(err),
     };
+{{- else if .UsesBytesBody }}
+    // decode_<op> streams directly from raw request bytes without a DOM.
 {{- else if .ReadsBody }}
     let body = match json_body_bytes(&body) {
         Ok(body) => body,
@@ -502,6 +504,11 @@ async fn check_{{ .SnakeName }}(
 {{- if .Uploads }}
     let decoded = match decode_uploads_server(&headers, body, {{ .ArgsName }}::UPLOADS).await {
         Ok(decoded) => decoded,
+        Err(err) => return error_response(err),
+    };
+{{- else if .UsesBytesBody }}
+    let body = match raw_body_bytes(body) {
+        Ok(body) => body,
         Err(err) => return error_response(err),
     };
 {{- else if .ReadsBody }}

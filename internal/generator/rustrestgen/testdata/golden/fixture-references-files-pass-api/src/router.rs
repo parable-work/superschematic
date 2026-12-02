@@ -21,15 +21,17 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    request_ids,
 };
 use superschematic_http_runtime::{
     body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
-    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    handle_openapi, input, input_bytes, json_body_bytes, match_route, method_not_allowed_response,
     not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
-    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
-    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
-    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+    request_id_from_headers, request_id_of, required_input, required_input_bytes,
+    stamp_request_id, ApiError, Bytes, ParamKind, ParamLocation, ParamSpec, QueryValues,
+    RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
+    ServiceMode, REQUEST_ID_HEADER,
 };
 #[cfg(feature = "server")]
 use superschematic_http_runtime::check_route_gate;
@@ -612,10 +614,10 @@ async fn dispatch_note_attachments(
 
 /// Decodes the arguments of note.beginUpload in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_begin_upload(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteBeginUploadArgs, ApiError> {
+fn decode_note_begin_upload(captures: &HashMap<String, String>, body: &[u8]) -> Result<NoteBeginUploadArgs, ApiError> {
     Ok(NoteBeginUploadArgs {
         id: NOTE_BEGIN_UPLOAD_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_begin_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_begin_input_bytes)?,
     })
 }
 
@@ -676,19 +678,23 @@ async fn handle_note_begin_upload(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_note_begin_upload(&path_params, body) {
+    let args = match decode_note_begin_upload(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -753,18 +759,18 @@ async fn dispatch_note_begin_upload(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_note_begin_upload(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_note_begin_upload(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -974,11 +980,11 @@ async fn dispatch_note_download(
 
 /// Decodes the arguments of note.captionAttachment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_caption_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteCaptionAttachmentArgs, ApiError> {
+fn decode_note_caption_attachment(captures: &HashMap<String, String>, body: &[u8]) -> Result<NoteCaptionAttachmentArgs, ApiError> {
     Ok(NoteCaptionAttachmentArgs {
         id: NOTE_CAPTION_ATTACHMENT_ID.path(captures)?,
         file: NOTE_CAPTION_ATTACHMENT_FILE.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_caption_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_caption_input_bytes)?,
     })
 }
 
@@ -1040,19 +1046,23 @@ async fn handle_note_caption_attachment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_note_caption_attachment(&path_params, body) {
+    let args = match decode_note_caption_attachment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("patch"), "/api/note/{id}/files/{file}/caption".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1117,18 +1127,18 @@ async fn dispatch_note_caption_attachment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_note_caption_attachment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_note_caption_attachment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("patch"), "/api/note/{id}/files/{file}/caption".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1338,11 +1348,11 @@ async fn dispatch_note_complete_upload(
 
 /// Decodes the arguments of note.fileAttachment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_file_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteFileAttachmentArgs, ApiError> {
+fn decode_note_file_attachment(captures: &HashMap<String, String>, body: &[u8]) -> Result<NoteFileAttachmentArgs, ApiError> {
     Ok(NoteFileAttachmentArgs {
         id: NOTE_FILE_ATTACHMENT_ID.path(captures)?,
         file: NOTE_FILE_ATTACHMENT_FILE.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_file_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_file_input_bytes)?,
     })
 }
 
@@ -1404,19 +1414,23 @@ async fn handle_note_file_attachment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_note_file_attachment(&path_params, body) {
+    let args = match decode_note_file_attachment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files/{file}/file".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1481,18 +1495,18 @@ async fn dispatch_note_file_attachment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_note_file_attachment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_note_file_attachment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files/{file}/file".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1700,10 +1714,10 @@ async fn dispatch_note_references(
 
 /// Decodes the arguments of note.addReference in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_add_reference(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteAddReferenceArgs, ApiError> {
+fn decode_note_add_reference(captures: &HashMap<String, String>, body: &[u8]) -> Result<NoteAddReferenceArgs, ApiError> {
     Ok(NoteAddReferenceArgs {
         id: NOTE_ADD_REFERENCE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_reference_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_reference_input_bytes)?,
     })
 }
 
@@ -1764,19 +1778,23 @@ async fn handle_note_add_reference(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_note_add_reference(&path_params, body) {
+    let args = match decode_note_add_reference(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -1841,18 +1859,18 @@ async fn dispatch_note_add_reference(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_note_add_reference(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_note_add_reference(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -1891,10 +1909,10 @@ async fn dispatch_note_add_reference(
 
 /// Decodes the arguments of note.removeReference in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_remove_reference(captures: &HashMap<String, String>, body: Option<Value>) -> Result<NoteRemoveReferenceArgs, ApiError> {
+fn decode_note_remove_reference(captures: &HashMap<String, String>, body: &[u8]) -> Result<NoteRemoveReferenceArgs, ApiError> {
     Ok(NoteRemoveReferenceArgs {
         id: NOTE_REMOVE_REFERENCE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_reference_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_reference_input_bytes)?,
     })
 }
 
@@ -1955,19 +1973,23 @@ async fn handle_note_remove_reference(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_note_remove_reference(&path_params, body) {
+    let args = match decode_note_remove_reference(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references/remove".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2032,18 +2054,18 @@ async fn dispatch_note_remove_reference(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_note_remove_reference(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_note_remove_reference(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references/remove".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2422,10 +2444,10 @@ async fn dispatch_ticket_attachments(
 
 /// Decodes the arguments of ticket.beginUpload in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_begin_upload(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketBeginUploadArgs, ApiError> {
+fn decode_ticket_begin_upload(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketBeginUploadArgs, ApiError> {
     Ok(TicketBeginUploadArgs {
         id: TICKET_BEGIN_UPLOAD_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_begin_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_begin_input_bytes)?,
     })
 }
 
@@ -2486,19 +2508,23 @@ async fn handle_ticket_begin_upload(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_begin_upload(&path_params, body) {
+    let args = match decode_ticket_begin_upload(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -2563,18 +2589,18 @@ async fn dispatch_ticket_begin_upload(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_begin_upload(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_begin_upload(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -2955,11 +2981,11 @@ async fn dispatch_ticket_download(
 
 /// Decodes the arguments of ticket.captionAttachment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_caption_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketCaptionAttachmentArgs, ApiError> {
+fn decode_ticket_caption_attachment(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketCaptionAttachmentArgs, ApiError> {
     Ok(TicketCaptionAttachmentArgs {
         id: TICKET_CAPTION_ATTACHMENT_ID.path(captures)?,
         file: TICKET_CAPTION_ATTACHMENT_FILE.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_caption_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_caption_input_bytes)?,
     })
 }
 
@@ -3021,19 +3047,23 @@ async fn handle_ticket_caption_attachment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_caption_attachment(&path_params, body) {
+    let args = match decode_ticket_caption_attachment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("patch"), "/api/ticket/{id}/files/{file}/caption".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3098,18 +3128,18 @@ async fn dispatch_ticket_caption_attachment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_caption_attachment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_caption_attachment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("patch"), "/api/ticket/{id}/files/{file}/caption".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3319,11 +3349,11 @@ async fn dispatch_ticket_complete_upload(
 
 /// Decodes the arguments of ticket.fileAttachment in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_file_attachment(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketFileAttachmentArgs, ApiError> {
+fn decode_ticket_file_attachment(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketFileAttachmentArgs, ApiError> {
     Ok(TicketFileAttachmentArgs {
         id: TICKET_FILE_ATTACHMENT_ID.path(captures)?,
         file: TICKET_FILE_ATTACHMENT_FILE.path(captures)?,
-        input: required_input(body, types::validators::parse_row_attachment_file_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_attachment_file_input_bytes)?,
     })
 }
 
@@ -3385,19 +3415,23 @@ async fn handle_ticket_file_attachment(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_file_attachment(&path_params, body) {
+    let args = match decode_ticket_file_attachment(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files/{file}/file".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3462,18 +3496,18 @@ async fn dispatch_ticket_file_attachment(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_file_attachment(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_file_attachment(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files/{file}/file".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3681,10 +3715,10 @@ async fn dispatch_ticket_references(
 
 /// Decodes the arguments of ticket.addReference in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_add_reference(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketAddReferenceArgs, ApiError> {
+fn decode_ticket_add_reference(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketAddReferenceArgs, ApiError> {
     Ok(TicketAddReferenceArgs {
         id: TICKET_ADD_REFERENCE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_reference_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_reference_input_bytes)?,
     })
 }
 
@@ -3745,19 +3779,23 @@ async fn handle_ticket_add_reference(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_add_reference(&path_params, body) {
+    let args = match decode_ticket_add_reference(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -3822,18 +3860,18 @@ async fn dispatch_ticket_add_reference(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_add_reference(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_add_reference(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references".to_string());
         ctx.headers = headers_to_map(&parts.headers);
@@ -3872,10 +3910,10 @@ async fn dispatch_ticket_add_reference(
 
 /// Decodes the arguments of ticket.removeReference in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_remove_reference(captures: &HashMap<String, String>, body: Option<Value>) -> Result<TicketRemoveReferenceArgs, ApiError> {
+fn decode_ticket_remove_reference(captures: &HashMap<String, String>, body: &[u8]) -> Result<TicketRemoveReferenceArgs, ApiError> {
     Ok(TicketRemoveReferenceArgs {
         id: TICKET_REMOVE_REFERENCE_ID.path(captures)?,
-        input: required_input(body, types::validators::parse_row_reference_input)?,
+        input: required_input_bytes(body, types::validators::parse_row_reference_input_bytes)?,
     })
 }
 
@@ -3936,19 +3974,23 @@ async fn handle_ticket_remove_reference(
         Err(err) => return error_response(err),
     };
     // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
+    // servers read it; decode_<op> streams directly from raw bytes without
+    // building an intermediate serde_json::Value DOM.
+    let body = match raw_body_bytes(body) {
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    let gate_body = if state.route_gate.is_some() {
-        body.clone()
-    } else {
-        None
-    };
-    let args = match decode_ticket_remove_reference(&path_params, body) {
+    let args = match decode_ticket_remove_reference(&path_params, &body) {
         Ok(args) => args,
         Err(err) => return error_response(err),
+    };
+    let gate_body = if state.route_gate.is_some() {
+        match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
     };
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references/remove".to_string());
     ctx.headers = headers_to_map(&headers);
@@ -4013,18 +4055,18 @@ async fn dispatch_ticket_remove_reference(
             Ok(query) => query,
             Err(err) => return error_bytes_response(err),
         };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
+        // decode_<op> streams directly from raw request bytes without a DOM.
+        let args = match decode_ticket_remove_reference(&path_params, &body) {
+            Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
         let gate_body = if state.route_gate.is_some() {
-            body.clone()
+            match json_body_bytes(&body) {
+                Ok(body) => body,
+                Err(err) => return error_bytes_response(err),
+            }
         } else {
             None
-        };
-        let args = match decode_ticket_remove_reference(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
         };
         let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references/remove".to_string());
         ctx.headers = headers_to_map(&parts.headers);
