@@ -218,6 +218,7 @@ export interface DeployableSettings {
   onDeploy?: boolean;
   platform?: string;
   schedule?: string;
+  tick?: string;
   timeZone?: string;
   values?: { [key: string]: unknown };
 }

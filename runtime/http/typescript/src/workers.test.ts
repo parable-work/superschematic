@@ -1,12 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
+import { createLogger } from './logger';
+import { wakeRunId } from './queue-wake';
 import { loadBucket, loadDatabase, loadService } from './stackconfig';
+import { WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker';
 import {
   WorkersBindingError,
   binding,
   loadSecrets,
   perIsolate,
   requestIP,
+  scheduleSelfWake,
   serviceFetch,
   stackEnvOf,
   stackEnvWithSecrets,
@@ -127,5 +131,88 @@ describe('perIsolate', () => {
     expect(a).toBe(b);
     expect(await deps()).toBe(a);
     expect(builds).toBe(2);
+  });
+});
+
+describe('scheduleSelfWake', () => {
+  function relay(failWith?: string) {
+    const runs: { id: string; dueAt: number }[] = [];
+    return {
+      runs,
+      create: async (options: { id: string; params: { dueAt: number } }) => {
+        if (failWith) throw new Error(failWith);
+        runs.push({ id: options.id, dueAt: options.params.dueAt });
+        return {};
+      },
+    };
+  }
+
+  function makeLogger() {
+    const lines: Record<string, unknown>[] = [];
+    return { lines, logger: createLogger({}, { write: line => lines.push(JSON.parse(line)) }) };
+  }
+
+  test('schedules continuation when backlog remains after making progress, and avoids colliding with currentDueAt', async () => {
+    const r = relay();
+    const e: WorkersEnv = { [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: r };
+    const firing: Firing = {
+      queues: [{ name: 'Orders', run: { handled: 5, failed: 0, released: 0, backlog: true } }],
+      backlog: ['Orders'],
+    };
+    const futureCurrentDueAt = Date.now() + 60_000;
+    await scheduleSelfWake(e, firing, 900_000, undefined, futureCurrentDueAt);
+    expect(r.runs).toHaveLength(1);
+    expect(r.runs[0]!.id).not.toBe(wakeRunId(futureCurrentDueAt));
+    expect(r.runs[0]!.dueAt).toBeGreaterThanOrEqual(Math.ceil(futureCurrentDueAt / 1000) * 1000 + 1_000);
+  });
+
+  test('does not spin when backlog occurred with zero handled and zero failed (all handlers timed out and released)', async () => {
+    const r = relay();
+    const e: WorkersEnv = { [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: r };
+    const firing: Firing = {
+      queues: [{ name: 'Orders', run: { handled: 0, failed: 0, released: 2, backlog: true } }],
+      backlog: ['Orders'],
+    };
+    await scheduleSelfWake(e, firing, 900_000);
+    expect(r.runs).toEqual([]);
+  });
+
+  test('schedules wake for nextDueMs within tickMs and skips when beyond tickMs or empty', async () => {
+    const r = relay();
+    const e: WorkersEnv = { [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: r };
+    const empty: Firing = { queues: [{ name: 'Orders', run: { handled: 0, failed: 0, released: 0, backlog: false } }], backlog: [] };
+    await scheduleSelfWake(e, empty, 900_000);
+    expect(r.runs).toEqual([]);
+
+    const far: Firing = { ...empty, nextDueMs: 901_000 };
+    await scheduleSelfWake(e, far, 900_000);
+    expect(r.runs).toEqual([]);
+
+    const before = Date.now();
+    const soon: Firing = { ...empty, nextDueMs: 30_000 };
+    await scheduleSelfWake(e, soon, 900_000);
+    expect(r.runs).toHaveLength(1);
+    expect(r.runs[0]!.dueAt).toBeGreaterThanOrEqual(before + 30_000);
+    expect(r.runs[0]!.dueAt).toBeLessThanOrEqual(Date.now() + 30_000);
+  });
+
+  test('silently ignores already_exists, warns on other errors or missing binding, and does nothing without WORKER_SELF_WAKE', async () => {
+    const { lines, logger } = makeLogger();
+    const firing: Firing = {
+      queues: [{ name: 'Orders', run: { handled: 1, failed: 0, released: 0, backlog: true } }],
+      backlog: ['Orders'],
+    };
+
+    await scheduleSelfWake({}, firing, 900_000, logger);
+    expect(lines).toEqual([]);
+
+    await scheduleSelfWake({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: relay('instance.already_exists') }, firing, 900_000, logger);
+    expect(lines).toEqual([]);
+
+    await scheduleSelfWake({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF' }, firing, 900_000, logger);
+    expect(lines.at(-1)?.msg).toBe('self-wake skipped: drainer holds no self-wake binding');
+
+    await scheduleSelfWake({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: relay('network down') }, firing, 900_000, logger);
+    expect(lines.at(-1)?.msg).toBe('self-wake failed: the fallback cron finds the message');
   });
 });

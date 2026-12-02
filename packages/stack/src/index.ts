@@ -299,6 +299,15 @@ export type WorkerRun = {
    * default. Only a worker in drain mode takes it.
    */
   readonly idle?: string;
+  /**
+   * How often the platform's fallback schedule runs the worker when it
+   * drains on a tick (a worker in drain mode on gcp, or a drainer on
+   * cloudflare): `"1m"`, `"2m"`, `"3m"`, `"4m"`, `"5m"`, `"6m"`, `"10m"`,
+   * `"12m"`, `"15m"`, `"20m"`, `"30m"` or `"1h"`. Unset takes the
+   * platform's default (`"5m"` on gcp in drain mode, `"1m"` on
+   * `cloudflare.drainer`).
+   */
+  readonly tick?: string;
 };
 
 /**

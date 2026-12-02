@@ -3547,11 +3547,12 @@ export abstract class FulfilOrders {}
   as the pool would be, of one task with no retries and a day to run,
   with `WORKER_MODE`, `WORKER_IDLE_SECONDS` and `WORKER_SLOTS`, the
   last its `instances`. Its tick is a Cloud Scheduler job, `<worker>.tick`,
-  named as the worker is, that runs the job in UTC every `tick`, a
-  setting of `gcp.cloudrunworker`, five minutes unless set, as the
+  named as the worker is, that runs the job in UTC every `tick`, the
+  cross-target worker fallback schedule setting (five minutes unless set on
+  `gcp.cloudrunworker`), as the
   worker's own account, which holds `roles/run.invoker` on the job
   (`<worker>.tick-invoker`), as a scheduled job's account does. A tick is
-  minutes that divide an hour, or an hour, since Cloud Scheduler takes a
+  minutes that divide an hour, or an hour, since scheduled fallbacks take a
   cron schedule and the tick bounds how late a retry or a delayed message
   runs that falls due past the worker's horizon; a longer one is
   refused. For each deployable in the worker's
@@ -5668,7 +5669,7 @@ account when no gcp one is added. Every line is built:
 declare module "@superschematic/stack" {
   interface Targets {
     cloudflare: {
-      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number } };
+      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number }; drainerTick?: string };
       server: { logs?: boolean; compatibilityDate?: string; cpuMs?: number; placement?: "smart"; telemetry?: boolean };
       database: { locationHint?: "wnam" | "enam" | "weur" | "eeur" | "apac" | "oc"; jurisdiction?: "eu" | "fedramp" | "us" } | { hyperdrive?: string; caching?: boolean };
       job: { cpuMs?: number; logs?: boolean; telemetry?: boolean };
@@ -5703,7 +5704,7 @@ app runs (`TargetSpec.Unplaced`, section 18.15, D78).
 | site | A Worker of `cloudflare.sites` per site, named as a server's is, workers.dev on without a domain, whose version holds the site's files as `assets.directory` `artifacts/<site>/{site-digest}` with `htmlHandling` and `notFoundHandling` `none` and `runWorkerFirst: ["/__superschematic/*"]`; the script the extension embeds, `site.js`, as its one module, inline (`contentBase64`); an `assets` binding, `ASSETS`; `SITE_CONFIG`, a `plain_text` binding composed from the site's bindings; and `SITE_FALLBACK` when it has one (section 18.8). Its address and public address are both `https://<label>.<domain>`, the label the site's name, or `https://<name>.<workersSubdomain>.workers.dev`, the name its Worker's. |
 | site edge | `cloudflare.site-workers` derives the server's public address, which goes in the site's config, and the core puts the site's origin in the server's CORS field (section 8.10). |
 | job | A Worker of `cloudflare.cron` per job, named as a server's is, workers.dev off, whose version runs the job's bundle, built from `scheduled.ts`, with `limits.cpuMs` from `cpuMs`, under a `workersCronTrigger` (`<job>.schedule`) on the job's schedule in UTC once the deployment is there, and a `workflow` (`<job>.workflow`) named as the Worker, of the class `JobRun` its bundle exports, through which the job runner runs it once; the version binds `SUPERSCHEMATIC_BUNDLE` to its bundle's digest. A job with no schedule has a Worker, its Workflow and no trigger. Its edges are its API's, through `cloudflare.cron-workers`, `cloudflare.cron-r2` and `cloudflare.cron-d1`, whose values are the server's connectors': a job calls even an API it serves through a service binding, and its Worker depends on each Worker it binds. TypeScript only; a schedule in another time zone, and a timeout times tries over 15 minutes, are refused as unrealizable (section 18.9). |
-| worker | A Worker of `cloudflare.drainer` per worker, named as a server's is, workers.dev off, whose version runs the worker's bundle, built from `drain.ts`, with `WORKER_CONCURRENCY` and `WORKER_DRAIN_SECONDS` as `plain_text` bindings, under a `workersCronTrigger` (`<worker>.schedule`) firing every minute; each firing claims the worker's queue on Postgres through Hyperdrive for the window. Its edges are its API's, through `cloudflare.drainer-workers`, `cloudflare.drainer-r2` and `cloudflare.drainer-hyperdrive`. TypeScript only; more than one instance, `maxInstances`, and a window and grace over 15 minutes are refused as unrealizable (section 18.9, D92). |
+| worker | A Worker of `cloudflare.drainer` per worker, named as a server's is, workers.dev off, whose version runs the worker's bundle, built from `drain.ts`, with `WORKER_CONCURRENCY` and `WORKER_DRAIN_SECONDS` as `plain_text` bindings, under a `workersCronTrigger` (`<worker>.schedule`) firing every minute by default or on the cron of the worker's `tick` / environment's `cloudflare.drainerTick` (up to `1h`); when `tick > 1m`, the version also binds `WORKER_TICK_SECONDS`, `WORKER_SELF_WAKE`, and a service binding to its own wake relay so quiet Cron firings exit immediately on empty queues and backlogs or upcoming retries/deadlines self-wake before the next cron. Each firing claims the worker's queue on Postgres through Hyperdrive (or on D1) for the window. Its edges are its API's, through `cloudflare.drainer-workers`, `cloudflare.drainer-r2`, `cloudflare.drainer-hyperdrive` and `cloudflare.drainer-d1`. TypeScript only; more than one instance, `maxInstances`, and a window and grace over the firing's CPU time are refused as unrealizable (section 18.9, D92). |
 | secret | A Secrets Store secret `<Stack>-<Environment>-<Type>-<FIELD>`, written by `stack secrets set`. A member of a parameterized environment reads its environment's. |
 | exposure | A `workersCustomDomain` (`<deployable>.domain`) for `<label>.<domain>`, the label the deployable's name with a suffix under a parameter, in the exposure step; Cloudflare writes its DNS record and certificate. Without a domain, the public address is `https://<name>.<workersSubdomain>.workers.dev`, the Worker's name, and an environment that exposes a server without a domain and records no `workersSubdomain` is refused, saying to run bootstrap. |
 | parameter | Names are suffixed with the parameter's value. Each member gets its own D1 database and R2 bucket, and the target's `DestroyPreparer` (`TargetSpec.PreDestroy`) empties the bucket before the member's destroy. Secrets are the environment's. |
@@ -6578,19 +6579,29 @@ would take another one fail rather than run it.
 **Queue workers on Cron Triggers (D92).** A worker's claim loop runs as
 long as its process (D53), and a Worker runs per request or per firing, so
 `cloudflare.drainer` runs a TypeScript worker as a Worker that a Cron
-Trigger fires every minute. Its bundle is built from the generated
-`drain.ts`, whose `scheduled` handler builds the API's `Deps`, the
-database through Hyperdrive, and runs the runtime's `runWorker` over
-`postgresQueue` for a window, `WORKER_DRAIN_SECONDS`, 50 seconds unless
-the worker's `drainSeconds` says otherwise, then stops as a worker stops
-at SIGTERM: it claims no more, lets its running handlers finish within the
-`@worker`'s grace and gives back the rest. The queue is its Postgres table,
+Trigger fires every minute by default, or at the interval set by the
+worker's `tick` setting (with `cloudflare.drainerTick` as an
+environment-wide default, up to `1h`). Its bundle is built from the
+generated `drain.ts`, whose `scheduled` handler builds the API's `Deps`,
+the database through Hyperdrive (or D1), and runs `runFiring` for a
+window, `WORKER_DRAIN_SECONDS`, 50 seconds (or what `cpuMs` leaves after
+the grace) unless the worker's `drainSeconds` says otherwise, then stops
+as a worker stops at SIGTERM: it claims no more, lets its running handlers
+finish within the `@worker`'s grace and gives back the rest. When the
+effective tick is longer than `1m`, `WORKER_TICK_SECONDS` and
+`WORKER_SELF_WAKE` are bound alongside a service binding to the worker's
+own wake relay: quiet Cron firings exit immediately when empty (letting
+external Postgres databases such as Neon scale to zero), `QUEUE_WAKES`
+entries expand their `horizonMs` to match the target worker's tick, and a
+firing that leaves a backlog or observes a delayed message, retry, or
+deadline due before the next cron schedules a one-shot continuation run
+through its self-wake relay. The queue is its database table,
 so the outbox, keys, serialization, backoff, retention and dead messages
 are D53's, D68's and D80's. `WORKER_CONCURRENCY` is how many messages a
 firing handles at a time. The platform refuses more than one instance, an
-instance range, and a window and grace over 15 minutes; `instances: 0`
-leaves the Worker with no trigger. A worker whose queue is on D1 is
-refused (`NoQueueClaims`), and so is a Go or Rust worker.
+instance range, and a window and grace over the firing's CPU time;
+`instances: 0` leaves the Worker with no trigger. A Go or Rust worker is
+refused.
 
 ### 18.10 Service auth on Workers
 

@@ -147,6 +147,9 @@ func (r *resolver) applyDeriverSettings(where, env string, d *deployable, entry 
 	if entry.MaxInstances != nil {
 		r.fail(CodeInvalidSettings, "%s sets maxInstances on deriver %s, which runs one instance or none", where, d.res.Name)
 	}
+	if entry.Mode != "" || entry.Idle != "" || entry.Tick != "" {
+		r.fail(CodeInvalidSettings, "%s sets mode, idle or tick on deriver %s; only a worker takes them", where, d.res.Name)
+	}
 	s := &d.settings
 	if s.workerFrom == nil {
 		s.workerFrom = map[string]string{}

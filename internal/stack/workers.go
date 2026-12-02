@@ -130,20 +130,20 @@ func (r *resolver) resolveWorkerRef(where string, ref ir.DeployableRef) (*deploy
 }
 
 // applyWorkerSettings merges a worker's settings of one element, from
-// environment env: instances, concurrency, enabled, mode and idle. It
+// environment env: instances, concurrency, enabled, mode, idle and tick. It
 // reports whether the element is done with: it named a worker, or set what
 // only a worker takes on another deployable, which it refuses.
 func (r *resolver) applyWorkerSettings(where, env string, d *deployable, entry *ir.DeployableSettings) bool {
 	if d.res.Kind != ir.DeployableWorker {
-		if entry.Instances != nil || entry.Concurrency != nil || entry.MaxInstances != nil || entry.Mode != "" || entry.Idle != "" {
+		if entry.Instances != nil || entry.Concurrency != nil || entry.MaxInstances != nil || entry.Mode != "" || entry.Idle != "" || entry.Tick != "" {
 			var set []string
-			for name, on := range map[string]bool{"instances": entry.Instances != nil, "maxInstances": entry.MaxInstances != nil, "concurrency": entry.Concurrency != nil, "mode": entry.Mode != "", "idle": entry.Idle != ""} {
+			for name, on := range map[string]bool{"instances": entry.Instances != nil, "maxInstances": entry.MaxInstances != nil, "concurrency": entry.Concurrency != nil, "mode": entry.Mode != "", "idle": entry.Idle != "", "tick": entry.Tick != ""} {
 				if on {
 					set = append(set, name)
 				}
 			}
 			slices.Sort(set)
-			r.fail(CodeInvalidSettings, "%s sets %s on %s %s; only a worker takes instances, maxInstances, concurrency, mode and idle, named beside its API's handle with `worker`", where, strings.Join(set, " and "), d.res.Kind, d.res.Name)
+			r.fail(CodeInvalidSettings, "%s sets %s on %s %s; only a worker takes instances, maxInstances, concurrency, mode, idle and tick, named beside its API's handle with `worker`", where, strings.Join(set, " and "), d.res.Kind, d.res.Name)
 			return true
 		}
 		return false
@@ -187,11 +187,18 @@ func (r *resolver) applyWorkerSettings(where, env string, d *deployable, entry *
 		r.fail(CodeInvalidSettings, "%s %v", where, err)
 		return true
 	}
+	if err := registry.CheckWorkerTick(entry.Tick); err != nil {
+		r.fail(CodeInvalidSettings, "%s %v", where, err)
+		return true
+	}
 	if entry.Mode != "" {
 		s.mode, s.workerFrom["mode"] = entry.Mode, env
 	}
 	if entry.Idle != "" {
 		s.idle, s.workerFrom["idle"] = entry.Idle, env
+	}
+	if entry.Tick != "" {
+		s.tick, s.workerFrom["tick"] = entry.Tick, env
 	}
 	return true
 }
@@ -286,6 +293,10 @@ func (r *resolver) runWorkers() {
 		case s.idle != "":
 			r.fail(CodeInvalidSettings, "worker %s sets idle (%s set it) and does not run in drain mode; only a worker with mode %q exits when it is idle (D145)", name, s.workerFrom["idle"], ir.WorkerModeDrain)
 		}
+		if s.tick != "" {
+			// applyWorkerSettings checked it.
+			run.TickSeconds, _, _ = registry.WorkerTick(s.tick)
+		}
 		if s.enabled != nil && !*s.enabled {
 			run.Instances, run.MaxInstances = 0, 0
 		}
@@ -331,7 +342,7 @@ func (r *resolver) wakeWorkers() {
 				continue
 			}
 			for _, queue := range queues {
-				e.from.res.Wakes = append(e.from.res.Wakes, ir.ResolvedWake{Worker: name, Queue: queue, Database: run.Database, Platform: w.res.Platform, ResourceName: w.res.ResourceName})
+				e.from.res.Wakes = append(e.from.res.Wakes, ir.ResolvedWake{Worker: name, Queue: queue, Database: run.Database, Platform: w.res.Platform, ResourceName: w.res.ResourceName, TickSeconds: run.TickSeconds})
 			}
 			w.res.WokenBy = append(w.res.WokenBy, ir.ResolvedWaker{Deployable: e.from.res.Name, Platform: e.from.res.Platform})
 		}

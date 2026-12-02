@@ -963,7 +963,7 @@ var tsReserved = []string{
 	"timer", "deadline", "failure",
 	// A database on Hyperdrive's, and drain.ts's, a worker's on Workers (D92).
 	"hyperdrivePool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
-	"drainSeconds", "workerDrainSeconds",
+	"drainSeconds", "workerDrainSeconds", "tickSeconds", "workerTickSeconds", "scheduleSelfWake", "firing",
 	"Authenticator", "Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
 	// A deriver's of tables (D146).
 	"derivers", "deriver", "runDeriver", "inProcess", "DerivationAnswer", "DerivationItem", "answer", "item",
@@ -1951,6 +1951,9 @@ func (s *TypeScriptServer) WorkersImports() []string {
 	}
 	if s.WakesQueues() {
 		out = append(out, "installQueueWakes", "queueWakesSettled")
+	}
+	if s.Worker != nil {
+		out = append(out, "scheduleSelfWake")
 	}
 	return out
 }

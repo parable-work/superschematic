@@ -565,9 +565,12 @@ type ResolvedWorker struct {
 	// empties its queue and exits (D145), and empty for one whose
 	// instances keep running. IdleSeconds is then how long it waits with no
 	// message ready or held before it exits, and Instances how many of it
-	// may run at once.
+	// may run at once. TickSeconds is how often the platform's fallback
+	// schedule runs the worker when settings set `tick`; zero takes the
+	// platform's default (5m on gcp in drain mode, 1m on cloudflare.drainer).
 	Mode        string `json:"mode,omitempty"`
 	IdleSeconds int    `json:"idleSeconds,omitempty"`
+	TickSeconds int    `json:"tickSeconds,omitempty"`
 }
 
 // Drains reports whether the worker runs in drain mode (D145).
@@ -616,9 +619,12 @@ type ResolvedWake struct {
 	// Platform is the worker's platform, and ResourceName the name that
 	// platform gave it, a string or a value with parameter references: a
 	// platform's lowering sees its own deployable alone, so the wake
-	// carries what names the worker's job.
+	// carries what names the worker's job and its explicit tick interval
+	// (when set), so the waker's wake horizon matches the worker's fallback
+	// schedule.
 	Platform     string `json:"platform"`
 	ResourceName any    `json:"resourceName,omitempty"`
+	TickSeconds  int    `json:"tickSeconds,omitempty"`
 }
 
 // ResolvedDeriver is a deriver's run in one environment (D146): the member

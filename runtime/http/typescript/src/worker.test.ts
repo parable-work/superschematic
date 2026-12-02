@@ -11,11 +11,13 @@ import {
   workerConcurrency,
   workerDrain,
   workerDrainSeconds,
+  workerTickSeconds,
   WORKER_CONCURRENCY_VARIABLE,
   WORKER_DRAIN_SECONDS_VARIABLE,
   WORKER_IDLE_SECONDS_VARIABLE,
   WORKER_MODE_VARIABLE,
   WORKER_SLOTS_VARIABLE,
+  WORKER_TICK_SECONDS_VARIABLE,
   type WorkerMessage,
   type WorkerQueue,
 } from './worker';
@@ -477,6 +479,16 @@ describe('workerDrainSeconds', () => {
   });
 });
 
+describe('workerTickSeconds', () => {
+  test("reads a drainer's fallback tick in seconds, or the default, and refuses invalid values", () => {
+    expect(workerTickSeconds(60, {})).toBe(60);
+    expect(workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '' })).toBe(60);
+    expect(workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '900' })).toBe(900);
+    expect(() => workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '0' })).toThrow('WORKER_TICK_SECONDS is "0"; it is a whole number of seconds, one or more');
+    expect(() => workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '15m' })).toThrow('a whole number of seconds');
+  });
+});
+
 describe('runFiring (D151)', () => {
   test('a firing runs every queue for its window, says what each did, and warns of a queue it left a backlog on', async () => {
     const busy = new FakeQueue(30);
@@ -519,6 +531,60 @@ describe('runFiring (D151)', () => {
     expect(firing.backlog).toEqual([]);
     expect(WAKE_IDLE_MS).toBe(2_000);
     expect(WAKE_HORIZON_MS).toBe(10_000);
+  });
+
+  test('a quiet-exit cron firing (idleMs: 0) exits immediately on empty queues and reports the earliest nextDueMs past horizon', async () => {
+    const a = new FakeQueue(30);
+    const b = new FakeQueue(30);
+    const started = Date.now();
+    const firing = await runFiring(
+      [
+        { ...a.queue(), name: 'A', nextDue: async () => 180 },
+        { ...b.queue(), name: 'B', nextDue: async () => 45 },
+      ],
+      { windowMs: 10_000, concurrency: 4, graceMs: 1_000, wake: { idleMs: 0, horizonMs: 10_000 } }
+    );
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(firing.backlog).toEqual([]);
+    expect(firing.nextDueMs).toBe(45_000);
+    expect(firing.queues[0]?.run).toEqual({ handled: 0, failed: 0, released: 0, backlog: false });
+    expect(firing.queues[1]?.run).toEqual({ handled: 0, failed: 0, released: 0, backlog: false });
+  });
+
+  test('a quiet-exit firing across multiple queues keeps sibling queues alive until handlers finish and claims chained work', async () => {
+    const change = new FakeQueue(30);
+    const event = new FakeQueue(30);
+    change.add('c-1', async () => {
+      await sleep(30);
+      event.add('e-1', async () => {});
+    });
+    const started = Date.now();
+    const firing = await runFiring(
+      [
+        { ...change.queue(), name: 'Change' },
+        { ...event.queue(), name: 'Event' },
+      ],
+      { windowMs: 10_000, concurrency: 2, graceMs: 1_000, wake: { idleMs: 0, horizonMs: 10_000 } }
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(change.completed).toEqual(['c-1']);
+    expect(event.completed).toEqual(['e-1']);
+    expect(firing.backlog).toEqual([]);
+    expect(firing.nextDueMs).toBeUndefined();
+  });
+
+  test('a quiet-exit firing (idleMs: 0) tolerates a transient cold-start claim error before recovering', async () => {
+    const q = new FakeQueue(30);
+    q.claimErrors = 1;
+    q.add('after-cold-start', async () => {});
+    const run = await runWorker(q.queue(), {
+      signal: new AbortController().signal,
+      idleMs: 10,
+      drain: { idleMs: 0 },
+      drainHorizonMs: 10_000,
+    });
+    expect(q.completed).toEqual(['after-cold-start']);
+    expect(run).toEqual({ handled: 1, failed: 0, released: 0, backlog: false });
   });
 });
 

@@ -33,8 +33,11 @@ const (
 // BootstrapValue, which a person may correct: the account's workers.dev
 // subdomain, under which an exposed Worker without a domain is reached,
 // and the id of the account's Secrets Store, which every secret binding
-// names; and telemetry, which turns trace export on for each server and job
-// (telemetry.go).
+// names; telemetry, which turns trace export on for each server and job
+// (telemetry.go); and drainerTick, an environment-wide default fallback
+// tick duration for cloudflare.drainer workers whose own settings leave
+// tick unset (e.g. "15m" or "1h"), letting external databases such as
+// Neon scale to zero when queues are idle.
 const targetValues = `{
   "type": "object",
   "required": ["accountId"],
@@ -42,7 +45,8 @@ const targetValues = `{
     "accountId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
     "workersSubdomain": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
     "secretsStoreId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-    "telemetry": ` + telemetryValues + `
+    "telemetry": ` + telemetryValues + `,
+    "drainerTick": {"type": "string", "pattern": "^[0-9]+(m|h)$"}
   },
   "additionalProperties": false
 }`
@@ -53,6 +57,7 @@ type accountValues struct {
 	accountID        string
 	workersSubdomain string
 	secretsStoreID   string
+	drainerTick      string
 }
 
 func targetValuesOf(m map[string]any) accountValues {
@@ -60,6 +65,7 @@ func targetValuesOf(m map[string]any) accountValues {
 	v.accountID, _ = m["accountId"].(string)
 	v.workersSubdomain, _ = m["workersSubdomain"].(string)
 	v.secretsStoreID, _ = m["secretsStoreId"].(string)
+	v.drainerTick, _ = m["drainerTick"].(string)
 	return v
 }
 

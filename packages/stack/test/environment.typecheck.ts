@@ -434,14 +434,37 @@ export abstract class WorkerSettings {}
 })
 export abstract class LocalWorker {}
 
-// A worker's element takes its mode and, in drain mode, its idle time
+// A worker's element takes its mode, idle time and fallback tick
 // (D145), on every target.
 @environment({
   target: "fake",
   fake: { project: "acme-staging", region: "us-east1" },
-  settings: [{ of: ShopFulfilment, worker: "FulfilOrders", mode: "drain", idle: "1m", instances: 2 }],
+  settings: [{ of: ShopFulfilment, worker: "FulfilOrders", mode: "drain", idle: "1m", tick: "15m", instances: 2 }],
 })
 export abstract class DrainWorker {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-staging", region: "us-east1" },
+  settings: [{ of: ShopFulfilment, worker: "FulfilOrders", tick: "1h" }],
+})
+export abstract class WorkerWithTick {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-staging", region: "us-east1" },
+  // @ts-expect-error tick is a duration's text
+  settings: [{ of: ShopFulfilment, worker: "FulfilOrders", tick: 15 }],
+})
+export abstract class TickAsANumber {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-staging", region: "us-east1" },
+  // @ts-expect-error tick is a worker's setting, not a server's
+  settings: [{ of: ShopApi, tick: "15m" }],
+})
+export abstract class TickOnServer {}
 
 @environment({
   target: "local",

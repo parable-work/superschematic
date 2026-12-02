@@ -179,8 +179,8 @@ func TestDrainWorkerSettings(t *testing.T) {
 	s := drainShop()
 	three := 3
 	set := workerSettings(s, "Staging")
-	set.Instances, set.Idle = &three, "2m"
-	set.Values = map[string]any{"tick": "15m", "memory": "1Gi"}
+	set.Instances, set.Idle, set.Tick = &three, "2m", "15m"
+	set.Values = map[string]any{"memory": "1Gi"}
 	env := resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
 	execution := node(t, env, fulfilOrders+".job").Properties["template"].(map[string]any)
 	if fmt.Sprint(execution["taskCount"]) != "1" {
@@ -198,7 +198,7 @@ func TestDrainWorkerSettings(t *testing.T) {
 
 	for tick, want := range map[string]string{"1m": "* * * * *", "30m": "*/30 * * * *", "60m": "0 * * * *", "1h": "0 * * * *"} {
 		s := drainShop()
-		workerSettings(s, "Staging").Values = map[string]any{"tick": tick}
+		workerSettings(s, "Staging").Tick = tick
 		env := resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
 		if got := node(t, env, fulfilOrders+".tick").Properties["schedule"]; got != want {
 			t.Errorf("a tick of %s runs on %v, want %s", tick, got, want)
@@ -227,21 +227,21 @@ func TestDrainWorkerSettings(t *testing.T) {
 	}
 	for _, tick := range []string{"7m", "45m"} {
 		s := drainShop()
-		workerSettings(s, "Staging").Values = map[string]any{"tick": tick}
-		refused("a tick of "+tick, s, stacktest.AcmeShop(), `tick is "`+tick+`"; Cloud Scheduler runs a schedule of evenly spaced firings`)
+		workerSettings(s, "Staging").Tick = tick
+		refused("a tick of "+tick, s, stacktest.AcmeShop(), `tick is "`+tick+`"; a fallback schedule runs evenly spaced firings`)
 	}
 	// A tick bounds how late a retry or a delayed message due past the
 	// drain's horizon runs, so it is an hour at most.
 	for _, tick := range []string{"90m", "2h", "6h", "24h", "48h"} {
 		s := drainShop()
-		workerSettings(s, "Staging").Values = map[string]any{"tick": tick}
-		refused("a tick of "+tick, s, stacktest.AcmeShop(), `tick is "`+tick+`", and a drain worker's tick is an hour at most`)
+		workerSettings(s, "Staging").Tick = tick
+		refused("a tick of "+tick, s, stacktest.AcmeShop(), `tick is "`+tick+`", and a worker's tick is an hour at most`)
 	}
 	s = drainShop()
-	workerSettings(s, "Staging").Values = map[string]any{"tick": "30s"}
+	workerSettings(s, "Staging").Tick = "30s"
 	refused("a tick of seconds", s, stacktest.AcmeShop(), "tick")
 	s = shop()
-	workerSettings(s, "Staging").Values = map[string]any{"tick": "5m"}
+	workerSettings(s, "Staging").Tick = "5m"
 	refused("a tick on a pool's worker", s, stacktest.AcmeShop(), `worker shop-orders-fulfil-orders sets tick, how often a worker in drain mode is run; it runs as a worker pool`)
 	services := stacktest.AcmeShop()
 	for i := range services {

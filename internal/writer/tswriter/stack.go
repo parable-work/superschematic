@@ -190,6 +190,9 @@ func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings)
 	if settings.Idle != "" {
 		parts = append(parts, "idle: "+quote(settings.Idle))
 	}
+	if settings.Tick != "" {
+		parts = append(parts, "tick: "+quote(settings.Tick))
+	}
 	for _, key := range slices.Sorted(maps.Keys(settings.Values)) {
 		switch key {
 		case "of", "job", "worker", "deriver", "app", "platform", "env", "schedule", "timeZone", "enabled", "onDeploy", "instances", "concurrency":

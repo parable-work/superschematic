@@ -217,24 +217,24 @@ func TestStackDecoratorReadsOrigins(t *testing.T) {
 // verification refuses a package that is no Debian package's name, a path
 // outside the repository and an element that adds nothing.
 // TestEnvironmentDecoratorReadsAWorkersMode: a worker's settings element
-// takes mode, idle and maxInstances as the worker's own (D145, D53), and
-// any other element's key of those names is its platform's setting, as a
-// Cloud Run server's maxInstances is. A mode or an idle time that cannot
+// takes mode, idle, tick and maxInstances as the worker's own (D145, D53),
+// and any other element's key of those names is its platform's setting, as a
+// Cloud Run server's maxInstances is. A mode, idle time or tick that cannot
 // be read is refused when the schema is verified, in every form.
 func TestEnvironmentDecoratorReadsAWorkersMode(t *testing.T) {
 	orders := ir.ServiceRef{Name: "shop-orders", Kind: ir.SchemaKindAPI}
 	api := ir.ServiceRef{Name: "shop-api", Kind: ir.SchemaKindAPI}
 	staging := &ir.TypeDef{Name: "Staging"}
 	if err := applyStackDecorator(t, "environment", staging, map[string]any{"settings": []any{
-		map[string]any{"of": handle("shop-orders", "API"), "worker": "FulfilOrders", "mode": "drain", "idle": "1m", "instances": float64(2), "maxInstances": float64(4), "tick": "10m"},
-		map[string]any{"of": handle("shop-api", "API"), "maxInstances": float64(5), "mode": "fast", "idle": "soon"},
+		map[string]any{"of": handle("shop-orders", "API"), "worker": "FulfilOrders", "mode": "drain", "idle": "1m", "tick": "10m", "instances": float64(2), "maxInstances": float64(4), "cpu": "2"},
+		map[string]any{"of": handle("shop-api", "API"), "maxInstances": float64(5), "mode": "fast", "idle": "soon", "tick": "every"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	two, four := 2, 4
 	want := []*ir.DeployableSettings{
-		{Of: ir.DeployableRef{Service: &orders, Worker: "FulfilOrders"}, Mode: "drain", Idle: "1m", Instances: &two, MaxInstances: &four, Values: map[string]any{"tick": "10m"}},
-		{Of: ir.DeployableRef{Service: &api}, Values: map[string]any{"maxInstances": float64(5), "mode": "fast", "idle": "soon"}},
+		{Of: ir.DeployableRef{Service: &orders, Worker: "FulfilOrders"}, Mode: "drain", Idle: "1m", Tick: "10m", Instances: &two, MaxInstances: &four, Values: map[string]any{"cpu": "2"}},
+		{Of: ir.DeployableRef{Service: &api}, Values: map[string]any{"maxInstances": float64(5), "mode": "fast", "idle": "soon", "tick": "every"}},
 	}
 	if got := staging.Environment.Settings; !reflect.DeepEqual(got, want) {
 		t.Errorf("@environment wrote %+v and %+v, want %+v and %+v", got[0], got[1], want[0], want[1])
@@ -245,6 +245,7 @@ func TestEnvironmentDecoratorReadsAWorkersMode(t *testing.T) {
 	}{
 		{map[string]any{"mode": float64(3)}, `mode is 3; it is "pool" or "drain"`},
 		{map[string]any{"idle": true}, `idle is true; it is a duration such as "30s"`},
+		{map[string]any{"tick": float64(15)}, `tick is 15; it is a duration of whole minutes up to 1h`},
 		{map[string]any{"maxInstances": 1.5}, "maxInstances is 1.5; it is a whole number, one or more"},
 	} {
 		element := map[string]any{"of": handle("shop-orders", "API"), "worker": "FulfilOrders"}
@@ -270,6 +271,32 @@ func TestEnvironmentDecoratorReadsAWorkersMode(t *testing.T) {
 		err := CheckWorkerMode(c.mode, c.idle)
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 			t.Errorf("%s: CheckWorkerMode(%q, %q) = %v, want %q", name, c.mode, c.idle, err, c.want)
+		}
+	}
+	for name, c := range map[string]struct {
+		tick        string
+		wantSeconds int
+		wantCron    string
+		wantErr     string
+	}{
+		"one minute":      {tick: "1m", wantSeconds: 60, wantCron: "* * * * *"},
+		"fifteen minutes": {tick: "15m", wantSeconds: 900, wantCron: "*/15 * * * *"},
+		"one hour":        {tick: "1h", wantSeconds: 3600, wantCron: "0 * * * *"},
+		"sixty minutes":   {tick: "60m", wantSeconds: 3600, wantCron: "0 * * * *"},
+		"seconds":         {tick: "30s", wantErr: "evenly spaced firings"},
+		"non-divisor":     {tick: "7m", wantErr: "evenly spaced firings"},
+		"over an hour":    {tick: "2h", wantErr: "an hour at most"},
+		"not a duration":  {tick: "often", wantErr: "duration of whole minutes"},
+	} {
+		seconds, cron, err := WorkerTick(c.tick)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("%s: WorkerTick(%q) = (%d, %q, %v), want error containing %q", name, c.tick, seconds, cron, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil || seconds != c.wantSeconds || cron != c.wantCron {
+			t.Errorf("%s: WorkerTick(%q) = (%d, %q, %v), want (%d, %q, nil)", name, c.tick, seconds, cron, err, c.wantSeconds, c.wantCron)
 		}
 	}
 }
@@ -483,6 +510,12 @@ func TestVerifyStack(t *testing.T) {
 		{"instances on a database", func(s *ir.Schema) {
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &shopDB}, Instances: new(int)}
 		}, "sets instances, which only a worker or a deriver takes"},
+		{"tick on a server", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0].Tick = "15m"
+		}, "sets tick, which only a worker or a deriver takes"},
+		{"a bad tick on a worker", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Worker: "FulfilOrders"}, Tick: "7m"}
+		}, `tick is "7m"; a fallback schedule runs evenly spaced firings`},
 		{"two instances of a deriver", func(s *ir.Schema) {
 			two := 2
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, Instances: &two}

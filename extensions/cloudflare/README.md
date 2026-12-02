@@ -333,15 +333,29 @@ bundle built from the generated `drain.ts`. It lowers a worker to its
 Worker's three nodes, as a job's, workers.dev off, with `plain_text`
 bindings `WORKER_CONCURRENCY` and `WORKER_DRAIN_SECONDS`, and, unless the
 worker runs no instance, `<worker>.schedule`, a `workersCronTrigger` firing
-every minute (`DrainSchedule`). Each firing claims its queue on Postgres
-through the database's Hyperdrive binding for the window, then stops
+every minute (`DrainSchedule`) by default. A worker's cross-target `tick`
+setting (or the environment's `cloudflare.drainerTick` default, overridden
+by per-worker `tick`) lengthens the fallback Cron Trigger to any evenly
+spaced minute divisor up to `1h` (e.g., `15m` -> `*/15 * * * *`, `1h` ->
+`0 * * * *`). When the effective tick is longer than `1m`, the version also
+binds `WORKER_TICK_SECONDS` and (when active) `WORKER_SELF_WAKE` plus a
+service binding to the worker's own wake relay: quiet Cron firings exit
+immediately when the queue is empty (allowing external Postgres providers
+such as Neon to scale to zero), every waker's `QUEUE_WAKES` entry sets
+`horizonMs` to the target worker's tick interval, and a firing that leaves
+a backlog or sees a retry/delayed message/deadline due before the next cron
+schedules a one-shot continuation through its self-wake relay.
+
+Each firing claims its queue on Postgres through the database's Hyperdrive
+binding (or on D1 through its D1 binding) for the window, then stops
 claiming, lets running handlers finish within the `@worker`'s grace and
 gives back the rest. Its edges are the server's: `cloudflare.drainer-workers`,
 `cloudflare.drainer-r2` and `cloudflare.drainer-hyperdrive`.
 
 Its version holds `QUEUE_WAKES` and, for each other drainer whose queues
-it may write to, `WAKE_<WORKER>`, a service binding to that drainer's
-wake relay (#600, #862): `<worker>.wake-relay.worker`, `.bootstrap`,
+it may write to (plus itself when its tick exceeds `1m`), `WAKE_<WORKER>`,
+a service binding to that drainer's wake relay (#600, #862):
+`<worker>.wake-relay.worker`, `.bootstrap`,
 `.version` and `.deployment`, a Worker named as the drainer's with `-wake`
 after it, workers.dev off. Its `.bootstrap` node deploys a frozen
 zero-binding placeholder (`wake-relay-bootstrap.js`, `deploy: true`) in
@@ -352,7 +366,7 @@ embedded `wake-relay.js` with the drainer's Workflow bound as `WORKFLOW`
 100% of traffic to it during rollout. A drainer's Worker waits for each
 relay Worker it binds, its version waits for each relay's `.bootstrap`,
 and nothing of it waits for another drainer's version, so drainers that
-wake each other leave the graph acyclic.
+wake each other (or self-wake) leave the graph acyclic.
 
 | Setting | Type | |
 | --- | --- | --- |
@@ -360,6 +374,11 @@ wake each other leave the graph acyclic.
 | `cpuMs` | integer, 1 to 300000 | `limits.cpuMs` |
 | `telemetry` | boolean | trace export, the environment's by default |
 | `drainSeconds` | integer, 1 to 900 | the window each firing claims for: 50, or what `cpuMs` leaves after the grace, by default |
+
+The cross-target worker setting `tick` (`1m`, `2m`, `3m`, `4m`, `5m`, `6m`,
+`10m`, `12m`, `15m`, `20m`, `30m`, or `1h`) overrides the environment's
+`cloudflare.drainerTick` value (default `1m`). `cloudflare.container-worker`
+refuses `tick` because containers run a continuous claim process.
 
 It refuses, as unrealizable, a worker in another language, a Worker name
 over 63 characters, `instances` over one, `maxInstances`, and a

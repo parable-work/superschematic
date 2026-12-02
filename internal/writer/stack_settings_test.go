@@ -42,7 +42,7 @@ func TestTSWriterWritesAWorkersMode(t *testing.T) {
 	schema.Types["Staging"] = &ir.TypeDef{Name: "Staging", Role: ir.RoleEmbeddedStruct, Environment: &ir.EnvironmentDecl{
 		Target: "gcp",
 		Settings: []*ir.DeployableSettings{
-			{Of: ir.DeployableRef{Service: &api, Worker: "FulfilOrders"}, Mode: ir.WorkerModeDrain, Idle: "1m", Instances: &two, Values: map[string]any{"tick": "10m"}},
+			{Of: ir.DeployableRef{Service: &api, Worker: "FulfilOrders"}, Mode: ir.WorkerModeDrain, Idle: "1m", Tick: "10m", Instances: &two},
 			{Of: ir.DeployableRef{Service: &api, Worker: "SendReceipts"}, Instances: &two, MaxInstances: &four},
 		},
 	}}
