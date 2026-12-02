@@ -243,6 +243,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	for _, s := range out.SeedRows {
 		m.Rows = append(m.Rows, &SeedRow{Table: s.Table, Key: s.Key, Origin: s.Origin, Insert: s.SQLiteInsertSQL(qs)})
 	}
+	m.Enums = modelEnums(schema, opts.Dependencies, out, SQLite)
 	m.sort()
 	return m, nil
 }

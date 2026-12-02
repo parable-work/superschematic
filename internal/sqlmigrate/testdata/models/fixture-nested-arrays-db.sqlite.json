@@ -1,5 +1,22 @@
 {
   "dialect": "sqlite",
+  "enums": [
+    {
+      "name": "CellState",
+      "uses": [
+        {
+          "column": "states",
+          "kind": "json",
+          "table": "board",
+          "target": "Board.states"
+        }
+      ],
+      "values": [
+        "empty",
+        "filled"
+      ]
+    }
+  ],
   "service": "fixture-nested-arrays-db",
   "tables": [
     {

@@ -76,6 +76,54 @@ type Model struct {
 	// Rows are the rows each table's @seedRows seeds it with (#625), by
 	// table and key.
 	Rows []*SeedRow `json:"rows,omitempty"`
+
+	// Enums are the enumeration types referenced by the database schema
+	// (table columns, JSON columns, queue messages, declared queries, and
+	// projection views), with their wire-serialized member values (D31,
+	// #647). Omitted when the schema references no enums, and absent in
+	// older manifests.
+	Enums []*Enum `json:"enums,omitempty"`
+}
+
+// EnumUseKind classifies where a database schema stores or exchanges an enum.
+type EnumUseKind string
+
+const (
+	// EnumUseColumn is a direct scalar or 1D-list table column.
+	EnumUseColumn EnumUseKind = "column"
+	// EnumUseJSON is a JSON, embedded struct, union, map, or nested-list column.
+	EnumUseJSON EnumUseKind = "json"
+	// EnumUseQueue is a queue message column (scalar, list, or JSON).
+	EnumUseQueue EnumUseKind = "queue"
+	// EnumUseQuery is a declared @query parameter or result field.
+	EnumUseQuery EnumUseKind = "query"
+	// EnumUseProjection is a projection view column.
+	EnumUseProjection EnumUseKind = "projection"
+)
+
+// Enum snapshots an enumeration type's wire contract: its wire-serialized
+// member values and where the database schema stores or exchanges them
+// (D31, #647).
+type Enum struct {
+	Name string `json:"name"`
+	// Values lists the enum's wire-serialized member values (SerializedAs,
+	// or Name when unset), sorted and deduplicated.
+	Values []string `json:"values"`
+	// Uses lists where the database schema references this enum, sorted.
+	Uses []*EnumUse `json:"uses,omitempty"`
+}
+
+// EnumUse is one place a database service stores or exchanges an enum.
+type EnumUse struct {
+	Kind EnumUseKind `json:"kind"`
+	// Table and Column name the database table and column when stored in a
+	// table (entity, queue, or version-graph member table); empty for a
+	// query or projection view.
+	Table  string `json:"table,omitempty"`
+	Column string `json:"column,omitempty"`
+	// Target names the schema element ("Order.status", "Order.meta",
+	// "OrderPlaced.priority", "listOrders.params.status", "app.prefs.scope").
+	Target string `json:"target"`
 }
 
 // SeedRow is a row @seedRows declares: a row of a table the model seeded

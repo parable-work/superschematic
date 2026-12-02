@@ -262,7 +262,10 @@ removing or renaming one makes JSON stored with it (a JSON column, a
 queue message, a version graph's history) unreadable, and a required enum
 left unset in Go, which encodes as `""`, is refused by the reader.
 Regenerate the Go clients with a new member before a server sends it, and
-keep a member as long as stored data holds it.
+keep a member as long as stored data holds it. `superschematic migrate plan`
+snapshots referenced enum wire values in the migration model and flags
+member additions, removals, and wire-value renames with `compat`,
+`destructive`, `api-breaking`, and `history` hazards.
 
 The naming file's [`[go]`](/superschematic/reference/naming/#go) table
 changes some of these shapes, for Go code that another compiler's output

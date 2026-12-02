@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "f5be4cfb7de845420cbe55517c10466a61e3dbe264452f41ea2f167d57727af1",
-  "from": "56577ba7e1312f295a30df2dbc427ec195298622791c92d759627a24a57aabb6",
-  "hash": "638da0be456e506307bb5a58364b15db28c9d39bc77508b5ccf3014feb49420f",
+  "expanded": "c713f5a7abaeceaa4693e4243942012262a09bed332c6d016f8b0201ff8288ac",
+  "from": "24da2d55b5050fdd5c74293d98e6a4c3c4992887e74f1384056aca46c9c2ba9f",
+  "hash": "654c6ba94c5f89a145267eaa2e47f39952f7f5fe837050639e1f91a6e6f2a0c5",
   "service": "shop-db",
   "steps": [
     {
@@ -16,7 +16,29 @@
       "transactional": true
     },
     {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: stored rows holding 'cancelled' become unreadable to generated Go, Rust and Python decoders.",
+          "subject": "enum/OrderStatus"
+        },
+        {
+          "class": "compat",
+          "id": "compat:enum/OrderStatus",
+          "reason": "Enum OrderStatus removes wire value 'cancelled' used by Order.status: servers built from the previous version may still write 'cancelled' during rollout, which new decoders refuse.",
+          "subject": "enum/OrderStatus"
+        }
+      ],
       "index": 2,
+      "op": "changeEnumContract",
+      "phase": "expand",
+      "statements": [],
+      "subject": "enum/OrderStatus",
+      "transactional": true
+    },
+    {
+      "index": 3,
       "op": "replaceCheck",
       "phase": "contract",
       "statements": [
@@ -35,7 +57,7 @@
           "subject": "table/order/constraint/ck_order_status"
         }
       ],
-      "index": 3,
+      "index": 4,
       "op": "validateCheck",
       "phase": "contract",
       "statements": [
@@ -45,7 +67,7 @@
       "transactional": true
     },
     {
-      "index": 4,
+      "index": 5,
       "op": "replaceFunction",
       "phase": "contract",
       "statements": [
@@ -55,7 +77,7 @@
       "transactional": true
     }
   ],
-  "to": "a7a5550cf9630b791a7ff4c5146d1398706221bcf9b653a311c715e93e2532d5",
+  "to": "6a55b62997634ea7f10d41457fe4fddb4392e3563d730b2e2bc15c918fc3c46e",
   "toModel": null,
   "version": 1
 }

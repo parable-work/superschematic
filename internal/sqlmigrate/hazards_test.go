@@ -124,6 +124,8 @@ func TestHazardClasses(t *testing.T) {
 		{plan: "add-column-with-check", op: "validateCheck", phase: Expand},
 		{plan: "widen-enum-check", op: "replaceCheck", phase: Expand},
 		{plan: "widen-enum-check", op: "validateCheck", phase: Expand},
+		{plan: "widen-enum-check", op: "changeEnumContract", subject: "enum/OrderStatus", phase: Expand, want: []HazardClass{compat}, reason: "adds wire value 'cancelled'"},
+		{plan: "narrow-enum-check", op: "changeEnumContract", subject: "enum/OrderStatus", phase: Expand, want: []HazardClass{destructive, compat}, reason: "removes wire value 'cancelled'"},
 		{plan: "narrow-enum-check", op: "replaceCheck", phase: Contract},
 		{plan: "narrow-enum-check", op: "validateCheck", phase: Contract, want: []HazardClass{dataDependent}, reason: "holds 'cancelled'"},
 		{plan: "change-validate-check", op: "dropCheck", phase: Expand},

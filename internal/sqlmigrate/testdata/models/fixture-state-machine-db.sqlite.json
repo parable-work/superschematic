@@ -1,5 +1,71 @@
 {
   "dialect": "sqlite",
+  "enums": [
+    {
+      "name": "Escalation",
+      "uses": [
+        {
+          "column": "escalation",
+          "kind": "column",
+          "table": "ticket",
+          "target": "Ticket.escalation"
+        }
+      ],
+      "values": [
+        "acknowledged",
+        "raised"
+      ]
+    },
+    {
+      "name": "ReviewOutcome",
+      "uses": [
+        {
+          "column": "review",
+          "kind": "column",
+          "table": "ticket",
+          "target": "Ticket.review"
+        }
+      ],
+      "values": [
+        "APPROVED",
+        "REJECTED",
+        "RETRY"
+      ]
+    },
+    {
+      "name": "SignOffStep",
+      "uses": [
+        {
+          "column": "sign_off",
+          "kind": "json",
+          "table": "ticket",
+          "target": "Ticket.signOff"
+        }
+      ],
+      "values": [
+        "granted",
+        "refused",
+        "requested"
+      ]
+    },
+    {
+      "name": "TicketState",
+      "uses": [
+        {
+          "column": "state",
+          "kind": "column",
+          "table": "ticket",
+          "target": "Ticket.state"
+        }
+      ],
+      "values": [
+        "closed",
+        "in_progress",
+        "open",
+        "resolved"
+      ]
+    }
+  ],
   "service": "fixture-state-machine-db",
   "tables": [
     {

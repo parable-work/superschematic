@@ -1,5 +1,27 @@
 {
   "dialect": "postgres",
+  "enums": [
+    {
+      "name": "PreferenceScope",
+      "uses": [
+        {
+          "column": "scope",
+          "kind": "column",
+          "table": "preference",
+          "target": "Preference.scope"
+        },
+        {
+          "kind": "projection",
+          "target": "app.preferences.scope"
+        }
+      ],
+      "values": [
+        "app",
+        "team",
+        "user"
+      ]
+    }
+  ],
   "extensions": [
     "citext",
     "pgcrypto"

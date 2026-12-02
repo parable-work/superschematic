@@ -1,8 +1,25 @@
 {
   "dialect": "postgres",
-  "expanded": "649865545c51c3eab1efad8ba62a74a2a3ed88f6366ffb36d2b347c876a11748",
+  "expanded": "d3899b12c41939c10aaa8f45c57a38fa5cdb0305a758653ded70ffff070e0428",
   "expandedModel": {
     "dialect": "postgres",
+    "enums": [
+      {
+        "name": "ProjectStatus",
+        "uses": [
+          {
+            "column": "status",
+            "kind": "column",
+            "table": "project",
+            "target": "Project.status"
+          }
+        ],
+        "values": [
+          "active",
+          "archived"
+        ]
+      }
+    ],
     "extensions": [
       "pgcrypto"
     ],
@@ -243,7 +260,7 @@
     "version": 1
   },
   "from": "9e62cbc6996346c88fa48883e277d23832d036c01feb3312e3913c9d512848cb",
-  "hash": "5fe9496f72d117b668205358eb3674fcecc932592360657c40488dfc83dee6ab",
+  "hash": "455a73c52ba443b2c43b8fce884b1152ad4b4c9e0d9e957434185a847ce47688",
   "renames": [
     "task.title=task.summary"
   ],
@@ -432,9 +449,26 @@
       "transactional": true
     }
   ],
-  "to": "a825e357228e71f2555cccb5b16d72a03cb0d4305ed7934a8de46e1a67696042",
+  "to": "46863bf0e3e95753d8f9f6765259211a667b860936316b33008c9dc84eea333a",
   "toModel": {
     "dialect": "postgres",
+    "enums": [
+      {
+        "name": "ProjectStatus",
+        "uses": [
+          {
+            "column": "status",
+            "kind": "column",
+            "table": "project",
+            "target": "Project.status"
+          }
+        ],
+        "values": [
+          "active",
+          "archived"
+        ]
+      }
+    ],
     "extensions": [
       "pgcrypto"
     ],

@@ -157,6 +157,9 @@ func (d *differ) expandedModel() (*Model, error) {
 	}
 	// Every new seed row is inserted in expand (#625).
 	m.Rows = append(m.Rows, d.to.Rows...)
+	// Expand carries every enum wire-contract hazard, so the expanded model
+	// holds the new model's enum snapshots (D31, #647).
+	m.Enums = cloneEnums(d.to.Enums)
 
 	m.sort()
 	return m, nil

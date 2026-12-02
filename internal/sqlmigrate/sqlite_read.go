@@ -137,6 +137,7 @@ func ReadDatabase(in *Inspection, schema *Model, renames []Rename, drops []Drop)
 	}
 	m.Graphs = r.graphs(m)
 	m.RawSQL = r.ranRawSQL()
+	m.Enums = r.enums(m)
 	m.sort()
 	return &Database{Model: m, Drops: steps}, nil
 }
@@ -1027,6 +1028,70 @@ next:
 			graph.Members = append(graph.Members, fm)
 		}
 		out = append(out, graph)
+	}
+	return out
+}
+
+// enums carries each enum of the schema whose referenced tables and columns
+// the file holds, under the file's table and column names (D31, #647). When a
+// matching column in the file carries a CHECK (... IN (...)) constraint, its
+// values reflect what the file enforces; otherwise the schema's values stand.
+func (r *databaseReader) enums(m *Model) []*Enum {
+	if len(r.schema.Enums) == 0 {
+		return nil
+	}
+	byPeer := map[string]*Table{}
+	for _, t := range m.Tables {
+		byPeer[r.peerName(t.Name)] = t
+	}
+	var out []*Enum
+	for _, se := range r.schema.Enums {
+		var uses []*EnumUse
+		var checkValues []string
+		for _, u := range se.Uses {
+			if u.Table == "" {
+				cp := *u
+				uses = append(uses, &cp)
+				continue
+			}
+			ft := byPeer[u.Table]
+			if ft == nil {
+				continue
+			}
+			var fc *Column
+			for _, col := range ft.Columns {
+				if r.peerColumnName(ft.Name, col.Name) == u.Column {
+					fc = col
+					break
+				}
+			}
+			if fc == nil {
+				continue
+			}
+			uses = append(uses, &EnumUse{
+				Kind:   u.Kind,
+				Table:  ft.Name,
+				Column: fc.Name,
+				Target: u.Target,
+			})
+			for _, ck := range ft.Checks {
+				if ck.Column == fc.Name && len(ck.In) > 0 {
+					checkValues = append(checkValues, ck.In...)
+				}
+			}
+		}
+		if len(se.Uses) > 0 && len(uses) == 0 {
+			continue
+		}
+		values := slices.Clone(se.Values)
+		if len(checkValues) > 0 {
+			values = uniqueSortedStrings(checkValues)
+		}
+		out = append(out, &Enum{
+			Name:   se.Name,
+			Values: values,
+			Uses:   uses,
+		})
 	}
 	return out
 }
