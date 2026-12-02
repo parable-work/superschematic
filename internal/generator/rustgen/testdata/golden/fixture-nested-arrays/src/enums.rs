@@ -3,11 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// The shade of one grid cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shade {
-    #[serde(rename = "light")]
     Light,
-    #[serde(rename = "dark")]
     Dark,
 }
 
@@ -19,6 +17,44 @@ impl Shade {
             Self::Light => "light",
             Self::Dark => "dark",
         }
+    }
+}
+
+impl Serialize for Shade {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Shade {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["light", "dark"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = Shade;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for Shade")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "light" => Ok(Shade::Light),
+                    "dark" => Ok(Shade::Dark),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
     }
 }
 

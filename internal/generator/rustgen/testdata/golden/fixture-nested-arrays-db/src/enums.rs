@@ -3,11 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// The state of one board cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CellState {
-    #[serde(rename = "empty")]
     Empty,
-    #[serde(rename = "filled")]
     Filled,
 }
 
@@ -19,6 +17,44 @@ impl CellState {
             Self::Empty => "empty",
             Self::Filled => "filled",
         }
+    }
+}
+
+impl Serialize for CellState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CellState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["empty", "filled"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = CellState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for CellState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "empty" => Ok(CellState::Empty),
+                    "filled" => Ok(CellState::Filled),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
     }
 }
 

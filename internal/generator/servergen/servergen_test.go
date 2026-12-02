@@ -1503,6 +1503,12 @@ func TestToolchainPinsMatchToolsEnv(t *testing.T) {
 	if pins["RUST_VERSION"] != servergen.RustVersion {
 		t.Errorf("tools.env pins Rust %s; servergen.RustVersion is %s", pins["RUST_VERSION"], servergen.RustVersion)
 	}
+	if pins["RUST_CRANELIFT_NIGHTLY"] != servergen.RustCraneliftNightly {
+		t.Errorf("tools.env pins Rust Cranelift nightly %s; servergen.RustCraneliftNightly is %s", pins["RUST_CRANELIFT_NIGHTLY"], servergen.RustCraneliftNightly)
+	}
+	if pins["RUST_CRANELIFT_NIGHTLY"] != local.DefaultRustCraneliftNightly {
+		t.Errorf("tools.env pins Rust Cranelift nightly %s; local.DefaultRustCraneliftNightly is %s", pins["RUST_CRANELIFT_NIGHTLY"], local.DefaultRustCraneliftNightly)
+	}
 	if pins["BUN_VERSION"] != servergen.BunVersion {
 		t.Errorf("tools.env pins Bun %s; servergen.BunVersion is %s", pins["BUN_VERSION"], servergen.BunVersion)
 	}

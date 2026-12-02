@@ -10,6 +10,9 @@ publish.workspace = true
 
 [features]
 default = []
+# Opt-in Cranelift JIT acceleration for runtime-mode validation and filter
+# evaluation on native hosts (pre-compiled per published model).
+jit = ["superschematic-rules-handler/jit"]
 # The runtime store in a Postgres database, whose publish runs the Go runner,
 # superschematic-migrate, beside it.
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]

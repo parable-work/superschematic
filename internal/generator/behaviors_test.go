@@ -59,7 +59,7 @@ func TestTypesGeneratorRendersBehaviors(t *testing.T) {
 	}{
 		{filepath.Join(TypesDir(root, LangGo, "tracker"), "behaviors.go"), []string{"type TicketBehaviors struct {", "AcmeRating TicketAcmeRating `json:\"acme.Rating\"`", "TicketStateInProgress TicketState = \"in-progress\""}},
 		{filepath.Join(TypesDir(root, LangTypeScript, "tracker"), "types", "behaviors.ts"), []string{"export interface TicketBehaviors {", "readonly 'acme.Rating': {", "export type TicketState = 'open' | 'in-progress' | 'done' | 'dropped';"}},
-		{filepath.Join(TypesDir(root, LangRust, "tracker"), "src", "behaviors.rs"), []string{"pub struct TicketBehaviors {", "#[serde(rename = \"acme.Rating\")]\n    pub acme_rating: TicketAcmeRating,"}},
+		{filepath.Join(TypesDir(root, LangRust, "tracker"), "src", "behaviors.rs"), []string{"pub struct TicketBehaviors {", "pub acme_rating: TicketAcmeRating,", `state.serialize_field("acme.Rating", &self.acme_rating)?;`, `"acme.Rating" => Ok(Field::`}},
 		{python[0], []string{"class TicketBehaviors(BaseModel):", "acme_rating: TicketAcmeRating = Field(..., alias=\"acme.Rating\""}},
 	} {
 		data, err := os.ReadFile(tc.path)

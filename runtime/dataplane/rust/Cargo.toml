@@ -1,0 +1,71 @@
+[package]
+name = "superschematic-dataplane-jit"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.99.0"
+authors = ["Parable Work, Inc."]
+description = "Cranelift-powered schema-compiled data-plane runtime for superschematic IR and Arrow projections"
+license = "Apache-2.0"
+repository = "https://github.com/parable-work/superschematic"
+
+# Standalone crate: consumers depend on it by path or published version, so it
+# carries its own lockfile and dependency versions instead of inheriting a
+# workspace's.
+[workspace]
+
+[lib]
+name = "superschematic_dataplane_jit"
+
+[features]
+default = ["arrow", "aot"]
+# Streaming JSONL -> Apache Arrow RecordBatch sink and Arrow projection loader.
+arrow = ["dep:arrow-array", "dep:arrow-buffer", "dep:arrow-schema"]
+# Ahead-of-time native object (.o) emission via cranelift-object (with x86 + arm64 cross-compile).
+aot = ["dep:cranelift-object", "cranelift-codegen/x86", "cranelift-codegen/arm64"]
+
+[dependencies]
+# Cranelift compiler backend (Apache-2.0 WITH LLVM-exception): pure-Rust SSA IR
+# frontend, retargetable code generator, native ISA probing, in-memory JIT, and
+# optional AOT object emission.
+cranelift-codegen = "0.138.0"
+cranelift-frontend = "0.138.0"
+cranelift-jit = "0.138.0"
+cranelift-module = "0.138.0"
+cranelift-native = "0.138.0"
+cranelift-object = { version = "0.138.0", optional = true }
+target-lexicon = "0.13"
+
+# Shared validation error types, patterns, and code-point helpers matching the
+# generated Rust validators and cross-language parity corpus.
+superschematic-schema-runtime = { version = "0.0.0", path = "../../schema/rust" }
+
+# IR and Arrow projection JSON deserialization, and cold-path error helpers.
+regex = "1.12"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+sha2 = "0.11.1"
+
+# Optional Apache Arrow columnar sink (Apache-2.0 AND MIT).
+arrow-array = { version = "60.2.0", optional = true }
+arrow-buffer = { version = "60.2.0", optional = true }
+arrow-schema = { version = "60.2.0", optional = true }
+
+[dev-dependencies]
+# Reference object-file parser to verify AOT .o symbols emitted by cranelift-object.
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "macho", "coff"] }
+
+[[test]]
+name = "arrow_pipeline"
+required-features = ["arrow"]
+
+[[test]]
+name = "aot_object"
+required-features = ["aot"]
+
+[[example]]
+name = "bench"
+required-features = ["arrow"]
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cognitive_complexity = "warn"

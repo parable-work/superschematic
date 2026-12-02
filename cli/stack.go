@@ -285,6 +285,7 @@ type stackDevFlags struct {
 	namingPath  string
 	removeData  bool
 	buildSites  bool
+	rustCodegen string
 }
 
 func newStackDevCmd(a *app) *cobra.Command {
@@ -366,6 +367,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
 	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
+	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; also set via SUPERSCHEMATIC_RUST_CODEGEN)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
 	cmd.Flags().BoolVar(&flags.removeData, "remove-database", false, "")
@@ -453,9 +455,10 @@ func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) erro
 // The local provisioner's optional methods stack dev uses: where it
 // writes, the wait on its servers, and the removal of the containers.
 type (
-	outputSetter interface{ SetOutput(io.Writer) }
-	siteBuilder  interface{ SetBuildSites(bool) }
-	waiter       interface {
+	outputSetter      interface{ SetOutput(io.Writer) }
+	siteBuilder       interface{ SetBuildSites(bool) }
+	rustCodegenSetter interface{ SetRustCodegen(string) }
+	waiter            interface {
 		Wait(context.Context, registry.ProvisionRequest) error
 	}
 	purger interface {
@@ -467,6 +470,14 @@ type (
 const cleanupTimeout = 2 * time.Minute
 
 func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) error {
+	rustCodegen := flags.rustCodegen
+	if rustCodegen != "" {
+		validated, err := local.ValidateRustCodegen(rustCodegen)
+		if err != nil {
+			return err
+		}
+		rustCodegen = validated
+	}
 	p, err := openStackProject(cmd, a, dir, flags.out, flags.namingPath)
 	if err != nil {
 		return err
@@ -505,6 +516,11 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		s.SetBuildSites(flags.buildSites)
 	} else {
 		devSites = false
+	}
+	if rustCodegen != "" {
+		if s, ok := prov.(rustCodegenSetter); ok {
+			s.SetRustCodegen(rustCodegen)
+		}
 	}
 	buildEnv, err := releaseBuildEnv(cmd.Context(), p.names, env, out)
 	if err != nil {

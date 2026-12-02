@@ -459,3 +459,88 @@ func TestRustIdentifiersEscapeKeywords(t *testing.T) {
 		t.Errorf("toRustModuleName(super) = %q", got)
 	}
 }
+
+func TestCryptoDependenciesAreGatedOnSchemaFeatures(t *testing.T) {
+	clock := codegen.DefaultClock()
+
+	cases := []struct {
+		name           string
+		endpoint       apigen.EndpointInfo
+		wantEncrypted  bool
+		wantIdempotent bool
+		wantDeps       []string
+		forbidDeps     []string
+	}{
+		{
+			name:           "plain endpoint drops crypto and rand",
+			endpoint:       apigen.EndpointInfo{Name: "getItem", Namespace: "items", Path: "/api/items", Method: "GET", OutputType: "string"},
+			wantEncrypted:  false,
+			wantIdempotent: false,
+			forbidDeps:     []string{"aes-gcm", "base64", "rand", "rsa", "sha2"},
+		},
+		{
+			name:           "idempotent endpoint pulls only rand",
+			endpoint:       apigen.EndpointInfo{Name: "createItem", Namespace: "items", Path: "/api/items", Method: "POST", OutputType: "string", Idempotent: &ir.IdempotentConfig{}},
+			wantEncrypted:  false,
+			wantIdempotent: true,
+			wantDeps:       []string{`rand = "0.8"`},
+			forbidDeps:     []string{"aes-gcm", "base64", "rsa", "sha2"},
+		},
+		{
+			name:           "encrypted POST endpoint pulls crypto suite",
+			endpoint:       apigen.EndpointInfo{Name: "storeSecret", Namespace: "secrets", Path: "/api/secrets", Method: "POST", OutputType: "string", Encrypted: true},
+			wantEncrypted:  true,
+			wantIdempotent: false,
+			wantDeps:       []string{`base64 = "0.22"`, `aes-gcm = "0.10"`, `rsa = { version = "0.9"`, `sha2 = "0.10.9"`, `rand = "0.8"`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			apiOutput := &apigen.APIOutput{
+				SchemaName: "gated-api",
+				Endpoints:  []apigen.EndpointInfo{tc.endpoint},
+			}
+			sdkOutput, err := Generate(apiOutput, "gated-api-sdk", "gated-api-types", clock)
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if sdkOutput.HasEncryptedEndpoints != tc.wantEncrypted {
+				t.Fatalf("HasEncryptedEndpoints = %t, want %t", sdkOutput.HasEncryptedEndpoints, tc.wantEncrypted)
+			}
+			if sdkOutput.HasIdempotentEndpoints != tc.wantIdempotent {
+				t.Fatalf("HasIdempotentEndpoints = %t, want %t", sdkOutput.HasIdempotentEndpoints, tc.wantIdempotent)
+			}
+			outDir := t.TempDir()
+			if err := WriteSDKWithTools(sdkOutput, nil, outDir, t.TempDir(), clock); err != nil {
+				t.Fatalf("WriteSDKWithTools: %v", err)
+			}
+			cargoBytes, err := os.ReadFile(filepath.Join(outDir, "Cargo.toml"))
+			if err != nil {
+				t.Fatalf("read Cargo.toml: %v", err)
+			}
+			cargo := string(cargoBytes)
+			for _, dep := range tc.wantDeps {
+				if !strings.Contains(cargo, dep) {
+					t.Errorf("Cargo.toml missing expected dependency %q:\n%s", dep, cargo)
+				}
+			}
+			for _, dep := range tc.forbidDeps {
+				if strings.Contains(cargo, dep) {
+					t.Errorf("Cargo.toml unexpectedly contains %q:\n%s", dep, cargo)
+				}
+			}
+			runtimeBytes, err := os.ReadFile(filepath.Join(outDir, "src", "runtime.rs"))
+			if err != nil {
+				t.Fatalf("read src/runtime.rs: %v", err)
+			}
+			runtimeSrc := string(runtimeBytes)
+			if strings.Contains(runtimeSrc, "pub fn encrypt_request_payload(") != tc.wantEncrypted {
+				t.Errorf("runtime.rs encrypt_request_payload presence mismatch (want %t)", tc.wantEncrypted)
+			}
+			if strings.Contains(runtimeSrc, "pub fn idempotency_key(") != tc.wantIdempotent {
+				t.Errorf("runtime.rs idempotency_key presence mismatch (want %t)", tc.wantIdempotent)
+			}
+		})
+	}
+}

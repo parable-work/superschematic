@@ -7,13 +7,12 @@ use serde::{Deserialize, Serialize};
 {{- with rustDoc .Doc 0}}
 {{.}}
 {{- end}}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum {{$enumName}} {
 {{- range .Values}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
-    #[serde(rename = "{{escapeString .Value}}")]
     {{rustEnumVariant .Name}},
 {{- end}}
 }
@@ -29,6 +28,8 @@ impl {{$enumName}} {
         }
     }
 }
+
+{{emitEnumSerde .}}
 
 impl std::fmt::Display for {{$enumName}} {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

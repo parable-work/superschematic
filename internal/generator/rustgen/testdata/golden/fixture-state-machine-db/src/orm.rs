@@ -51,86 +51,398 @@ use crate::types::*;
 /// next pass. Its escalation is null until it is raised, and once
 /// acknowledged only returns to null. Its account's status is an enum of
 /// another service.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketRow {
     pub id: IdentityUUID,
     pub subject: String,
     pub state: TicketState,
-    #[serde(default)]
     pub review: Option<ReviewOutcome>,
-    #[serde(default)]
     pub escalation: Option<Escalation>,
-    #[serde(rename = "accountStatus")]
     pub account_status: AccountStatus,
-    #[serde(default, rename = "signOff")]
     pub sign_off: Option<SignOff>,
-    #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
+}
+
+impl Serialize for TicketRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TicketRow", 8)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("subject", &self.subject)?;
+        state.serialize_field("state", &self.state)?;
+        state.serialize_field("review", &self.review)?;
+        state.serialize_field("escalation", &self.escalation)?;
+        state.serialize_field("accountStatus", &self.account_status)?;
+        state.serialize_field("signOff", &self.sign_off)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "subject", "state", "review", "escalation", "accountStatus", "signOff", "updatedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "subject" => Ok(Field::F1),
+                    "state" => Ok(Field::F2),
+                    "review" => Ok(Field::F3),
+                    "escalation" => Ok(Field::F4),
+                    "accountStatus" => Ok(Field::F5),
+                    "signOff" => Ok(Field::F6),
+                    "updatedAt" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<TicketState> = None;
+                let mut f_3: Option<Option<ReviewOutcome>> = None;
+                let mut f_4: Option<Option<Escalation>> = None;
+                let mut f_5: Option<AccountStatus> = None;
+                let mut f_6: Option<Option<SignOff>> = None;
+                let mut f_7: Option<TemporalDateTime> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("review"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("escalation"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("accountStatus"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("signOff"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("subject"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("state"))?;
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("accountStatus"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("updatedAt"))?;
+                Ok(TicketRow {
+                    id: f_0,
+                    subject: f_1,
+                    state: f_2,
+                    review: f_3,
+                    escalation: f_4,
+                    account_status: f_5,
+                    sign_off: f_6,
+                    updated_at: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Ticket` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub subject: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<TicketState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewOutcome>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation: Option<Escalation>,
-    #[serde(rename = "accountStatus", skip_serializing_if = "Option::is_none")]
     pub account_status: Option<AccountStatus>,
-    #[serde(rename = "signOff", skip_serializing_if = "Option::is_none")]
     pub sign_off: Option<SignOff>,
 }
 
+impl Serialize for TicketCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        if self.escalation.is_some() {
+            len += 1;
+        }
+        if self.account_status.is_some() {
+            len += 1;
+        }
+        if self.sign_off.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("subject", &self.subject)?;
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        if let Some(ref value) = self.escalation {
+            state.serialize_field("escalation", value)?;
+        }
+        if let Some(ref value) = self.account_status {
+            state.serialize_field("accountStatus", value)?;
+        }
+        if let Some(ref value) = self.sign_off {
+            state.serialize_field("signOff", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Ticket` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TicketUpdate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<TicketState>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Option<ReviewOutcome>>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation: Option<Option<Escalation>>,
-    #[serde(rename = "accountStatus", skip_serializing_if = "Option::is_none")]
     pub account_status: Option<AccountStatus>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "signOff", skip_serializing_if = "Option::is_none")]
     pub sign_off: Option<Option<SignOff>>,
+}
+
+impl Serialize for TicketUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        if self.escalation.is_some() {
+            len += 1;
+        }
+        if self.account_status.is_some() {
+            len += 1;
+        }
+        if self.sign_off.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketUpdate", len)?;
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        if let Some(ref value) = self.escalation {
+            state.serialize_field("escalation", value)?;
+        }
+        if let Some(ref value) = self.account_status {
+            state.serialize_field("accountStatus", value)?;
+        }
+        if let Some(ref value) = self.sign_off {
+            state.serialize_field("signOff", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Ticket` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TicketFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<orm::Text<TicketState>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<orm::Text<ReviewOutcome>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation: Option<orm::Text<Escalation>>,
-    #[serde(rename = "accountStatus", skip_serializing_if = "Option::is_none")]
     pub account_status: Option<orm::Text<AccountStatus>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<TicketFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<TicketFilter>,
+}
+
+impl Serialize for TicketFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.review.is_some() {
+            len += 1;
+        }
+        if self.escalation.is_some() {
+            len += 1;
+        }
+        if self.account_status.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.review {
+            state.serialize_field("review", value)?;
+        }
+        if let Some(ref value) = self.escalation {
+            state.serialize_field("escalation", value)?;
+        }
+        if let Some(ref value) = self.account_status {
+            state.serialize_field("accountStatus", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// The tables of `fixture-state-machine-db` and the clauses their statements are written

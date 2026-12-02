@@ -596,8 +596,8 @@ payload with an extra `colour` key, in each language:
   </TabItem>
 </Tabs>
 
-`@denyUnknownFields` is the Rust half alone: it adds
-`#[serde(deny_unknown_fields)]` and changes no other language.
+`@denyUnknownFields` is the Rust half alone: the generated `Deserialize`
+implementation refuses undeclared keys, and no other language changes.
 
 ## Lenient decoding
 

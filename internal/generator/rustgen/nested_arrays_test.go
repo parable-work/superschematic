@@ -60,7 +60,8 @@ func TestListsOfUnionsAndJSONRender(t *testing.T) {
 	}
 	for _, want := range []string{
 		"use crate::unions::*;",
-		"#[serde(deny_unknown_fields)]\npub struct Ledger {",
+		"pub struct Ledger {",
+		"_ => Err(E::unknown_field(value, FIELDS)),",
 		"    pub payments: Vec<Vec<Payment>>,\n",
 		"    pub cells: Vec<Vec<GenericJSON>>,\n",
 	} {

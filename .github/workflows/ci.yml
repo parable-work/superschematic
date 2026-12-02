@@ -1158,21 +1158,23 @@ jobs:
           uv run --python 3.9 --isolated pytest -q
 
   rust:
-    # Two parts, a job each. The http runtime is linted and tested on
+    # Three parts, a job each. The http runtime is linted and tested on
     # every feature combination a server builds it with, thirty-odd cargo
     # runs that each build the crate again, ten minutes of them in one job
     # and under one of tests. http runs the runtime alone and with its
     # client, identity, postgres and logging; stores the combinations with
-    # a bucket, a memory store, trace export and sqlite, and the three
-    # small crates. Each keeps a Rust cache of its own, since each builds
-    # the dependencies with features the other does not.
+    # a bucket, a memory store, trace export and sqlite, and the schema and
+    # migration crates; dataplane runs the Cranelift data-plane runtime
+    # across its feature combinations (default, minimal, arrow, aot, and
+    # serde_json lossless unification). Each keeps a Rust cache of its own,
+    # since each builds dependencies with features the others do not.
     name: rust (${{ matrix.part }})
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        part: [http, stores]
+        part: [http, stores, dataplane]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1192,11 +1194,13 @@ jobs:
             runtime/http/rust
             runtime/schema/rust
             runtime/migrate/rust
+            runtime/dataplane/rust
           key: ${{ matrix.part }}
           # Outside a pull request alone (rules-rust says why).
           save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Start Valkey
+        if: matrix.part != 'dataplane'
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
         # (D75) run against it, in database 1, and skip without it.
         run: |
@@ -1289,6 +1293,20 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
+          cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+
+      - name: dataplane JIT runtime fmt / clippy / test
+        if: matrix.part == 'dataplane'
+        working-directory: runtime/dataplane/rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --no-default-features -- -D warnings
+          cargo clippy --all-targets --no-default-features --features arrow -- -D warnings
+          cargo clippy --all-targets --no-default-features --features aot -- -D warnings
+          cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
+          cargo test
+          cargo test --no-default-features
           cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
 
   rules-rust:

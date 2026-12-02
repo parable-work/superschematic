@@ -75,6 +75,15 @@ type SDKOutput struct {
 	// client then carries the request-body shaper the dispatch sends a
 	// call's body through. The build sets it after Generate.
 	MCPDispatch bool
+	// HasEncryptedEndpoints reports whether an operation encrypts its request
+	// body; Cargo.toml then depends on aes-gcm, base64, rand, rsa and sha2,
+	// src/runtime.rs carries the encryption types and helper, and src/lib.rs
+	// exports them.
+	HasEncryptedEndpoints bool
+	// HasIdempotentEndpoints reports whether an operation carries @idempotent
+	// (D140); Cargo.toml then depends on rand and src/runtime.rs carries
+	// idempotency_key.
+	HasIdempotentEndpoints bool
 }
 
 // NamespaceInfo represents a namespace with its endpoints.
@@ -533,6 +542,12 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.Filter != nil {
 			output.HasFilteredEndpoints = true
+		}
+		if converted.HasEncryptedBody {
+			output.HasEncryptedEndpoints = true
+		}
+		if converted.Idempotent {
+			output.HasIdempotentEndpoints = true
 		}
 		if marker != nil {
 			behaviorEndpoints[endpoint.HandlerName] = converted

@@ -62,6 +62,11 @@ const RustVersion = "1.99.0"
 // tools.env's TOPCOAT_CLI_VERSION (#654).
 const TopcoatCLIVersion = "0.12.1"
 
+// RustCraneliftNightly is the opt-in nightly toolchain pinned in tools.env
+// (RUST_CRANELIFT_NIGHTLY) for local rustc_codegen_cranelift dev builds.
+// Production images and release builds always remain on stable RustVersion.
+const RustCraneliftNightly = "nightly-2026-12-01"
+
 // The files of an entrypoint module.
 const (
 	MainFile         = "main.go"

@@ -17,11 +17,15 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 httpdate = "1.0"
 regex = "1.12"
 thiserror = "2.0"
+{{- if .HasEncryptedEndpoints}}
 base64 = "0.22"
 aes-gcm = "0.10"
-rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = "0.10.9"
+{{- end}}
+{{- if or .HasEncryptedEndpoints .HasIdempotentEndpoints}}
+rand = "0.8"
+{{- end}}
 {{- if .HasPathParams}}
 percent-encoding = "2.3"
 {{- end}}

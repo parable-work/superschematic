@@ -5,16 +5,135 @@ use crate::scalars::*;
 
 /// One message per file row deleted, or upload never completed, naming its
 /// object, which the build fills.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentReleased {
     /// The object the file named.
-    #[serde(rename = "objectKey")]
     pub object_key: String,
     /// The SHA-256 of its bytes.
-    #[serde(default, rename = "contentHash", skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<CryptoSHA256>,
     /// Why: detached, a file row deleted; expired, an upload never completed.
     pub reason: String,
+}
+
+impl Serialize for AttachmentReleased {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.content_hash.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("AttachmentReleased", len)?;
+        state.serialize_field("objectKey", &self.object_key)?;
+        if let Some(ref value) = self.content_hash {
+            state.serialize_field("contentHash", value)?;
+        }
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for AttachmentReleased {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["objectKey", "contentHash", "reason"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "objectKey" => Ok(Field::F0),
+                    "contentHash" => Ok(Field::F1),
+                    "reason" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = AttachmentReleased;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct AttachmentReleased")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<Option<CryptoSHA256>> = None;
+                let mut f_2: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("objectKey"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("contentHash"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reason"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("objectKey"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("reason"))?;
+                Ok(AttachmentReleased {
+                    object_key: f_0,
+                    content_hash: f_1,
+                    reason: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("AttachmentReleased", FIELDS, StructVisitor)
+    }
 }
 
 fn default_note_audience() -> String {
@@ -31,29 +150,225 @@ fn default_note_effective_agents() -> String {
 
 /// A note, which its owner may keep to themselves, and which points at
 /// tickets and other notes alone.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Note {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
     pub owner: IdentityUUID,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
     /// Who may see the row: everyone, private (its owner alone), named (its owner and audienceNamed) or inherit (what its parent sees) (D156).
-    #[serde(default = "default_note_audience")]
     pub audience: String,
     /// The principals a named row is visible to beside its owner, by their ids.
-    #[serde(default, rename = "audienceNamed", skip_serializing_if = "Option::is_none")]
     pub audience_named: Option<Vec<IdentityUUID>>,
     /// What an agent run may do with the row: followRole, readOnly or none.
-    #[serde(default = "default_note_agent_access", rename = "agentAccess")]
     pub agent_access: String,
     /// The principals the row is visible to, by their ids, or null for everyone: the audience resolved, which a trigger keeps.
-    #[serde(default, rename = "effectiveAudience", skip_serializing_if = "Option::is_none")]
     pub effective_audience: Option<Vec<IdentityUUID>>,
     /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
-    #[serde(default = "default_note_effective_agents", rename = "effectiveAgents")]
     pub effective_agents: String,
+}
+
+impl Serialize for Note {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 6_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Note", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("owner", &self.owner)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("audience", &self.audience)?;
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        state.serialize_field("agentAccess", &self.agent_access)?;
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        state.serialize_field("effectiveAgents", &self.effective_agents)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Note {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "owner", "createdAt", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "owner" => Ok(Field::F2),
+                    "createdAt" => Ok(Field::F3),
+                    "audience" => Ok(Field::F4),
+                    "audienceNamed" => Ok(Field::F5),
+                    "agentAccess" => Ok(Field::F6),
+                    "effectiveAudience" => Ok(Field::F7),
+                    "effectiveAgents" => Ok(Field::F8),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Note;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Note")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<TemporalDateTime> = None;
+                let mut f_4: Option<String> = None;
+                let mut f_5: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_6: Option<String> = None;
+                let mut f_7: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_8: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("owner"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audience"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceNamed"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("agentAccess"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAudience"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAgents"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("owner"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_4 = f_4.unwrap_or_else(default_note_audience);
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_else(default_note_agent_access);
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_else(default_note_effective_agents);
+                Ok(Note {
+                    id: f_0,
+                    title: f_1,
+                    owner: f_2,
+                    created_at: f_3,
+                    audience: f_4,
+                    audience_named: f_5,
+                    agent_access: f_6,
+                    effective_audience: f_7,
+                    effective_agents: f_8,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Note", FIELDS, StructVisitor)
+    }
 }
 
 fn default_note_attachments_state() -> String {
@@ -69,56 +384,365 @@ fn default_note_attachments_preview() -> String {
 }
 
 /// The files each Note row holds in a bucket, each naming the object that holds its bytes, which two rows may share (D154).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoteAttachments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// The Note row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
     /// The file's name, as its uploader gave it.
     pub name: String,
     /// Its media type.
-    #[serde(rename = "mediaType")]
     pub media_type: FileMediaType,
     /// Its length in bytes.
     pub size: FileSizeBytes,
     /// The SHA-256 of its bytes, 64 lowercase hex digits: declared by the upload, checked when it completes.
-    #[serde(rename = "contentHash")]
     pub content_hash: CryptoSHA256,
     /// The name of the bucket's object that holds its bytes, which a file filed onto another row shares.
-    #[serde(rename = "objectKey")]
     pub object_key: String,
     /// A caption; null for none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     /// pending while its upload is under way, ready once its bytes were checked.
-    #[serde(default = "default_note_attachments_state")]
     pub state: String,
     /// Who uploaded it, or filed it onto the row; null for no one.
-    #[serde(default, rename = "uploadedBy", skip_serializing_if = "Option::is_none")]
     pub uploaded_by: Option<IdentityUUID>,
     /// When it was uploaded, or filed onto the row.
-    #[serde(rename = "uploadedAt")]
     pub uploaded_at: TemporalDateTime,
     /// When a pending upload's URL expires; null once ready.
-    #[serde(default, rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<TemporalDateTime>,
     /// The file it was filed from, as table:key:id; null for one uploaded to the row.
-    #[serde(default, rename = "filedFrom", skip_serializing_if = "Option::is_none")]
     pub filed_from: Option<String>,
     /// Its text extraction: none, pending, done or failed, which a file processor moves.
-    #[serde(default = "default_note_attachments_extraction")]
     pub extraction: String,
     /// The text a file processor extracted; null until it has.
-    #[serde(default, rename = "extractedText", skip_serializing_if = "Option::is_none")]
     pub extracted_text: Option<String>,
     /// Its preview: none, pending, done or failed; asked on its first view.
-    #[serde(default = "default_note_attachments_preview")]
     pub preview: String,
     /// The object that holds its preview; null until made.
-    #[serde(default, rename = "previewObject", skip_serializing_if = "Option::is_none")]
     pub preview_object: Option<String>,
+}
+
+impl Serialize for NoteAttachments {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 9_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.note.is_some() {
+            len += 1;
+        }
+        if self.caption.is_some() {
+            len += 1;
+        }
+        if self.uploaded_by.is_some() {
+            len += 1;
+        }
+        if self.expires_at.is_some() {
+            len += 1;
+        }
+        if self.filed_from.is_some() {
+            len += 1;
+        }
+        if self.extracted_text.is_some() {
+            len += 1;
+        }
+        if self.preview_object.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteAttachments", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.note {
+            state.serialize_field("note", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("mediaType", &self.media_type)?;
+        state.serialize_field("size", &self.size)?;
+        state.serialize_field("contentHash", &self.content_hash)?;
+        state.serialize_field("objectKey", &self.object_key)?;
+        if let Some(ref value) = self.caption {
+            state.serialize_field("caption", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        if let Some(ref value) = self.uploaded_by {
+            state.serialize_field("uploadedBy", value)?;
+        }
+        state.serialize_field("uploadedAt", &self.uploaded_at)?;
+        if let Some(ref value) = self.expires_at {
+            state.serialize_field("expiresAt", value)?;
+        }
+        if let Some(ref value) = self.filed_from {
+            state.serialize_field("filedFrom", value)?;
+        }
+        state.serialize_field("extraction", &self.extraction)?;
+        if let Some(ref value) = self.extracted_text {
+            state.serialize_field("extractedText", value)?;
+        }
+        state.serialize_field("preview", &self.preview)?;
+        if let Some(ref value) = self.preview_object {
+            state.serialize_field("previewObject", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteAttachments {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "note", "name", "mediaType", "size", "contentHash", "objectKey", "caption", "state", "uploadedBy", "uploadedAt", "expiresAt", "filedFrom", "extraction", "extractedText", "preview", "previewObject"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            F14,
+            F15,
+            F16,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "note" => Ok(Field::F1),
+                    "name" => Ok(Field::F2),
+                    "mediaType" => Ok(Field::F3),
+                    "size" => Ok(Field::F4),
+                    "contentHash" => Ok(Field::F5),
+                    "objectKey" => Ok(Field::F6),
+                    "caption" => Ok(Field::F7),
+                    "state" => Ok(Field::F8),
+                    "uploadedBy" => Ok(Field::F9),
+                    "uploadedAt" => Ok(Field::F10),
+                    "expiresAt" => Ok(Field::F11),
+                    "filedFrom" => Ok(Field::F12),
+                    "extraction" => Ok(Field::F13),
+                    "extractedText" => Ok(Field::F14),
+                    "preview" => Ok(Field::F15),
+                    "previewObject" => Ok(Field::F16),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = NoteAttachments;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct NoteAttachments")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<Option<Note>> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<FileMediaType> = None;
+                let mut f_4: Option<FileSizeBytes> = None;
+                let mut f_5: Option<CryptoSHA256> = None;
+                let mut f_6: Option<String> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<String> = None;
+                let mut f_9: Option<Option<IdentityUUID>> = None;
+                let mut f_10: Option<TemporalDateTime> = None;
+                let mut f_11: Option<Option<TemporalDateTime>> = None;
+                let mut f_12: Option<Option<String>> = None;
+                let mut f_13: Option<String> = None;
+                let mut f_14: Option<Option<String>> = None;
+                let mut f_15: Option<String> = None;
+                let mut f_16: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("note"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mediaType"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("size"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("contentHash"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("objectKey"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("caption"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("uploadedBy"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("uploadedAt"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("expiresAt"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("filedFrom"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("extraction"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::F14 => {
+                            if f_14.is_some() {
+                                return Err(serde::de::Error::duplicate_field("extractedText"));
+                            }
+                            f_14 = Some(map.next_value()?);
+                        }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("preview"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
+                        Field::F16 => {
+                            if f_16.is_some() {
+                                return Err(serde::de::Error::duplicate_field("previewObject"));
+                            }
+                            f_16 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("mediaType"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("size"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("contentHash"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("objectKey"))?;
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_else(default_note_attachments_state);
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.ok_or_else(|| serde::de::Error::missing_field("uploadedAt"))?;
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_else(default_note_attachments_extraction);
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_else(default_note_attachments_preview);
+                let f_16 = f_16.unwrap_or_default();
+                Ok(NoteAttachments {
+                    id: f_0,
+                    note: f_1,
+                    name: f_2,
+                    media_type: f_3,
+                    size: f_4,
+                    content_hash: f_5,
+                    object_key: f_6,
+                    caption: f_7,
+                    state: f_8,
+                    uploaded_by: f_9,
+                    uploaded_at: f_10,
+                    expires_at: f_11,
+                    filed_from: f_12,
+                    extraction: f_13,
+                    extracted_text: f_14,
+                    preview: f_15,
+                    preview_object: f_16,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("NoteAttachments", FIELDS, StructVisitor)
+    }
 }
 
 fn default_note_references_role() -> String {
@@ -126,60 +750,486 @@ fn default_note_references_role() -> String {
 }
 
 /// The rows each Note row points at, by their table and key, each with a role, which a target's delete clears (D154).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoteReferences {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// The Note row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
     /// The target's table, by its type's name.
-    #[serde(rename = "targetTable")]
     pub target_table: String,
     /// The target's key as the database writes it as text.
-    #[serde(rename = "targetKey")]
     pub target_key: String,
     /// The reference's role, a label the app gives it; empty for none.
-    #[serde(default = "default_note_references_role")]
     pub role: String,
     /// Who added it; null for no one.
-    #[serde(default, rename = "addedBy", skip_serializing_if = "Option::is_none")]
     pub added_by: Option<IdentityUUID>,
     /// When it was added.
-    #[serde(rename = "addedAt")]
     pub added_at: TemporalDateTime,
+}
+
+impl Serialize for NoteReferences {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.note.is_some() {
+            len += 1;
+        }
+        if self.added_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteReferences", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.note {
+            state.serialize_field("note", value)?;
+        }
+        state.serialize_field("targetTable", &self.target_table)?;
+        state.serialize_field("targetKey", &self.target_key)?;
+        state.serialize_field("role", &self.role)?;
+        if let Some(ref value) = self.added_by {
+            state.serialize_field("addedBy", value)?;
+        }
+        state.serialize_field("addedAt", &self.added_at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteReferences {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "note", "targetTable", "targetKey", "role", "addedBy", "addedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "note" => Ok(Field::F1),
+                    "targetTable" => Ok(Field::F2),
+                    "targetKey" => Ok(Field::F3),
+                    "role" => Ok(Field::F4),
+                    "addedBy" => Ok(Field::F5),
+                    "addedAt" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = NoteReferences;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct NoteReferences")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<Option<Note>> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<String> = None;
+                let mut f_5: Option<Option<IdentityUUID>> = None;
+                let mut f_6: Option<TemporalDateTime> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("note"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetTable"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("addedBy"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("addedAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("targetTable"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("targetKey"))?;
+                let f_4 = f_4.unwrap_or_else(default_note_references_role);
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("addedAt"))?;
+                Ok(NoteReferences {
+                    id: f_0,
+                    note: f_1,
+                    target_table: f_2,
+                    target_key: f_3,
+                    role: f_4,
+                    added_by: f_5,
+                    added_at: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("NoteReferences", FIELDS, StructVisitor)
+    }
 }
 
 /// One message per reference a target's delete cleared, which the build
 /// fills: the row that held it, the row deleted and the role.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceCleared {
     /// The table of the row that held the reference, by its type's name.
-    #[serde(rename = "holderTable")]
     pub holder_table: String,
     /// That row's key as the database writes it as text.
-    #[serde(rename = "holderKey")]
     pub holder_key: String,
     /// The deleted row's table, by its type's name.
-    #[serde(rename = "targetTable")]
     pub target_table: String,
     /// The deleted row's key as text.
-    #[serde(rename = "targetKey")]
     pub target_key: String,
     /// The reference's role; empty for none.
     pub role: String,
 }
 
+impl Serialize for ReferenceCleared {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("ReferenceCleared", 5)?;
+        state.serialize_field("holderTable", &self.holder_table)?;
+        state.serialize_field("holderKey", &self.holder_key)?;
+        state.serialize_field("targetTable", &self.target_table)?;
+        state.serialize_field("targetKey", &self.target_key)?;
+        state.serialize_field("role", &self.role)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ReferenceCleared {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["holderTable", "holderKey", "targetTable", "targetKey", "role"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "holderTable" => Ok(Field::F0),
+                    "holderKey" => Ok(Field::F1),
+                    "targetTable" => Ok(Field::F2),
+                    "targetKey" => Ok(Field::F3),
+                    "role" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = ReferenceCleared;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct ReferenceCleared")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("holderTable"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("holderKey"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetTable"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("holderTable"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("holderKey"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("targetTable"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("targetKey"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("role"))?;
+                Ok(ReferenceCleared {
+                    holder_table: f_0,
+                    holder_key: f_1,
+                    target_table: f_2,
+                    target_key: f_3,
+                    role: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("ReferenceCleared", FIELDS, StructVisitor)
+    }
+}
+
 /// A ticket: a conversation whose messages carry attachment blocks,
 /// references to rows of any table, and files of at most 1 MiB, 4 MiB and
 /// ten files a ticket.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ticket {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for Ticket {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Ticket", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Ticket {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "_version" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Ticket;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Ticket")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.unwrap_or_default();
+                Ok(Ticket {
+                    id: f_0,
+                    title: f_1,
+                    version: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Ticket", FIELDS, StructVisitor)
+    }
 }
 
 fn default_ticket_attachments_state() -> String {
@@ -195,316 +1245,2464 @@ fn default_ticket_attachments_preview() -> String {
 }
 
 /// The files each Ticket row holds in a bucket, each naming the object that holds its bytes, which two rows may share (D154).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketAttachments {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The file's name, as its uploader gave it.
     pub name: String,
     /// Its media type.
-    #[serde(rename = "mediaType")]
     pub media_type: FileMediaType,
     /// Its length in bytes.
     pub size: FileSizeBytes,
     /// The SHA-256 of its bytes, 64 lowercase hex digits: declared by the upload, checked when it completes.
-    #[serde(rename = "contentHash")]
     pub content_hash: CryptoSHA256,
     /// The name of the bucket's object that holds its bytes, which a file filed onto another row shares.
-    #[serde(rename = "objectKey")]
     pub object_key: String,
     /// A caption; null for none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     /// pending while its upload is under way, ready once its bytes were checked.
-    #[serde(default = "default_ticket_attachments_state")]
     pub state: String,
     /// Who uploaded it, or filed it onto the row; null for no one.
-    #[serde(default, rename = "uploadedBy", skip_serializing_if = "Option::is_none")]
     pub uploaded_by: Option<IdentityUUID>,
     /// When it was uploaded, or filed onto the row.
-    #[serde(rename = "uploadedAt")]
     pub uploaded_at: TemporalDateTime,
     /// When a pending upload's URL expires; null once ready.
-    #[serde(default, rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<TemporalDateTime>,
     /// The file it was filed from, as table:key:id; null for one uploaded to the row.
-    #[serde(default, rename = "filedFrom", skip_serializing_if = "Option::is_none")]
     pub filed_from: Option<String>,
     /// Its text extraction: none, pending, done or failed, which a file processor moves.
-    #[serde(default = "default_ticket_attachments_extraction")]
     pub extraction: String,
     /// The text a file processor extracted; null until it has.
-    #[serde(default, rename = "extractedText", skip_serializing_if = "Option::is_none")]
     pub extracted_text: Option<String>,
     /// Its preview: none, pending, done or failed; asked on its first view.
-    #[serde(default = "default_ticket_attachments_preview")]
     pub preview: String,
     /// The object that holds its preview; null until made.
-    #[serde(default, rename = "previewObject", skip_serializing_if = "Option::is_none")]
     pub preview_object: Option<String>,
 }
 
+impl Serialize for TicketAttachments {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 9_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.caption.is_some() {
+            len += 1;
+        }
+        if self.uploaded_by.is_some() {
+            len += 1;
+        }
+        if self.expires_at.is_some() {
+            len += 1;
+        }
+        if self.filed_from.is_some() {
+            len += 1;
+        }
+        if self.extracted_text.is_some() {
+            len += 1;
+        }
+        if self.preview_object.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketAttachments", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("mediaType", &self.media_type)?;
+        state.serialize_field("size", &self.size)?;
+        state.serialize_field("contentHash", &self.content_hash)?;
+        state.serialize_field("objectKey", &self.object_key)?;
+        if let Some(ref value) = self.caption {
+            state.serialize_field("caption", value)?;
+        }
+        state.serialize_field("state", &self.state)?;
+        if let Some(ref value) = self.uploaded_by {
+            state.serialize_field("uploadedBy", value)?;
+        }
+        state.serialize_field("uploadedAt", &self.uploaded_at)?;
+        if let Some(ref value) = self.expires_at {
+            state.serialize_field("expiresAt", value)?;
+        }
+        if let Some(ref value) = self.filed_from {
+            state.serialize_field("filedFrom", value)?;
+        }
+        state.serialize_field("extraction", &self.extraction)?;
+        if let Some(ref value) = self.extracted_text {
+            state.serialize_field("extractedText", value)?;
+        }
+        state.serialize_field("preview", &self.preview)?;
+        if let Some(ref value) = self.preview_object {
+            state.serialize_field("previewObject", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketAttachments {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "ticket", "name", "mediaType", "size", "contentHash", "objectKey", "caption", "state", "uploadedBy", "uploadedAt", "expiresAt", "filedFrom", "extraction", "extractedText", "preview", "previewObject"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            F14,
+            F15,
+            F16,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "ticket" => Ok(Field::F1),
+                    "name" => Ok(Field::F2),
+                    "mediaType" => Ok(Field::F3),
+                    "size" => Ok(Field::F4),
+                    "contentHash" => Ok(Field::F5),
+                    "objectKey" => Ok(Field::F6),
+                    "caption" => Ok(Field::F7),
+                    "state" => Ok(Field::F8),
+                    "uploadedBy" => Ok(Field::F9),
+                    "uploadedAt" => Ok(Field::F10),
+                    "expiresAt" => Ok(Field::F11),
+                    "filedFrom" => Ok(Field::F12),
+                    "extraction" => Ok(Field::F13),
+                    "extractedText" => Ok(Field::F14),
+                    "preview" => Ok(Field::F15),
+                    "previewObject" => Ok(Field::F16),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketAttachments;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketAttachments")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<Option<Ticket>> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<FileMediaType> = None;
+                let mut f_4: Option<FileSizeBytes> = None;
+                let mut f_5: Option<CryptoSHA256> = None;
+                let mut f_6: Option<String> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<String> = None;
+                let mut f_9: Option<Option<IdentityUUID>> = None;
+                let mut f_10: Option<TemporalDateTime> = None;
+                let mut f_11: Option<Option<TemporalDateTime>> = None;
+                let mut f_12: Option<Option<String>> = None;
+                let mut f_13: Option<String> = None;
+                let mut f_14: Option<Option<String>> = None;
+                let mut f_15: Option<String> = None;
+                let mut f_16: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mediaType"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("size"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("contentHash"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("objectKey"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("caption"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("uploadedBy"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("uploadedAt"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("expiresAt"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("filedFrom"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("extraction"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::F14 => {
+                            if f_14.is_some() {
+                                return Err(serde::de::Error::duplicate_field("extractedText"));
+                            }
+                            f_14 = Some(map.next_value()?);
+                        }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("preview"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
+                        Field::F16 => {
+                            if f_16.is_some() {
+                                return Err(serde::de::Error::duplicate_field("previewObject"));
+                            }
+                            f_16 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("mediaType"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("size"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("contentHash"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("objectKey"))?;
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_else(default_ticket_attachments_state);
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.ok_or_else(|| serde::de::Error::missing_field("uploadedAt"))?;
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_else(default_ticket_attachments_extraction);
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_else(default_ticket_attachments_preview);
+                let f_16 = f_16.unwrap_or_default();
+                Ok(TicketAttachments {
+                    id: f_0,
+                    ticket: f_1,
+                    name: f_2,
+                    media_type: f_3,
+                    size: f_4,
+                    content_hash: f_5,
+                    object_key: f_6,
+                    caption: f_7,
+                    state: f_8,
+                    uploaded_by: f_9,
+                    uploaded_at: f_10,
+                    expires_at: f_11,
+                    filed_from: f_12,
+                    extraction: f_13,
+                    extracted_text: f_14,
+                    preview: f_15,
+                    preview_object: f_16,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketAttachments", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per row that has had a message, kept for the table as a whole: the greatest message id, reaction number and stand the row's conversation has given. Every write of a conversation moves its row's version, which holds two writes of one conversation apart; a delete of the row leaves it, so a row re-created with the key numbers on from it and never reuses an id.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsConversations {
     /// The key of the row whose conversation it is.
     pub conversation: String,
     /// The greatest message id the conversation has given.
-    #[serde(default, rename = "lastMessage", skip_serializing_if = "Option::is_none")]
     pub last_message: Option<GenericInt64>,
     /// The greatest reaction number the conversation has given.
-    #[serde(default, rename = "lastReaction", skip_serializing_if = "Option::is_none")]
     pub last_reaction: Option<GenericInt64>,
     /// The greatest stand the conversation has given.
-    #[serde(default, rename = "lastStand", skip_serializing_if = "Option::is_none")]
     pub last_stand: Option<GenericInt64>,
-    #[serde(default, rename = "_version")]
     pub version: i64,
 }
 
+impl Serialize for TicketCommentsConversations {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.last_message.is_some() {
+            len += 1;
+        }
+        if self.last_reaction.is_some() {
+            len += 1;
+        }
+        if self.last_stand.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsConversations", len)?;
+        state.serialize_field("conversation", &self.conversation)?;
+        if let Some(ref value) = self.last_message {
+            state.serialize_field("lastMessage", value)?;
+        }
+        if let Some(ref value) = self.last_reaction {
+            state.serialize_field("lastReaction", value)?;
+        }
+        if let Some(ref value) = self.last_stand {
+            state.serialize_field("lastStand", value)?;
+        }
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsConversations {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["conversation", "lastMessage", "lastReaction", "lastStand", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "conversation" => Ok(Field::F0),
+                    "lastMessage" => Ok(Field::F1),
+                    "lastReaction" => Ok(Field::F2),
+                    "lastStand" => Ok(Field::F3),
+                    "_version" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsConversations;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsConversations")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<Option<GenericInt64>> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<GenericInt64>> = None;
+                let mut f_4: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("conversation"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastMessage"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastReaction"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastStand"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("conversation"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                Ok(TicketCommentsConversations {
+                    conversation: f_0,
+                    last_message: f_1,
+                    last_reaction: f_2,
+                    last_stand: f_3,
+                    version: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsConversations", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per message and subject that should hear of it, keyed by the message and the subject: each subject a message that comes to stand mentions and each follower of its thread but its author, and each subject an edit adds a mention of. A notifier or an agent dispatcher outside the core claims and settles them with claimDeliveries and settleDeliveries; the core sends nothing. The inbox reads its mentions from them. A delete or a purge of the message deletes them but the claimed ones, and so does a delete of the row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsDeliveries {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The message's id in ten digits zero-padded, a dot, and the subject.
     pub delivery: String,
     /// The id of the message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<GenericInt64>,
     /// The subject that should hear of it, as the mention or the follow gave it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// Whether a reason is the mention.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mention: Option<bool>,
     /// Whether a reason is the follow of its thread.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<bool>,
     /// pending, claimed, failed, sent or dropped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// When it is next due, in epoch milliseconds: at once while pending, the claim's expiry while claimed, the next attempt once failed; absent once sent or dropped.
-    #[serde(default, rename = "dueAt", skip_serializing_if = "Option::is_none")]
     pub due_at: Option<TemporalDateTime>,
     /// The claim's token while claimed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// The subject of the last claimer.
-    #[serde(default, rename = "claimedBy", skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
     /// The claims it has had.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<GenericInt64>,
     /// The last failure's, or the reason it was dropped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// When it was made, or returned to pending by an edit, in epoch milliseconds.
-    #[serde(default, rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<TemporalDateTime>,
     /// When it was last settled or dropped, in epoch milliseconds.
-    #[serde(default, rename = "settledAt", skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<TemporalDateTime>,
 }
 
+impl Serialize for TicketCommentsDeliveries {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.mention.is_some() {
+            len += 1;
+        }
+        if self.reply.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.due_at.is_some() {
+            len += 1;
+        }
+        if self.token.is_some() {
+            len += 1;
+        }
+        if self.claimed_by.is_some() {
+            len += 1;
+        }
+        if self.attempts.is_some() {
+            len += 1;
+        }
+        if self.error.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.settled_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsDeliveries", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("delivery", &self.delivery)?;
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.mention {
+            state.serialize_field("mention", value)?;
+        }
+        if let Some(ref value) = self.reply {
+            state.serialize_field("reply", value)?;
+        }
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.due_at {
+            state.serialize_field("dueAt", value)?;
+        }
+        if let Some(ref value) = self.token {
+            state.serialize_field("token", value)?;
+        }
+        if let Some(ref value) = self.claimed_by {
+            state.serialize_field("claimedBy", value)?;
+        }
+        if let Some(ref value) = self.attempts {
+            state.serialize_field("attempts", value)?;
+        }
+        if let Some(ref value) = self.error {
+            state.serialize_field("error", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.settled_at {
+            state.serialize_field("settledAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsDeliveries {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "delivery", "message", "subject", "mention", "reply", "state", "dueAt", "token", "claimedBy", "attempts", "error", "createdAt", "settledAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "delivery" => Ok(Field::F1),
+                    "message" => Ok(Field::F2),
+                    "subject" => Ok(Field::F3),
+                    "mention" => Ok(Field::F4),
+                    "reply" => Ok(Field::F5),
+                    "state" => Ok(Field::F6),
+                    "dueAt" => Ok(Field::F7),
+                    "token" => Ok(Field::F8),
+                    "claimedBy" => Ok(Field::F9),
+                    "attempts" => Ok(Field::F10),
+                    "error" => Ok(Field::F11),
+                    "createdAt" => Ok(Field::F12),
+                    "settledAt" => Ok(Field::F13),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsDeliveries;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsDeliveries")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<bool>> = None;
+                let mut f_5: Option<Option<bool>> = None;
+                let mut f_6: Option<Option<String>> = None;
+                let mut f_7: Option<Option<TemporalDateTime>> = None;
+                let mut f_8: Option<Option<String>> = None;
+                let mut f_9: Option<Option<String>> = None;
+                let mut f_10: Option<Option<GenericInt64>> = None;
+                let mut f_11: Option<Option<String>> = None;
+                let mut f_12: Option<Option<TemporalDateTime>> = None;
+                let mut f_13: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("delivery"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mention"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reply"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dueAt"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("token"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("claimedBy"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("attempts"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("error"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("settledAt"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("delivery"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.unwrap_or_default();
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_default();
+                Ok(TicketCommentsDeliveries {
+                    ticket: f_0,
+                    delivery: f_1,
+                    message: f_2,
+                    subject: f_3,
+                    mention: f_4,
+                    reply: f_5,
+                    state: f_6,
+                    due_at: f_7,
+                    token: f_8,
+                    claimed_by: f_9,
+                    attempts: f_10,
+                    error: f_11,
+                    created_at: f_12,
+                    settled_at: f_13,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsDeliveries", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per chunk a non-empty appendDraft added to a composing message's draft, keyed by the message and the chunk's offset: the draft is its chunks in offset order. A finish, an interrupt, a delete or a purge of the message deletes them, and so does a delete of the row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsDrafts {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The message's id and the chunk's offset, each in ten digits zero-padded, joined by a dot, so the key's order is theirs.
     pub chunk: String,
     /// The id of the composing message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<GenericInt64>,
     /// The draft's length in code points before the chunk: the offset of its draft signal.
-    #[serde(default, rename = "chunkOffset", skip_serializing_if = "Option::is_none")]
     pub chunk_offset: Option<GenericInt64>,
     /// The chunk's text, never empty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
+impl Serialize for TicketCommentsDrafts {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.chunk_offset.is_some() {
+            len += 1;
+        }
+        if self.text.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsDrafts", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("chunk", &self.chunk)?;
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.chunk_offset {
+            state.serialize_field("chunkOffset", value)?;
+        }
+        if let Some(ref value) = self.text {
+            state.serialize_field("text", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsDrafts {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "chunk", "message", "chunkOffset", "text"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "chunk" => Ok(Field::F1),
+                    "message" => Ok(Field::F2),
+                    "chunkOffset" => Ok(Field::F3),
+                    "text" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsDrafts;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsDrafts")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<GenericInt64>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("chunk"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("chunkOffset"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("text"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("chunk"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                Ok(TicketCommentsDrafts {
+                    ticket: f_0,
+                    chunk: f_1,
+                    message: f_2,
+                    chunk_offset: f_3,
+                    text: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsDrafts", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per edit of a message, keyed by the message and the edit's number: what the message held before the edit, who made it and when. A delete or a purge of the message deletes them, and so does a delete of the row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsEdits {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The message's id and the edit's number on it, each in ten digits zero-padded, joined by a dot, so the key's order is theirs.
     pub edit: String,
     /// The id of the message edited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<GenericInt64>,
     /// The edit's number on the message, from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<GenericInt64>,
     /// The body before the edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<TextMarkdown>,
     /// The blocks before the edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub blocks: Option<GenericJSON>,
     /// The mentions before the edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub mentions: Option<GenericJSON>,
     /// The subject of the caller who made the edit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// The subject the editor acted for, when the caller acted for someone (D77).
-    #[serde(default, rename = "forSubject", skip_serializing_if = "Option::is_none")]
     pub for_subject: Option<String>,
     /// When, in epoch milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<TemporalDateTime>,
 }
 
+impl Serialize for TicketCommentsEdits {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.number.is_some() {
+            len += 1;
+        }
+        if self.body.is_some() {
+            len += 1;
+        }
+        if self.blocks.is_some() {
+            len += 1;
+        }
+        if self.mentions.is_some() {
+            len += 1;
+        }
+        if self.by.is_some() {
+            len += 1;
+        }
+        if self.for_subject.is_some() {
+            len += 1;
+        }
+        if self.at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsEdits", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("edit", &self.edit)?;
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.number {
+            state.serialize_field("number", value)?;
+        }
+        if let Some(ref value) = self.body {
+            state.serialize_field("body", value)?;
+        }
+        if let Some(ref value) = self.blocks {
+            state.serialize_field("blocks", value)?;
+        }
+        if let Some(ref value) = self.mentions {
+            state.serialize_field("mentions", value)?;
+        }
+        if let Some(ref value) = self.by {
+            state.serialize_field("by", value)?;
+        }
+        if let Some(ref value) = self.for_subject {
+            state.serialize_field("forSubject", value)?;
+        }
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsEdits {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "edit", "message", "number", "body", "blocks", "mentions", "by", "forSubject", "at"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "edit" => Ok(Field::F1),
+                    "message" => Ok(Field::F2),
+                    "number" => Ok(Field::F3),
+                    "body" => Ok(Field::F4),
+                    "blocks" => Ok(Field::F5),
+                    "mentions" => Ok(Field::F6),
+                    "by" => Ok(Field::F7),
+                    "forSubject" => Ok(Field::F8),
+                    "at" => Ok(Field::F9),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsEdits;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsEdits")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<GenericInt64>> = None;
+                let mut f_4: Option<Option<TextMarkdown>> = None;
+                let mut f_5: Option<Option<GenericJSON>> = None;
+                let mut f_6: Option<Option<GenericJSON>> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<Option<String>> = None;
+                let mut f_9: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("edit"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("number"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("blocks"));
+                            }
+                            struct Seed5;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed5 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_5 = Some(map.next_value_seed(Seed5)?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mentions"));
+                            }
+                            struct Seed6;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed6 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_6 = Some(map.next_value_seed(Seed6)?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("by"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("forSubject"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("edit"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.unwrap_or_default();
+                Ok(TicketCommentsEdits {
+                    ticket: f_0,
+                    edit: f_1,
+                    message: f_2,
+                    number: f_3,
+                    body: f_4,
+                    blocks: f_5,
+                    mentions: f_6,
+                    by: f_7,
+                    for_subject: f_8,
+                    at: f_9,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsEdits", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per subject and thread it has state on, keyed by the thread and the subject: whether it follows the thread, and its read marker on the thread's replies. A message that stands makes its author follow its thread, and its mentions too, but not a role:<name>; follow sets it, and markRead with a thread moves its marker. A purge of the thread, and a delete of the row, deletes them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsFollows {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The thread's id in ten digits zero-padded, a dot, and the subject.
     pub follow: String,
     /// The id of the thread's top-level message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<GenericInt64>,
     /// The follower's subject.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// Whether the subject follows the thread.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followed: Option<bool>,
     /// The subject's marker on the thread's replies: a stand.
-    #[serde(default, rename = "readUpTo", skip_serializing_if = "Option::is_none")]
     pub read_up_to: Option<GenericInt64>,
     /// When it last changed, in epoch milliseconds.
-    #[serde(default, rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<TemporalDateTime>,
 }
 
+impl Serialize for TicketCommentsFollows {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.thread.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.followed.is_some() {
+            len += 1;
+        }
+        if self.read_up_to.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsFollows", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("follow", &self.follow)?;
+        if let Some(ref value) = self.thread {
+            state.serialize_field("thread", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.followed {
+            state.serialize_field("followed", value)?;
+        }
+        if let Some(ref value) = self.read_up_to {
+            state.serialize_field("readUpTo", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsFollows {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "follow", "thread", "subject", "followed", "readUpTo", "updatedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "follow" => Ok(Field::F1),
+                    "thread" => Ok(Field::F2),
+                    "subject" => Ok(Field::F3),
+                    "followed" => Ok(Field::F4),
+                    "readUpTo" => Ok(Field::F5),
+                    "updatedAt" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsFollows;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsFollows")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<bool>> = None;
+                let mut f_5: Option<Option<GenericInt64>> = None;
+                let mut f_6: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("follow"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("thread"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("followed"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("readUpTo"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("follow"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                Ok(TicketCommentsFollows {
+                    ticket: f_0,
+                    follow: f_1,
+                    thread: f_2,
+                    subject: f_3,
+                    followed: f_4,
+                    read_up_to: f_5,
+                    updated_at: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsFollows", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per message of the row's conversation, keyed by its id: its thread and the message it quotes, its author, its state, its body, blocks and mentions, when it was posted and last edited, how many edits it has had, whether it is pinned, the clientId it was posted with, and for a top-level message who resolved its thread and when. A deleted message keeps its row; a purged one loses it. A delete of the row deletes them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsMessages {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The message's id on the row, from 1, in ten digits zero-padded so the key's order is theirs; never reused, a purged message's included.
     pub message: String,
     /// For a reply, the id of its thread's top-level message; absent for a top-level message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<GenericInt64>,
     /// The id of the message of the thread a reply quotes, when it quotes one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotes: Option<GenericInt64>,
     /// The subject of the caller who posted or began it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// The subject its author acted for, when the caller acted for someone (D77); absent otherwise. Named so because for is reserved.
-    #[serde(default, rename = "forSubject", skip_serializing_if = "Option::is_none")]
     pub for_subject: Option<String>,
     /// The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// composing while begun and not finished, posted, interrupted once stopped with what was written, or deleted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// The text, Markdown; empty while composing (the draft's chunks hold it) and once deleted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<TextMarkdown>,
     /// The blocks as posted or last edited, in order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub blocks: Option<GenericJSON>,
     /// The subjects it mentions, as posted or last edited, in order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(deserialize_with = "deserialize_optional_generic_json")]
     pub mentions: Option<GenericJSON>,
     /// When it was posted, in epoch milliseconds.
-    #[serde(default, rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<TemporalDateTime>,
     /// When it came to stand, in epoch milliseconds: its post's time.
-    #[serde(default, rename = "postedAt", skip_serializing_if = "Option::is_none")]
     pub posted_at: Option<TemporalDateTime>,
     /// Its place in the order the conversation's messages came to stand, from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand: Option<GenericInt64>,
     /// When it was last edited, in epoch milliseconds; absent before its first edit and once deleted.
-    #[serde(default, rename = "editedAt", skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<TemporalDateTime>,
     /// How many edits it has had.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<GenericInt64>,
     /// Whether it is pinned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
     /// The caller's key for it, by which a retry of its post returns it.
-    #[serde(default, rename = "clientId", skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     /// For a top-level message whose thread is resolved, the subject who resolved it.
-    #[serde(default, rename = "resolvedBy", skip_serializing_if = "Option::is_none")]
     pub resolved_by: Option<String>,
     /// The subject its resolver acted for, when the caller acted for someone (D77).
-    #[serde(default, rename = "resolvedFor", skip_serializing_if = "Option::is_none")]
     pub resolved_for: Option<String>,
     /// When its thread was resolved, in epoch milliseconds.
-    #[serde(default, rename = "resolvedAt", skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<TemporalDateTime>,
     /// While composing, the draft's length in code points; absent otherwise.
-    #[serde(default, rename = "draftLength", skip_serializing_if = "Option::is_none")]
     pub draft_length: Option<GenericInt64>,
     /// While composing, when its begin or its latest appendDraft ran, in epoch milliseconds; absent otherwise. composeTimeoutMs after it the message is idle, and its deadline interrupts it.
-    #[serde(default, rename = "lastAppendAt", skip_serializing_if = "Option::is_none")]
     pub last_append_at: Option<TemporalDateTime>,
 }
 
+impl Serialize for TicketCommentsMessages {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.thread.is_some() {
+            len += 1;
+        }
+        if self.quotes.is_some() {
+            len += 1;
+        }
+        if self.author.is_some() {
+            len += 1;
+        }
+        if self.for_subject.is_some() {
+            len += 1;
+        }
+        if self.via.is_some() {
+            len += 1;
+        }
+        if self.state.is_some() {
+            len += 1;
+        }
+        if self.body.is_some() {
+            len += 1;
+        }
+        if self.blocks.is_some() {
+            len += 1;
+        }
+        if self.mentions.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.posted_at.is_some() {
+            len += 1;
+        }
+        if self.stand.is_some() {
+            len += 1;
+        }
+        if self.edited_at.is_some() {
+            len += 1;
+        }
+        if self.edits.is_some() {
+            len += 1;
+        }
+        if self.pinned.is_some() {
+            len += 1;
+        }
+        if self.client_id.is_some() {
+            len += 1;
+        }
+        if self.resolved_by.is_some() {
+            len += 1;
+        }
+        if self.resolved_for.is_some() {
+            len += 1;
+        }
+        if self.resolved_at.is_some() {
+            len += 1;
+        }
+        if self.draft_length.is_some() {
+            len += 1;
+        }
+        if self.last_append_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsMessages", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("message", &self.message)?;
+        if let Some(ref value) = self.thread {
+            state.serialize_field("thread", value)?;
+        }
+        if let Some(ref value) = self.quotes {
+            state.serialize_field("quotes", value)?;
+        }
+        if let Some(ref value) = self.author {
+            state.serialize_field("author", value)?;
+        }
+        if let Some(ref value) = self.for_subject {
+            state.serialize_field("forSubject", value)?;
+        }
+        if let Some(ref value) = self.via {
+            state.serialize_field("via", value)?;
+        }
+        if let Some(ref value) = self.state {
+            state.serialize_field("state", value)?;
+        }
+        if let Some(ref value) = self.body {
+            state.serialize_field("body", value)?;
+        }
+        if let Some(ref value) = self.blocks {
+            state.serialize_field("blocks", value)?;
+        }
+        if let Some(ref value) = self.mentions {
+            state.serialize_field("mentions", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.posted_at {
+            state.serialize_field("postedAt", value)?;
+        }
+        if let Some(ref value) = self.stand {
+            state.serialize_field("stand", value)?;
+        }
+        if let Some(ref value) = self.edited_at {
+            state.serialize_field("editedAt", value)?;
+        }
+        if let Some(ref value) = self.edits {
+            state.serialize_field("edits", value)?;
+        }
+        if let Some(ref value) = self.pinned {
+            state.serialize_field("pinned", value)?;
+        }
+        if let Some(ref value) = self.client_id {
+            state.serialize_field("clientId", value)?;
+        }
+        if let Some(ref value) = self.resolved_by {
+            state.serialize_field("resolvedBy", value)?;
+        }
+        if let Some(ref value) = self.resolved_for {
+            state.serialize_field("resolvedFor", value)?;
+        }
+        if let Some(ref value) = self.resolved_at {
+            state.serialize_field("resolvedAt", value)?;
+        }
+        if let Some(ref value) = self.draft_length {
+            state.serialize_field("draftLength", value)?;
+        }
+        if let Some(ref value) = self.last_append_at {
+            state.serialize_field("lastAppendAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsMessages {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "message", "thread", "quotes", "author", "forSubject", "via", "state", "body", "blocks", "mentions", "createdAt", "postedAt", "stand", "editedAt", "edits", "pinned", "clientId", "resolvedBy", "resolvedFor", "resolvedAt", "draftLength", "lastAppendAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            F14,
+            F15,
+            F16,
+            F17,
+            F18,
+            F19,
+            F20,
+            F21,
+            F22,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "message" => Ok(Field::F1),
+                    "thread" => Ok(Field::F2),
+                    "quotes" => Ok(Field::F3),
+                    "author" => Ok(Field::F4),
+                    "forSubject" => Ok(Field::F5),
+                    "via" => Ok(Field::F6),
+                    "state" => Ok(Field::F7),
+                    "body" => Ok(Field::F8),
+                    "blocks" => Ok(Field::F9),
+                    "mentions" => Ok(Field::F10),
+                    "createdAt" => Ok(Field::F11),
+                    "postedAt" => Ok(Field::F12),
+                    "stand" => Ok(Field::F13),
+                    "editedAt" => Ok(Field::F14),
+                    "edits" => Ok(Field::F15),
+                    "pinned" => Ok(Field::F16),
+                    "clientId" => Ok(Field::F17),
+                    "resolvedBy" => Ok(Field::F18),
+                    "resolvedFor" => Ok(Field::F19),
+                    "resolvedAt" => Ok(Field::F20),
+                    "draftLength" => Ok(Field::F21),
+                    "lastAppendAt" => Ok(Field::F22),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsMessages;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsMessages")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<GenericInt64>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<Option<String>> = None;
+                let mut f_6: Option<Option<String>> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<Option<TextMarkdown>> = None;
+                let mut f_9: Option<Option<GenericJSON>> = None;
+                let mut f_10: Option<Option<GenericJSON>> = None;
+                let mut f_11: Option<Option<TemporalDateTime>> = None;
+                let mut f_12: Option<Option<TemporalDateTime>> = None;
+                let mut f_13: Option<Option<GenericInt64>> = None;
+                let mut f_14: Option<Option<TemporalDateTime>> = None;
+                let mut f_15: Option<Option<GenericInt64>> = None;
+                let mut f_16: Option<Option<bool>> = None;
+                let mut f_17: Option<Option<String>> = None;
+                let mut f_18: Option<Option<String>> = None;
+                let mut f_19: Option<Option<String>> = None;
+                let mut f_20: Option<Option<TemporalDateTime>> = None;
+                let mut f_21: Option<Option<GenericInt64>> = None;
+                let mut f_22: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("thread"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("quotes"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("author"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("forSubject"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("via"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("state"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("blocks"));
+                            }
+                            struct Seed9;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed9 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_9 = Some(map.next_value_seed(Seed9)?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mentions"));
+                            }
+                            struct Seed10;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed10 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_10 = Some(map.next_value_seed(Seed10)?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("postedAt"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("stand"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::F14 => {
+                            if f_14.is_some() {
+                                return Err(serde::de::Error::duplicate_field("editedAt"));
+                            }
+                            f_14 = Some(map.next_value()?);
+                        }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("edits"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
+                        Field::F16 => {
+                            if f_16.is_some() {
+                                return Err(serde::de::Error::duplicate_field("pinned"));
+                            }
+                            f_16 = Some(map.next_value()?);
+                        }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("clientId"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("resolvedBy"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::F19 => {
+                            if f_19.is_some() {
+                                return Err(serde::de::Error::duplicate_field("resolvedFor"));
+                            }
+                            f_19 = Some(map.next_value()?);
+                        }
+                        Field::F20 => {
+                            if f_20.is_some() {
+                                return Err(serde::de::Error::duplicate_field("resolvedAt"));
+                            }
+                            f_20 = Some(map.next_value()?);
+                        }
+                        Field::F21 => {
+                            if f_21.is_some() {
+                                return Err(serde::de::Error::duplicate_field("draftLength"));
+                            }
+                            f_21 = Some(map.next_value()?);
+                        }
+                        Field::F22 => {
+                            if f_22.is_some() {
+                                return Err(serde::de::Error::duplicate_field("lastAppendAt"));
+                            }
+                            f_22 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("message"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.unwrap_or_default();
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.unwrap_or_default();
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_default();
+                let f_14 = f_14.unwrap_or_default();
+                let f_15 = f_15.unwrap_or_default();
+                let f_16 = f_16.unwrap_or_default();
+                let f_17 = f_17.unwrap_or_default();
+                let f_18 = f_18.unwrap_or_default();
+                let f_19 = f_19.unwrap_or_default();
+                let f_20 = f_20.unwrap_or_default();
+                let f_21 = f_21.unwrap_or_default();
+                let f_22 = f_22.unwrap_or_default();
+                Ok(TicketCommentsMessages {
+                    ticket: f_0,
+                    message: f_1,
+                    thread: f_2,
+                    quotes: f_3,
+                    author: f_4,
+                    for_subject: f_5,
+                    via: f_6,
+                    state: f_7,
+                    body: f_8,
+                    blocks: f_9,
+                    mentions: f_10,
+                    created_at: f_11,
+                    posted_at: f_12,
+                    stand: f_13,
+                    edited_at: f_14,
+                    edits: f_15,
+                    pinned: f_16,
+                    client_id: f_17,
+                    resolved_by: f_18,
+                    resolved_for: f_19,
+                    resolved_at: f_20,
+                    draft_length: f_21,
+                    last_append_at: f_22,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsMessages", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per reaction a subject holds on a message, keyed by its number on the row, which orders reactions: the message, the emoji, the subject and when. unreact deletes the caller's; a delete or a purge of the message deletes them, and so does a delete of the row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsReactions {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The reaction's number on the row, from 1, in ten digits zero-padded: the order reactions were given in, which listReactions pages by.
     pub reaction: String,
     /// The id of the message reacted to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<GenericInt64>,
     /// The emoji: a name or the character itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emoji: Option<String>,
     /// The subject of the caller who reacted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// The subject the caller acted for, when it acted for someone (D77).
-    #[serde(default, rename = "forSubject", skip_serializing_if = "Option::is_none")]
     pub for_subject: Option<String>,
     /// When, in epoch milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<TemporalDateTime>,
 }
 
+impl Serialize for TicketCommentsReactions {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.emoji.is_some() {
+            len += 1;
+        }
+        if self.subject.is_some() {
+            len += 1;
+        }
+        if self.for_subject.is_some() {
+            len += 1;
+        }
+        if self.at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsReactions", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("reaction", &self.reaction)?;
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.emoji {
+            state.serialize_field("emoji", value)?;
+        }
+        if let Some(ref value) = self.subject {
+            state.serialize_field("subject", value)?;
+        }
+        if let Some(ref value) = self.for_subject {
+            state.serialize_field("forSubject", value)?;
+        }
+        if let Some(ref value) = self.at {
+            state.serialize_field("at", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsReactions {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "reaction", "message", "emoji", "subject", "forSubject", "at"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "reaction" => Ok(Field::F1),
+                    "message" => Ok(Field::F2),
+                    "emoji" => Ok(Field::F3),
+                    "subject" => Ok(Field::F4),
+                    "forSubject" => Ok(Field::F5),
+                    "at" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsReactions;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsReactions")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<Option<String>> = None;
+                let mut f_6: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("reaction"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("emoji"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("forSubject"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("at"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("reaction"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                Ok(TicketCommentsReactions {
+                    ticket: f_0,
+                    reaction: f_1,
+                    message: f_2,
+                    emoji: f_3,
+                    subject: f_4,
+                    for_subject: f_5,
+                    at: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsReactions", FIELDS, StructVisitor)
+    }
+}
+
 /// On a table, one row per subject that has a read marker on the row's conversation, keyed by the subject: the greatest stand of the top-level messages it has read, and when it last moved. markRead and a subject's own top-level message move it, never back. A delete of the row deletes them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketCommentsReads {
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The reader's subject.
     pub subject: String,
     /// The conversation marker: a stand.
-    #[serde(default, rename = "upTo", skip_serializing_if = "Option::is_none")]
     pub up_to: Option<GenericInt64>,
     /// When it last moved, in epoch milliseconds.
-    #[serde(default, rename = "readAt", skip_serializing_if = "Option::is_none")]
     pub read_at: Option<TemporalDateTime>,
+}
+
+impl Serialize for TicketCommentsReads {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.up_to.is_some() {
+            len += 1;
+        }
+        if self.read_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketCommentsReads", len)?;
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("subject", &self.subject)?;
+        if let Some(ref value) = self.up_to {
+            state.serialize_field("upTo", value)?;
+        }
+        if let Some(ref value) = self.read_at {
+            state.serialize_field("readAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketCommentsReads {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["ticket", "subject", "upTo", "readAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ticket" => Ok(Field::F0),
+                    "subject" => Ok(Field::F1),
+                    "upTo" => Ok(Field::F2),
+                    "readAt" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketCommentsReads;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketCommentsReads")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<Ticket>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<GenericInt64>> = None;
+                let mut f_3: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("subject"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("upTo"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("readAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("subject"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                Ok(TicketCommentsReads {
+                    ticket: f_0,
+                    subject: f_1,
+                    up_to: f_2,
+                    read_at: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketCommentsReads", FIELDS, StructVisitor)
+    }
 }
 
 fn default_ticket_references_role() -> String {
@@ -512,28 +3710,200 @@ fn default_ticket_references_role() -> String {
 }
 
 /// The rows each Ticket row points at, by their table and key, each with a role, which a target's delete clears (D154).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TicketReferences {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// The Ticket row the rows are of; deleting it deletes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<Ticket>,
     /// The target's table, by its type's name.
-    #[serde(rename = "targetTable")]
     pub target_table: String,
     /// The target's key as the database writes it as text.
-    #[serde(rename = "targetKey")]
     pub target_key: String,
     /// The reference's role, a label the app gives it; empty for none.
-    #[serde(default = "default_ticket_references_role")]
     pub role: String,
     /// Who added it; null for no one.
-    #[serde(default, rename = "addedBy", skip_serializing_if = "Option::is_none")]
     pub added_by: Option<IdentityUUID>,
     /// When it was added.
-    #[serde(rename = "addedAt")]
     pub added_at: TemporalDateTime,
+}
+
+impl Serialize for TicketReferences {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.ticket.is_some() {
+            len += 1;
+        }
+        if self.added_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TicketReferences", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.ticket {
+            state.serialize_field("ticket", value)?;
+        }
+        state.serialize_field("targetTable", &self.target_table)?;
+        state.serialize_field("targetKey", &self.target_key)?;
+        state.serialize_field("role", &self.role)?;
+        if let Some(ref value) = self.added_by {
+            state.serialize_field("addedBy", value)?;
+        }
+        state.serialize_field("addedAt", &self.added_at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketReferences {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "ticket", "targetTable", "targetKey", "role", "addedBy", "addedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "ticket" => Ok(Field::F1),
+                    "targetTable" => Ok(Field::F2),
+                    "targetKey" => Ok(Field::F3),
+                    "role" => Ok(Field::F4),
+                    "addedBy" => Ok(Field::F5),
+                    "addedAt" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TicketReferences;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TicketReferences")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<Option<Ticket>> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<String> = None;
+                let mut f_5: Option<Option<IdentityUUID>> = None;
+                let mut f_6: Option<TemporalDateTime> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ticket"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetTable"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("targetKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("role"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("addedBy"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("addedAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("targetTable"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("targetKey"))?;
+                let f_4 = f_4.unwrap_or_else(default_ticket_references_role);
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("addedAt"))?;
+                Ok(TicketReferences {
+                    id: f_0,
+                    ticket: f_1,
+                    target_table: f_2,
+                    target_key: f_3,
+                    role: f_4,
+                    added_by: f_5,
+                    added_at: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TicketReferences", FIELDS, StructVisitor)
+    }
 }
 
 /// Reads a present optional Generic.JSON field through the lossless adapter.

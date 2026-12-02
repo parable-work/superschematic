@@ -66,6 +66,8 @@ pub mod events;
 pub mod filter;
 mod handler;
 pub mod http;
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub mod jit;
 mod memory;
 mod publish;
 mod serve;
@@ -83,6 +85,8 @@ pub use describe::describe;
 pub use handler::{
     Context, Done, Handler, HandlerStep, Request, DEFAULT_LIMIT, MAX_LIMIT, VETOED_RETRY_MS,
 };
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+pub use jit::{CompiledFilterKernel, CompiledModel, JitCache};
 pub use memory::MemoryStore;
 pub use serve::{
     run_due, serve, serve_publishing, Published, Ran as RanDue, MAX_ATTEMPTS, MAX_READ_ROUNDS,

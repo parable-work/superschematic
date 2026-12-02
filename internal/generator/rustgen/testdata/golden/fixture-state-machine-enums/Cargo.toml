@@ -7,6 +7,6 @@ description = "Generated Rust types for fixture-state-machine-enums schema"
 license = "UNLICENSED"
 
 [dependencies]
-serde = { version = "1.0.228", features = ["derive"] }
+serde = "1.0.228"
 serde_json = { version = "1.0" }
 superschematic-schema-runtime = "0.0.0"
