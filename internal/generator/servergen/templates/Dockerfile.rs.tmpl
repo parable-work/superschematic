@@ -56,8 +56,23 @@
 {{- end }}
 
 ARG RUST_VERSION={{ .RustVersion }}
+{{- if .Docker.TopcoatAssets }}
+ARG TOPCOAT_CLI_VERSION={{ .Docker.TopcoatCLIVersion }}
+
+# Install topcoat-cli in its own cached stage so Topcoat's static assets are
+# bundled beside the release binary (AssetBundle::load reads /assets next to
+# /{{ .Binary }}).
+FROM rust:${RUST_VERSION}-trixie AS topcoat-cli
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/tmp/topcoat-cli-target \
+    CARGO_TARGET_DIR=/tmp/topcoat-cli-target \
+    cargo install --locked topcoat-cli --version "${TOPCOAT_CLI_VERSION}" --bin topcoat
+{{- end }}
 
 FROM rust:${RUST_VERSION}-trixie AS build
+{{- if .Docker.TopcoatAssets }}
+COPY --from=topcoat-cli /usr/local/cargo/bin/topcoat /usr/local/bin/topcoat
+{{- end }}
 WORKDIR /src
 COPY . .
 WORKDIR /src/{{ .Docker.Context }}
@@ -70,7 +85,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
       echo "{{ .Docker.Workspace }}/Cargo.lock is not in the context: build every service (superschematic build-all), which writes it, and commit it" >&2; exit 1; fi \
     && find /src -type f -exec touch {} + \
     && cargo build --release --locked --target-dir /target \
-    && mkdir /out && cp /target/release/{{ .Binary }} /out/{{ .Binary }}
+    && mkdir /out && cp /target/release/{{ .Binary }} /out/{{ .Binary }}{{ if .Docker.TopcoatAssets }} \
+    && CARGO_TARGET_DIR=/target topcoat asset bundle --release --bin {{ .Binary }} --out /out/assets{{ end }}
 {{- if and .Docker.Image .Docker.Image.Packages }}
 
 FROM debian:trixie-slim
@@ -83,12 +99,18 @@ RUN apt-get update \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --create-home nonroot
 COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+{{- if .Docker.TopcoatAssets }}
+COPY --from=build /out/assets /assets
+{{- end }}
 USER nonroot
 WORKDIR /home/nonroot
 {{- else }}
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /out/{{ .Binary }} /{{ .Binary }}
+{{- if .Docker.TopcoatAssets }}
+COPY --from=build /out/assets /assets
+{{- end }}
 {{- end }}
 {{- if not .Background }}
 ENV PORT=8080

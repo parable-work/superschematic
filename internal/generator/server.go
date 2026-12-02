@@ -275,22 +275,51 @@ func (r run) generateServers() error {
 	var appScaffolds []appScaffold
 	appDirs := map[string]string{}
 	for _, a := range apps {
-		if a.Language != APILanguageRust {
-			// stack.Apps refuses a Go or TypeScript API's app.
-			return fmt.Errorf("stack %s: app %s is a %s app; %s (D78)", st.Name, a.Name, a.Language, stack.AppLanguages)
+		var dir, template, kind string
+		switch a.Language {
+		case APILanguageGo:
+			dir, template, kind = r.Options.Naming.GoAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "go_app", "package"
+		case APILanguageTypeScript:
+			dir, template, kind = r.Options.Naming.TypeScriptAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "typescript_app", "package"
+		case APILanguageRust:
+			dir, template, kind = r.Options.Naming.RustAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "rust_app", "crate"
+		default:
+			r.Logf("  - app %s: a %s app, which gets no generated entrypoint yet\n", a.Name, a.Language)
+			continue
 		}
-		dir := r.Options.Naming.RustAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name)
 		if other, clash := appDirs[dir]; clash {
-			return fmt.Errorf("stack %s: app %s and app %s of %s would share the crate at %s; put %s in the naming file's [implementation_paths] rust_app (D78)", st.Name, other, a.App.Name, a.App.API, dir, naming.ServicePathPlaceholder)
+			return fmt.Errorf("stack %s: app %s and app %s of %s would share the %s at %s; put %s in the naming file's [implementation_paths] %s (D78)", st.Name, other, a.App.Name, a.App.API, kind, dir, naming.ServicePathPlaceholder, template)
 		}
 		appDirs[dir] = fmt.Sprintf("%s of %s", a.App.Name, a.App.API)
-		app, scaffold, err := r.planRustApp(st.Name, a, dir)
-		if err != nil {
-			return err
-		}
-		rustPlans = append(rustPlans, app)
-		if scaffold != nil {
-			appScaffolds = append(appScaffolds, *scaffold)
+		switch a.Language {
+		case APILanguageGo:
+			app, sc, err := r.planGoApp(st.Name, a, dir, cloudSQL[a.Name])
+			if err != nil {
+				return err
+			}
+			plans = append(plans, planned{server: app})
+			if sc != nil {
+				appScaffolds = append(appScaffolds, *sc)
+			}
+		case APILanguageTypeScript:
+			app, sc, providers, err := r.planTypeScriptApp(st.Name, a, dir, cloudSQL[a.Name])
+			if err != nil {
+				return err
+			}
+			tsPlans = append(tsPlans, app)
+			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
+			if sc != nil {
+				appScaffolds = append(appScaffolds, *sc)
+			}
+		case APILanguageRust:
+			app, sc, err := r.planRustApp(st.Name, a, dir)
+			if err != nil {
+				return err
+			}
+			rustPlans = append(rustPlans, app)
+			if sc != nil {
+				appScaffolds = append(appScaffolds, *sc)
+			}
 		}
 	}
 
@@ -1244,6 +1273,14 @@ func stackEnvironmentSearch(st *ir.Stack, services []stack.Service, envs []*ir.R
 // DB services some environment connects it to on Cloud SQL. It returns the
 // implementations that are missing, which the caller scaffolds.
 func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, error) {
+	server, scaffolds, _, _, err := r.planGo(stackName, s, cloudSQL, cors, nil, envSearch)
+	return server, scaffolds, err
+}
+
+// planGo plans a Go server's, job's, worker's, deriver's or, with app, app's
+// entrypoint (planEntrypoint), returning beside it the missing implementation
+// scaffolds and the first API's output and modules.
+func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, app *servergen.GoAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, *apigen.APIOutput, []servergen.Module, error) {
 	in := servergen.Input{
 		Stack:             stackName,
 		Server:            s.Name,
@@ -1254,6 +1291,7 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		Release:           r.Options.ReleaseInfo(),
 		CloudSQL:          cloudSQL,
 		Image:             r.imageInput(s),
+		App:               app,
 		EnvironmentSearch: envSearch,
 	}
 	if s.Job != nil {
@@ -1266,6 +1304,8 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
 	}
 	var scaffolds []scaffold
+	var first *apigen.APIOutput
+	var firstModules []servergen.Module
 	var versionGraph, rules bool
 	var modules []servergen.Module
 	// The API whose router answers the server's POST /api/mcp (D81, #660).
@@ -1273,25 +1313,28 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 	for _, ref := range s.Services {
 		output, err := r.servedAPI(stackName, s.Name, ref.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if output.MCP != nil && s.Kind == ir.DeployableServer {
 			if mcp != "" {
-				return nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
+				return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
 			}
 			mcp = ref.Name
 		}
 		apiModules := r.goServerModules(output, s.Job != nil)
+		if first == nil {
+			first, firstModules = output, apiModules
+		}
 		impl, newModule, err := r.implementation(ref.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		exists, err := apigen.ImplementationExists(impl.Dir)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if newModule && exists {
-			return nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s is in no Go module; add a go.mod at it or above it, under %s", stackName, s.Name, ref.Name, impl.Dir, r.Options.RepositoryRoot)
+			return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s is in no Go module; add a go.mod at it or above it, under %s", stackName, s.Name, ref.Name, impl.Dir, r.Options.RepositoryRoot)
 		}
 		if !exists {
 			scaffolds = append(scaffolds, scaffold{output: output, impl: impl, newModule: newModule, modules: apiModules})
@@ -1301,13 +1344,13 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 			r.warnGoModuleReplaces(fmt.Sprintf("stack %s: the implementation of %s", stackName, ref.Name), impl, apiModules, "its module needs to build on its own")
 			if s.Kind == ir.DeployableServer && output.HasManualRoutes() {
 				if err := r.checkGoManualRoutes(stackName, output, impl.Dir); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 			}
 			// Every entrypoint of an API whose database has the runtime's
 			// wiring builds it with NewWiring (D190, D192, D187).
 			if err := r.checkGoWiring(stackName, output, impl.Dir); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
 		if (output.IsPublic && output.UpstreamVersionGraph) || output.Deps.VersionGraph {
@@ -1317,6 +1360,9 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		in.APIs = append(in.APIs, servergen.APIInput{Output: output, Implementation: impl, CORS: cors[ref.Name]})
 		modules = append(modules, apiModules...)
 		modules = append(modules, servergen.Module{Path: impl.Module, Dir: impl.ModuleDir, Direct: true})
+	}
+	if app != nil {
+		modules = append(modules, servergen.Module{Path: app.Implementation.Module, Dir: app.Implementation.ModuleDir, Direct: true})
 	}
 	if envSearch != nil && goUsesEnvironmentSearch(s, in.APIs) {
 		n, out := r.Options.Naming, r.Options.OutputRoot
@@ -1342,9 +1388,9 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 	}
 	server, err := servergen.Plan(in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return server, scaffolds, nil
+	return server, scaffolds, first, firstModules, nil
 }
 
 // planTypeScriptServer plans the entrypoint of the TypeScript server s of
@@ -1360,6 +1406,15 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 // missing, which the caller scaffolds, and any workspace: npm provider
 // directories to include in the output Bun workspace.
 func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, []string, error) {
+	server, scaffolds, _, providers, err := r.planTypeScript(stackName, s, cloudSQL, cors, bundle, boundProviders, nil, envSearch)
+	return server, scaffolds, providers, err
+}
+
+// planTypeScript plans a TypeScript server's, job's, worker's, deriver's or,
+// with app, app's entrypoint (planTypeScriptServer), returning beside it the
+// missing implementation scaffolds, the first API's output, and workspace
+// provider directories.
+func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, app *servergen.TypeScriptAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, *tsrestgen.APIOutput, []string, error) {
 	out := r.Options.OutputRoot
 	in := servergen.TypeScriptInput{
 		Stack:              stackName,
@@ -1376,6 +1431,7 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 		Image:              r.imageInput(s),
 		Workers:            bundle,
 		BoundProviders:     boundProviders,
+		App:                app,
 		EnvironmentSearch:  envSearch,
 	}
 	if s.Job != nil {
@@ -1390,43 +1446,47 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
 	}
 	var scaffolds []*tsrestgen.APIOutput
+	var first *tsrestgen.APIOutput
 	var workspaceProviders []string
 	// The API whose router answers the server's POST /api/mcp (D81).
 	mcp := ""
 	for _, ref := range s.Services {
 		served, err := r.servedRun(stackName, s.Name, ref.Name)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		output, config, err := served.typeScriptAPI()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if output == nil {
-			return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, which declares no operations", stackName, s.Name, ref.Name)
+			return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, which declares no operations", stackName, s.Name, ref.Name)
+		}
+		if first == nil {
+			first = output
 		}
 		if output.MCP != nil && s.Kind == ir.DeployableServer {
 			if mcp != "" {
-				return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
+				return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
 			}
 			mcp = ref.Name
 		}
 		if err := r.checkIdentityDescriptor(stackName, s.Name, output); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		routes, err := served.APIOutput()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		dir := r.Options.Naming.TypeScriptImplementationDir(r.Options.RepositoryRoot, ref.Name)
 		exists, err := tsrestgen.ImplementationExists(dir)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if !exists {
 			scaffolds = append(scaffolds, output)
 		} else if _, err := os.Stat(filepath.Join(dir, servergen.TypeScriptPackageFile)); errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s holds no package.json, by which the Bun workspace links it; add one named %s", stackName, s.Name, ref.Name, dir, r.Options.Naming.NpmImplementationPackage(ref.Name))
+			return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, whose implementation %s holds no package.json, by which the Bun workspace links it; add one named %s", stackName, s.Name, ref.Name, dir, r.Options.Naming.NpmImplementationPackage(ref.Name))
 		} else {
 			// The build no longer writes the implementation, whose
 			// package.json predates what the API gained since, such as a
@@ -1434,7 +1494,7 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			r.warnScaffoldDependencies(fmt.Sprintf("stack %s: the implementation of %s", stackName, ref.Name), dir, output.ImplementationDependencies(), "its scaffold depends on now")
 			if s.Kind == ir.DeployableServer && output.HasManualRoutes() {
 				if err := r.checkTypeScriptManualRoutes(stackName, output); err != nil {
-					return nil, nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 			}
 			// Every entrypoint of an API whose Deps holds the agent
@@ -1442,13 +1502,13 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			if output.HasAgents() {
 				options := []string{"    endpoint: 'https://<this server>/api/agents',", "    // providers, notifier, inbound, tools: the rest of createAgents' options"}
 				if err := r.checkTypeScriptExport(stackName, output.SchemaName, "a database whose agent dispatcher its Deps holds", tsrestgen.AgentOptionsFunc, "AgentOptionsConstructor", options, "8.6"); err != nil {
-					return nil, nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 			}
 		}
 		pkg, err := servergen.ImplementationPackage(r.Options.Naming, ref.Name, dir)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		in.APIs = append(in.APIs, servergen.TypeScriptAPIInput{
 			Output:         output,
@@ -1490,6 +1550,9 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 			in.PackageDirs[output.Deps.DatabaseTypesPackage] = TypesDir(out, LangTypeScript, output.Deps.Database)
 		}
 	}
+	if app != nil {
+		in.PackageDirs[app.Implementation.Package] = app.Implementation.Dir
+	}
 	if envSearch != nil && tsUsesEnvironmentSearch(s, in.APIs) {
 		n := r.Options.Naming
 		in.PackageDirs[n.NpmTypesPackage(envSearch.Database)] = TypesDir(out, LangTypeScript, envSearch.Database)
@@ -1501,9 +1564,9 @@ func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cl
 	}
 	server, err := servergen.PlanTypeScript(in)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return server, scaffolds, workspaceProviders, nil
+	return server, scaffolds, first, workspaceProviders, nil
 }
 
 // planRustServer plans the entrypoint of the Rust server s of the stack

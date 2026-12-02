@@ -426,7 +426,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 			Name:      AppPlatform,
 			Extension: Name,
 			Kind:      ir.DeployableApp,
-			Languages: []string{registry.APILanguageRust},
+			Languages: []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
 			Settings:  json.RawMessage(serverSettings),
 			NameOf:    serverName,
 			// An app turned off runs no service, so it has no address.

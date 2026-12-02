@@ -28,6 +28,12 @@
       "import": "./config.ts"
     },
 {{- end }}
+{{- if .HasApps }}
+    "./apps": {
+      "types": "./apps.ts",
+      "import": "./apps.ts"
+    },
+{{- end }}
     "./openapi.json": "./openapi.json"
 {{- if .PermissionCatalogJSON }},
     "./permissions.json": "./permissions.json"

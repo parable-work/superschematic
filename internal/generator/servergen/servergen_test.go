@@ -1506,6 +1506,9 @@ func TestToolchainPinsMatchToolsEnv(t *testing.T) {
 	if pins["BUN_VERSION"] != servergen.BunVersion {
 		t.Errorf("tools.env pins Bun %s; servergen.BunVersion is %s", pins["BUN_VERSION"], servergen.BunVersion)
 	}
+	if pins["TOPCOAT_CLI_VERSION"] != servergen.TopcoatCLIVersion {
+		t.Errorf("tools.env pins Topcoat CLI %s; servergen.TopcoatCLIVersion is %s", pins["TOPCOAT_CLI_VERSION"], servergen.TopcoatCLIVersion)
+	}
 }
 
 // TestTelemetryPackagesMatchTheRuntime: a Bun server, job and worker depend

@@ -252,22 +252,38 @@ func TestAppRefusals(t *testing.T) {
 		_, errs := resolve(t, reg, s, services, "Staging")
 		mustFail(t, errs, stack.CodeInvalidStack, "names app Backoffice and a job, a worker or a deriver; an element names one")
 	})
-	for _, lang := range []string{registry.APILanguageTypeScript, ""} {
-		name := lang
-		if name == "" {
-			name = registry.APILanguageGo
+	t.Run("an app in Go and TypeScript resolves cleanly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			lang     string
+			wantLang string
+			propLang string
+		}{
+			{"Go default", "", registry.APILanguageGo, "go"},
+			{"Go explicit", registry.APILanguageGo, registry.APILanguageGo, "go"},
+			{"TypeScript", registry.APILanguageTypeScript, registry.APILanguageTypeScript, "typescript"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, services := appShop()
+				service(services, "shop-orders").Language = tc.lang
+				env := mustResolve(t, reg, s, services, "Staging")
+				d := env.Deployable(backofficeApp)
+				if d == nil || d.Kind != ir.DeployableApp || d.Platform != stacktest.AppPlatform || d.Language != tc.wantLang || d.Artifact != ir.ArtifactImage {
+					t.Fatalf("app = %+v, want %s on %s", d, tc.wantLang, stacktest.AppPlatform)
+				}
+				if svc := env.Resources.Resource(backofficeApp + ".service"); svc == nil || svc.Properties["language"] != tc.propLang {
+					t.Errorf("service = %+v, want language %q", svc, tc.propLang)
+				}
+				apps, err := stack.Apps(stack.Input{Stack: s, Services: services})
+				if err != nil {
+					t.Fatalf("Apps = %v", err)
+				}
+				if len(apps) != 1 || apps[0].Language != tc.wantLang {
+					t.Errorf("Apps = %+v, want one %s app", apps, tc.wantLang)
+				}
+			})
 		}
-		t.Run("a "+name+" API", func(t *testing.T) {
-			s, services := appShop()
-			service(services, "shop-orders").Language = lang
-			_, errs := resolve(t, reg, s, services, "Staging")
-			want := "app Backoffice of shop-orders: shop-orders is a " + name + " API, and an app runs on a Rust API; Go and TypeScript follow"
-			mustFail(t, errs, stack.CodeUnrealizable, want)
-			if _, err := stack.Apps(stack.Input{Stack: s, Services: services}); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("Apps = %v, want the %s API's app refused", err, name)
-			}
-		})
-	}
+	})
 	t.Run("an app named like a job", func(t *testing.T) {
 		s, services := appShop()
 		service(services, "shop-orders").Jobs = []ir.Job{{Name: "Backoffice"}}

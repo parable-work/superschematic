@@ -110,6 +110,10 @@ type DepsInfo struct {
 	// Routes are the runtime's routes over Database the server mounts, and
 	// the grants and the access log around its router (D152, D155, D156).
 	Routes DepsRoutes
+
+	// Apps are the API's `@app` declarations, sorted by name (D78, #654):
+	// each gets a Parts interface in apps.ts.
+	Apps []AppInfo
 }
 
 // DepsAgents is the agent dispatcher in Deps (D158, D183): createAgents
@@ -263,6 +267,15 @@ var depsFields = []string{"config", "db", "orm", "engine", "logger", "agents", "
 // serves a table's behavior operations (D103) or has a table operation
 // (D106), Deps without the repositories they run through.
 func (o *APIOutput) SetDeps(deps DepsInfo) error {
+	if deps.Providers != nil && len(deps.Providers.Apps) > 0 {
+		if len(deps.Apps) == 0 {
+			deps.Apps = slices.Clone(deps.Providers.Apps)
+		}
+		deps.Providers.Apps = nil
+		if len(deps.Providers.Slots) == 0 && len(deps.Providers.Packages) == 0 && !deps.Providers.CallerKeys {
+			deps.Providers = nil
+		}
+	}
 	if err := o.checkBehaviorDeps(deps); err != nil {
 		return err
 	}

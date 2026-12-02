@@ -385,3 +385,96 @@ func TestAppScaffoldWarnsOfMissingCrateDependencies(t *testing.T) {
 		t.Errorf("build modified %s: %v\n%s", manifestPath, err, again)
 	}
 }
+
+// TestAppTopcoatAssetBundleDockerfile (#654): a Rust app crate that depends on
+// `topcoat` directly or through a path dependency generates a Dockerfile stage
+// installing topcoat-cli, bundling static assets with `topcoat asset bundle`,
+// and copying `/assets` next to `/<Binary>` in both distroless and slim images.
+// A Rust app that does not depend on `topcoat` leaves Dockerfile.rs.tmpl
+// unchanged.
+func TestAppTopcoatAssetBundleDockerfile(t *testing.T) {
+	t.Run("non-topcoat app omits topcoat-cli stage", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadAppFixture(t)
+		f.build(t, repoRoot, rustFakePaths(repoRoot), appOrder...)
+		dockerfilePath := filepath.Join(servergen.ServerDir(filepath.Join(repoRoot, "schemas", "dist"), appStack, appName), servergen.DockerFile)
+		data, err := os.ReadFile(dockerfilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "topcoat") || strings.Contains(string(data), "/out/assets") {
+			t.Fatalf("non-topcoat app Dockerfile unexpectedly includes topcoat asset bundling:\n%s", data)
+		}
+	})
+
+	t.Run("direct topcoat dependency", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeTopcoatApp(t, repoRoot)
+		appManifest := filepath.Join(naming.Default().RustAppDir(repoRoot, appAPI, "Backoffice"), rustrestgen.ImplementationManifest)
+		raw, err := os.ReadFile(appManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := strings.Replace(string(raw), "[dependencies]\n", "[dependencies]\ntopcoat = \"0.12.1\"\n", 1)
+		if err := os.WriteFile(appManifest, []byte(updated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f := loadAppFixture(t)
+		f.build(t, repoRoot, rustFakePaths(repoRoot), appOrder...)
+		dockerfilePath := filepath.Join(servergen.ServerDir(filepath.Join(repoRoot, "schemas", "dist"), appStack, appName), servergen.DockerFile)
+		data, err := os.ReadFile(dockerfilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"ARG TOPCOAT_CLI_VERSION=" + servergen.TopcoatCLIVersion,
+			"FROM rust:${RUST_VERSION}-trixie AS topcoat-cli",
+			`cargo install --locked topcoat-cli --version "${TOPCOAT_CLI_VERSION}" --bin topcoat`,
+			"COPY --from=topcoat-cli /usr/local/cargo/bin/topcoat /usr/local/bin/topcoat",
+			"CARGO_TARGET_DIR=/target topcoat asset bundle --release --bin " + appName + " --out /out/assets",
+			"FROM gcr.io/distroless/cc-debian13:nonroot",
+			"COPY --from=build /out/assets /assets",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("Topcoat app Dockerfile missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("transitive path dependency on topcoat with slim image packages", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		topcoatDir := writeTopcoatApp(t, repoRoot)
+		depManifest := filepath.Join(topcoatDir, "desk-hosted", "Cargo.toml")
+		raw, err := os.ReadFile(depManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := string(raw) + "\n[dependencies]\ntc = { package = \"topcoat\", version = \"0.12.1\" }\n"
+		if err := os.WriteFile(depManifest, []byte(updated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f := loadAppFixture(t)
+		f.withImages(t, appStack, &ir.DeployableImage{
+			Of:       ir.DeployableRef{Service: &ir.ServiceRef{Name: appAPI, Kind: ir.SchemaKindAPI}, App: "Backoffice"},
+			Packages: []string{"curl"},
+		})
+		f.build(t, repoRoot, rustFakePaths(repoRoot), appOrder...)
+		dockerfilePath := filepath.Join(servergen.ServerDir(filepath.Join(repoRoot, "schemas", "dist"), appStack, appName), servergen.DockerFile)
+		data, err := os.ReadFile(dockerfilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"FROM debian:trixie-slim",
+			"COPY --from=build /out/" + appName + " /" + appName,
+			"COPY --from=build /out/assets /assets",
+			"CARGO_TARGET_DIR=/target topcoat asset bundle --release --bin " + appName + " --out /out/assets",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("Topcoat slim app Dockerfile missing %q:\n%s", want, text)
+			}
+		}
+	})
+}

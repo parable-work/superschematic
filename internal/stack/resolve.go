@@ -1052,9 +1052,6 @@ func (r *resolver) placeServer(d *deployable) {
 		return
 	}
 	d.res.Language = lang
-	if d.res.Kind == ir.DeployableApp && lang != registry.APILanguageRust {
-		return // runApps refuses a Go or TypeScript API's app, whatever its platform runs
-	}
 	if !slices.Contains(d.platform.Languages, d.res.Language) {
 		msg := fmt.Sprintf("%s %s is a %s %s, and platform %s runs only %s", d.res.Kind, d.res.Name, d.res.Language, d.res.Kind, d.platform.Name, strings.Join(d.platform.Languages, ", "))
 		if scope := unbuiltDeployable(d.res.Kind, d.res.Language); scope != "" {

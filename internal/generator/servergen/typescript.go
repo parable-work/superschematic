@@ -247,9 +247,34 @@ type TypeScriptInput struct {
 	// in APIs (D146): Server is then the deriver's deployable.
 	Deriver *DeriverInput
 
+	// App, when set, plans the entrypoint of an app of the one API in APIs
+	// (D78, #654): Server is then the app's deployable.
+	App *TypeScriptAppInput
+
 	// EnvironmentSearch, when set, names the stack's search database and
 	// source databases for environment-wide search (@stack({ search }), #740).
 	EnvironmentSearch *EnvironmentSearchInput
+}
+
+// TypeScriptAppInput is the app a TypeScript app's entrypoint runs (D78, #654).
+type TypeScriptAppInput struct {
+	// Name is the app's @app class.
+	Name string
+
+	// Implementation is the app's package, the program the project writes at
+	// the naming file's [implementation_paths] typescript_app template.
+	Implementation TypeScriptImplementation
+}
+
+// TypeScriptApp is the app a TypeScript app's entrypoint runs (D78, #654):
+// its @app class, its Parts interface in the API package, its npm package
+// name, the import namespace main.ts imports it as, and its directory from
+// the repository root.
+type TypeScriptApp struct {
+	tsrestgen.AppInfo
+	Package string
+	Module  string
+	Dir     string
 }
 
 // TypeScriptServer is a planned TypeScript entrypoint, what the templates
@@ -260,7 +285,7 @@ type TypeScriptServer struct {
 	Package string
 	Naming  naming.Naming
 
-	// Kind is "server", "job", "worker" or "deriver".
+	// Kind is "server", "job", "worker", "deriver" or "app".
 	Kind string
 
 	// Job is what a job's entrypoint runs, nil for a server and a worker
@@ -274,6 +299,10 @@ type TypeScriptServer struct {
 	// Worker is what a worker's entrypoint runs, nil for a server and a
 	// job (D53).
 	Worker *TypeScriptWorker
+
+	// App is what a TypeScript app's entrypoint runs, nil for every other
+	// (D78, #654).
+	App *TypeScriptApp
 
 	// Workers is true for a server some environment places on Cloudflare
 	// Workers, whose package holds fetch.ts and bundle.ts beside main.ts,
@@ -939,6 +968,8 @@ var tsReserved = []string{
 	// A deriver's of tables (D146).
 	"derivers", "deriver", "runDeriver", "inProcess", "DerivationAnswer", "DerivationItem", "answer", "item",
 	"deriving", "DerivedTable", "table",
+	// An app's (D78, #654).
+	"addr", "parts", "authenticateService",
 }
 
 // PlanTypeScript plans the entrypoint of one TypeScript server. It refuses
@@ -1027,6 +1058,23 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		s.Kind = "deriver"
 		s.Deriver = &TypeScriptDeriver{DeriverInfo: *d}
+	case in.App != nil:
+		if len(in.APIs) != 1 {
+			return nil, fmt.Errorf("stack %s: app %s runs an app of %d APIs; an app belongs to one", in.Stack, in.Server, len(in.APIs))
+		}
+		o := in.APIs[0].Output
+		info := o.App(in.App.Name)
+		if info == nil {
+			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such @app", in.Stack, in.Server, in.App.Name, o.SchemaName)
+		}
+		s.Kind = "app"
+		s.Package = n.NpmAppPackage(in.Stack, in.Server)
+		s.App = &TypeScriptApp{AppInfo: *info, Package: in.App.Implementation.Package}
+		if in.ImplementationRoot != "" {
+			if rel, err := filepath.Rel(in.ImplementationRoot, in.App.Implementation.Dir); err == nil {
+				s.App.Dir = filepath.ToSlash(rel)
+			}
+		}
 	case len(in.APIs) == 0:
 		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
 	default:
@@ -1041,12 +1089,13 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 	}
 	background := s.Background()
+	mountRoutes := !background && s.App == nil
 	if in.Workers {
 		// A server's Workers entrypoint is fetch.ts, a job's scheduled.ts
 		// and a worker's drain.ts, which claims for a window at each firing
 		// of a Cron Trigger (D92); a deriver fills its fields in a loop no
-		// Worker runs (D146).
-		if s.Deriver != nil {
+		// Worker runs (D146), and an app runs in a container (#654).
+		if s.Deriver != nil || s.App != nil {
 			return nil, fmt.Errorf("stack %s: %s %s runs on a platform whose artifact is a bundle, and a Workers entrypoint is built for a server, a job or a worker alone (D64, D92)", in.Stack, s.Kind, in.Server)
 		}
 		// A behavior worker's drain.ts runs its table's behavior queues at
@@ -1106,35 +1155,39 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		// A job or a worker serves no request: it answers no CORS,
 		// establishes no end user, and verifies no caller (D52, D50).
-		if a.CORS && !background {
+		// An app serves its own routes, so it receives auth and identity
+		// but mounts no generated router.
+		if a.CORS && mountRoutes {
 			api.CORS = taken.take(stem + "Origins")
 			api.CORSField = ir.CORSField(o.SchemaName)
 		}
 		if o.ChecksEndUsers() && !background {
 			api.Authenticate = taken.take(stem + "Authenticate")
 		}
-		if o.HasManualRoutes() && !background {
+		if o.HasManualRoutes() && mountRoutes {
 			api.ManualRoutes = taken.take(stem + "ManualRoutes")
 		}
 		if o.Identity != nil && !background {
 			api.Identity = taken.take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 		}
-		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && !background {
+		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && mountRoutes {
 			// A job or a worker serves no request, so it turns no client
 			// away (D143).
 			api.MinClientVersions = api.Config + "." + ir.MinClientVersionsSetting
 		}
-		api.MCP = o.MCP != nil && !background
+		api.MCP = o.MCP != nil && mountRoutes
 		// The runtime pieces its database declares (D159, D153, D157,
 		// D152, D155, D156, D158).
-		api.planRuntime(o, stem, taken, background)
-		if o.MCP != nil && len(o.MCP.Confirming) > 0 && !background {
+		api.planRuntime(o, stem, taken, !mountRoutes)
+		if o.MCP != nil && len(o.MCP.Confirming) > 0 && mountRoutes {
 			// The MCP endpoint signs the confirmations of its tools that
 			// ask with the secret the API's config holds (D93).
 			if o.Deps.MCPConfirmationKey == "" || api.Config == "" {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose MCP endpoint runs %s only once the person confirms the call, and whose config holds no confirmation key; set outputs.api.mcpConfirmationKey (D93)", in.Stack, in.Server, o.SchemaName, strings.Join(o.MCP.Confirming, ", "))
 			}
+			api.MCPConfirmationKey = api.Config + "." + o.Deps.MCPConfirmationKey
+		} else if s.App != nil && o.Deps.MCPConfirmationKey != "" && api.Config != "" {
 			api.MCPConfirmationKey = api.Config + "." + o.Deps.MCPConfirmationKey
 		}
 		if o.HasServiceCallers && !background && (api.Callers == "" || api.Config == "") {
@@ -1165,7 +1218,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 			api.Database = d
-			if o.IdempotencyTable != nil && !background {
+			if o.IdempotencyTable != nil && mountRoutes {
 				// A job or a worker serves no request, so it keeps no key.
 				store := "postgresIdempotencyStore"
 				if d.SQLite {
@@ -1173,7 +1226,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				api.IdempotencyStore = fmt.Sprintf("%s(%s, %s.idempotencyTable)", store, d.Var, api.Module)
 			}
-			if o.HasSubscribable() && !background && !d.SQLite {
+			if o.HasSubscribable() && mountRoutes && !d.SQLite {
 				if d.SubscriptionsHub == "" {
 					d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
 					d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
@@ -1211,7 +1264,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 		}
-		if o.HasGraphs() && !background && api.Database != nil {
+		if o.HasGraphs() && mountRoutes && api.Database != nil {
 			// The router runs a version graph's operations (D138) through
 			// the graph's facade, which the entrypoint builds over the
 			// database's pool.
@@ -1223,7 +1276,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.Graphs = append(api.Graphs, TypeScriptGraphUse{Member: set.Member, Graph: graph, Pool: s.VersionGraphPool})
 			}
 		}
-		if o.RouterNeedsORM() && !background {
+		if o.RouterNeedsORM() && mountRoutes {
 			// The router runs the behavior operations (D103) and the
 			// table operations (D106) through the repositories.
 			if !api.ORM {
@@ -1235,7 +1288,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// (#723).
 			api.AttachmentsBucket = o.RowFeatureBucketField()
 		}
-		if o.HasTriage() && !background {
+		if o.HasTriage() && mountRoutes {
 			// The triage operations run through the inbound path the
 			// runtime builds into Deps (#746, #702).
 			if !o.HasInbound() {
@@ -1335,11 +1388,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				s.MemoryStores = append(s.MemoryStores, h)
 			}
 			api.MemoryStores = append(api.MemoryStores, TypeScriptMemoryStoreUse{Field: m.Field, Store: h})
-			if m.Service == o.Deps.RateLimitStore && !background {
+			if m.Service == o.Deps.RateLimitStore && mountRoutes {
 				api.RateLimitStore = h
 			}
 		}
-		if api.MCPConfirmationKey != "" && !background {
+		if api.MCPConfirmationKey != "" && mountRoutes {
 			if api.RateLimitStore != nil {
 				api.MCPConfirmationStore = api.RateLimitStore
 			} else if len(api.MemoryStores) > 0 {
@@ -1347,6 +1400,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 		}
 		s.APIs = append(s.APIs, api)
+	}
+	if s.App != nil {
+		s.App.Module = taken.take(varStem(s.App.Name) + "App")
 	}
 	s.planTypeScriptEnvironmentSearch(in, databases, taken)
 	slices.Sort(s.CloudSQL)
@@ -1368,6 +1424,16 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			s.Mirrors = append(s.Mirrors, m)
 			if dirs != nil {
 				dirs[a.Implementation.Package] = m.Dir
+			}
+		}
+		if in.App != nil {
+			m, err := planTypeScriptAppMirror(in.OutputRoot, in.DefaultOutputRoot, in.APIs[0], in.App)
+			if err != nil {
+				return nil, err
+			}
+			s.Mirrors = append(s.Mirrors, m)
+			if dirs != nil {
+				dirs[in.App.Implementation.Package] = m.Dir
 			}
 		}
 		in.PackageDirs = dirs
@@ -1448,7 +1514,7 @@ func (s *TypeScriptServer) planUnboundProviders(in TypeScriptInput) error {
 // it calls is served by another deployable, whose connector gives the call
 // its credential.
 func (s *TypeScriptServer) planLoopback(taken names) {
-	if s.Background() {
+	if s.Background() || s.App != nil {
 		return
 	}
 	var sends []bool
@@ -1931,6 +1997,9 @@ func (s *TypeScriptServer) planPackage() {
 		deps[a.Package] = "workspace:*"
 		deps[a.ImplPackage] = "workspace:*"
 	}
+	if s.App != nil {
+		deps[s.App.Package] = "workspace:*"
+	}
 	for _, c := range s.Clients {
 		deps[c.Package] = "workspace:*"
 	}
@@ -2083,6 +2152,18 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 		d.Workspace + "/server/*/*/package.json",
 		implementations + "/package.json",
 		d.Context,
+	}
+	if len(s.Mirrors) == 0 && in.ImplementationRoot != "" {
+		appGlob := in.Naming.OrDefault().TypeScriptAppGlob()
+		matches, _ := filepath.Glob(filepath.Join(in.ImplementationRoot, filepath.FromSlash(appGlob), TypeScriptPackageFile))
+		if s.App != nil || len(matches) > 0 {
+			appsRel, ok := rel(filepath.Join(in.ImplementationRoot, filepath.FromSlash(appGlob)))
+			if ok {
+				d.Include = append(d.Include, appsRel+"/"+TypeScriptPackageFile)
+			} else if s.App != nil {
+				return nil, outside("the TypeScript apps at", appGlob), nil
+			}
+		}
 	}
 	var runtime []string
 	for _, name := range slices.Sorted(maps.Keys(in.PackageDirs)) {
@@ -2252,6 +2333,23 @@ func ImplementationPackage(n naming.Naming, service, dir string) (string, error)
 	return name, nil
 }
 
+// AppPackage is the npm name of the TypeScript app of service at dir: its
+// package.json's name, or the scaffold's when dir holds no package.json yet
+// (D78, #654).
+func AppPackage(n naming.Naming, service, app, dir string) (string, error) {
+	name, err := manifestName(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return n.OrDefault().NpmAppImplementationPackage(service, app), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("app %s of %s: %w", app, service, err)
+	}
+	if name == "" {
+		return "", fmt.Errorf("app %s of %s, at %s, has a package.json with no name, and the app's entrypoint depends on it by name; name it, as the scaffold names it %s", app, service, dir, n.OrDefault().NpmAppImplementationPackage(service, app))
+	}
+	return name, nil
+}
+
 // WriteTypeScript writes the entrypoint package into dir: main.ts,
 // package.json and tsconfig.json, and the Dockerfile with its ignore file
 // when s.Docker is planned. A job's main.ts runs the job
@@ -2279,6 +2377,8 @@ func WriteTypeScript(s *TypeScriptServer, dir string) error {
 		main = "worker.ts.tmpl"
 	case s.Deriver != nil:
 		main = "table_deriver.ts.tmpl"
+	case s.App != nil:
+		main = "app_main.ts.tmpl"
 	}
 	files := []struct{ template, name string }{
 		{main, TypeScriptMainFile},

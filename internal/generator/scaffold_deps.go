@@ -185,16 +185,38 @@ func CheckScaffoldDependencies(schema *ir.Schema, cfg *schemaconfig.SchemaConfig
 		case APILanguageTypeScript:
 			dir := r.Options.Naming.TypeScriptImplementationDir(r.Options.RepositoryRoot, r.Config.Name)
 			manifest := filepath.Join(dir, tsutil.ManifestFile)
-			if _, err := os.Stat(manifest); err != nil {
+			_, implStatErr := os.Stat(manifest)
+			implExists := implStatErr == nil
+			var apps []string
+			for _, app := range r.Schema.Apps {
+				if app == nil {
+					continue
+				}
+				appDir := r.Options.Naming.TypeScriptAppDir(r.Options.RepositoryRoot, r.Config.Name, app.Name)
+				if _, err := os.Stat(filepath.Join(appDir, tsutil.ManifestFile)); err == nil {
+					apps = append(apps, app.Name)
+				}
+			}
+			slices.Sort(apps)
+			if !implExists && len(apps) == 0 {
 				return nil
 			}
 			output, _, err := r.typeScriptAPI()
 			if err != nil || output == nil {
 				return nil
 			}
-			collect(manifest, func() {
-				r.warnScaffoldDependencies(fmt.Sprintf("the implementation of %s", r.Config.Name), dir, output.ImplementationDependencies(), "its scaffold depends on now")
-			})
+			if implExists {
+				collect(manifest, func() {
+					r.warnScaffoldDependencies(fmt.Sprintf("the implementation of %s", r.Config.Name), dir, output.ImplementationDependencies(), "its scaffold depends on now")
+				})
+			}
+			for _, app := range apps {
+				appDir := r.Options.Naming.TypeScriptAppDir(r.Options.RepositoryRoot, r.Config.Name, app)
+				appManifest := filepath.Join(appDir, tsutil.ManifestFile)
+				collect(appManifest, func() {
+					r.warnScaffoldDependencies(fmt.Sprintf("app %s of %s", app, r.Config.Name), appDir, output.AppDependencies(), "its scaffold depends on now")
+				})
+			}
 		case APILanguageRust:
 			implDir := r.Options.Naming.RustImplementationDir(r.Options.RepositoryRoot, r.Config.Name)
 			implExists, _ := rustrestgen.ImplementationExists(implDir)
@@ -235,30 +257,59 @@ func CheckScaffoldDependencies(schema *ir.Schema, cfg *schemaconfig.SchemaConfig
 				}
 			}
 		case APILanguageGo:
-			dir := r.Options.Naming.GoImplementationDir(r.Options.RepositoryRoot, r.Config.Name)
-			exists, err := apigen.ImplementationExists(dir)
-			if err != nil || !exists {
-				return nil
+			type goTarget struct {
+				what string
+				impl servergen.Implementation
 			}
-			module, moduleDir, found, err := servergen.FindModule(dir, r.Options.RepositoryRoot)
-			if err != nil {
-				return []ScaffoldWarning{{
-					File:    filepath.Join(dir, servergen.ModFile),
-					Message: fmt.Sprintf("the implementation of %s, at %s: reading its go.mod: %v", r.Config.Name, r.repositoryPath(dir), err),
-				}}
+			var targets []goTarget
+			checkedDirs := map[string]bool{}
+			addGoTarget := func(what, dir string) {
+				exists, err := apigen.ImplementationExists(dir)
+				if err != nil || !exists {
+					return
+				}
+				module, moduleDir, found, err := servergen.FindModule(dir, r.Options.RepositoryRoot)
+				if err != nil {
+					out = append(out, ScaffoldWarning{
+						File:    filepath.Join(dir, servergen.ModFile),
+						Message: fmt.Sprintf("%s, at %s: reading its go.mod: %v", what, r.repositoryPath(dir), err),
+					})
+					return
+				}
+				if !found || checkedDirs[moduleDir] {
+					return
+				}
+				checkedDirs[moduleDir] = true
+				targets = append(targets, goTarget{
+					what: what,
+					impl: servergen.Implementation{Dir: dir, Module: module, ModuleDir: moduleDir},
+				})
 			}
-			if !found {
-				return nil
+			addGoTarget(fmt.Sprintf("the implementation of %s", r.Config.Name), r.Options.Naming.GoImplementationDir(r.Options.RepositoryRoot, r.Config.Name))
+			var apps []string
+			for _, app := range r.Schema.Apps {
+				if app != nil {
+					apps = append(apps, app.Name)
+				}
+			}
+			slices.Sort(apps)
+			for _, app := range apps {
+				addGoTarget(fmt.Sprintf("app %s of %s", app, r.Config.Name), r.Options.Naming.GoAppDir(r.Options.RepositoryRoot, r.Config.Name, app))
+			}
+			if len(targets) == 0 {
+				return out
 			}
 			output, err := r.goServerOutput()
 			if err != nil || output == nil {
-				return nil
+				return out
 			}
-			impl := servergen.Implementation{Dir: dir, Module: module, ModuleDir: moduleDir}
-			manifest := filepath.Join(impl.ModuleDir, servergen.ModFile)
-			collect(manifest, func() {
-				r.warnGoModuleReplaces(fmt.Sprintf("the implementation of %s", r.Config.Name), impl, r.goServerModules(output, false), "its module needs to build on its own")
-			})
+			modules := r.goServerModules(output, false)
+			for _, target := range targets {
+				manifest := filepath.Join(target.impl.ModuleDir, servergen.ModFile)
+				collect(manifest, func() {
+					r.warnGoModuleReplaces(target.what, target.impl, modules, "its module needs to build on its own")
+				})
+			}
 		}
 	}
 	return out

@@ -531,6 +531,20 @@ type ImplementationPathsConfig struct {
 	// (D57).
 	Rust string `toml:"rust"`
 
+	// GoApp is the package directory of the program of an app of a Go API
+	// (D78, #654): "apps/{app}", in which `{app}` stands for the app's name
+	// in kebab case, and `{service}`, when it is there, for its API's. The
+	// package declares `Serve(ctx, parts)`; the build scaffolds a missing
+	// one there.
+	GoApp string `toml:"go_app"`
+
+	// TypeScriptApp is the package directory of the program of an app of a
+	// TypeScript API (D78, #654): "apps/{app}", in which `{app}` stands for
+	// the app's name in kebab case, and `{service}`, when it is there, for
+	// its API's. The package exports `serve(parts)`; the build scaffolds a
+	// missing one there.
+	TypeScriptApp string `toml:"typescript_app"`
+
 	// RustApp is the crate directory of the program of an app of a Rust
 	// API (D78): "apps/{app}", in which `{app}` stands for the app's name
 	// in kebab case, and `{service}`, when it is there, for its API's. The
@@ -592,6 +606,41 @@ func (n Naming) RustImplementationGlob() string {
 	return strings.ReplaceAll(n.rustImplementationTemplate(), ServicePathPlaceholder, "*")
 }
 
+// GoAppDir resolves the directory of the package of app, an @app class of
+// the Go API service, against repoRoot (D78, #654): the [implementation_paths]
+// go_app template with the app's name in kebab case and the service's.
+func (n Naming) GoAppDir(repoRoot, service, app string) string {
+	template := n.ImplementationPaths.GoApp
+	if template == "" {
+		template = Default().ImplementationPaths.GoApp
+	}
+	dir := strings.ReplaceAll(strings.ReplaceAll(template, AppPathPlaceholder, ir.Kebab(app)), ServicePathPlaceholder, service)
+	return filepath.Join(repoRoot, filepath.FromSlash(dir))
+}
+
+// TypeScriptAppDir resolves the directory of the package of app, an @app
+// class of the TypeScript API service, against repoRoot (D78, #654): the
+// [implementation_paths] typescript_app template with the app's name in
+// kebab case and the service's.
+func (n Naming) TypeScriptAppDir(repoRoot, service, app string) string {
+	dir := strings.ReplaceAll(strings.ReplaceAll(n.typeScriptAppTemplate(), AppPathPlaceholder, ir.Kebab(app)), ServicePathPlaceholder, service)
+	return filepath.Join(repoRoot, filepath.FromSlash(dir))
+}
+
+// TypeScriptAppGlob is the [implementation_paths] typescript_app template
+// with `*` for the app and service, slash-separated and relative to the
+// repository root (D78, #654).
+func (n Naming) TypeScriptAppGlob() string {
+	return strings.ReplaceAll(strings.ReplaceAll(n.typeScriptAppTemplate(), AppPathPlaceholder, "*"), ServicePathPlaceholder, "*")
+}
+
+func (n Naming) typeScriptAppTemplate() string {
+	if n.ImplementationPaths.TypeScriptApp != "" {
+		return n.ImplementationPaths.TypeScriptApp
+	}
+	return Default().ImplementationPaths.TypeScriptApp
+}
+
 // RustAppDir resolves the directory of the crate of app, an @app class of
 // the Rust API service, against repoRoot (D78): the [implementation_paths]
 // rust_app template with the app's name in kebab case and the service's.
@@ -649,17 +698,29 @@ func (n Naming) siteImplementationTemplate() string {
 // functions would join under the root, and one without the service,
 // which would put every service's implementation in one package.
 func (c ImplementationPathsConfig) check() error {
-	for _, t := range []struct{ key, template string }{{"go", c.Go}, {"typescript", c.TypeScript}, {"rust", c.Rust}, {"site", c.Site}, {"rust_app", c.RustApp}} {
+	for _, t := range []struct{ key, template string }{
+		{"go", c.Go},
+		{"typescript", c.TypeScript},
+		{"rust", c.Rust},
+		{"site", c.Site},
+		{"go_app", c.GoApp},
+		{"typescript_app", c.TypeScriptApp},
+		{"rust_app", c.RustApp},
+	} {
 		if t.template == "" {
 			continue
 		}
 		if isAbsPath(t.template) {
 			return fmt.Errorf("implementation_paths.%s %q is an absolute path: it is relative to the parent of the schemas root", t.key, t.template)
 		}
-		if t.key == "rust_app" {
-			// An app's crate is named after the app (D78).
+		if t.key == "go_app" || t.key == "typescript_app" || t.key == "rust_app" {
+			// An app's package or crate is named after the app (D78, #654).
 			if !strings.Contains(t.template, AppPathPlaceholder) {
-				return fmt.Errorf("implementation_paths.rust_app %q does not contain %s: each app has a crate of its own", t.template, AppPathPlaceholder)
+				what := "package"
+				if t.key == "rust_app" {
+					what = "crate"
+				}
+				return fmt.Errorf("implementation_paths.%s %q does not contain %s: each app has a %s of its own", t.key, t.template, AppPathPlaceholder, what)
 			}
 			continue
 		}
@@ -1047,11 +1108,13 @@ func Default() Naming {
 			MemoryStore: ir.DefaultMemoryStoreField,
 		},
 		ImplementationPaths: ImplementationPathsConfig{
-			Go:         "go/" + ServicePathPlaceholder,
-			TypeScript: "typescript/" + ServicePathPlaceholder,
-			Rust:       "rust/" + ServicePathPlaceholder,
-			Site:       "web/" + ServicePathPlaceholder,
-			RustApp:    "apps/" + AppPathPlaceholder,
+			Go:            "go/" + ServicePathPlaceholder,
+			TypeScript:    "typescript/" + ServicePathPlaceholder,
+			Rust:          "rust/" + ServicePathPlaceholder,
+			Site:          "web/" + ServicePathPlaceholder,
+			GoApp:         "apps/" + AppPathPlaceholder,
+			TypeScriptApp: "apps/" + AppPathPlaceholder,
+			RustApp:       "apps/" + AppPathPlaceholder,
 		},
 		TypeComments:   TypeCommentsAttached,
 		PrivateRemarks: PrivateRemarksKeep,
@@ -1129,6 +1192,8 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.ImplementationPaths.TypeScript, d.ImplementationPaths.TypeScript)
 	fill(&n.ImplementationPaths.Rust, d.ImplementationPaths.Rust)
 	fill(&n.ImplementationPaths.Site, d.ImplementationPaths.Site)
+	fill(&n.ImplementationPaths.GoApp, d.ImplementationPaths.GoApp)
+	fill(&n.ImplementationPaths.TypeScriptApp, d.ImplementationPaths.TypeScriptApp)
 	fill(&n.ImplementationPaths.RustApp, d.ImplementationPaths.RustApp)
 	fill(&n.TypeComments, d.TypeComments)
 	fill(&n.PrivateRemarks, d.PrivateRemarks)
@@ -1294,6 +1359,21 @@ func (n Naming) NpmAPIPackage(schemaName string) string {
 // implementation takes a suffix of its own.
 func (n Naming) NpmImplementationPackage(schemaName string) string {
 	return n.NpmScope + "/" + schemaName + "-implementation"
+}
+
+// NpmAppImplementationPackage returns the npm name the scaffold gives the
+// program of app, an @app class of the TypeScript API service (D78, #654),
+// which the engineer may rename: the API's name and the app's in kebab
+// case, with the suffix -app.
+func (n Naming) NpmAppImplementationPackage(service, app string) string {
+	return n.NpmScope + "/" + ir.AppDeployableName(service, app) + "-app"
+}
+
+// NpmAppPackage returns the npm name of the entrypoint package of a
+// TypeScript app of a stack (D78, #654), as NpmServerPackage names a
+// server's, with the suffix -app.
+func (n Naming) NpmAppPackage(stack, app string) string {
+	return strings.TrimSuffix(n.NpmServerPackage(stack, app), "-server") + "-app"
 }
 
 // NpmServerPackage returns the npm name of the entrypoint package of a

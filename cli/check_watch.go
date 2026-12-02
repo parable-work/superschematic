@@ -204,6 +204,13 @@ func (c *checker) scaffoldManifests() map[string][]string {
 			switch outputs.API.Language {
 			case registry.APILanguageTypeScript:
 				add(filepath.Join(c.names.TypeScriptImplementationDir(repoRoot, service.Name), tsutil.ManifestFile), service.Name)
+				if schema := c.schemas[service.Name]; schema != nil {
+					for _, app := range schema.Apps {
+						if app != nil {
+							add(filepath.Join(c.names.TypeScriptAppDir(repoRoot, service.Name, app.Name), tsutil.ManifestFile), service.Name)
+						}
+					}
+				}
 			case registry.APILanguageRust:
 				add(filepath.Join(c.names.RustImplementationDir(repoRoot, service.Name), rustrestgen.ImplementationManifest), service.Name)
 				if schema := c.schemas[service.Name]; schema != nil {
@@ -214,10 +221,19 @@ func (c *checker) scaffoldManifests() map[string][]string {
 					}
 				}
 			case registry.APILanguageGo:
-				dir := c.names.GoImplementationDir(repoRoot, service.Name)
-				if exists, err := apigen.ImplementationExists(dir); err == nil && exists {
-					if _, moduleDir, found, err := servergen.FindModule(dir, repoRoot); err == nil && found {
-						add(filepath.Join(moduleDir, servergen.ModFile), service.Name)
+				addGoMod := func(dir string) {
+					if exists, err := apigen.ImplementationExists(dir); err == nil && exists {
+						if _, moduleDir, found, err := servergen.FindModule(dir, repoRoot); err == nil && found {
+							add(filepath.Join(moduleDir, servergen.ModFile), service.Name)
+						}
+					}
+				}
+				addGoMod(c.names.GoImplementationDir(repoRoot, service.Name))
+				if schema := c.schemas[service.Name]; schema != nil {
+					for _, app := range schema.Apps {
+						if app != nil {
+							addGoMod(c.names.GoAppDir(repoRoot, service.Name, app.Name))
+						}
 					}
 				}
 			}
