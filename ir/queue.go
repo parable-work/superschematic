@@ -151,6 +151,11 @@ const (
 	// say otherwise (D92): within the minute between firings, with room
 	// for the default grace.
 	DefaultWorkerDrainSeconds = 50
+
+	// MaxWorkerTickSeconds is the longest fallback tick interval a worker
+	// may set: an hour, which bounds how late a retry, a delayed message
+	// past the wake horizon, or one whose wake was lost runs.
+	MaxWorkerTickSeconds = 60 * 60
 )
 
 // The modes a worker runs in (D145), which its settings in an environment
@@ -214,6 +219,12 @@ type QueueWake struct {
 	// Binding names the deployable's binding whose create starts a run of
 	// the worker (D151): a Workflow's on Cloudflare.
 	Binding string `json:"binding,omitempty"`
+
+	// HorizonMs overrides the default binding wake horizon (60s) when the
+	// woken worker's fallback tick is longer than a minute, so delayed
+	// messages and deadlines due before the next fallback tick still create
+	// a sleeping Workflow wake. Zero uses the runtime's default (60s).
+	HorizonMs int `json:"horizonMs,omitempty"`
 }
 
 // QueueWakeClass is the class a worker's bundle on Cloudflare Workers
@@ -242,6 +253,20 @@ const WorkerConcurrencyVariable = "WORKER_CONCURRENCY"
 // its Cron Trigger claims, which its drain.ts reads (D92; the TypeScript
 // runtime's ./worker workerDrainSeconds).
 const WorkerDrainSecondsVariable = "WORKER_DRAIN_SECONDS"
+
+// WorkerTickSecondsVariable is the variable, a binding on Workers, the
+// cloudflare target sets on a drainer Worker when its fallback cron interval
+// is longer than a minute: drain.ts drains until idle on Cron firings
+// instead of polling the whole window, and schedules self-wakes for backlogs
+// or upcoming messages due within the tick interval.
+const WorkerTickSecondsVariable = "WORKER_TICK_SECONDS"
+
+// WorkerSelfWakeVariable is the variable, a binding on Workers, the
+// cloudflare target sets on a drainer Worker with a lengthened tick to the
+// name of the service binding pointing to its own wake relay, so a firing
+// can schedule a QueueWake Workflow for backlogs, retries, or upcoming
+// deadlines without waiting for the next fallback cron.
+const WorkerSelfWakeVariable = "WORKER_SELF_WAKE"
 
 // The states of a queue's message, in its table's state column.
 const (

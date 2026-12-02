@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"time"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -55,7 +54,7 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if run.Drains() {
 		return lowerDrainWorker(ctx)
 	}
-	if _, set := d.Settings["tick"]; set {
+	if run.TickSeconds > 0 {
 		return registry.Lowered{}, fmt.Errorf("worker %s sets tick, how often a worker in drain mode is run; it runs as a worker pool, whose instances keep running, so leave tick out or set its mode to %q (D145)", d.Name, ir.WorkerModeDrain)
 	}
 	if run.MaxInstances > run.Instances {
@@ -129,43 +128,9 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 // which a queue that never empties reaches.
 const drainTaskSeconds = 24 * 60 * 60
 
-// defaultDrainTick is how often a drain worker's job is run unless its
-// settings say.
-const defaultDrainTick = "5m"
-
-// maxDrainTick is the longest tick of a drain worker. The tick bounds how
-// late a message runs that no wake starts the worker for and that falls
-// due past the horizon a running worker waits within (worker.DrainHorizon,
-// five minutes): a delayed message (D80), a retry after its backoff, one
-// a trigger enqueued, or one whose wake was lost. Every queue retries, so
-// a longer tick would leave a retry waiting for hours; a worker whose
-// messages may wait that long can run as a pool instead.
-const maxDrainTick = time.Hour
-
-// drainTick reads a drain worker's tick as the cron schedule Cloud
-// Scheduler runs: a whole number of minutes that divides an hour, or an
-// hour, so the firings are evenly spaced and none is more than an hour
-// after the last (maxDrainTick).
-func drainTick(tick string) (string, error) {
-	d, err := time.ParseDuration(tick)
-	if err != nil || d <= 0 {
-		return "", fmt.Errorf("tick is %q; it is a duration of whole minutes, or 1h, such as %q", tick, defaultDrainTick)
-	}
-	if d > maxDrainTick {
-		return "", fmt.Errorf("tick is %q, and a drain worker's tick is an hour at most: the tick bounds how late a retry, a delayed message or one whose wake was lost runs once it is due past the five minutes a running worker waits for it; give it a tick of 1h or less, or leave its mode out so it runs as a worker pool", tick)
-	}
-	minutes := int(d / time.Minute)
-	switch {
-	case d%time.Minute != 0:
-	case minutes == 1:
-		return "* * * * *", nil
-	case minutes < 60 && 60%minutes == 0:
-		return fmt.Sprintf("*/%d * * * *", minutes), nil
-	case minutes == 60:
-		return "0 * * * *", nil
-	}
-	return "", fmt.Errorf("tick is %q; Cloud Scheduler runs a schedule of evenly spaced firings, so a tick is 1m, 2m, 3m, 4m, 5m, 6m, 10m, 12m, 15m, 20m, 30m or 1h", tick)
-}
+// defaultDrainTickSeconds is how often a drain worker's job is run unless
+// its settings say (5m).
+const defaultDrainTickSeconds = 5 * 60
 
 // lowerDrainWorker lowers a worker in drain mode to what lowerWorkload
 // makes of it, the Cloud Run job, named after the deployable as a pool
@@ -182,11 +147,11 @@ func lowerDrainWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if name, ok := d.ResourceName.(string); ok && name == migrationJobName(env.Stack) {
 		return registry.Lowered{}, fmt.Errorf("worker %s would be Cloud Run job %s, the stack's migration job (section 8.4); rename the worker's class or its API", d.Name, name)
 	}
-	tick := defaultDrainTick
-	if set, ok := d.Settings["tick"].(string); ok {
-		tick = set
+	tickSeconds := run.TickSeconds
+	if tickSeconds <= 0 {
+		tickSeconds = defaultDrainTickSeconds
 	}
-	schedule, err := drainTick(tick)
+	tick, schedule, err := registry.WorkerTickCron(tickSeconds)
 	if err != nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
 	}

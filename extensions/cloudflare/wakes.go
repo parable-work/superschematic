@@ -127,8 +127,12 @@ type wakeWaits struct {
 // Worker IDs in worker waits and their bootstrap deployment IDs in version
 // waits (#862). All sorted; empty for a deployable with no such wake. A wake
 // of a worker another platform runs is that platform's.
-func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) (wakeWaits, error) {
-	byQueue := map[string][]string{}
+func addWakes(d ir.ResolvedDeployable, v accountValues, version map[string]any, relayed bool) (wakeWaits, error) {
+	defaultTickSeconds, err := defaultDrainerTickSeconds(v)
+	if err != nil {
+		return wakeWaits{}, err
+	}
+	byQueue := map[string]map[string]int{}
 	workers := map[string]any{}
 	for _, wake := range d.Wakes {
 		if wake.Platform != Drainer {
@@ -136,8 +140,19 @@ func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) (wa
 		}
 		name := wakeBinding(wake.Worker)
 		key := wakeKey(wake.Database, wake.Queue)
-		if !slices.Contains(byQueue[key], name) {
-			byQueue[key] = append(byQueue[key], name)
+		tickSeconds := wake.TickSeconds
+		if tickSeconds <= 0 {
+			tickSeconds = defaultTickSeconds
+		}
+		horizonMs := 0
+		if tickSeconds > DefaultDrainTickSeconds {
+			horizonMs = tickSeconds * 1000
+		}
+		if byQueue[key] == nil {
+			byQueue[key] = map[string]int{}
+		}
+		if prev, seen := byQueue[key][name]; !seen || horizonMs > prev {
+			byQueue[key][name] = horizonMs
 		}
 		workers[wake.Worker] = wake.ResourceName
 	}
@@ -145,10 +160,9 @@ func addWakes(d ir.ResolvedDeployable, version map[string]any, relayed bool) (wa
 		return wakeWaits{}, nil
 	}
 	wakes := map[string][]ir.QueueWake{}
-	for queue, names := range byQueue {
-		slices.Sort(names)
-		for _, name := range names {
-			wakes[queue] = append(wakes[queue], ir.QueueWake{Binding: name})
+	for queue, bindings := range byQueue {
+		for _, name := range slices.Sorted(maps.Keys(bindings)) {
+			wakes[queue] = append(wakes[queue], ir.QueueWake{Binding: name, HorizonMs: bindings[name]})
 		}
 	}
 	text, err := json.Marshal(wakes)

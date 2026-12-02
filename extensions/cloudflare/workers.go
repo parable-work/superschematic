@@ -188,7 +188,7 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	waits, err := addWakes(d, version, false)
+	waits, err := addWakes(d, v, version, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}

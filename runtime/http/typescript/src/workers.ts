@@ -1,7 +1,9 @@
 import { isSqlDatabase, type SqlDatabase } from './d1.js';
+import type { Logger } from './logger.js';
 import { isR2BucketBinding, type R2BucketBinding } from './r2.js';
-import { parseQueueWakes, QUEUE_WAKES_VARIABLE, queueWaker, setProcessQueueWaker, type QueueWakeBinding } from './queue-wake.js';
+import { parseQueueWakes, QUEUE_WAKES_VARIABLE, queueWaker, setProcessQueueWaker, wakeRunId, type QueueWakeBinding } from './queue-wake.js';
 import type { StackEnv } from './stackconfig.js';
+import { WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker.js';
 
 /*
 What a generated Workers entry, fetch.ts and scheduled.ts, reads its config
@@ -244,3 +246,72 @@ export function installQueueWakes(env: WorkersEnv): void {
 }
 
 export { queueWakesSettled } from './queue-wake.js';
+
+/**
+ * Schedules a one-shot continuation run of a drainer's own Workflow through
+ * its self-wake relay binding (WORKER_SELF_WAKE) when a firing with a
+ * lengthened fallback cron (tick > 1m) ends with either:
+ *
+ * - a backlog after making progress (at least one message handled or failed),
+ *   so a burst continues promptly without spinning infinitely when every
+ *   handler times out and is released; or
+ * - no backlog, and a delayed message, retry, or deadline due within tickMs
+ *   (before the next fallback cron).
+ *
+ * currentDueAt is the scheduled dueAt of the current Workflow wake run, if
+ * any: ensuring targetDueAt lands in a later second avoids colliding with
+ * the running Workflow's own instance id. Failures are logged and never
+ * throw: the fallback cron still catches any missed self-wake.
+ */
+export async function scheduleSelfWake(
+  env: WorkersEnv,
+  firing: Firing,
+  tickMs: number,
+  logger?: Logger,
+  currentDueAt?: number
+): Promise<void> {
+  const bindingName = env[WORKER_SELF_WAKE_VARIABLE];
+  if (typeof bindingName !== 'string' || bindingName === '') return;
+
+  const now = Date.now();
+  let targetDueAt: number | undefined;
+  let reason: 'backlog' | 'next_due' | undefined;
+
+  if (firing.backlog.length > 0) {
+    const progressed = firing.queues.some(q => q.run.handled > 0 || q.run.failed > 0);
+    if (!progressed) return;
+    targetDueAt = now + 1_000;
+    reason = 'backlog';
+  } else if (firing.nextDueMs !== undefined && firing.nextDueMs <= tickMs) {
+    targetDueAt = now + firing.nextDueMs;
+    reason = 'next_due';
+  } else {
+    return;
+  }
+
+  if (currentDueAt !== undefined && Number.isFinite(currentDueAt)) {
+    const minNext = Math.ceil(currentDueAt / 1000) * 1000 + 1_000;
+    if (targetDueAt < minNext) targetDueAt = minNext;
+  }
+
+  const warn = (msg: string, fields: Readonly<Record<string, unknown>>): void => {
+    if (logger) logger.warn(msg, fields);
+    else console.warn(JSON.stringify({ level: 'warn', msg, ...fields }));
+  };
+
+  const creates = hasMethods<QueueWakeBinding>('create');
+  const relay = env[bindingName];
+  if (!creates(relay)) {
+    warn('self-wake skipped: drainer holds no self-wake binding', { binding: bindingName, reason });
+    return;
+  }
+
+  const id = wakeRunId(targetDueAt);
+  try {
+    await relay.create({ id, params: { dueAt: targetDueAt } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/already exists|already_exists|duplicate/i.test(message)) return;
+    warn('self-wake failed: the fallback cron finds the message', { binding: bindingName, id, reason, error: message });
+  }
+}

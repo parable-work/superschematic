@@ -68,9 +68,49 @@ const (
 // within it, or within its cpuMs (D151).
 const DefaultCPUMilliseconds = 30_000
 
-// DrainSchedule is the Cron Trigger every worker's Worker fires on: every
-// minute, the shortest a Cron Trigger takes.
+// DrainSchedule is the default Cron Trigger a drainer's Worker fires on:
+// every minute, the shortest a Cron Trigger takes. A worker's `tick`
+// setting or the environment's `cloudflare.drainerTick` lengthens it to
+// any evenly spaced minute divisor up to 1h (e.g. `*/15 * * * *` or
+// `0 * * * *`).
 const DrainSchedule = "* * * * *"
+
+// DefaultDrainTickSeconds is the default fallback tick of a drainer in
+// seconds (1 minute, matching DrainSchedule).
+const DefaultDrainTickSeconds = 60
+
+// defaultDrainerTickSeconds returns the environment's default drainer tick
+// in seconds: DefaultDrainTickSeconds unless cloudflare.drainerTick sets
+// another valid worker tick duration.
+func defaultDrainerTickSeconds(v accountValues) (int, error) {
+	if v.drainerTick == "" {
+		return DefaultDrainTickSeconds, nil
+	}
+	seconds, _, err := registry.WorkerTick(v.drainerTick)
+	if err != nil {
+		return 0, fmt.Errorf("cloudflare drainerTick: %w", err)
+	}
+	return seconds, nil
+}
+
+// drainerTick returns a drainer's effective tick in seconds and its
+// five-field UTC Cron Trigger schedule: the worker's own `tick` overrides
+// the environment's `cloudflare.drainerTick`, which overrides the 1m
+// default.
+func drainerTick(v accountValues, run *ir.ResolvedWorker) (int, string, error) {
+	seconds, err := defaultDrainerTickSeconds(v)
+	if err != nil {
+		return 0, "", err
+	}
+	if run != nil && run.TickSeconds > 0 {
+		seconds = run.TickSeconds
+	}
+	_, schedule, err := registry.WorkerTickCron(seconds)
+	if err != nil {
+		return 0, "", err
+	}
+	return seconds, schedule, nil
+}
 
 // drainerSettings is the schema of a worker's settings on the drainer
 // platform: Workers Logs, on by default; cpuMs, the CPU time a firing may
@@ -160,14 +200,39 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	case !hasDrain && drain > budget:
 		drain = budget
 	}
+	tickSeconds, cron, err := drainerTick(v, run)
+	if err != nil {
+		return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
+	}
 	version, err := bundleVersion(ctx, v)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	for _, b := range []map[string]any{
+	plainBindings := []map[string]any{
 		{"type": bindingPlainText, "name": ir.WorkerConcurrencyVariable, "text": strconv.Itoa(run.Concurrency)},
 		{"type": bindingPlainText, "name": ir.WorkerDrainSecondsVariable, "text": strconv.Itoa(drain)},
-	} {
+	}
+	if tickSeconds > DefaultDrainTickSeconds {
+		plainBindings = append(plainBindings, map[string]any{
+			"type": bindingPlainText,
+			"name": ir.WorkerTickSecondsVariable,
+			"text": strconv.Itoa(tickSeconds),
+		})
+	}
+	// When the fallback cron is lengthened beyond 1 minute, an active
+	// drainer binds its own wake relay so a firing that ends with a
+	// backlog or an upcoming retry/deadline due before the next cron can
+	// schedule a one-shot continuation run without keeping the database
+	// awake on empty cron ticks.
+	selfWake := tickSeconds > DefaultDrainTickSeconds && run.Instances > 0
+	if selfWake {
+		plainBindings = append(plainBindings, map[string]any{
+			"type": bindingPlainText,
+			"name": ir.WorkerSelfWakeVariable,
+			"text": wakeBinding(d.Name),
+		})
+	}
+	for _, b := range plainBindings {
 		if err := addBinding(version, b); err != nil {
 			return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
 		}
@@ -178,9 +243,18 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	// deployment its version waits for (so Cloudflare resolves WAKE_<WORKER>
 	// on first deploy without error 10145), so nothing waits for the other's
 	// version.
-	waits, err := addWakes(d, version, true)
+	waits, err := addWakes(d, v, version, true)
 	if err != nil {
 		return registry.Lowered{}, err
+	}
+	if selfWake {
+		relayWorker := workerID(relayID(d.Name))
+		binding := map[string]any{"type": bindingService, "name": wakeBinding(d.Name), "service": ir.Output{Resource: relayWorker, Name: "name"}}
+		if err := addBinding(version, binding); err != nil {
+			return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
+		}
+		waits.worker = append(waits.worker, relayWorker)
+		waits.version = append(waits.version, relayBootstrapID(d.Name))
 	}
 	logs := settingBool(d.Settings, "logs", true)
 	out := registry.Lowered{Resources: workerNodes(d, v, false, logs, version)}
@@ -211,12 +285,13 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 			Properties: map[string]any{
 				"accountId":  v.accountID,
 				"scriptName": ir.Output{Resource: workerID(d.Name), Name: "name"},
-				"schedules":  []any{map[string]any{"cron": DrainSchedule}},
+				"schedules":  []any{map[string]any{"cron": cron}},
 			},
 		})
-		// Another drainer's writes reach this one's queues: it wakes this
-		// one through a relay, whose version binds the Workflow (#600).
-		if wokenByDrainer(d) {
+		// Another drainer's writes reach this one's queues, or this drainer
+		// self-wakes between lengthened fallback ticks: it uses a wake relay
+		// whose version binds the Workflow (#600).
+		if wokenByDrainer(d) || selfWake {
 			relay, err := wakeRelay(ctx, v, logs)
 			if err != nil {
 				return registry.Lowered{}, err

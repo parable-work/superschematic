@@ -4434,6 +4434,10 @@
           "default": "",
           "type": "string"
         },
+        "tick": {
+          "default": "",
+          "type": "string"
+        },
         "timeZone": {
           "default": "",
           "type": "string"

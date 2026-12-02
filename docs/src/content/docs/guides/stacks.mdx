@@ -878,7 +878,7 @@ settings: [{ of: ShopOrders, worker: "FulfilOrders", mode: "drain", idle: "1m", 
 | `mode` | `"pool"` | `"drain"` runs the worker as a job that empties its queue and exits |
 | `idle` | `30s` | how long a drain worker waits with no message ready or held before it exits, in whole seconds; only a drain worker takes it |
 | `instances` | `1` | in drain mode, how many of the worker may run at once; `maxInstances` beside `mode: "drain"` does not resolve |
-| `tick` | `5m` | on gcp, how often the worker is started whatever its queue holds: `1m` to `30m` in steps that divide an hour, or `1h`, the longest |
+| `tick` | `5m` on gcp drain, `1m` on cloudflare drainer | how often a scheduled fallback sweep runs whatever the queue holds: `1m` to `30m` in steps that divide an hour, or `1h`, the longest. On cloudflare, `cloudflare.drainerTick` sets an environment-wide default and per-worker `tick` overrides it |
 
 Three things make it work:
 
@@ -2654,9 +2654,20 @@ retention and dead messages are as on gcp
 `WORKER_CONCURRENCY`. A worker runs one claim loop per firing, so
 `instances` over one, and `maxInstances`, do not resolve;
 `enabled: false` leaves the Worker with no Cron Trigger. A Go or Rust
-worker does not resolve, and neither does one whose queue is on D1.
+worker does not resolve on `cloudflare.drainer`.
 `mode: "drain"` ([Drain mode](#drain-mode)) changes nothing here: each
 firing already drains the queue and stops.
+
+By default every drainer fires every minute (`* * * * *`). To let an external
+database such as Neon scale to zero during quiet hours, set
+`cloudflare.drainerTick` on the environment (e.g., `"15m"` or `"1h"`) and/or
+the cross-target `tick` setting on individual workers. When a drainer's
+effective tick is longer than `1m`, quiet Cron firings exit immediately when
+their queues are empty, wakers extend their `QUEUE_WAKES` wake horizon to match
+the worker's tick, and the drainer binds its own wake relay (`WORKER_SELF_WAKE`)
+so backlogs and upcoming retries or deadlines schedule a one-shot continuation
+Workflow instead of waiting for the next fallback cron. `tick` is refused on
+`cloudflare.container-worker`, which runs a continuous container process.
 
 A firing's window and grace fit within the CPU time a firing may take,
 30 seconds unless `cpuMs` says, since wall time bounds CPU time, so a

@@ -54,7 +54,7 @@ import { hyperdrivePool, withHyperdrive } from '{{ .Naming.HTTPRuntimeNpmPackage
 {{- if .SQLiteDatabases }}
 import type { SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/d1';
 {{- end }}
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerTickSeconds } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
 {{- if .Buckets }}
 import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 {{- end }}
@@ -90,11 +90,12 @@ const logger = createLogger({ stack: {{ tsQuote .Stack }}, worker: {{ tsQuote .N
 // here, and Cloudflare refuses the version.
 const telemetry = startWorkersTelemetry(env, { service: {{ tsQuote .Name }}, stack: {{ tsQuote .Stack }}, kind: 'worker', logger });
 
-// How many messages a claim takes and a firing handles at a time, and how
-// long a firing claims, from the Worker's bindings: a refused value throws
-// here, and Cloudflare refuses the version.
+// How many messages a claim takes and a firing handles at a time, how long a
+// firing claims, and the fallback cron tick interval, from the Worker's
+// bindings: a refused value throws here, and Cloudflare refuses the version.
 const concurrency = workerConcurrency({{ .Worker.Concurrency }}, stackEnvOf(env));
 const drainSeconds = workerDrainSeconds({{ .DrainSeconds }}, stackEnvOf(env));
+const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 
 // The wakes the worker's own writes send, as its QUEUE_WAKES binding names
 // them (D151): on the cloudflare target, a binding of each other drainer's
@@ -147,7 +148,7 @@ export class {{ .QueueWakeClass }} extends WorkflowEntrypoint<unknown, WakeParam
     if (dueAt > Date.now()) await step.sleepUntil('until due', new Date(dueAt));
     await step.do('drain', { retries: { limit: 0, delay: 0 }, timeout: drainSeconds * 1000 + GRACE_MS + 60_000 }, async () => {
       try {
-        await {{ if .PostgresDatabases }}withHyperdrive(() => drain({ wake: event.instanceId })){{ else }}drain({ wake: event.instanceId }){{ end }};
+        await {{ if .PostgresDatabases }}withHyperdrive(() => drain({ wake: event.instanceId }, dueAt || undefined)){{ else }}drain({ wake: event.instanceId }, dueAt || undefined){{ end }};
       } finally {
         await queueWakesSettled();
         await telemetry.flush();
@@ -163,7 +164,7 @@ export class {{ .QueueWakeClass }} extends WorkflowEntrypoint<unknown, WakeParam
  * queues: for the window at a firing of the Cron Trigger, or, for a wake's
  * run, until they were idle a while.
  */
-async function drain(on: { readonly cron?: string; readonly wake?: string }): Promise<void> {
+async function drain(on: { readonly cron?: string; readonly wake?: string }, dueAt?: number): Promise<void> {
 {{- if $api.Config }}
 {{- if .SecretBindings }}
   // The string bindings, and the value of each Secrets Store secret the
@@ -224,8 +225,8 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // through {{ $db.Service }}'s repositories.
   const orm = {{ $db.ORM }}({{ $db.Var }}{{ if $api.ORMFieldKeys }}, { fieldKeys: {{ $api.ORMFieldKeys }} }{{ end }});
   const queues = {{ $api.Module }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, orm, {{ if .Worker.Behavior.NeedsWorkers }}workers, {{ end }}{{ if .Worker.Behavior.Notifies }}{{ $api.Deps }}.notifier, {{ end }}logger.child({ api: {{ tsQuote $api.Service }} }));
-  logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queues: queues.map(queue => queue.name), concurrency, drainSeconds, ...on });
-  await runFiring(
+  logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queues: queues.map(queue => queue.name), concurrency, drainSeconds, tickSeconds, ...on });
+  const firing = await runFiring(
     queues.map(queue => ({
       ...queue,
       claim: async (n: number, leaseSeconds: number) =>
@@ -234,8 +235,21 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
           handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
         })),
     })),
-    { windowMs: drainSeconds * 1000, concurrency, graceMs: GRACE_MS, logger, ...(on.wake === undefined ? {} : { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }) }
+    {
+      windowMs: drainSeconds * 1000,
+      concurrency,
+      graceMs: GRACE_MS,
+      logger,
+      ...(on.wake !== undefined
+        ? { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }
+        : tickSeconds > 60
+          ? { wake: { idleMs: 0, horizonMs: WAKE_HORIZON_MS } }
+          : {}),
+    }
   );
+  if (tickSeconds > 60) {
+    await scheduleSelfWake(env, firing, tickSeconds * 1000, logger, dueAt);
+  }
 }
 
 {{ template "ts-configure" . }}

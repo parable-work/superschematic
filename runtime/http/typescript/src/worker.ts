@@ -54,6 +54,23 @@ export const WORKER_DRAIN_SECONDS_VARIABLE = 'WORKER_DRAIN_SECONDS';
 export const DEFAULT_DRAIN_SECONDS = 50;
 
 /**
+ * The environment variable, a binding on Workers, the cloudflare target
+ * sets to a drainer's fallback cron interval in seconds when it is longer
+ * than one minute (e.g. 900 for 15m, 3600 for 1h).
+ */
+export const WORKER_TICK_SECONDS_VARIABLE = 'WORKER_TICK_SECONDS';
+
+/** The default fallback cron interval of a Workers drainer, in seconds (1 minute). */
+export const DEFAULT_TICK_SECONDS = 60;
+
+/**
+ * The environment variable, a binding on Workers, the cloudflare target
+ * sets to the name of the drainer's self-wake relay binding when its
+ * fallback cron interval is longer than one minute.
+ */
+export const WORKER_SELF_WAKE_VARIABLE = 'WORKER_SELF_WAKE';
+
+/**
  * The environment variables a platform sets on a worker in drain mode
  * (D145): WORKER_MODE is "drain", WORKER_IDLE_SECONDS how long the worker
  * waits with no message ready or held before it exits, and WORKER_SLOTS
@@ -260,6 +277,21 @@ export function workerDrainSeconds(fallback: number, env: Readonly<Record<string
   return n;
 }
 
+/**
+ * How often a drainer's fallback Cron Trigger fires, in seconds: what the
+ * environment gives in WORKER_TICK_SECONDS, or fallback when it sets none.
+ * Throws for a value that is not a whole number, one or more.
+ */
+export function workerTickSeconds(fallback: number, env: Readonly<Record<string, string | undefined>> = processEnv()): number {
+  const value = env[WORKER_TICK_SECONDS_VARIABLE];
+  if (value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`${WORKER_TICK_SECONDS_VARIABLE} is ${JSON.stringify(value)}; it is a whole number of seconds, one or more`);
+  }
+  return n;
+}
+
 function processEnv(): Readonly<Record<string, string | undefined>> {
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 }
@@ -292,6 +324,78 @@ const silent: Logger = {
 interface Quiet {
   last: number;
   running: number;
+  /** Number of loops currently claiming, checking nextDue, or waiting for an imminent message. */
+  active: number;
+  /** Monotonic counter bumped on every handled/started/imminent-wait event for race-free zero-idle checks. */
+  activity: number;
+  /** Earliest future due time (ms from now) observed past the drain horizon since the last activity. */
+  nextDueMs?: number;
+  readonly waiters: Set<() => void>;
+}
+
+function newQuiet(): Quiet {
+  return { last: Date.now(), running: 0, active: 0, activity: 0, waiters: new Set() };
+}
+
+function markBusy(quiet: Quiet): void {
+  quiet.last = Date.now();
+  quiet.activity++;
+  quiet.nextDueMs = undefined;
+}
+
+function notifyQuiet(quiet: Quiet): void {
+  for (const fn of [...quiet.waiters]) fn();
+}
+
+/** Waits until pred() holds or signal aborts; resolves to whether signal is still live. */
+function waitQuiet(signal: AbortSignal, quiet: Quiet, pred: () => boolean): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (pred()) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const cleanup = (): void => {
+      quiet.waiters.delete(onChange);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = (): void => {
+      cleanup();
+      resolve(false);
+    };
+    const onChange = (): void => {
+      if (!pred()) return;
+      cleanup();
+      resolve(true);
+    };
+    quiet.waiters.add(onChange);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** Waits up to ms, waking early when wakeEarly() holds or signal aborts; resolves to whether signal is still live. */
+function sleepOrQuiet(ms: number, signal: AbortSignal, quiet: Quiet, wakeEarly?: () => boolean): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (wakeEarly?.()) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      quiet.waiters.delete(onChange);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = (): void => {
+      cleanup();
+      resolve(false);
+    };
+    const onChange = (): void => {
+      if (!wakeEarly?.()) return;
+      cleanup();
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(true);
+    }, ms);
+    if (wakeEarly) quiet.waiters.add(onChange);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -302,7 +406,7 @@ interface Quiet {
  * for a queue it cannot run.
  */
 export function runWorker(queue: WorkerQueue, options: WorkerOptions): Promise<WorkerRun> {
-  return runQueue(queue, options, { last: Date.now(), running: 0 });
+  return runQueue(queue, options, newQuiet());
 }
 
 /**
@@ -332,7 +436,7 @@ export async function runWorkers(queues: readonly WorkerQueue[], options: Worker
       return queues.map(() => ({ handled: 0, failed: 0, released: 0, backlog: false }));
     }
   }
-  const quiet: Quiet = { last: Date.now(), running: 0 };
+  const quiet = newQuiet();
   try {
     const runs = await Promise.allSettled(
       queues.map(async queue => {
@@ -385,7 +489,10 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
   // A worker in drain mode takes a slot of its queue first, and stops at
   // once when every one is taken.
   const drain = options.drain;
-  const drainIdleMs = drain?.idleMs !== undefined && drain.idleMs > 0 ? drain.idleMs : DEFAULT_DRAIN_IDLE_MS;
+  const drainIdleMs = drain?.idleMs !== undefined && drain.idleMs >= 0 ? drain.idleMs : DEFAULT_DRAIN_IDLE_MS;
+  // When drainIdleMs is 0 (a quiet-exit cron firing), still tolerate transient
+  // claim errors (such as a cold-starting database) for WAKE_IDLE_MS before failing.
+  const failIdleMs = drainIdleMs > 0 ? drainIdleMs : WAKE_IDLE_MS;
   let releaseSlot: (() => Promise<void>) | undefined;
   if (drain !== undefined && queue.slot !== undefined) {
     const slots = Math.max(1, Math.floor(drain.slots ?? 1));
@@ -400,7 +507,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
   const start = (message: WorkerMessage): void => {
     const h: Handling = { message, started: Date.now(), released: false };
     running.set(message.id, h);
-    quiet.last = Date.now();
+    markBusy(quiet);
     quiet.running++;
     h.done = (async () => {
       let extending: Promise<void> = Promise.resolve();
@@ -425,8 +532,9 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       clearInterval(timer);
       await extending;
       await finish(h, failed, error);
-      quiet.last = Date.now();
+      markBusy(quiet);
       quiet.running--;
+      notifyQuiet(quiet);
       freed();
     })();
   };
@@ -519,6 +627,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
     if (seconds === undefined) return undefined;
     const ms = Math.max(0, seconds * 1000);
     if (ms > horizonMs) {
+      if (quiet.nextDueMs === undefined || ms < quiet.nextDueMs) quiet.nextDueMs = ms;
       logger.info("the next message is due past the drain's horizon: a wake or the tick runs it", { dueIn: seconds, horizon: horizonMs / 1000 });
       return undefined;
     }
@@ -538,15 +647,19 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       });
       continue;
     }
+    const activityBefore = quiet.activity;
+    quiet.active++;
     let messages: readonly WorkerMessage[];
     try {
       messages = await queue.claim(free, queue.leaseSeconds);
     } catch (error) {
+      quiet.active--;
+      notifyQuiet(quiet);
       if (signal.aborted) break;
       workerMetricsRecorder?.recordClaim(queue.name, 1, 'error');
       failingSince ??= Date.now();
-      if (drain !== undefined && Date.now() - failingSince >= drainIdleMs) {
-        logger.error('every claim failed for the idle time: the worker stops with an error and gives its slot back', { idle: drainIdleMs / 1000, error });
+      if (drain !== undefined && Date.now() - failingSince >= failIdleMs) {
+        logger.error('every claim failed for the idle time: the worker stops with an error and gives its slot back', { idle: failIdleMs / 1000, error });
         failure = { error };
         stopper.abort();
         break;
@@ -561,21 +674,50 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
     failingSince = undefined;
     lastClaimFull = messages.length > 0 && messages.length >= free;
     for (const message of messages) start(message);
-    if (drain !== undefined && messages.length === 0 && running.size === 0 && quiet.running === 0 && Date.now() - quiet.last >= drainIdleMs) {
+    const quietEnough =
+      drain !== undefined &&
+      messages.length === 0 &&
+      running.size === 0 &&
+      quiet.running === 0 &&
+      (drainIdleMs === 0 ? activityBefore === quiet.activity : Date.now() - quiet.last >= drainIdleMs);
+    if (quietEnough) {
       // A message that falls due within the horizon, a delayed one or a
-      // retry, is waited for: the claim after the wait takes it.
-      const dueInMs = await untilNextDue();
-      if (dueInMs !== undefined) {
-        logger.info('idle, and waiting for a message due soon', { dueIn: dueInMs / 1000 });
-        if (!(await sleep(Math.max(dueInMs, idleMs), signal))) break;
+      // retry, is waited for: the claim after the wait takes it. Keep
+      // quiet.active held across untilNextDue and any imminent wait so
+      // sibling queues of a behavior worker do not exit prematurely.
+      let dueInMs: number | undefined;
+      try {
+        dueInMs = await untilNextDue();
+        if (dueInMs !== undefined) {
+          markBusy(quiet);
+          notifyQuiet(quiet);
+          logger.info('idle, and waiting for a message due soon', { dueIn: dueInMs / 1000 });
+          if (!(await sleep(Math.max(dueInMs, idleMs), signal))) break;
+          continue;
+        }
+      } finally {
+        quiet.active--;
+        notifyQuiet(quiet);
+      }
+      if (quiet.active > 0 && !(await waitQuiet(signal, quiet, () => quiet.active === 0))) break;
+      if (quiet.running === 0 && (drainIdleMs === 0 ? activityBefore === quiet.activity : Date.now() - quiet.last >= drainIdleMs)) {
+        logger.info('drained: no message was ready or held', { idle: drainIdleMs / 1000 });
+        drained = true;
+        stopper.abort();
+        break;
+      }
+      if (drainIdleMs === 0 && quiet.running === 0) continue;
+    } else {
+      quiet.active--;
+      notifyQuiet(quiet);
+      if (drain !== undefined && drainIdleMs === 0 && messages.length === 0 && running.size === 0 && quiet.running === 0 && activityBefore !== quiet.activity) {
         continue;
       }
-      logger.info('drained: no message was ready or held', { idle: drainIdleMs / 1000 });
-      drained = true;
-      stopper.abort();
-      break;
     }
-    if (messages.length < free && !(await sleep(idleMs, signal))) break;
+    if (messages.length < free) {
+      const wakeEarly = drain !== undefined && drainIdleMs === 0 ? () => quiet.running === 0 && quiet.active === 0 : undefined;
+      if (!(await sleepOrQuiet(idleMs, signal, quiet, wakeEarly))) break;
+    }
   }
 
   // Stops: waits up to the grace for the running handlers, then aborts the
@@ -592,7 +734,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
     await pruning;
     await releaseSlot?.().catch(() => undefined);
     logger.info('worker stopped');
-    if (failure !== undefined) throw claimsFailed(queue.name, drainIdleMs, failure.error);
+    if (failure !== undefined) throw claimsFailed(queue.name, failIdleMs, failure.error);
     return { handled, failed: failedCount, released: 0, backlog: !drained && lastClaimFull };
   }
   const unfinished = [...running.values()];
@@ -612,7 +754,7 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
   await pruning;
   await releaseSlot?.().catch(() => undefined);
   logger.info('worker stopped: the grace is over, and the unfinished messages are released', { released, unfinished: unfinished.length });
-  if (failure !== undefined) throw claimsFailed(queue.name, drainIdleMs, failure.error);
+  if (failure !== undefined) throw claimsFailed(queue.name, failIdleMs, failure.error);
   return { handled, failed: failedCount, released, backlog: true };
 }
 
@@ -643,11 +785,11 @@ export interface FiringOptions {
   readonly graceMs: number;
   readonly logger?: Logger;
   /**
-   * Set for a wake's run (D151): each queue drains, stopping once it held
-   * and found no message for idleMs and none falls due within horizonMs,
-   * so the run ends once the work it was started for is done. Unset, each
-   * queue claims for the whole window, as a firing of the Cron Trigger
-   * does.
+   * Set for a wake's run (D151) or a quiet-exit cron firing (when tick > 1m):
+   * the worker's queues drain together, stopping once none held or found a
+   * message for idleMs and none falls due within horizonMs, so the run ends
+   * once the work is done. Unset, each queue claims for the whole window, as
+   * a 1-minute Cron Trigger firing does.
    */
   readonly wake?: { readonly idleMs: number; readonly horizonMs: number };
 }
@@ -657,6 +799,12 @@ export interface Firing {
   readonly queues: readonly { readonly name: string; readonly run: WorkerRun }[];
   /** The queues it left a backlog on, which the next firing takes. */
   readonly backlog: readonly string[];
+  /**
+   * When the firing drained with no backlog and observed a message due past
+   * its wait horizon (a retry, delayed message, or behavior deadline), the
+   * earliest delay in milliseconds from when it was observed.
+   */
+  readonly nextDueMs?: number;
 }
 
 /** How long a wake's run waits with no message before it stops, and how far ahead it waits for one. */
@@ -666,29 +814,35 @@ export const WAKE_HORIZON_MS = 10_000;
 /**
  * Runs one firing of a worker on Workers over its queues (D92, D151): every
  * queue at once, each claiming batches of up to concurrency messages, until
- * the window ends or, for a wake's run, until it drains. A queue's slot
- * lock is not taken: a firing's connections go through Hyperdrive, whose
- * pooled sessions hold no advisory lock, and two firings that overlap share
- * the queue through its claims, which skip what the other holds. It logs,
- * for each queue it left a backlog on, a warning that names the queue and
- * how many messages the firing handled, so a queue that outgrows one
- * firing shows in the Worker's logs, and resolves to what it did.
+ * the window ends or, for a wake's run (or a quiet-exit cron firing), until
+ * all queues drain together. A queue's slot lock is not taken: a firing's
+ * connections go through Hyperdrive, whose pooled sessions hold no advisory
+ * lock, and two firings that overlap share the queue through its claims,
+ * which skip what the other holds. It logs, for each queue it left a backlog
+ * on, a warning that names the queue and how many messages the firing
+ * handled, so a queue that outgrows one firing shows in the Worker's logs,
+ * and resolves to what it did.
  */
 export async function runFiring(queues: readonly WorkerQueue[], options: FiringOptions): Promise<Firing> {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), options.windowMs);
   const logger = options.logger ?? silent;
+  const quiet = newQuiet();
   try {
     const runs = await Promise.all(
       queues.map(async queue => {
         const { slot: _slot, ...claims } = queue;
-        const run = await runWorker(claims, {
-          signal: stop.signal,
-          concurrency: options.concurrency,
-          graceMs: options.graceMs,
-          ...(options.logger ? { logger: options.logger } : {}),
-          ...(options.wake ? { drain: { idleMs: options.wake.idleMs }, drainHorizonMs: options.wake.horizonMs } : {}),
-        });
+        const run = await runQueue(
+          claims,
+          {
+            signal: stop.signal,
+            concurrency: options.concurrency,
+            graceMs: options.graceMs,
+            ...(options.logger ? { logger: options.logger } : {}),
+            ...(options.wake ? { drain: { idleMs: options.wake.idleMs }, drainHorizonMs: options.wake.horizonMs } : {}),
+          },
+          quiet
+        );
         return { name: queue.name, run };
       })
     );
@@ -698,9 +852,14 @@ export async function runFiring(queues: readonly WorkerQueue[], options: FiringO
         logger.warn('backlog left for the next firing: the queue held more than one firing handles', { queue: name, handled: run.handled, failed: run.failed, released: run.released, window: options.windowMs / 1000 });
       }
     }
-    return { queues: runs, backlog };
+    return {
+      queues: runs,
+      backlog,
+      ...(backlog.length === 0 && quiet.nextDueMs !== undefined ? { nextDueMs: quiet.nextDueMs } : {}),
+    };
   } finally {
     clearTimeout(timer);
+    stop.abort();
   }
 }
 

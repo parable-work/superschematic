@@ -508,10 +508,16 @@ type DeployableSettings struct {
 	// its instances running, and WorkerModeDrain runs it as a job that
 	// empties its queue and exits. Idle is how long a worker in drain mode
 	// waits with no message ready or held before it exits, a duration of
-	// whole seconds, DefaultWorkerIdleSeconds when unset. Only an element
-	// whose `of` names a worker sets them.
+	// whole seconds, DefaultWorkerIdleSeconds when unset. Tick is how often
+	// a platform's fallback schedule runs a worker that drains on a tick (a
+	// worker in drain mode on gcp, or a drainer on cloudflare): a duration
+	// of evenly spaced whole minutes up to an hour ("1m", "2m", "3m", "4m",
+	// "5m", "6m", "10m", "12m", "15m", "20m", "30m" or "1h"); empty takes
+	// the platform's default. Only an element whose `of` names a worker sets
+	// them.
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Idle string `json:"idle,omitempty" yaml:"idle,omitempty"`
+	Tick string `json:"tick,omitempty" yaml:"tick,omitempty"`
 }
 
 // EnvValue is the value an environment gives one config field: a literal,

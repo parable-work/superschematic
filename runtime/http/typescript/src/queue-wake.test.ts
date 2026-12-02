@@ -97,10 +97,48 @@ describe('a binding wake (D151)', () => {
     expect(settled).toBe(true);
   });
 
-  test('parseQueueWakes reads a binding wake and refuses one whose binding is no name', () => {
+  test('parseQueueWakes reads a binding wake with optional horizonMs and refuses invalid values', () => {
     expect(parseQueueWakes('{"TicketDeadline":[{"binding":"WAKE_TICKETS"}]}').get('TicketDeadline')).toEqual([{ binding: 'WAKE_TICKETS' }]);
+    expect(parseQueueWakes('{"TicketDeadline":[{"binding":"WAKE_TICKETS","horizonMs":900000}]}').get('TicketDeadline')).toEqual([
+      { binding: 'WAKE_TICKETS', horizonMs: 900_000 },
+    ]);
     expect(() => parseQueueWakes('{"TicketDeadline":[{"binding":""}]}')).toThrow('names a binding that is no name');
+    expect(() => parseQueueWakes('{"TicketDeadline":[{"binding":"WAKE_TICKETS","horizonMs":0}]}')).toThrow('horizonMs that is not a positive integer');
+    expect(() => parseQueueWakes('{"TicketDeadline":[{"binding":"WAKE_TICKETS","horizonMs":"900000"}]}')).toThrow('horizonMs that is not a positive integer');
     expect(() => parseQueueWakes('{"TicketDeadline":[{}]}')).toThrow('has no url and no binding');
+  });
+
+  test('a binding wake with a custom horizonMs wakes delayed messages up to that horizon while another keeps the default', async () => {
+    const slow = workflow();
+    const fast = workflow();
+    const state = { now: 1_000_000 };
+    const host: QueueWakeHost = {
+      fetch: async () => {
+        throw new Error('no HTTP');
+      },
+      now: () => state.now,
+      warn: () => {},
+      binding: name => (name === 'WAKE_SLOW' ? slow : name === 'WAKE_FAST' ? fast : undefined),
+    };
+    const waker = queueWaker(
+      parseQueueWakes(
+        JSON.stringify({
+          Orders: [
+            { binding: 'WAKE_SLOW', horizonMs: 900_000 },
+            { binding: 'WAKE_FAST' },
+          ],
+        })
+      ),
+      host
+    );
+    // Due in 10 minutes: inside slow's 15m horizon, past fast's 1m default horizon.
+    await waker.enqueued('Orders', state.now + 600_000);
+    expect(slow.runs).toEqual([{ id: wakeRunId(state.now + 600_000), dueAt: state.now + 600_000 }]);
+    expect(fast.runs).toEqual([]);
+    // Due in 20 minutes: past both horizons.
+    await waker.enqueued('Orders', state.now + 1_200_000);
+    expect(slow.runs).toHaveLength(1);
+    expect(fast.runs).toEqual([]);
   });
 
   test('queueWakesSettled resolves with no waker, and never rejects', async () => {

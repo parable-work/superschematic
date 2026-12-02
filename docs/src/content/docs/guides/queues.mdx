@@ -974,6 +974,7 @@ settings: [{ of: FinancesApi, worker: "EmbedLineItems", concurrency: 4, drainSec
 | Setting | Default | |
 | --- | --- | --- |
 | `concurrency` | the `@worker`'s | how many messages a firing handles at a time, which its version binds as `WORKER_CONCURRENCY` |
+| `tick` | `cloudflare.drainerTick`, or `1m` | how often the fallback Cron Trigger fires (`1m`, `2m`, `3m`, `4m`, `5m`, `6m`, `10m`, `12m`, `15m`, `20m`, `30m`, or `1h`); lengthening it lets external databases such as Neon scale to zero when queues are idle |
 | `drainSeconds` | `50`, or what `cpuMs` leaves | how long each firing claims; the window and the `grace` must fit in `cpuMs`, so the firing ends before Cloudflare stops it (#600) |
 | `cpuMs` | Cloudflare's, 30 seconds | the CPU time a firing may take, up to 300000: a handler's work counts, its waits on the database and on fetches do not |
 | `logs`, `telemetry` | as a job's | Workers Logs, and trace export, a span per message |
@@ -983,7 +984,58 @@ firing runs one claim loop, so a worker grows by its concurrency, within
 the six connections a Worker's invocation may hold open at once, which
 its database's and its fetches share. `enabled: false`, or `instances: 0`,
 leaves the Worker with no Cron Trigger. A Go or Rust worker does not
-resolve, and neither does one whose queue is on D1.
+resolve on `cloudflare.drainer`.
+
+### Lengthening the fallback cron (scale to zero)
+
+By default every `cloudflare.drainer` fires on `* * * * *` and polls for its
+full drain window (22–50 seconds), which keeps serverless Postgres databases
+such as Neon awake 24/7 even when every queue is empty. Because immediate
+enqueues, behavior events, and upcoming deadlines already wake drainers via
+their `QueueWake` Workflows, you can lengthen the fallback schedule across an
+entire Cloudflare environment with `cloudflare.drainerTick` and override
+individual workers with the cross-target `tick` setting:
+
+```ts
+@environment({
+  target: "cloudflare",
+  cloudflare: { accountId: "...", drainerTick: "15m" },
+  settings: [
+    // Override one worker to hourly, or back to "1m" if needed.
+    { of: FinancesApi, worker: "EmbedLineItems", tick: "1h" },
+  ],
+})
+export abstract class Production {}
+```
+
+When a drainer's effective tick is longer than `1m`:
+
+- **Quiet cron firings exit immediately.** If a Cron firing claims no messages
+  and nothing is due within 10 seconds, it finishes in a single check instead
+  of holding a connection open for `drainSeconds`, letting Neon suspend
+  between ticks.
+- **Waker horizons expand to match `tick`.** Each entry in `QUEUE_WAKES`
+  carries the target worker's `horizonMs` (for example `900000` for `15m`), so
+  delayed messages and deadlines due before the next fallback cron still create
+  a `QueueWake` Workflow instance and run on time.
+- **Backlogs and retries self-wake.** The drainer binds its own wake relay
+  (`WORKER_SELF_WAKE`). When a firing makes progress and still has a backlog,
+  or drains cleanly with a retry, delayed message, or behavior deadline due
+  before the next fallback cron, it schedules a one-shot continuation Workflow
+  automatically.
+
+Keep a few edge cases in mind when raising `drainerTick`:
+
+- **Database triggers (`@enqueueOnChange`)** and raw SQL writes bypass
+  application-level wakes, so rows written outside ORM/queue helpers wait up
+  to one `tick` before being picked up.
+- **Notifier upkeep** (`notifierUpkeepOf`, channel health checks and delivery
+  retention pruning) runs when the notifier worker's firing starts, so its
+  cadence follows that worker's `tick`.
+- **Scheduled `@job`s** on `cloudflare.cron` keep their own schedules and will
+  wake the database whenever they fire.
+- **Continuous workers** on `cloudflare.container-worker` refuse `tick` because
+  they run a persistent claim loop rather than a scheduled drainer.
 
 ### Woken before the next firing
 
@@ -991,11 +1043,12 @@ A message due before the next firing need not wait for it (D151). The
 worker's Worker is also a Workflow, of the class `QueueWake` its
 `drain.ts` exports, and each server and job that may enqueue to its queue
 holds a binding to it, which `QUEUE_WAKES` names for the queue. An
-enqueue whose message is due within the minute, at once or with
+enqueue whose message is due within the worker's tick interval (`1m` by
+default, or the worker's `tick` / `cloudflare.drainerTick`), at once or with
 `delaySeconds`, creates an instance named for the second it is due in:
 it sleeps until then and runs one firing as a drain, which stops once
-the queue is idle. A message due later is found by a firing, within a
-minute of its time, so no instance sleeps for long.
+the queue is idle. A message due later is found by a firing, which then
+handles it or schedules a self-wake for its exact due time.
 
 ```ts
 // Due in thirty seconds: a run wakes for it then, not at the next firing.

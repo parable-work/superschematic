@@ -215,7 +215,27 @@ func TestWorkerDrainModeRefusals(t *testing.T) {
 		"a mode on a server": {
 			set:  func(s *ir.DeployableSettings) { s.Mode = ir.WorkerModeDrain },
 			of:   stacktest.Of(stacktest.ShopAPI),
-			want: "sets mode on server shop-api; only a worker takes instances, maxInstances, concurrency, mode and idle",
+			want: "sets mode on server shop-api; only a worker takes instances, maxInstances, concurrency, mode, idle and tick",
+		},
+		"a tick on a server": {
+			set:  func(s *ir.DeployableSettings) { s.Tick = "15m" },
+			of:   stacktest.Of(stacktest.ShopAPI),
+			want: "sets tick on server shop-api; only a worker takes instances, maxInstances, concurrency, mode, idle and tick",
+		},
+		"a tick that does not divide an hour": {
+			set:  func(s *ir.DeployableSettings) { s.Tick = "7m" },
+			of:   fulfil,
+			want: `tick is "7m"; a fallback schedule runs evenly spaced firings`,
+		},
+		"a tick over an hour": {
+			set:  func(s *ir.DeployableSettings) { s.Tick = "2h" },
+			of:   fulfil,
+			want: `tick is "2h", and a worker's tick is an hour at most`,
+		},
+		"a tick in seconds": {
+			set:  func(s *ir.DeployableSettings) { s.Tick = "30s" },
+			of:   fulfil,
+			want: `tick is "30s"; a fallback schedule runs evenly spaced firings`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -224,6 +244,49 @@ func TestWorkerDrainModeRefusals(t *testing.T) {
 			_, errs := resolve(t, reg, s, services, "Staging")
 			mustFail(t, errs, stack.CodeInvalidSettings, c.want)
 		})
+	}
+}
+
+// TestWorkerTick: a worker's tick resolves to TickSeconds, inherits across
+// extends, can be overridden by a child environment, and propagates onto
+// every wake referencing that worker.
+func TestWorkerTick(t *testing.T) {
+	reg := assemble(t)
+	fulfil := stacktest.WorkerOf(stacktest.ShopOrders, "FulfilOrders")
+	s, services := workerShop()
+	set := settingsFor(s.Environment("Staging"), fulfil)
+	set.Mode, set.Tick = ir.WorkerModeDrain, "15m"
+
+	staging := mustResolve(t, reg, s, services, "Staging")
+	if got := staging.Deployable(stacktest.FulfilOrdersWorker).Worker.TickSeconds; got != 900 {
+		t.Errorf("Staging TickSeconds = %d, want 900", got)
+	}
+	for _, w := range staging.Deployable("shop-api").Wakes {
+		if w.Worker == stacktest.FulfilOrdersWorker && w.TickSeconds != 900 {
+			t.Errorf("Staging wake TickSeconds = %d, want 900", w.TickSeconds)
+		}
+	}
+
+	// Preview extends Staging and inherits tick; overriding it replaces the parent's.
+	preview := mustResolve(t, reg, s, services, "Preview")
+	if got := preview.Deployable(stacktest.FulfilOrdersWorker).Worker.TickSeconds; got != 900 {
+		t.Errorf("Preview inherited TickSeconds = %d, want 900", got)
+	}
+	settingsFor(s.Environment("Preview"), fulfil).Tick = "1h"
+	preview = mustResolve(t, reg, s, services, "Preview")
+	if got := preview.Deployable(stacktest.FulfilOrdersWorker).Worker.TickSeconds; got != 3600 {
+		t.Errorf("Preview overridden TickSeconds = %d, want 3600", got)
+	}
+	for _, w := range preview.Deployable("shop-api").Wakes {
+		if w.Worker == stacktest.FulfilOrdersWorker && w.TickSeconds != 3600 {
+			t.Errorf("Preview wake TickSeconds = %d, want 3600", w.TickSeconds)
+		}
+	}
+
+	// Production sets no tick, so TickSeconds stays 0 (platform default).
+	production := mustResolve(t, reg, s, services, "Production")
+	if got := production.Deployable(stacktest.FulfilOrdersWorker).Worker.TickSeconds; got != 0 {
+		t.Errorf("Production TickSeconds = %d, want 0", got)
 	}
 }
 
@@ -358,7 +421,7 @@ func TestWorkerRefusals(t *testing.T) {
 		s, services := workerShop()
 		settingsFor(s.Environment("Staging"), stacktest.Of(stacktest.ShopAPI)).Instances = intp(2)
 		_, errs := resolve(t, reg, s, services, "Staging")
-		mustFail(t, errs, stack.CodeInvalidSettings, "sets instances on server shop-api; only a worker takes instances, maxInstances, concurrency, mode and idle")
+		mustFail(t, errs, stack.CodeInvalidSettings, "sets instances on server shop-api; only a worker takes instances, maxInstances, concurrency, mode, idle and tick")
 	})
 	t.Run("a schedule on a worker", func(t *testing.T) {
 		s, services := workerShop()
@@ -382,7 +445,7 @@ func TestWorkerRefusals(t *testing.T) {
 		s, services := workerShop()
 		settingsFor(s.Environment("Staging"), stacktest.Of(stacktest.ShopAPI)).MaxInstances = intp(2)
 		_, errs := resolve(t, reg, s, services, "Staging")
-		mustFail(t, errs, stack.CodeInvalidSettings, "sets maxInstances on server shop-api; only a worker takes instances, maxInstances, concurrency, mode and idle")
+		mustFail(t, errs, stack.CodeInvalidSettings, "sets maxInstances on server shop-api; only a worker takes instances, maxInstances, concurrency, mode, idle and tick")
 	})
 	t.Run("a concurrency of none", func(t *testing.T) {
 		s, services := workerShop()

@@ -47,11 +47,11 @@
 
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { binding, stackEnvOf, installQueueWakes, queueWakesSettled } from '@superschematic/http-runtime/workers';
+import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, scheduleSelfWake } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import { hyperdrivePool, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
 import { postgresQueue } from '@superschematic/http-runtime/postgres';
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds } from '@superschematic/http-runtime/worker';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
 import { embedLineItemQueue } from '@schemas/ts-ledger-db-types/queues';
 import { createOrm as createTsLedgerDbOrm } from '@schemas/ts-ledger-db-types/orm';
@@ -78,11 +78,12 @@ const logger = createLogger({ stack: 'ts-ledger-stack', worker: 'ts-ledger-embed
 // here, and Cloudflare refuses the version.
 const telemetry = startWorkersTelemetry(env, { service: 'ts-ledger-embed-line-items', stack: 'ts-ledger-stack', kind: 'worker', logger });
 
-// How many messages a firing handles at a time, and how long it claims,
-// from the Worker's bindings: a refused value throws here, and Cloudflare
-// refuses the version.
+// How many messages a firing handles at a time, how long it claims, and the
+// fallback cron tick interval, from the Worker's bindings: a refused value
+// throws here, and Cloudflare refuses the version.
 const concurrency = workerConcurrency(2, stackEnvOf(env));
 const drainSeconds = workerDrainSeconds(50, stackEnvOf(env));
+const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 
 // The wakes the worker's own enqueues send, as its QUEUE_WAKES binding
 // names them (D151): on the cloudflare target, a binding of each other
@@ -122,7 +123,7 @@ export class QueueWake extends WorkflowEntrypoint<unknown, WakeParams> {
     if (dueAt > Date.now()) await step.sleepUntil('until due', new Date(dueAt));
     await step.do('drain', { retries: { limit: 0, delay: 0 }, timeout: drainSeconds * 1000 + GRACE_MS + 60_000 }, async () => {
       try {
-        await withHyperdrive(() => drain({ wake: event.instanceId }));
+        await withHyperdrive(() => drain({ wake: event.instanceId }, dueAt || undefined));
       } finally {
         await queueWakesSettled();
         await telemetry.flush();
@@ -139,7 +140,7 @@ export class QueueWake extends WorkflowEntrypoint<unknown, WakeParams> {
  * at a firing of the Cron Trigger, or, for a wake's run, once the queue was
  * idle a while.
  */
-async function drain(on: { readonly cron?: string; readonly wake?: string }): Promise<void> {
+async function drain(on: { readonly cron?: string; readonly wake?: string }, dueAt?: number): Promise<void> {
   // The string bindings.
   const values = stackEnvOf(env);
   const tsLedgerConfig = configure('ts-ledger', () => tsLedgerApi.loadEnvConfig(values));
@@ -157,10 +158,11 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   };
   const workers = await construct('ts-ledger', 'workers', () => tsLedgerImpl.createWorkers(tsLedgerDeps));
   const queue = postgresQueue(tsLedgerDbPool, embedLineItemQueue);
-  logger.info('worker started', { api: 'ts-ledger', class: 'EmbedLineItems', queue: queue.name, concurrency, drainSeconds, ...on });
+  logger.info('worker started', { api: 'ts-ledger', class: 'EmbedLineItems', queue: queue.name, concurrency, drainSeconds, tickSeconds, ...on });
   // The window's end stops the claims, as SIGTERM stops main.ts's; a wake's
-  // run stops sooner, once the queue was idle a while.
-  await runFiring(
+  // run stops sooner once the queue is idle, and a cron firing with tick > 1m
+  // exits immediately when empty so external databases can scale to zero.
+  const firing = await runFiring(
     [
       {
         name: queue.name,
@@ -181,8 +183,21 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
         nextDue: () => queue.nextDue(),
       },
     ],
-    { windowMs: drainSeconds * 1000, concurrency, graceMs: GRACE_MS, logger, ...(on.wake === undefined ? {} : { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }) }
+    {
+      windowMs: drainSeconds * 1000,
+      concurrency,
+      graceMs: GRACE_MS,
+      logger,
+      ...(on.wake !== undefined
+        ? { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }
+        : tickSeconds > 60
+          ? { wake: { idleMs: 0, horizonMs: WAKE_HORIZON_MS } }
+          : {}),
+    }
   );
+  if (tickSeconds > 60) {
+    await scheduleSelfWake(env, firing, tickSeconds * 1000, logger, dueAt);
+  }
 }
 
 /** Loads an API's configuration, naming the API when it fails. */

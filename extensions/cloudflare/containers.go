@@ -206,7 +206,7 @@ func lowerContainerServer(ctx registry.PlatformContext) (registry.Lowered, error
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	waits, err := addWakes(d, version, false)
+	waits, err := addWakes(d, v, version, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -227,6 +227,9 @@ func lowerContainerWorker(ctx registry.PlatformContext) (registry.Lowered, error
 	if run == nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s has no run", d.Name)
 	}
+	if run.TickSeconds > 0 {
+		return registry.Lowered{}, registry.Unrealizable("worker %s sets tick in environment %s, and %s runs a continuous container process rather than a scheduled drainer; leave tick out or place the worker on %s", d.Name, env.Name, ContainerWorker, Drainer)
+	}
 	if err := checkWorkerName("the Container Worker of worker "+d.Name, d.ResourceName, workerNameParts(env, d, "the worker")); err != nil {
 		return registry.Lowered{}, err
 	}
@@ -241,7 +244,7 @@ func lowerContainerWorker(ctx registry.PlatformContext) (registry.Lowered, error
 	}); err != nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s: %w", d.Name, err)
 	}
-	waits, err := addWakes(d, version, true)
+	waits, err := addWakes(d, v, version, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -272,7 +275,7 @@ func lowerContainerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	waits, err := addWakes(d, version, false)
+	waits, err := addWakes(d, v, version, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}

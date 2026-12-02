@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -599,6 +600,13 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 					}
 					settings.Idle = idle
 					continue
+				case "tick":
+					tick, ok := value.(string)
+					if !ok {
+						return nil, fmt.Errorf("tick is %v; it is a duration of whole minutes up to 1h, such as \"5m\" or \"15m\"", value)
+					}
+					settings.Tick = tick
+					continue
 				}
 			}
 			if settings.Values == nil {
@@ -958,6 +966,9 @@ func checkWorkerSettings(where, owner string, settings *ir.DeployableSettings, r
 		if settings.Idle != "" {
 			keys = append(keys, "idle")
 		}
+		if settings.Tick != "" {
+			keys = append(keys, "tick")
+		}
 		if len(keys) > 0 {
 			r.Errorf(owner, "%s sets %s, which only a worker or a deriver takes; name the worker beside its API's handle, `of: <API handle>, worker: \"<worker class>\"`, or the deriver, `of: <API handle>, deriver: \"<deriver class>\"`", where, strings.Join(keys, " and "))
 		}
@@ -973,6 +984,9 @@ func checkWorkerSettings(where, owner string, settings *ir.DeployableSettings, r
 		r.Errorf(owner, "%s concurrency is %d; it is one or more", where, *settings.Concurrency)
 	}
 	if err := CheckWorkerMode(settings.Mode, settings.Idle); err != nil {
+		r.Errorf(owner, "%s %v", where, err)
+	}
+	if err := CheckWorkerTick(settings.Tick); err != nil {
 		r.Errorf(owner, "%s %v", where, err)
 	}
 }
@@ -992,6 +1006,55 @@ func CheckWorkerMode(mode, idle string) error {
 		}
 	}
 	return nil
+}
+
+// CheckWorkerTick checks a worker's fallback tick duration in every form:
+// empty, or a duration of evenly spaced whole minutes up to an hour
+// (1m, 2m, 3m, 4m, 5m, 6m, 10m, 12m, 15m, 20m, 30m or 1h).
+func CheckWorkerTick(tick string) error {
+	if tick == "" {
+		return nil
+	}
+	_, _, err := WorkerTick(tick)
+	return err
+}
+
+// WorkerTick parses a worker's fallback tick duration into its length in
+// seconds and the evenly spaced five-field UTC cron schedule that runs it.
+func WorkerTick(tick string) (int, string, error) {
+	d, err := time.ParseDuration(tick)
+	if err != nil || d <= 0 {
+		return 0, "", fmt.Errorf("tick is %q; it is a duration of whole minutes, or 1h, such as \"5m\" or \"15m\"", tick)
+	}
+	maxTick := time.Duration(ir.MaxWorkerTickSeconds) * time.Second
+	if d > maxTick {
+		return 0, "", fmt.Errorf("tick is %q, and a worker's tick is an hour at most: the tick bounds how late a retry, a delayed message or one whose wake was lost runs; give it a tick of 1h or less", tick)
+	}
+	if d%time.Minute == 0 {
+		seconds := int(d / time.Second)
+		if _, cron, err := WorkerTickCron(seconds); err == nil {
+			return seconds, cron, nil
+		}
+	}
+	return 0, "", fmt.Errorf("tick is %q; a fallback schedule runs evenly spaced firings, so tick is 1m, 2m, 3m, 4m, 5m, 6m, 10m, 12m, 15m, 20m, 30m or 1h", tick)
+}
+
+// WorkerTickCron converts a worker's fallback tick in seconds to its short
+// duration label ("1m", "15m", "1h") and five-field UTC cron expression.
+func WorkerTickCron(seconds int) (string, string, error) {
+	if seconds <= 0 || seconds > ir.MaxWorkerTickSeconds || seconds%60 != 0 {
+		return "", "", fmt.Errorf("tick is %ds; a fallback schedule runs evenly spaced firings of 1m, 2m, 3m, 4m, 5m, 6m, 10m, 12m, 15m, 20m, 30m or 1h", seconds)
+	}
+	minutes := seconds / 60
+	switch {
+	case minutes == 1:
+		return "1m", "* * * * *", nil
+	case minutes < 60 && 60%minutes == 0:
+		return fmt.Sprintf("%dm", minutes), fmt.Sprintf("*/%d * * * *", minutes), nil
+	case minutes == 60:
+		return "1h", "0 * * * *", nil
+	}
+	return "", "", fmt.Errorf("tick is %dm; a fallback schedule runs evenly spaced firings of 1m, 2m, 3m, 4m, 5m, 6m, 10m, 12m, 15m, 20m, 30m or 1h", minutes)
 }
 
 var (

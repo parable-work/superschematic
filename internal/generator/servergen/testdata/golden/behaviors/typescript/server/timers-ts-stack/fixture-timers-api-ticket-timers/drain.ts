@@ -41,10 +41,10 @@
 
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { binding, stackEnvOf, installQueueWakes, queueWakesSettled } from '@superschematic/http-runtime/workers';
+import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, scheduleSelfWake } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import { hyperdrivePool, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds } from '@superschematic/http-runtime/worker';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
 import { createOrm as createFixtureTimersDbOrm } from '@schemas/fixture-timers-db-types/orm';
 import * as fixtureTimersApiApi from '@schemas/fixture-timers-api-api';
@@ -69,11 +69,12 @@ const logger = createLogger({ stack: 'timers-ts-stack', worker: 'fixture-timers-
 // here, and Cloudflare refuses the version.
 const telemetry = startWorkersTelemetry(env, { service: 'fixture-timers-api-ticket-timers', stack: 'timers-ts-stack', kind: 'worker', logger });
 
-// How many messages a claim takes and a firing handles at a time, and how
-// long a firing claims, from the Worker's bindings: a refused value throws
-// here, and Cloudflare refuses the version.
+// How many messages a claim takes and a firing handles at a time, how long a
+// firing claims, and the fallback cron tick interval, from the Worker's
+// bindings: a refused value throws here, and Cloudflare refuses the version.
 const concurrency = workerConcurrency(2, stackEnvOf(env));
 const drainSeconds = workerDrainSeconds(50, stackEnvOf(env));
+const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 
 // The wakes the worker's own writes send, as its QUEUE_WAKES binding names
 // them (D151): on the cloudflare target, a binding of each other drainer's
@@ -113,7 +114,7 @@ export class QueueWake extends WorkflowEntrypoint<unknown, WakeParams> {
     if (dueAt > Date.now()) await step.sleepUntil('until due', new Date(dueAt));
     await step.do('drain', { retries: { limit: 0, delay: 0 }, timeout: drainSeconds * 1000 + GRACE_MS + 60_000 }, async () => {
       try {
-        await withHyperdrive(() => drain({ wake: event.instanceId }));
+        await withHyperdrive(() => drain({ wake: event.instanceId }, dueAt || undefined));
       } finally {
         await queueWakesSettled();
         await telemetry.flush();
@@ -129,7 +130,7 @@ export class QueueWake extends WorkflowEntrypoint<unknown, WakeParams> {
  * queues: for the window at a firing of the Cron Trigger, or, for a wake's
  * run, until they were idle a while.
  */
-async function drain(on: { readonly cron?: string; readonly wake?: string }): Promise<void> {
+async function drain(on: { readonly cron?: string; readonly wake?: string }, dueAt?: number): Promise<void> {
   // The string bindings.
   const values = stackEnvOf(env);
   const fixtureTimersApiConfig = configure('fixture-timers-api', () => fixtureTimersApiApi.loadEnvConfig(values));
@@ -142,8 +143,8 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // through fixture-timers-db's repositories.
   const orm = createFixtureTimersDbOrm(fixtureTimersDbPool);
   const queues = fixtureTimersApiApi.ticketTimersQueues(fixtureTimersDbPool, orm, logger.child({ api: 'fixture-timers-api' }));
-  logger.info('worker started', { api: 'fixture-timers-api', class: 'TicketTimers', queues: queues.map(queue => queue.name), concurrency, drainSeconds, ...on });
-  await runFiring(
+  logger.info('worker started', { api: 'fixture-timers-api', class: 'TicketTimers', queues: queues.map(queue => queue.name), concurrency, drainSeconds, tickSeconds, ...on });
+  const firing = await runFiring(
     queues.map(queue => ({
       ...queue,
       claim: async (n: number, leaseSeconds: number) =>
@@ -152,8 +153,21 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
           handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
         })),
     })),
-    { windowMs: drainSeconds * 1000, concurrency, graceMs: GRACE_MS, logger, ...(on.wake === undefined ? {} : { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }) }
+    {
+      windowMs: drainSeconds * 1000,
+      concurrency,
+      graceMs: GRACE_MS,
+      logger,
+      ...(on.wake !== undefined
+        ? { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }
+        : tickSeconds > 60
+          ? { wake: { idleMs: 0, horizonMs: WAKE_HORIZON_MS } }
+          : {}),
+    }
   );
+  if (tickSeconds > 60) {
+    await scheduleSelfWake(env, firing, tickSeconds * 1000, logger, dueAt);
+  }
 }
 
 /** Loads an API's configuration, naming the API when it fails. */

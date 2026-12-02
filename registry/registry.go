@@ -438,6 +438,17 @@ func BucketCORS(bucket string, settings map[string]any) ([]BucketCORSRule, error
 	return registry.BucketCORS(bucket, settings)
 }
 
+// CheckWorkerTick checks a worker's fallback tick duration in every form.
+func CheckWorkerTick(tick string) error { return registry.CheckWorkerTick(tick) }
+
+// WorkerTick parses a worker's fallback tick duration into its length in
+// seconds and the evenly spaced five-field UTC cron schedule that runs it.
+func WorkerTick(tick string) (int, string, error) { return registry.WorkerTick(tick) }
+
+// WorkerTickCron converts a worker's fallback tick in seconds to its short
+// duration label ("1m", "15m", "1h") and five-field UTC cron expression.
+func WorkerTickCron(seconds int) (string, string, error) { return registry.WorkerTickCron(seconds) }
+
 // DefaultToolInvocationPolicy returns the core's invocation policy:
 // invocationPolicy, auto or ask, auto by default.
 func DefaultToolInvocationPolicy() ToolInvocationPolicy { return apigen.DefaultToolInvocationPolicy() }

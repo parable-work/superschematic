@@ -151,18 +151,15 @@ const cloudRunPoolSettings = `{
 }`
 
 // cloudRunWorkerSettings is the schema of a worker's settings on Cloud
-// Run: a pool's (cloudRunPoolSettings), and tick, how often Cloud
-// Scheduler runs the job of a worker in drain mode (D145), a duration
-// drainTick reads, five minutes unless set. A worker whose mode is not
-// drain takes no tick. Its mode, its idle time and how many of it run are
-// the core's settings (ir.ResolvedWorker).
+// Run: a pool's (cloudRunPoolSettings). Its mode, idle time, fallback
+// tick (D145) and instance counts are the core's settings
+// (ir.ResolvedWorker).
 const cloudRunWorkerSettings = `{
   "type": "object",
   "properties": {
     "cpu": {"type": "string", "pattern": "^([1-9][0-9]*(\\.[0-9]+)?|[1-9][0-9]{3,}m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "telemetry": {"type": "boolean"},
-    "tick": {"type": "string", "pattern": "^[0-9]+(m|h)$"}
+    "telemetry": {"type": "boolean"}
   },
   "additionalProperties": false
 }`

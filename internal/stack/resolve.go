@@ -225,9 +225,10 @@ type settings struct {
 	instances, maxInstances, concurrency *int
 	workerFrom                           map[string]string
 
-	// mode and idle are a worker's (D145): how it runs, and how long one
-	// in drain mode waits idle before it exits.
-	mode, idle string
+	// mode, idle and tick are a worker's (D145): how it runs, how long one
+	// in drain mode waits idle before it exits, and how often a scheduled
+	// fallback sweep runs.
+	mode, idle, tick string
 }
 
 // effectiveEnv is an environment with its parents' values merged in.

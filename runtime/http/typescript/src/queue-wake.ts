@@ -81,6 +81,8 @@ export interface QueueWake {
   readonly token?: { readonly url: string; readonly headers?: Readonly<Record<string, string>> };
   /** The name of the binding that starts a run of the worker: a Workflow's on Cloudflare. */
   readonly binding?: string;
+  /** How far ahead this binding wake looks in milliseconds; BINDING_WAKE_HORIZON_MS when unset. */
+  readonly horizonMs?: number;
 }
 
 /** What a binding wake's object does: start a run named id with params, which rejects when a run of that id exists. */
@@ -125,10 +127,17 @@ export function parseQueueWakes(value: string | undefined): ReadonlyMap<string, 
     if (!Array.isArray(list)) throw new Error(`${QUEUE_WAKES_VARIABLE}: queue ${queue} has no list of wakes`);
     const read: QueueWake[] = [];
     for (const wake of list as unknown[]) {
-      const w = wake as { url?: unknown; token?: { url?: unknown; headers?: unknown }; binding?: unknown } | null;
+      const w = wake as { url?: unknown; token?: { url?: unknown; headers?: unknown }; binding?: unknown; horizonMs?: unknown } | null;
       if (typeof w === 'object' && w !== null && w.url === undefined && w.binding !== undefined) {
         if (typeof w.binding !== 'string' || w.binding === '') throw new Error(`${QUEUE_WAKES_VARIABLE}: a wake of queue ${queue} names a binding that is no name`);
-        read.push({ binding: w.binding });
+        if (w.horizonMs !== undefined) {
+          if (typeof w.horizonMs !== 'number' || !Number.isFinite(w.horizonMs) || !Number.isInteger(w.horizonMs) || w.horizonMs <= 0) {
+            throw new Error(`${QUEUE_WAKES_VARIABLE}: a wake of queue ${queue} has a horizonMs that is not a positive integer`);
+          }
+          read.push({ binding: w.binding, horizonMs: w.horizonMs });
+        } else {
+          read.push({ binding: w.binding });
+        }
         continue;
       }
       if (typeof w !== 'object' || w === null || typeof w.url !== 'string' || w.url === '') {
@@ -251,12 +260,12 @@ export function queueWaker(wakes: ReadonlyMap<string, readonly QueueWake[]>, hos
             for (const wake of urls) sends.push(post(key, wake));
           }
         }
-        if (due - now <= BINDING_WAKE_HORIZON_MS) {
-          for (const wake of list) {
-            if (wake.url !== undefined || wake.binding === undefined || covered(wake.binding, due, now)) continue;
-            told.get(wake.binding)?.push({ dueAt: due, sent: now });
-            sends.push(create(key, wake.binding, due));
-          }
+        for (const wake of list) {
+          if (wake.url !== undefined || wake.binding === undefined) continue;
+          const horizon = wake.horizonMs ?? BINDING_WAKE_HORIZON_MS;
+          if (due - now > horizon || covered(wake.binding, due, now)) continue;
+          told.get(wake.binding)?.push({ dueAt: due, sent: now });
+          sends.push(create(key, wake.binding, due));
         }
       }
       if (sends.length === 0) return;
