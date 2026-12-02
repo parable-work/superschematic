@@ -1003,6 +1003,65 @@ func (r *{{ $repo }}) UpdateOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	return r.updateOne(ctx, id, update, &expectedVersion)
 }
 {{- end }}
+{{- $r := . }}
+{{- range .FenceCAS }}
+
+// UpdateOneIf{{ .GoField }} updates a single {{ $r.TypeName }} only if its current {{ .Field }}
+// matches expected, advancing {{ .Field }} by one (D119).
+func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $r.PrimaryKeyType }}, expected {{ .GoType }}, update *{{ $r.TypeName }}Update) (*types.{{ $r.TypeName }}, error) {
+	if update != nil && update.{{ .GoField }} != nil {
+		return nil, fmt.Errorf("update {{ $r.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
+	}
+	expectedVal, err := {{ $v }}.arg(expected, {{ .SQLiteColumn }})
+	if err != nil {
+		return nil, err
+	}
+	return r.updateOneFenced(ctx, id, update, {{ goRawString .Column }}, {{ goRawString .Bump }}, {{ goRawString .SQLiteWhere }}, expectedVal)
+}
+{{- end }}
+{{- if .FenceCAS }}
+
+func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceBump, fenceWhere string, expected any) (*types.{{ .TypeName }}, error) {
+	var args []any
+	sets, _, _, err := r.sets(update, &args)
+	if err != nil {
+		return nil, err
+	}
+	by, err := r.updatedBy(ctx, update)
+	if err != nil {
+		return nil, err
+	}
+	sets, args = {{ $v }}.stamp(sets, args, by)
+	if len(sets) == 0 {
+		return nil, fmt.Errorf("no fields to update")
+	}
+	sets = append(sets, fenceBumps({{ lowerFirst .TypeName }}Fences, sets)...)
+	if !fenceAssigned(sets, fenceCol) {
+		sets = append(sets, fenceBump)
+	}
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	if err := r.requireReach(ctx, key, true); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	record, err := {{ $v }}.updateFenced(ctx, r.q(), key, sets, args, fenceWhere, expected)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.decode(ctx, []sqliteRecord{record}, {{ .TypeName }}Fields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
+	return rows[0], nil
+}
+{{- end }}
 
 func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, version *int64) (*types.{{ .TypeName }}, error) {
 	var args []any
@@ -1480,6 +1539,13 @@ func (r *{{ $repo }}) UpdateOneIfVersion(context.Context, {{ .PrimaryKeyType }},
 	return nil, {{ $refused }}
 }
 {{- end }}
+{{- $r := . }}
+{{- range .FenceCAS }}
+
+func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(context.Context, {{ $r.PrimaryKeyType }}, {{ .GoType }}, *{{ $r.TypeName }}Update) (*types.{{ $r.TypeName }}, error) {
+	return nil, {{ $refused }}
+}
+{{- end }}
 
 func (r *{{ $repo }}) UpdateMany(context.Context, *{{ .TypeName }}Filter, *{{ .TypeName }}Update) (int, error) {
 	return 0, {{ $refused }}
@@ -1659,6 +1725,26 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{
 // back. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *{{ $repo }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	{{- if .FenceCAS }}
+	return r.behaviorUpdateOne(ctx, id, update, "", "", 0)
+}
+{{- range .FenceCAS }}
+
+// UpdateOneIf{{ .GoField }} updates a single {{ $r.TypeName }} row by ID through the behaviors'
+// core only if its current {{ .Field }} matches expected, advancing {{ .Field }} by one (D119).
+func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $r.PrimaryKeyType }}, expected {{ .GoType }}, update *{{ $r.TypeName }}Update) (*types.{{ $r.TypeName }}, error) {
+	if update == nil {
+		update = &{{ $r.TypeName }}Update{}
+	}
+	if update.{{ .GoField }} != nil {
+		return nil, fmt.Errorf("update {{ $r.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
+	}
+	return r.behaviorUpdateOne(ctx, id, update, {{ printf "%q" .ColumnName }}, {{ goRawString .SQLiteReadSQL }}, int64(expected))
+}
+{{- end }}
+
+func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceReadSQL string, expectedFence int64) (*types.{{ .TypeName }}, error) {
+	{{- end }}
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
@@ -1673,6 +1759,24 @@ func (r *{{ $repo }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	var out *types.{{ .TypeName }}
 	err {{ if not $.HeldByAccess }}:{{ end }}= r.inTx(ctx, func(tx *sql.Tx) error {
+		{{- if .FenceCAS }}
+		if fenceCol != "" {
+			fenceKey, err := {{ $v }}.keyArg(id)
+			if err != nil {
+				return err
+			}
+			var current int64
+			if err := tx.QueryRowContext(ctx, fenceReadSQL, fenceKey).Scan(&current); err != nil {
+				if err == sql.ErrNoRows {
+					return ErrNotFound
+				}
+				return sqliteFailure(err)
+			}
+			if current != expectedFence {
+				return sqliteVersionConflict({{ printf "%q" .TypeName }})
+			}
+		}
+		{{- end }}
 		pg := r.pg()
 		patch := pg.corePatch(update)
 		columns, err := pg.updateColumns(ctx, update)
@@ -1687,11 +1791,19 @@ func (r *{{ $repo }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		if columns, err = {{ $v }}.coreColumns(columns); err != nil {
 			return err
 		}
+		{{- if .FenceCAS }}
+		if fenceCol != "" {
+			if columns == nil {
+				columns = map[string]any{}
+			}
+			columns[fenceCol] = expectedFence + 1
+		}
+		{{- end }}
 		{{- if .HasField "updatedAt" }}
 		// updated_at takes the database's clock, as UpdateOne's statement stamps it.
 		{{- end }}
 		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
-			return behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
+			return sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
 		}
 		out, err = (&{{ $repo }}{db: r.db, tx: tx}).GetOne(ctx, id, nil)
 		return err
@@ -1732,7 +1844,7 @@ func (r *{{ $repo }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 		opts.SoftDelete = softDelete
 		{{- end }}
 		if err := rules.RunDelete(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, behaviorCaller(ctx), opts); err != nil {
-			return behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
+			return sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
 		}
 		return nil
 	})
@@ -1810,7 +1922,7 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, {{ printf "%q" $use.ID }}, {{ printf "%q" .Name }}, {{ if eq .Params "json.RawMessage" }}given{{ else }}params{{ end }}, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, {{ printf "%q" $r.TypeName }}, id)
+			return sqliteBehaviorError(err, {{ printf "%q" $r.TypeName }}, id)
 		}
 		{{- end }}
 		{{- if .ResultIsStruct }}

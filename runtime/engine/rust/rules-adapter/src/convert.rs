@@ -623,6 +623,7 @@ mod tests {
             changes: None,
             events: None,
             search_queue: None,
+            fences: Vec::new(),
             spec: superschematic_rules::TypeSpec::new("Order"),
         }
     }

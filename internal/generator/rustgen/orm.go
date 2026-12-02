@@ -380,9 +380,11 @@ type ormAudience struct {
 }
 
 type ormFence struct {
-	Column string   `json:"column"`
-	Covers []string `json:"covers,omitempty"`
-	Bump   string   `json:"bump"`
+	Field      string   `json:"field,omitempty"`
+	Column     string   `json:"column"`
+	Covers     []string `json:"covers,omitempty"`
+	Bump       string   `json:"bump"`
+	Constraint string   `json:"constraint,omitempty"`
 }
 
 type ormBehaviors struct {
@@ -642,7 +644,13 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 			}
 		}
 		for _, fence := range t.Fences {
-			table.Fences = append(table.Fences, ormFence{Column: fence.Column, Covers: fence.Covers, Bump: fence.Bump})
+			table.Fences = append(table.Fences, ormFence{
+				Field:      fence.Field,
+				Column:     fence.Column,
+				Covers:     fence.Covers,
+				Bump:       fence.Bump,
+				Constraint: fence.Constraint,
+			})
 		}
 		var behaviors *ormBehaviors
 		if layout != nil && layout.Types[t.Type] != nil {

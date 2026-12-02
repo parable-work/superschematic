@@ -200,31 +200,85 @@ macro_rules! script {
             ..Default::default()
         };
         assert_eq!(update!($run, deliveries, first, beside), (7, 4));
-        // A value that skips one is written as it stands too, and refused.
+        // A value that skips one is written as it stands too, and refused as a
+        // fence Check constraint naming delivery_plan_version_fence on both dialects.
         let refused = $run!(deliveries.update_one(&key(first), &driven("5 Main St", 9), &plain));
-        assert!(refused.is_err(), "planVersion 9 over 7 was written: {refused:?}");
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::Constraint(Constraint {
+                    kind: ConstraintKind::Check,
+                    constraint: Some(name),
+                    ..
+                })) if name == "delivery_plan_version_fence"
+            ),
+            "planVersion 9 over 7 = {refused:?}, want fence check constraint delivery_plan_version_fence"
+        );
         assert_eq!(counters!($run, deliveries, first), (7, 4));
         let held = $run!(deliveries.get_one(&key(first))).unwrap();
         assert_eq!(held.address, "4 Main St");
 
-        // update_many advances each row it updates, and a filter on the
-        // fence is a compare-and-set: the second, at the version the first
-        // read, finds no row.
+        // Per-fence compare-and-set via WriteOptions::with_fence (D119):
+        // succeeds at expected value, advances once, conflicts on stale value,
+        // returns NotFound on missing key, and refuses setting the fence field.
+        let cas_ok = $run!(deliveries.update_one(
+            &key(first),
+            &address("4B Main St"),
+            &WriteOptions::default().with_fence("planVersion", 7),
+        ))
+        .expect("matching fence CAS");
+        assert_eq!((cas_ok.plan_version, cas_ok.run_version), (8, 4));
+        let cas_stale = $run!(deliveries.update_one(
+            &key(first),
+            &address("4C Main St"),
+            &WriteOptions::default().with_fence("planVersion", 7),
+        ));
+        assert!(
+            matches!(cas_stale, Err(Error::VersionConflict(_))),
+            "stale fence CAS = {cas_stale:?}, want VersionConflict"
+        );
+        let cas_uncovered = $run!(deliveries.update_one(
+            &key(first),
+            &note(Some("cas note")),
+            &WriteOptions::default().with_fence("planVersion", 8),
+        ))
+        .expect("uncovered field with fence CAS still bumps once");
+        assert_eq!((cas_uncovered.plan_version, cas_uncovered.run_version), (9, 4));
+        let cas_sets_fence = $run!(deliveries.update_one(
+            &key(first),
+            &driven("4D Main St", 10),
+            &WriteOptions::default().with_fence("planVersion", 9),
+        ));
+        assert!(
+            matches!(cas_sets_fence, Err(Error::Invalid(_))),
+            "setting fence field alongside with_fence = {cas_sets_fence:?}, want Invalid"
+        );
+        let cas_missing = $run!(deliveries.update_one(
+            &key(99),
+            &address("nowhere"),
+            &WriteOptions::default().with_fence("planVersion", 0),
+        ));
+        assert!(
+            matches!(cas_missing, Err(Error::NotFound(_))),
+            "missing key fence CAS = {cas_missing:?}, want NotFound"
+        );
+        // Restore expected counter alignment for the rest of the script below:
+        // counters are now (9, 4), so adjust update_many filter accordingly.
         $run!(deliveries.create_one(&delivery(other, "9 Side St"))).expect("create another");
         let at = DeliveryFilter {
             id: Some(Equals::eq(key(first))),
-            plan_version: Some(Ordered::eq(7)),
+            plan_version: Some(Ordered::eq(9)),
             ..Default::default()
         };
-        assert_eq!($run!(deliveries.update_many(Some(&at), &driven("6 Main St", 8))).unwrap(), 1);
-        assert_eq!(counters!($run, deliveries, first), (8, 4));
-        assert_eq!($run!(deliveries.update_many(Some(&at), &driven("7 Main St", 8))).unwrap(), 0);
-        assert_eq!(counters!($run, deliveries, first), (8, 4));
+        assert_eq!($run!(deliveries.update_many(Some(&at), &driven("6 Main St", 10))).unwrap(), 1);
+        assert_eq!(counters!($run, deliveries, first), (10, 4));
+        assert_eq!($run!(deliveries.update_many(Some(&at), &driven("7 Main St", 10))).unwrap(), 0);
+        assert_eq!(counters!($run, deliveries, first), (10, 4));
         assert_eq!($run!(deliveries.update_many(None, &note(Some("fragile")))).unwrap(), 2);
-        assert_eq!(counters!($run, deliveries, first), (8, 4));
+        assert_eq!(counters!($run, deliveries, first), (10, 4));
         assert_eq!(counters!($run, deliveries, other), (0, 0));
         assert_eq!($run!(deliveries.update_many(None, &attempts(5))).unwrap(), 2);
-        assert_eq!(counters!($run, deliveries, first), (8, 5));
+        assert_eq!(counters!($run, deliveries, first), (10, 5));
         assert_eq!(counters!($run, deliveries, other), (0, 1));
         let handed = DeliveryUpdate {
             courier_id: Some(Some(ada.id.clone())),
@@ -232,33 +286,33 @@ macro_rules! script {
             ..Default::default()
         };
         assert_eq!($run!(deliveries.update_many(None, &handed)).unwrap(), 2);
-        assert_eq!(counters!($run, deliveries, first), (9, 6));
+        assert_eq!(counters!($run, deliveries, first), (11, 6));
         assert_eq!(counters!($run, deliveries, other), (1, 2));
 
         // An upsert's update of the row its key holds, as update_one; one
         // that sets no field, or inserts, advances nothing.
         use UpsertStatus::{Inserted, Unchanged, Updated};
-        assert_eq!(upsert!($run, deliveries, first, note(Some("gate code 12")), false), (Updated, 9, 6));
+        assert_eq!(upsert!($run, deliveries, first, note(Some("gate code 12")), false), (Updated, 11, 6));
         let proof = |proof: &str| DeliveryUpdate {
             proof: Some(text(proof)),
             ..Default::default()
         };
-        assert_eq!(upsert!($run, deliveries, first, proof("photo"), false), (Updated, 9, 7));
+        assert_eq!(upsert!($run, deliveries, first, proof("photo"), false), (Updated, 11, 7));
         let moved = DeliveryUpdate {
             address: text("8 Main St"),
             attempts: Some(6),
             ..Default::default()
         };
-        assert_eq!(upsert!($run, deliveries, first, moved, false), (Updated, 10, 8));
-        assert_eq!(upsert!($run, deliveries, first, DeliveryUpdate::default(), false), (Unchanged, 10, 8));
-        assert_eq!(upsert!($run, deliveries, first, address("8 Main St"), true), (Unchanged, 10, 8));
-        assert_eq!(upsert!($run, deliveries, first, address("9 Main St"), true), (Updated, 11, 8));
+        assert_eq!(upsert!($run, deliveries, first, moved, false), (Updated, 12, 8));
+        assert_eq!(upsert!($run, deliveries, first, DeliveryUpdate::default(), false), (Unchanged, 12, 8));
+        assert_eq!(upsert!($run, deliveries, first, address("8 Main St"), true), (Unchanged, 12, 8));
+        assert_eq!(upsert!($run, deliveries, first, address("9 Main St"), true), (Updated, 13, 8));
         let run_driven = DeliveryUpdate {
             proof: Some(text("signed")),
             run_version: Some(9),
             ..Default::default()
         };
-        assert_eq!(upsert!($run, deliveries, first, run_driven, false), (Updated, 11, 9));
+        assert_eq!(upsert!($run, deliveries, first, run_driven, false), (Updated, 13, 9));
         assert_eq!(upsert!($run, deliveries, fresh, address("1 New St"), false), (Inserted, 0, 0));
 
         // A fence with no covers advances on every update.

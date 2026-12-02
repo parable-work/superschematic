@@ -87,6 +87,7 @@ pub(crate) fn order_table() -> Table {
         changes: None,
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec: TypeSpec::new("Order").with(UseSpec::on_field("status", "Workflow", flow())),
     }
 }
@@ -2688,6 +2689,7 @@ fn probe_table() -> Table {
         }),
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec: TypeSpec::new("Probe").with(UseSpec::on_type("Toy", None)),
     }
 }
@@ -3734,4 +3736,127 @@ fn a_unit_that_applied_wakes_search_queues_and_qualifies_with_database() {
     ))
     .expect("applied");
     assert_eq!(*shared_woken.lock().unwrap(), ["orders-db/OrderSearch"]);
+}
+
+#[test]
+fn behavior_table_fences_advance_on_update_operation_and_soft_delete() {
+    use crate::layout::Fence;
+
+    let core = toy();
+    let mut table = toy_table();
+    table.live = Some(Live {
+        column: "deleted_at".into(),
+    });
+    table.own.push(Column {
+        field: "note".into(),
+        column: "note".into(),
+        type_name: "string".into(),
+        list: false,
+        convert: None,
+    });
+    table.fences = vec![
+        Fence {
+            column: "revision".into(),
+            covers: vec!["title".into(), "state".into(), "deleted_at".into()],
+        },
+        Fence {
+            column: "row_fence".into(),
+            covers: Vec::new(),
+        },
+    ];
+    let layout = Layout::new([table]);
+    let host = Host::new(&core, &layout).with_clock(|| 2000);
+    let row = || {
+        vec![
+            Cell::Json(json!("Desk")),
+            Cell::Null,
+            Cell::Json(json!("draft")),
+            Cell::Json(json!(1)),
+        ]
+    };
+
+    // Covered own column: advances both revision and row_fence.
+    let store = MemoryStore::new(Dialect::Postgres, Some(row()));
+    let mut patch = serde_json::Map::new();
+    patch.insert("title".into(), json!("Oak Desk"));
+    block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        patch,
+        alice(),
+        &ExecuteOptions::default(),
+    ))
+    .expect("covered update");
+    let sql = &store.applied()[0][0].text;
+    assert!(sql.contains(r#""revision" = "revision" + 1"#), "{sql}");
+    assert!(sql.contains(r#""row_fence" = "row_fence" + 1"#), "{sql}");
+
+    // Uncovered own column: skips revision, advances row_fence.
+    let store = MemoryStore::new(Dialect::Postgres, Some(row()));
+    let mut patch = serde_json::Map::new();
+    patch.insert("note".into(), json!("fragile"));
+    block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        patch,
+        alice(),
+        &ExecuteOptions::default(),
+    ))
+    .expect("uncovered update");
+    let sql = &store.applied()[0][0].text;
+    assert!(!sql.contains(r#""revision" = "revision" + 1"#), "{sql}");
+    assert!(sql.contains(r#""row_fence" = "row_fence" + 1"#), "{sql}");
+
+    // Explicit own_columns write of revision skips double-bumping revision.
+    let store = MemoryStore::new(Dialect::Postgres, Some(row()));
+    let mut patch = serde_json::Map::new();
+    patch.insert("title".into(), json!("Pine Desk"));
+    let mut own_cols = serde_json::Map::new();
+    own_cols.insert("title".into(), json!("Pine Desk"));
+    own_cols.insert("revision".into(), json!(2));
+    block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        patch,
+        alice(),
+        &ExecuteOptions {
+            own_columns: Some(own_cols),
+            ..Default::default()
+        },
+    ))
+    .expect("driven update");
+    let sql = &store.applied()[0][0].text;
+    assert!(
+        sql.contains(r#""revision" = $1"#) || sql.contains(r#""revision" = $2"#),
+        "{sql}"
+    );
+    assert!(!sql.contains(r#""revision" = "revision" + 1"#), "{sql}");
+    assert!(sql.contains(r#""row_fence" = "row_fence" + 1"#), "{sql}");
+
+    // Soft delete setting deleted_at advances revision and row_fence.
+    let store = MemoryStore::new(Dialect::Sqlite, Some(row()));
+    let mut soft_cols = serde_json::Map::new();
+    soft_cols.insert("deleted_at".into(), json!("2026-01-01T00:00:00.000Z"));
+    block(run::run_delete(
+        &host,
+        &store,
+        "Order",
+        KEY,
+        alice(),
+        &ExecuteOptions {
+            soft_delete: Some(soft_cols),
+            ..Default::default()
+        },
+    ))
+    .expect("soft delete");
+    let sql = &store.applied()[0][0].text;
+    assert!(sql.contains(r#""deleted_at" = ?1"#), "{sql}");
+    assert!(sql.contains(r#""revision" = "revision" + 1"#), "{sql}");
+    assert!(sql.contains(r#""row_fence" = "row_fence" + 1"#), "{sql}");
 }

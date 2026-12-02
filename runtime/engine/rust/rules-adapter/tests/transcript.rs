@@ -980,6 +980,7 @@ impl<'s> Scenario<'s> {
             changes: None,
             events,
             search_queue: None,
+            fences: Vec::new(),
             spec: spec
                 .cloned()
                 .or_else(|| type_def.and_then(|known| known.versions.first().cloned()))

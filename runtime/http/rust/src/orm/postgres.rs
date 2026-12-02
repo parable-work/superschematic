@@ -1336,6 +1336,7 @@ pub fn failure(context: &str, err: &tokio_postgres::Error) -> Error {
             return Error::Constraint(Constraint {
                 kind,
                 columns,
+                constraint: refused.constraint().map(str::to_owned),
                 message: refused.message().to_owned(),
             });
         }

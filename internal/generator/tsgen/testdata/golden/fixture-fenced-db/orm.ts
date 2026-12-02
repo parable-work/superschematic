@@ -236,6 +236,12 @@ export interface DeliveryRelations {
   readonly courier: Related<CourierRow, CourierRelations, 'optional'>;
 }
 
+/** What an updateOne of Delivery fences on (D119): each @fenced field and the counter value the caller read, which updateOne compares and advances by one ({ expectedFences }). */
+export interface DeliveryFences {
+  readonly planVersion?: number;
+  readonly runVersion?: number;
+}
+
 /** The repository of Delivery. */
 export type DeliveryRepository = Repository<
   DeliveryRow,
@@ -247,7 +253,10 @@ export type DeliveryRepository = Repository<
   DeliveryUniqueKey,
   T.IdentityUUID,
   DeliveryPageKey,
-  DeliveryRelations
+  DeliveryRelations,
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, unknown>>,
+  DeliveryFences
 >;
 
 /** The delivery table, as the runtime reads and writes it. */
@@ -301,8 +310,8 @@ export const deliveryTable: TableDefinition = {
     deleteMany: "DELETE FROM delivery%s",
   },
   fences: [
-    { column: "plan_version", covers: ["address", "courier_id"], bump: "plan_version = delivery.plan_version + 1" },
-    { column: "run_version", covers: ["attempts", "proof"], bump: "run_version = delivery.run_version + 1" },
+    { field: "planVersion", column: "plan_version", covers: ["address", "courier_id"], bump: "plan_version = delivery.plan_version + 1", constraint: "delivery_plan_version_fence" },
+    { field: "runVersion", column: "run_version", covers: ["attempts", "proof"], bump: "run_version = delivery.run_version + 1", constraint: "delivery_run_version_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = delivery.id", rows: "SELECT \"id\", \"address\", \"courier_id\", \"plan_version\", \"attempts\", \"proof\", \"run_version\", \"note\", \"updated_at\" FROM delivery WHERE (id) IN (%s)" },
@@ -370,6 +379,11 @@ export interface DepotPageKey {
 export interface DepotRelations {
 }
 
+/** What an updateOne of Depot fences on (D119): each @fenced field and the counter value the caller read, which updateOne compares and advances by one ({ expectedFences }). */
+export interface DepotFences {
+  readonly revision?: number;
+}
+
 /** The repository of Depot. */
 export type DepotRepository = SoftDeleteRepository<
   DepotRow,
@@ -381,7 +395,10 @@ export type DepotRepository = SoftDeleteRepository<
   DepotUniqueKey,
   T.IdentityUUID,
   DepotPageKey,
-  DepotRelations
+  DepotRelations,
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, unknown>>,
+  DepotFences
 >;
 
 /** The depot table, as the runtime reads and writes it. */
@@ -432,7 +449,7 @@ export const depotTable: TableDefinition = {
   },
   softDelete: true,
   fences: [
-    { column: "revision", covers: ["\"name\"", "deleted_at"], bump: "revision = depot.revision + 1" },
+    { field: "revision", column: "revision", covers: ["\"name\"", "deleted_at"], bump: "revision = depot.revision + 1", constraint: "depot_revision_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = depot.id", rows: "SELECT \"id\", \"name\", \"capacity\", \"revision\", \"deleted_at\" FROM depot WHERE (id) IN (%s)" },
@@ -501,6 +518,11 @@ export interface ParcelPageKey {
 export interface ParcelRelations {
 }
 
+/** What an updateOne of Parcel fences on (D119): each @fenced field and the counter value the caller read, which updateOne compares and advances by one ({ expectedFences }). */
+export interface ParcelFences {
+  readonly version?: number;
+}
+
 /** The repository of Parcel. */
 export type ParcelRepository = Repository<
   ParcelRow,
@@ -512,7 +534,10 @@ export type ParcelRepository = Repository<
   ParcelUniqueKey,
   T.IdentityUUID,
   ParcelPageKey,
-  ParcelRelations
+  ParcelRelations,
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, unknown>>,
+  ParcelFences
 >;
 
 /** The parcel table, as the runtime reads and writes it. */
@@ -562,7 +587,7 @@ export const parcelTable: TableDefinition = {
     deleteMany: "DELETE FROM parcel%s",
   },
   fences: [
-    { column: "version", bump: "version = parcel.version + 1" },
+    { field: "version", column: "version", bump: "version = parcel.version + 1", constraint: "parcel_version_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = parcel.id", rows: "SELECT \"id\", \"tracking_code\", \"weight_grams\", \"note\", \"version\" FROM parcel WHERE (id) IN (%s)" },

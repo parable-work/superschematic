@@ -1219,6 +1219,16 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                 return Error::Busy(format!("{context}: {message}"));
             }
             ErrorCode::ConstraintViolation => {
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER {
+                    if let Some((table, column)) = fenced_target(&message) {
+                        return Error::Constraint(Constraint {
+                            kind: ConstraintKind::Check,
+                            columns: vec![column.to_owned()],
+                            constraint: Some(format!("{table}_{column}_fence")),
+                            message,
+                        });
+                    }
+                }
                 let kind = match code.extended_code {
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                     | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => Some(ConstraintKind::Unique),
@@ -1236,6 +1246,7 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                     return Error::Constraint(Constraint {
                         kind,
                         columns: constraint_columns(&message),
+                        constraint: None,
                         message,
                     });
                 }
@@ -1244,6 +1255,21 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
         }
     }
     Error::Database(format!("{context}: {}", chain(err)))
+}
+
+/// Extracts `(table, column)` from a SQLite `@fenced` trigger abort message
+/// (`<table>.<column> is fenced: ...`, D119).
+fn fenced_target(message: &str) -> Option<(&str, &str)> {
+    let before = message.split_once(" is fenced:")?.0;
+    let target = match before.rfind([' ', ':', '\t', '\n']) {
+        Some(i) => &before[i + 1..],
+        None => before,
+    };
+    let (table, column) = target.split_once('.')?;
+    if table.is_empty() || column.is_empty() {
+        return None;
+    }
+    Some((table, column))
 }
 
 /// The columns SQLite's message of a constraint names, `UNIQUE constraint

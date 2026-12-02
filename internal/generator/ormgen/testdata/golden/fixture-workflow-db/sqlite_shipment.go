@@ -760,7 +760,7 @@ func (r *ShipmentSQLiteRepository) UpdateOne(ctx context.Context, id types.Ident
 			return err
 		}
 		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Shipment", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
-			return behaviorNotFound(err, "Shipment", id)
+			return sqliteBehaviorError(err, "Shipment", id)
 		}
 		out, err = (&ShipmentSQLiteRepository{db: r.db, tx: tx}).GetOne(ctx, id, nil)
 		return err
@@ -775,7 +775,7 @@ func (r *ShipmentSQLiteRepository) DeleteOne(ctx context.Context, id types.Ident
 	return r.inTx(ctx, func(tx *sql.Tx) error {
 		opts := &rules.ExecuteOptions{}
 		if err := rules.RunDelete(ctx, sqliteRulesHost(tx), "Shipment", id.String(), behaviorCaller(ctx), opts); err != nil {
-			return behaviorNotFound(err, "Shipment", id)
+			return sqliteBehaviorError(err, "Shipment", id)
 		}
 		return nil
 	})
@@ -817,7 +817,7 @@ func (o shipmentSQLiteStatusOperations) Transition(ctx context.Context, id types
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Shipment", id.String(), "status", "transition", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Shipment", id)
+			return sqliteBehaviorError(err, "Shipment", id)
 		}
 		out = &ShipmentStatusTransitionResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -852,7 +852,7 @@ func (o shipmentSQLitePaymentStatusOperations) Transition(ctx context.Context, i
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Shipment", id.String(), "paymentStatus", "transition", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Shipment", id)
+			return sqliteBehaviorError(err, "Shipment", id)
 		}
 		out = &ShipmentPaymentStatusTransitionResult{}
 		if err := json.Unmarshal(raw, out); err != nil {

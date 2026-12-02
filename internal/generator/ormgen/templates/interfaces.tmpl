@@ -25,6 +25,7 @@ import (
 {{- range .Repositories }}
 {{ $typeName := .TypeName }}
 {{ $repoName := .Name }}
+{{ $keyType := .PrimaryKeyType }}
 
 // ReadOnly{{ .TypeName }}RepositoryInterface is the reads of {{ .TypeName }}RepositoryInterface (D150).
 type ReadOnly{{ .TypeName }}RepositoryInterface interface {
@@ -88,6 +89,9 @@ type {{ .TypeName }}RepositoryInterface interface {
 	UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error)
 	{{- if .HasIfVersion }}
 	UpdateOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error)
+	{{- end }}
+	{{- range .FenceCAS }}
+	UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $keyType }}, expected {{ .GoType }}, update *{{ $typeName }}Update) (*types.{{ $typeName }}, error)
 	{{- end }}
 	UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error)
 	DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error
@@ -324,7 +328,7 @@ func (noOpRow) Scan(_ ...any) error { return pgx.ErrNoRows }
 {{- range .Repositories }}
 {{ $typeName := .TypeName }}
 {{ $repoName := .Name }}
-{{- $keyType := .PrimaryKeyType }}
+{{ $keyType := .PrimaryKeyType }}
 
 func (db *NoOpDatabase) Get{{ .TypeName }}Repository() {{ .TypeName }}RepositoryInterface {
 	return db.{{ .TypeName }}
@@ -505,6 +509,12 @@ func (r *NoOp{{ .Name }}) UpdateOne(_ context.Context, _ {{ .PrimaryKeyType }}, 
 {{- if .HasIfVersion }}
 
 func (r *NoOp{{ .Name }}) UpdateOneIfVersion(_ context.Context, _ {{ .PrimaryKeyType }}, _ int64, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return nil, ErrNotFound
+}
+{{- end }}
+{{- range .FenceCAS }}
+
+func (r *NoOp{{ $repoName }}) UpdateOneIf{{ .GoField }}(_ context.Context, _ {{ $keyType }}, _ {{ .GoType }}, _ *{{ $typeName }}Update) (*types.{{ $typeName }}, error) {
 	return nil, ErrNotFound
 }
 {{- end }}

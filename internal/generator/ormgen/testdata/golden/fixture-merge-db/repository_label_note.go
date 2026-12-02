@@ -1830,6 +1830,51 @@ func (r *LabelNoteRepository) createBatch(ctx context.Context, batch [][]batchIn
 // It advances each @fenced field that covers a column the update sets by
 // one, and writes one the update sets itself as it stands (D119).
 func (r *LabelNoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LabelNoteUpdate) (*types.LabelNote, error) {
+	return r.updateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfRevision updates a single LabelNote only if its current revision
+// matches expected, advancing revision by one (D119). It refuses an update
+// that also sets Revision, returns ErrVersionConflict when a live row exists
+// at another revision, and returns ErrNotFound when no live row holds id.
+func (r *LabelNoteRepository) UpdateOneIfRevision(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *LabelNoteUpdate) (*types.LabelNote, error) {
+	if update == nil {
+		update = &LabelNoteUpdate{}
+	}
+	if update.Revision != nil {
+		return nil, fmt.Errorf("update LabelNote: UpdateOneIfRevision advances revision itself; leave Revision unset in update")
+	}
+	return r.updateOne(ctx, id, update, &fenceCondition{
+		column: `revision`,
+		bump:   `revision = label_note.revision + 1`,
+		where:  ` AND revision = $%d`,
+		value:  expected,
+	})
+}
+
+// fenceMiss tells apart why a write fenced on a @fenced field matched no row:
+// ErrVersionConflict when a live row holds id at another counter value,
+// ErrNotFound when it does not exist.
+func (r *LabelNoteRepository) fenceMiss(ctx context.Context, id types.IdentityUUID) error {
+	query := `SELECT 1 FROM label_note WHERE id = $1`
+
+	var exists int
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, id.ToUUID())
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
+	}
+	if err := row.Scan(&exists); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to check LabelNote existence: %w", err)
+	}
+	return ErrVersionConflict
+}
+
+func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *LabelNoteUpdate, fence *fenceCondition) (*types.LabelNote, error) {
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -1865,11 +1910,14 @@ func (r *LabelNoteRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		values = append(values, GetUserID(ctx))
 	}
 
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(labelNoteFences, setClauses)...)
-
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
+	}
+
+	// Each fence the update's columns advance moves on by one (D119).
+	setClauses = append(setClauses, fenceBumps(labelNoteFences, setClauses)...)
+	if fence != nil && !fenceAssigned(setClauses, fence.column) {
+		setClauses = append(setClauses, fence.bump)
 	}
 
 	paramNum++
@@ -1880,6 +1928,11 @@ func (r *LabelNoteRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
+	if fence != nil {
+		paramNum++
+		values = append(values, fence.value)
+		query += fmt.Sprintf(fence.where, paramNum)
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "label_id", "text", "revision", "updated_at", "updated_by"`
@@ -1915,6 +1968,9 @@ func (r *LabelNoteRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		&result.UpdatedBy,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if fence != nil {
+				return nil, r.fenceMiss(ctx, id)
+			}
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)

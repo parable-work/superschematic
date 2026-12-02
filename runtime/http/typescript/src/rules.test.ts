@@ -10,6 +10,7 @@ import {
   readRow,
   runCreate,
   runDeadline,
+  runDelete,
   runOperation,
   runUpdate,
   withRulesCore,
@@ -742,5 +743,68 @@ describe('the repositories', () => {
     expect(withRulesCore(null, () => named).user).toBeNull();
     expect(withRulesCore({ user: 'u2', rules: named }, () => ({ run: () => ({ lock: [] }) })).rules).toBe(named);
     expect(withRulesCore(undefined, () => named).rules).not.toBe(named);
+  });
+});
+
+describe.skipIf(rulesCore === undefined)('behavior table fences (D119)', () => {
+  const fencedLayout: RulesLayout = {
+    types: {
+      Order: {
+        ...layout.types.Order!,
+        live: { column: 'deleted_at' },
+        own: [
+          { field: 'title', column: 'title', type: 'string' },
+          { field: 'note', column: 'note', type: 'string' },
+          { field: 'revision', column: 'revision', type: 'Generic.Int64' },
+          { field: 'rowFence', column: 'row_fence', type: 'Generic.Int64' },
+        ],
+        fences: [
+          { column: 'revision', covers: ['title', 'status', 'deleted_at'] },
+          { column: 'row_fence' },
+        ],
+      },
+    },
+  };
+  const fencedRow = { c0: 'Desk', c1: null, c2: '0', c3: '0', c4: 'draft', c5: new Date(1000), v: '1' };
+  const fencedHost = (store: RulesStore): RulesHost => ({ core: rulesCore!, layout: fencedLayout, store, now: () => 5000, request: () => 'req' });
+
+  test('an update advances covered fences and row-wide fences, skips uncovered ones, and skips explicit ownColumns fence writes', async () => {
+    // Covered own column: bumps revision and row_fence.
+    const covered = memoryStore('postgres', fencedRow);
+    await runUpdate(fencedHost(covered.store), 'Order', key, { title: 'Oak Desk' }, alice);
+    const coveredSQL = covered.recorded.applied[0]![0]!.text;
+    expect(coveredSQL).toContain('"revision" = "revision" + 1');
+    expect(coveredSQL).toContain('"row_fence" = "row_fence" + 1');
+
+    // Uncovered own column: skips revision, bumps row_fence.
+    const uncovered = memoryStore('postgres', fencedRow);
+    await runUpdate(fencedHost(uncovered.store), 'Order', key, { note: 'fragile' }, alice);
+    const uncoveredSQL = uncovered.recorded.applied[0]![0]!.text;
+    expect(uncoveredSQL).not.toContain('"revision" = "revision" + 1');
+    expect(uncoveredSQL).toContain('"row_fence" = "row_fence" + 1');
+
+    // Behavior operation touching covered owned column (status): bumps revision and row_fence.
+    const op = memoryStore('postgres', fencedRow);
+    await runOperation(fencedHost(op.store), 'Order', key, 'status', 'transition', { to: 'paid' }, alice);
+    const opSQL = op.recorded.applied[0]![0]!.text;
+    expect(opSQL).toContain('"revision" = "revision" + 1');
+    expect(opSQL).toContain('"row_fence" = "row_fence" + 1');
+
+    // Explicit ownColumns write of revision (e.g. CAS): writes revision once, does not double-bump it.
+    const driven = memoryStore('postgres', fencedRow);
+    await runUpdate(fencedHost(driven.store), 'Order', key, { title: 'Pine Desk' }, alice, { ownColumns: { title: 'Pine Desk', revision: 2 } });
+    const drivenSQL = driven.recorded.applied[0]![0]!.text;
+    expect(drivenSQL).toContain('"revision" = $2');
+    expect(drivenSQL).not.toContain('"revision" = "revision" + 1');
+    expect(drivenSQL).toContain('"row_fence" = "row_fence" + 1');
+  });
+
+  test('a soft delete advances fences covering deleted_at and row-wide fences', async () => {
+    const soft = memoryStore('sqlite', fencedRow);
+    await runDelete(fencedHost(soft.store), 'Order', key, alice, { softDelete: { deleted_at: '2026-01-01T00:00:00.000Z' } });
+    const softSQL = soft.recorded.applied[0]![0]!.text;
+    expect(softSQL).toContain('"deleted_at" = ?1');
+    expect(softSQL).toContain('"revision" = "revision" + 1');
+    expect(softSQL).toContain('"row_fence" = "row_fence" + 1');
   });
 });

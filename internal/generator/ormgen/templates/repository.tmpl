@@ -4126,15 +4126,16 @@ func (r *{{ .Name }}) createBatch(ctx context.Context, batch [][]batchInsertCell
 // one, and writes one the update sets itself as it stands (D119).
 {{- end }}
 func (r *{{ .Name }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
-	{{- if .HasVersion }}
-	return r.updateOne(ctx, id, update, nil)
+	{{- if or .HasVersion .FenceCAS }}
+	return r.updateOne(ctx, id, update{{ if .HasVersion }}, nil{{ end }}{{ if .FenceCAS }}, nil{{ end }})
 }
+{{- if .HasVersion }}
 
 // UpdateOneIfVersion updates a single {{ .TypeName }} only if its current _version matches expectedVersion.
 // It returns ErrVersionConflict when the row exists at another version and
 // ErrNotFound when it does not exist.
 func (r *{{ .Name }}) UpdateOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
-	return r.updateOne(ctx, id, update, &expectedVersion)
+	return r.updateOne(ctx, id, update, &expectedVersion{{ if .FenceCAS }}, nil{{ end }})
 }
 
 // versionMiss tells apart why a write fenced on _version matched no row:
@@ -4158,8 +4159,55 @@ func (r *{{ .Name }}) versionMiss(ctx context.Context, id {{ .PrimaryKeyType }})
 	}
 	return ErrVersionConflict
 }
+{{- end }}
+{{- $repo := . }}
+{{- range .FenceCAS }}
 
-func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, expectedVersion *int64) (*types.{{ .TypeName }}, error) {
+// UpdateOneIf{{ .GoField }} updates a single {{ $repo.TypeName }} only if its current {{ .Field }}
+// matches expected, advancing {{ .Field }} by one (D119). It refuses an update
+// that also sets {{ .GoField }}, returns ErrVersionConflict when a live row exists
+// at another {{ .Field }}, and returns ErrNotFound when no live row holds id.
+func (r *{{ $repo.Name }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $repo.PrimaryKeyType }}, expected {{ .GoType }}, update *{{ $repo.TypeName }}Update) (*types.{{ $repo.TypeName }}, error) {
+	if update == nil {
+		update = &{{ $repo.TypeName }}Update{}
+	}
+	if update.{{ .GoField }} != nil {
+		return nil, fmt.Errorf("update {{ $repo.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
+	}
+	return r.updateOne(ctx, id, update{{ if $repo.HasVersion }}, nil{{ end }}, &fenceCondition{
+		column: {{ goRawString .Column }},
+		bump:   {{ goRawString .Bump }},
+		where:  {{ goRawString .PostgresWhere }},
+		value:  expected,
+	})
+}
+{{- end }}
+{{- if .FenceCAS }}
+
+// fenceMiss tells apart why a write fenced on a @fenced field matched no row:
+// ErrVersionConflict when a live row holds id at another counter value,
+// ErrNotFound when it does not exist{{ if .HasSoftDelete }} or is soft-deleted{{ end }}.
+func (r *{{ .Name }}) fenceMiss(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	query := {{ goRawString .FenceExistsSQL }}
+
+	var exists int
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
+	}
+	if err := row.Scan(&exists); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to check {{ .TypeName }} existence: %w", err)
+	}
+	return ErrVersionConflict
+}
+{{- end }}
+
+func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update{{ if .HasVersion }}, expectedVersion *int64{{ end }}{{ if .FenceCAS }}, fence *fenceCondition{{ end }}) (*types.{{ .TypeName }}, error) {
 	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
@@ -4272,13 +4320,23 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	{{- if .Fences }}
 
+	if len(setClauses) == 0 {
+		return nil, fmt.Errorf("no fields to update")
+	}
+
 	// Each fence the update's columns advance moves on by one (D119).
 	setClauses = append(setClauses, fenceBumps({{ lowerFirst .TypeName }}Fences, setClauses)...)
+	{{- if .FenceCAS }}
+	if fence != nil && !fenceAssigned(setClauses, fence.column) {
+		setClauses = append(setClauses, fence.bump)
+	}
 	{{- end }}
+	{{- else }}
 
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	{{- end }}
 
 	paramNum++
 	values = append(values, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
@@ -4294,6 +4352,14 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		paramNum++
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf({{ printf "%q" .SQL.VersionFence }}, paramNum)
+	}
+
+	{{- end }}
+	{{- if .FenceCAS }}
+	if fence != nil {
+		paramNum++
+		values = append(values, fence.value)
+		query += fmt.Sprintf(fence.where, paramNum)
 	}
 
 	{{- end }}
@@ -4340,6 +4406,11 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 			{{- if .HasVersion }}
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
+			}
+			{{- end }}
+			{{- if .FenceCAS }}
+			if fence != nil {
+				return nil, r.fenceMiss(ctx, id)
 			}
 			{{- end }}
 			return nil, ErrNotFound
@@ -5718,6 +5789,30 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*{{ .TypeName }}C
 
 {{ docComment "" (printf "UpdateOne updates a single %s row by ID through the behaviors' core (D103), in a transaction: the own fields update sets, which holds no field a behavior owns, and the row is read back.%s It returns ErrNotFound when no live row holds id, and any other refusal of the core's as the *rules.Refusal it is." .TypeName (or (and .Preconditions " The update presents the preconditions WithPreconditions names (D104).") "")) }}
 func (r *{{ .Name }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	{{- if .FenceCAS }}
+	return r.behaviorUpdateOne(ctx, id, update, "", "", 0)
+}
+{{- $repo := . }}
+{{- range .FenceCAS }}
+
+// UpdateOneIf{{ .GoField }} updates a single {{ $repo.TypeName }} row by ID through the behaviors'
+// core only if its current {{ .Field }} matches expected, advancing {{ .Field }} by one
+// (D119). It refuses an update that also sets {{ .GoField }}, returns
+// ErrVersionConflict when a live row exists at another {{ .Field }}, and returns
+// ErrNotFound when no live row holds id.
+func (r *{{ $repo.Name }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $repo.PrimaryKeyType }}, expected {{ .GoType }}, update *{{ $repo.TypeName }}Update) (*types.{{ $repo.TypeName }}, error) {
+	if update == nil {
+		update = &{{ $repo.TypeName }}Update{}
+	}
+	if update.{{ .GoField }} != nil {
+		return nil, fmt.Errorf("update {{ $repo.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
+	}
+	return r.behaviorUpdateOne(ctx, id, update, {{ printf "%q" .ColumnName }}, {{ goRawString .PostgresLockSQL }}, int64(expected))
+}
+{{- end }}
+
+func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceLockSQL string, expectedFence int64) (*types.{{ .TypeName }}, error) {
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
 		return nil, err
@@ -5733,6 +5828,20 @@ func (r *{{ .Name }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
 		repo := &{{ .Name }}{tx: tx, txDB: r.database()}
+		{{- if .FenceCAS }}
+		if fenceCol != "" {
+			var current int64
+			if err := tx.QueryRow(ctx, fenceLockSQL, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}).Scan(&current); err != nil {
+				if err == pgx.ErrNoRows {
+					return nil, ErrNotFound
+				}
+				return nil, fmt.Errorf("failed to read {{ .TypeName }} fence: %w", err)
+			}
+			if current != expectedFence {
+				return nil, ErrVersionConflict
+			}
+		}
+		{{- end }}
 		{{- if .EncryptedFields }}
 		// Each encrypted field the update sets, sealed for the row (D85).
 		sealedUpdate, err := repo.sealUpdate(id, update)
@@ -5749,6 +5858,14 @@ func (r *{{ .Name }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		{{- if not (.HasField "updatedAt") }}
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
+		}
+		{{- end }}
+		{{- if .FenceCAS }}
+		if fenceCol != "" {
+			if columns == nil {
+				columns = map[string]any{}
+			}
+			columns[fenceCol] = expectedFence + 1
 		}
 		{{- end }}
 		if err := rules.RunUpdate(ctx, rulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {

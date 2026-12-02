@@ -246,8 +246,22 @@ type Table struct {
 	// after a command writes a row of this table; absent for any other table.
 	SearchQueue string `json:"searchQueue,omitempty"`
 
+	// Fences are the table's @fenced counters (D119), in declaration order,
+	// with unquoted column names (matching Table, Key, Version and Live),
+	// which the rules adapters advance on row updates and soft deletes;
+	// absent for a table with none.
+	Fences []Fence `json:"fences,omitempty"`
+
 	// Spec is the type as the core runs it.
 	Spec TypeSpec `json:"spec"`
+}
+
+// Fence is a @fenced counter of a behavior table (D119): Column is the
+// unquoted counter column and Covers are the unquoted covered columns
+// (empty when the fence covers every update of the row).
+type Fence struct {
+	Column string   `json:"column"`
+	Covers []string `json:"covers,omitempty"`
 }
 
 // Deadlines is the queue a table's deadlines are messages of (D103): one
@@ -871,6 +885,12 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 	}
 	own, relations := ownColumnsOf(schema, model)
 	t := &Table{Type: td.Name, Table: model.Name, Version: VersionColumn, Own: own, Audit: readAudit(td, model), Uses: []Use{}}
+	for _, f := range model.Fences {
+		t.Fences = append(t.Fences, Fence{
+			Column: f.ColumnName,
+			Covers: slices.Clone(f.CoverNames),
+		})
+	}
 	if deletedAt := model.AuditColumn(sqlutil.AuditDeletedAt); model.SoftDelete && deletedAt != nil {
 		t.Live = &Live{Column: deletedAt.Name}
 	}

@@ -302,75 +302,73 @@ func TestFenceRefusesAVersionGraphMember(t *testing.T) {
 	wantFenceErrors(t, schema, in)
 }
 
-// The behaviors' core writes the rows of a table that composes a
-// behavior, the table's own fields among them, with statements that
-// advance no fence. So such a table takes no fence, with covers or
-// without, whether its use is anchored on a field or an implements one:
-// reported once for the class, whatever its fences.
-func TestFenceRefusesATableThatComposesABehavior(t *testing.T) {
-	const want = " behavior, so the behaviors' core writes its rows, the table's own fields among them, with statements of its own, which advance no fence; a fence on a table that composes a behavior is not built"
+// A table that composes behaviors may declare @fenced fields on its own
+// integer columns (D119): the behaviors' core adapters advance each fence
+// on updates and soft deletes. Because behavior tables are @optimistic, a
+// fence with no covers still requires postgres-only dialects (not sqlite).
+func TestFenceAllowsATableThatComposesABehavior(t *testing.T) {
 	workflow := ir.BehaviorRef{Name: "Workflow", Field: "status"}
 	timers := ir.BehaviorRef{Name: "Timers", Implements: true}
+	const sqliteOpt = `@fenced on Job.version: Job is @optimistic and jobs-db lists the sqlite dialect, where the bump of _version is an update of its own that sets _version alone, which a fence with no covers would refuse; list in covers the fields the fence counts, or build jobs-db for postgres alone (outputs.sql.dialects: ["postgres"])`
 
-	// Two fences, each over fields of the table's own.
+	// Two fences with explicit covers on a behavior table pass on both dialects.
 	schema, in := fenceSchema()
 	jobOf(schema).Behaviors = []ir.BehaviorRef{workflow}
-	wantFenceErrors(t, schema, in, "@fenced on Job: Job composes the Workflow"+want)
+	wantFenceErrors(t, schema, in)
 
 	schema, in = fenceSchema()
 	jobOf(schema).Behaviors = []ir.BehaviorRef{timers}
-	wantFenceErrors(t, schema, in, "@fenced on Job: Job composes the Timers"+want)
+	wantFenceErrors(t, schema, in)
 
-	// One fence with no covers. The loader gives such a table its
-	// _version (D103), and the class's refusal is the one reported, not
-	// the @optimistic rule of a sqlite service.
+	// One fence with no covers on a behavior table is refused on sqlite by
+	// the @optimistic rule, and passes on postgres alone.
 	schema, in = fenceSchema()
 	job := oneFence(schema)
 	job.Optimistic = true
 	job.Behaviors = []ir.BehaviorRef{workflow}
-	wantFenceErrors(t, schema, in, "@fenced on Job: Job composes the Workflow"+want)
+	wantFenceErrors(t, schema, in, sqliteOpt)
+	wantFenceErrors(t, schema, Input{Dialects: []string{"postgres"}})
 
+	// Even when Optimistic has not been stamped yet, a behavior table still
+	// triggers the sqlite @optimistic rule for a no-covers fence.
 	schema, in = fenceSchema()
 	oneFence(schema).Behaviors = []ir.BehaviorRef{timers}
-	wantFenceErrors(t, schema, in, "@fenced on Job: Job composes the Timers"+want)
-
-	// The first use the class lists is the one named.
-	schema, in = fenceSchema()
-	jobOf(schema).Behaviors = []ir.BehaviorRef{timers, workflow}
-	wantFenceErrors(t, schema, in, "@fenced on Job: Job composes the Timers"+want)
+	wantFenceErrors(t, schema, in, sqliteOpt)
+	wantFenceErrors(t, schema, Input{Dialects: []string{"postgres"}})
 }
 
-// A fence that names or covers a field a behavior owns is on a table
-// that composes the behavior, so the class's refusal is the one reported:
-// as the loader adds the field to the table, and as the use alone names
-// it when the behaviors' checks failed and it was not added.
-func TestFenceRefusesAFenceOnOrOverAFieldABehaviorOwns(t *testing.T) {
-	const want = "@fenced on Job: Job composes the Workflow behavior, so the behaviors' core writes its rows, the table's own fields among them, with statements of its own, which advance no fence; a fence on a table that composes a behavior is not built"
+// A fence on a behavior table may cover a field a behavior owns (such as a
+// Workflow's status), because the behaviors' core writes that column and
+// advances covered fences; however, the fence counter field itself cannot
+// be owned by a behavior (whether already expanded or still an anchor name).
+func TestFenceRefusesAFenceFieldABehaviorOwns(t *testing.T) {
 	config := json.RawMessage(`{"states":["open","closed"],"transitions":[{"from":"open","to":"closed"}]}`)
 	status := &ir.FieldDef{Name: "status", TypeRef: ir.TypeRef{Name: "string"}, Required: true,
 		Behavior: &ir.FieldBehavior{Use: "status", Behavior: "Workflow", Field: "state", Value: true}}
 
+	// Covering a behavior-owned field passes.
 	schema, in := fenceSchema()
 	job := jobOf(schema)
 	job.Behaviors = []ir.BehaviorRef{{Name: "Workflow", Field: "status", Config: config}}
 	job.Fields = append(job.Fields, status)
 	job.Fences[0].Covers = []string{"label", "status"}
-	wantFenceErrors(t, schema, in, want)
+	wantFenceErrors(t, schema, in)
 
-	schema, in = fenceSchema()
-	job = jobOf(schema)
-	job.Behaviors = []ir.BehaviorRef{{Name: "Workflow", Field: "status", Config: config}}
-	job.Fences[0].Covers = []string{"label", "status"}
-	wantFenceErrors(t, schema, in, want)
-
-	// A counter a behavior owns, named as the fence.
+	// An expanded field a behavior owns cannot be named as the fence counter.
 	schema, in = fenceSchema()
 	job = jobOf(schema)
 	job.Behaviors = []ir.BehaviorRef{{Name: "Workflow", Field: "status"}}
 	job.Fields = append(job.Fields, &ir.FieldDef{Name: "statusSeq", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, Required: true,
 		Behavior: &ir.FieldBehavior{Use: "status", Behavior: "Workflow", Field: "seq"}})
 	job.Fences[1].Field = "statusSeq"
-	wantFenceErrors(t, schema, in, want)
+	wantFenceErrors(t, schema, in, "@fenced on Job.statusSeq: statusSeq is owned by the Workflow behavior, so only its operations change it and it cannot be a fence counter; name an integer field of Job the table owns, as Default<Generic.Int64, 0>")
+
+	// An unexpanded anchor field of a behavior cannot be named as the fence counter either.
+	schema, in = fenceSchema()
+	job = jobOf(schema)
+	job.Behaviors = []ir.BehaviorRef{{Name: "Workflow", Field: "status", Config: config}}
+	job.Fences[1].Field = "status"
+	wantFenceErrors(t, schema, in, "@fenced on Job.status: status is owned by the Workflow behavior, so only its operations change it and it cannot be a fence counter; name an integer field of Job the table owns, as Default<Generic.Int64, 0>")
 }
 
 // On SQLite an @optimistic table's bump of _version is an update of its

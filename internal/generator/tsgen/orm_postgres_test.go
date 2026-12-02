@@ -170,6 +170,7 @@ var repositoryCases = []repositoryCase{
 		"a fence with no covers advances on every update",
 		"a soft delete advances the fence that covers deletedAt, and a write of capacity alone does not",
 		"the bump follows an update's assignments and its stamp, once for each fence, and a table with no fence is written as before",
+		"updateOne with expectedFences compares and advances the counter, telling conflict from not-found (D119)",
 	}},
 }
 

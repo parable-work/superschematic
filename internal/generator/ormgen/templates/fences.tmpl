@@ -22,6 +22,27 @@ type tableFence struct {
 	bump   string
 }
 
+// fenceCondition holds a compare-and-set predicate on one @fenced counter
+// (D119): its column as an assignment names it, its bump assignment, its
+// WHERE clause format (" AND <col> = $%d"), and its expected counter value.
+type fenceCondition struct {
+	column string
+	bump   string
+	where  string
+	value  any
+}
+
+// fenceAssigned reports whether sets already contains an assignment to column.
+func fenceAssigned(sets []string, column string) bool {
+	prefix := column + {{ printf "%q" .FenceAssignmentInfix }}
+	for _, set := range sets {
+		if strings.HasPrefix(set, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // fenceBumps are the assignments that advance fences in an update whose
 // assignments are sets, each of which begins with its column and " = ": the
 // bump of each fence that covers a column one of them sets, or of a fence
@@ -30,22 +51,14 @@ type tableFence struct {
 // update sets itself gets none: its caller is driving the counter, and the
 // fence's trigger judges the value written.
 func fenceBumps(fences []tableFence, sets []string) []string {
-	assigned := func(column string) bool {
-		for _, set := range sets {
-			if strings.HasPrefix(set, column+{{ printf "%q" .FenceAssignmentInfix }}) {
-				return true
-			}
-		}
-		return false
-	}
 	var bumps []string
 	for _, fence := range fences {
-		if assigned(fence.column) {
+		if fenceAssigned(sets, fence.column) {
 			continue
 		}
 		advances := len(fence.covers) == 0 && len(sets) > 0
 		for _, covered := range fence.covers {
-			advances = advances || assigned(covered)
+			advances = advances || fenceAssigned(sets, covered)
 		}
 		if advances {
 			bumps = append(bumps, fence.bump)

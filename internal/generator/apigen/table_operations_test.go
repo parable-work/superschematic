@@ -914,3 +914,92 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 		}
 	}
 }
+
+// TestTableOperationsFenceConflictAnswers409 verifies that tables.go carries
+// each @fenced counter's trigger constraint name on tableRows and maps
+// Postgres 23514 (and SQLite's mapped *pgconn.PgError) for that constraint to
+// HTTP 409 conflict while leaving non-fence CHECK violations untouched (D119).
+func TestTableOperationsFenceConflictAnswers409(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compile check in -short mode")
+	}
+	api, db := loadFixturePair(t, trackerFixtures)
+	zero := "0"
+	team := db.Types["Team"]
+	team.Fields = append(team.Fields, &ir.FieldDef{
+		Name:     "revision",
+		TypeRef:  ir.TypeRef{Name: "Generic.Int64"},
+		Required: true,
+		Default:  &zero,
+	})
+	team.Fences = []*ir.Fence{{Field: "revision", Covers: []string{"name"}}}
+	if _, ok := db.Scalars["Generic.Int64"]; !ok {
+		db.Scalars["Generic.Int64"] = &ir.ScalarDef{
+			Name:              "Generic.Int64",
+			LanguagePrimitive: "number",
+			TypeMappings:      map[string]string{"go": "int64", "sql": "BIGINT"},
+		}
+	}
+
+	apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+	tables, err := os.ReadFile(filepath.Join(apiDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tables), `"team_revision_fence": "revision"`) {
+		t.Fatalf("tables.go missing team_revision_fence mapping:\n%s", string(tables))
+	}
+
+	fenceTest := `package fixturetrackerapi
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestFenceConflictMapsTo409(t *testing.T) {
+	fenceErr := &pgconn.PgError{
+		Code:           "23514",
+		ConstraintName: "team_revision_fence",
+		Message:        "team.revision is fenced: expected 1",
+	}
+	for name, mapped := range map[string]error{
+		"write":  tableWriteError(fenceErr, rowsOfTeam),
+		"delete": tableDeleteError(fenceErr, rowsOfTeam),
+	} {
+		var appErr *AppError
+		if !errors.As(mapped, &appErr) {
+			t.Fatalf("%s: mapped = %T (%v), want *AppError", name, mapped, mapped)
+		}
+		if appErr.HTTPStatus() != http.StatusConflict || appErr.ErrorCode != "conflict" {
+			t.Fatalf("%s: status=%d code=%q, want 409 conflict", name, appErr.HTTPStatus(), appErr.ErrorCode)
+		}
+		if want := "Team revision conflicts with a concurrent write"; appErr.Message != want {
+			t.Fatalf("%s: message=%q, want %q", name, appErr.Message, want)
+		}
+	}
+
+	// Non-fence CHECK constraint stays unmapped (not turned into 409).
+	otherCheck := &pgconn.PgError{
+		Code:           "23514",
+		ConstraintName: "team_other_check",
+		Message:        "check constraint violated",
+	}
+	if got := tableWriteError(otherCheck, rowsOfTeam); got != otherCheck {
+		t.Fatalf("non-fence CHECK mapped to %v, want original error", got)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "fence_409_test.go"), []byte(fenceTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buildGoModule(t, apiDir)
+	cmd := exec.Command("go", "test", "-count=1", "-v", "-run", "^TestFenceConflictMapsTo409$", ".")
+	cmd.Dir = apiDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test in generated API module failed: %v\n%s", err, out)
+	}
+}

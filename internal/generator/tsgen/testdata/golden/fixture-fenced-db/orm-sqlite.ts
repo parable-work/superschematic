@@ -138,8 +138,8 @@ export const deliveryTable: TableDefinition = {
     deleteMany: "DELETE FROM delivery%s",
   },
   fences: [
-    { column: "plan_version", covers: ["address", "courier_id"], bump: "plan_version = delivery.plan_version + 1" },
-    { column: "run_version", covers: ["attempts", "proof"], bump: "run_version = delivery.run_version + 1" },
+    { field: "planVersion", column: "plan_version", covers: ["address", "courier_id"], bump: "plan_version = delivery.plan_version + 1", constraint: "delivery_plan_version_fence" },
+    { field: "runVersion", column: "run_version", covers: ["attempts", "proof"], bump: "run_version = delivery.run_version + 1", constraint: "delivery_run_version_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = delivery.id", rows: "SELECT \"id\", \"address\", \"courier_id\", \"plan_version\", \"attempts\", \"proof\", \"run_version\", \"note\", \"updated_at\" FROM delivery WHERE (id) IN (VALUES %s)" },
@@ -197,7 +197,7 @@ export const depotTable: TableDefinition = {
   },
   softDelete: true,
   fences: [
-    { column: "revision", covers: ["\"name\"", "deleted_at"], bump: "revision = depot.revision + 1" },
+    { field: "revision", column: "revision", covers: ["\"name\"", "deleted_at"], bump: "revision = depot.revision + 1", constraint: "depot_revision_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = depot.id", rows: "SELECT \"id\", \"name\", \"capacity\", \"revision\", \"deleted_at\" FROM depot WHERE (id) IN (VALUES %s)" },
@@ -251,7 +251,7 @@ export const parcelTable: TableDefinition = {
     deleteMany: "DELETE FROM parcel%s",
   },
   fences: [
-    { column: "version", bump: "version = parcel.version + 1" },
+    { field: "version", column: "version", bump: "version = parcel.version + 1", constraint: "parcel_version_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = parcel.id", rows: "SELECT \"id\", \"tracking_code\", \"weight_grams\", \"note\", \"version\" FROM parcel WHERE (id) IN (VALUES %s)" },

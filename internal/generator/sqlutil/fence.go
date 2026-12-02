@@ -51,6 +51,14 @@ type FenceModel struct {
 	// the row.
 	Column string
 	Covers []string
+	// ColumnName and CoverNames are the unquoted column names (ColumnModel.Name)
+	// corresponding to Column and Covers, for consumers that quote every
+	// identifier themselves (such as behaviorlayout and the rules adapters).
+	ColumnName string
+	CoverNames []string
+	// Constraint is the constraint name the fence's Postgres trigger raises on
+	// check_violation (23514), <table>_<column>_fence (sqlgen.Fence.FunctionName).
+	Constraint string
 	// Bump is the assignment that advances the fence by one. It reads the
 	// stored value by the table's name: an upsert's update also sees the row
 	// it would have inserted, so the column alone names two values there.
@@ -76,9 +84,11 @@ func fencesOf(td *ir.TypeDef, table *TableModel) ([]FenceModel, error) {
 			return nil, fmt.Errorf("@fenced on %s.%s: the field stores no column of table %s", td.Name, fence.Field, table.Name)
 		}
 		model := FenceModel{
-			Field:  fence.Field,
-			Column: column.Quoted,
-			Bump:   column.Quoted + AssignmentInfix + column.Qualified + " + 1",
+			Field:      fence.Field,
+			Column:     column.Quoted,
+			ColumnName: column.Name,
+			Constraint: table.Name + "_" + column.Name + "_fence",
+			Bump:       column.Quoted + AssignmentInfix + column.Qualified + " + 1",
 		}
 		for _, name := range fence.Covers {
 			covered := table.columnOfField(name)
@@ -86,6 +96,7 @@ func fencesOf(td *ir.TypeDef, table *TableModel) ([]FenceModel, error) {
 				return nil, fmt.Errorf("@fenced on %s.%s: covers lists %s, which stores no column of table %s", td.Name, fence.Field, name, table.Name)
 			}
 			model.Covers = append(model.Covers, covered.Quoted)
+			model.CoverNames = append(model.CoverNames, covered.Name)
 		}
 		fences = append(fences, model)
 	}

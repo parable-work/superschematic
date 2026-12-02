@@ -285,6 +285,7 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
         Error::Constraint(Constraint {
             kind,
             columns,
+            constraint,
             message,
         }) => {
             let held: Option<Vec<&Column>> = columns.iter().map(member_of).collect();
@@ -331,7 +332,42 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
                     }
                     _ => ApiError::internal(message),
                 },
-                ConstraintKind::Check => ApiError::unprocessable_entity(message),
+                ConstraintKind::Check => {
+                    // A @fenced trigger refuses a write that did not advance
+                    // its counter by one (D119), naming <table>_<column>_fence.
+                    if let Some(name) = constraint.as_deref() {
+                        let table_name = table.table.trim_matches('"');
+                        if let Some(fence) = table.fences.iter().find(|fence| {
+                            let expected = if fence.constraint.is_empty() {
+                                format!("{table_name}_{}_fence", fence.column.trim_matches('"'))
+                            } else {
+                                fence.constraint.clone()
+                            };
+                            expected == name
+                        }) {
+                            let field = if !fence.field.is_empty() {
+                                Some(fence.field.as_str())
+                            } else {
+                                table
+                                    .columns
+                                    .iter()
+                                    .find(|col| col.column == fence.column)
+                                    .map(|col| col.name.as_str())
+                            };
+                            return match field {
+                                Some(field) => ApiError::conflict(format!(
+                                    "{} {field} conflicts with a concurrent write",
+                                    operation.table
+                                )),
+                                None => ApiError::conflict(format!(
+                                    "{} conflicts with a concurrent write",
+                                    operation.table
+                                )),
+                            };
+                        }
+                    }
+                    ApiError::unprocessable_entity(message)
+                }
             }
         }
         other => other.into(),

@@ -15,14 +15,13 @@ import (
 // class each is on, its fields and the service, in every form.
 //
 // A fence is a trigger on a table and a bump in the statements of the
-// table's generated repositories, so the class is a table of a DB service
-// those repositories write: not a @jsonField type, a base class or any
-// other class with no table, not a @queue class, not a member of a
-// version graph, whose engines write its rows, and not a table that
-// composes a behavior, by a field-anchored use or an implements one. There the update of a row, the update half of an
-// upsert and a soft delete go through the behaviors' core, which writes
-// the row's columns, the table's own among them, with statements of its
-// own that advance no fence, so the fence's trigger would refuse them.
+// table's generated repositories and behavior-core adapters, so the class is
+// a table of a DB service they write: not a @jsonField type, a base class or
+// any other class with no table, not a @queue class, and not a member of a
+// version graph, whose engines write its rows. A table that composes
+// behaviors may declare @fenced fields on its own integer columns (not on
+// fields owned by a behavior), and its behavior adapters advance each fence
+// when a write updates a covered column or soft-deletes a covered row.
 //
 // The fence is a required field of the table whose column is SMALLINT,
 // INTEGER or BIGINT, and each covered field is one of the table that
@@ -30,8 +29,9 @@ import (
 // column, as in @enqueueOnChange (D80).
 //
 // In a service that lists the sqlite dialect (Input.Dialects), a fence of
-// an @optimistic table lists its covers: there the bump of _version is an
-// update of its own that sets _version alone.
+// an @optimistic table (including one that composes behaviors) lists its
+// covers: there the bump of _version is an update of its own that sets
+// _version alone.
 //
 // A fence counts no relation the database itself rewrites
 // (setOnDelete): the update a SET NULL makes of the rows that name a
@@ -84,8 +84,6 @@ func unfenceable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool) strin
 		return fmt.Sprintf("%s is a base class, which has no table of its own; declare the fence on each table that extends it", td.Name)
 	case td.GraphMember != nil:
 		return fmt.Sprintf("%s is a member of the version graph %s, whose engines write its rows with statements of their own, which advance no fence; a fence on a version graph's member is not built", td.Name, td.GraphMember.Graph)
-	case len(td.TableBehaviors()) > 0:
-		return fmt.Sprintf("%s composes the %s behavior, so the behaviors' core writes its rows, the table's own fields among them, with statements of its own, which advance no fence; a fence on a table that composes a behavior is not built", td.Name, td.TableBehaviors()[0].Name)
 	}
 	return ""
 }
@@ -96,14 +94,21 @@ func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, sc
 		r.errorf(td.Owner, "%s: %s", where, fmt.Sprintf(format, args...))
 	}
 
-	// The writer no fence without covers could follow.
-	if fence.CoversRow() && td.Optimistic && slices.Contains(in.Dialects, registry.SQLDialectSQLite) {
+	// The writer no fence without covers could follow. Behavior tables are
+	// @optimistic, so on SQLite they require explicit covers too.
+	if fence.CoversRow() && (td.Optimistic || len(td.TableBehaviors()) > 0) && slices.Contains(in.Dialects, registry.SQLDialectSQLite) {
 		fail("%s is @optimistic and %s lists the sqlite dialect, where the bump of _version is an update of its own that sets _version alone, which a fence with no covers would refuse; list in covers the fields the fence counts, or build %s for postgres alone (outputs.sql.dialects: [\"postgres\"])", td.Name, schema.Name, schema.Name)
 	}
 
 	field := fieldNamed(td, fence.Field)
 	if field == nil {
-		fail("%s has no field %s; name the integer field of %s every covered write advances", td.Name, fence.Field, td.Name)
+		if b := behaviorAnchoredOn(td, fence.Field); b != nil {
+			fail("%s is owned by the %s behavior, so only its operations change it and it cannot be a fence counter; name an integer field of %s the table owns, as Default<Generic.Int64, 0>", fence.Field, b.Name, td.Name)
+		} else {
+			fail("%s has no field %s; name the integer field of %s every covered write advances", td.Name, fence.Field, td.Name)
+		}
+	} else if field.Owned() {
+		fail("%s is owned by the %s behavior, so only its operations change it and it cannot be a fence counter; name an integer field of %s the table owns, as Default<Generic.Int64, 0>", fence.Field, field.Behavior.Behavior, td.Name)
 	} else {
 		column, ok := sqlutil.ColumnOf(schema, field, scalarTypes)
 		switch {
@@ -172,6 +177,17 @@ func setOnDelete(f *ir.FieldDef) string {
 		return ""
 	}
 	return f.Relation.OnDelete
+}
+
+// behaviorAnchoredOn returns the field-anchored behavior use on td whose
+// anchor field is name, or nil.
+func behaviorAnchoredOn(td *ir.TypeDef, name string) *ir.BehaviorRef {
+	for i := range td.Behaviors {
+		if td.Behaviors[i].FieldAnchored() && td.Behaviors[i].Field == name {
+			return &td.Behaviors[i]
+		}
+	}
+	return nil
 }
 
 // integerColumn reports whether sqlType is a column a fence counts in:

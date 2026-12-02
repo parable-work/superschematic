@@ -252,6 +252,7 @@ type LabelNoteRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *types.LabelNote, on LabelNoteUniqueKey, update *LabelNoteUpdate, opts *UpsertOptions) (UpsertResult[*types.LabelNote], error)
 	UpsertMany(ctx context.Context, inputs []*types.LabelNote, on LabelNoteUniqueKey, update LabelNoteFields, opts *UpsertOptions) ([]UpsertResult[*types.LabelNote], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *LabelNoteUpdate) (*types.LabelNote, error)
+	UpdateOneIfRevision(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *LabelNoteUpdate) (*types.LabelNote, error)
 	UpdateMany(ctx context.Context, filter *LabelNoteFilter, update *LabelNoteUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *LabelNoteFilter) (int, error)
@@ -1377,6 +1378,10 @@ func (r *NoOpLabelNoteRepository) UpsertMany(_ context.Context, inputs []*types.
 }
 
 func (r *NoOpLabelNoteRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *LabelNoteUpdate) (*types.LabelNote, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpLabelNoteRepository) UpdateOneIfRevision(_ context.Context, _ types.IdentityUUID, _ types.GenericInt64, _ *LabelNoteUpdate) (*types.LabelNote, error) {
 	return nil, ErrNotFound
 }
 

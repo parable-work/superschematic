@@ -23,7 +23,9 @@ use crate::convert::{
     base62, from_cell, internal, key_value, to_column, uuid_value, Bind, Cell, UUID_TYPES,
 };
 use crate::host::Host;
-use crate::layout::{Changes, Column, Deadlines, Events, Layout, SharedTable, SubTable, Table};
+use crate::layout::{
+    Changes, Column, Deadlines, Events, Fence, Layout, SharedTable, SubTable, Table,
+};
 use crate::{busy_refusal, CreateOptions, Error, ExecuteOptions, Executed, Owned};
 use crate::{ChangeRun, Claim, Deadline, DeadlineRun, EventRun, QueuedEvent, TableChange};
 use crate::{MAX_ATTEMPTS, MAX_ROUNDS, VETOED_RETRY_SECONDS};
@@ -1994,22 +1996,26 @@ async fn statements_of<S: Store>(
             } => {
                 let encoded = options.own_columns.as_ref().filter(|_| mine);
                 let mut binder = Binder::new(dialect);
+                let mut assigned_cols: HashSet<String> = HashSet::new();
                 let mut sets: Vec<String> = own_columns(table, own, encoded)?
                     .into_iter()
                     .chain(owned_columns(table, owned)?)
-                    .map(|(column, value)| format!("{} = {}", quote(&column), binder.bind(value)))
+                    .map(|(column, value)| {
+                        let clause = format!("{} = {}", quote(&column), binder.bind(value));
+                        assigned_cols.insert(column);
+                        clause
+                    })
                     .collect();
                 if mine {
-                    sets.extend(
-                        options
-                            .now_columns
-                            .iter()
-                            .map(|column| format!("{} = {}", quote(column), stamp_now(dialect))),
-                    );
+                    for column in &options.now_columns {
+                        sets.push(format!("{} = {}", quote(column), stamp_now(dialect)));
+                        assigned_cols.insert(column.clone());
+                    }
                 }
                 // The version moves on with every write, the core's own:
                 // on Postgres @optimistic's trigger sets it to the same value.
                 sets.extend(next_version(table));
+                sets.extend(fence_bumps(&table.fences, &assigned_cols, !sets.is_empty()));
                 held_write(
                     &mut binder,
                     table,
@@ -2026,13 +2032,16 @@ async fn statements_of<S: Store>(
                 Some(soft) => {
                     deleted.push((table, key, false));
                     let mut binder = Binder::new(dialect);
+                    let mut assigned_cols: HashSet<String> = HashSet::new();
                     let mut sets: Vec<String> = soft
                         .iter()
                         .map(|(column, value)| {
+                            assigned_cols.insert(column.clone());
                             format!("{} = {}", quote(column), binder.bind(Bind::of_json(value)))
                         })
                         .collect();
                     sets.extend(next_version(table));
+                    sets.extend(fence_bumps(&table.fences, &assigned_cols, !sets.is_empty()));
                     held_write(
                         &mut binder,
                         table,
@@ -2833,6 +2842,29 @@ fn next_version(table: &Table) -> Option<String> {
     }
     let version = quote(&table.version);
     Some(format!("{version} = {version} + 1"))
+}
+
+// fence_bumps returns the SET assignments that advance @fenced counters on a
+// row update or soft delete (D119): each fence covering an assigned column,
+// or any update when covers is empty and has_sets is true, unless the write
+// assigns the fence column itself.
+fn fence_bumps(fences: &[Fence], assigned: &HashSet<String>, has_sets: bool) -> Vec<String> {
+    if fences.is_empty() || !has_sets {
+        return Vec::new();
+    }
+    let mut bumps = Vec::new();
+    for fence in fences {
+        if assigned.contains(&fence.column) {
+            continue;
+        }
+        let covered =
+            fence.covers.is_empty() || fence.covers.iter().any(|col| assigned.contains(col));
+        if covered {
+            let col = quote(&fence.column);
+            bumps.push(format!("{col} = {col} + 1"));
+        }
+    }
+    bumps
 }
 
 /// The own columns a write sets: the caller's encoded columns for the

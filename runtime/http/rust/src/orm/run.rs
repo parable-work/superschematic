@@ -358,8 +358,39 @@ impl<C: Client> Runner<'_, C> {
         // A row the caller may not write is not there (D156).
         self.require_reach(key, true).await?;
         if self.table.behaviors.is_some() {
+            let core = self.plan.core_update(key, update, options)?;
+            if !options.expected_fences.is_empty() {
+                let expected_fences = self.plan.resolve_expected_fences(options, update)?;
+                let cols: Vec<&Column> = expected_fences.iter().map(|(_, col, _)| *col).collect();
+                let read = self.plan.fence_read(key, &cols)?;
+                self.plan.session.traced(&read.sql);
+                let rows = self.client.cells(self.table, &read, &cols).await?;
+                let Some(cells) = rows.into_iter().next() else {
+                    return Err(self.not_found(key));
+                };
+                for ((fence, col, expected), cell) in expected_fences.iter().zip(cells.iter()) {
+                    let stored = cell.as_i64().ok_or_else(|| {
+                        Error::Definition(format!(
+                            "{}.{}: expected integer fence value, got {cell}",
+                            self.table.name, col.name
+                        ))
+                    })?;
+                    if stored != *expected {
+                        let label = if fence.field.is_empty() {
+                            col.name.as_str()
+                        } else {
+                            fence.field.as_str()
+                        };
+                        return Err(Error::VersionConflict(format!(
+                            "{} {} {label} is {stored}, not {expected}",
+                            self.table.name,
+                            text_of(key)
+                        )));
+                    }
+                }
+            }
             self.client
-                .core_update(self.plan.core_update(key, update, options)?)
+                .core_update(core)
                 .await
                 .map_err(|err| self.core_miss(err, key))?;
             return self.read_back(key).await;
@@ -1129,20 +1160,36 @@ impl<C: Client> Runner<'_, C> {
     }
 
     /// Why a write of one row changed none: the row is not there, or, for
-    /// a fenced write, it has moved from the version.
+    /// a fenced write, it has moved from the expected version or fence counter.
     async fn miss(&self, key: &Value, options: &WriteOptions) -> Result<Error, Error> {
-        let Some(expected) = options.expected_version else {
-            return Ok(self.not_found(key));
-        };
-        let statement = self.plan.version_of(key)?;
-        Ok(match self.scalar(&statement).await? {
-            None => self.not_found(key),
-            Some(version) => Error::VersionConflict(format!(
-                "{} {} is at version {version}, not {expected}",
-                self.table.name,
-                text_of(key)
-            )),
-        })
+        if let Some(expected) = options.expected_version {
+            let statement = self.plan.version_of(key)?;
+            return Ok(match self.scalar(&statement).await? {
+                None => self.not_found(key),
+                Some(version) if version != expected => Error::VersionConflict(format!(
+                    "{} {} is at version {version}, not {expected}",
+                    self.table.name,
+                    text_of(key)
+                )),
+                Some(_) => Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    self.table.name,
+                    text_of(key)
+                )),
+            });
+        }
+        if !options.expected_fences.is_empty() {
+            let statement = self.plan.fence_exists(key)?;
+            return Ok(match self.scalar(&statement).await? {
+                None => self.not_found(key),
+                Some(_) => Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    self.table.name,
+                    text_of(key)
+                )),
+            });
+        }
+        Ok(self.not_found(key))
     }
 
     /// Whether a row a read by key returned is live.

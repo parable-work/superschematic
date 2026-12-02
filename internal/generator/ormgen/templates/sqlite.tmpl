@@ -60,6 +60,23 @@ import (
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
 	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}}
 }
+
+// sqliteBehaviorError maps an error from the behaviors' core on SQLite: a
+// not_found refusal wraps ErrNotFound, a SQLite constraint or fence trigger
+// abort becomes a *pgconn.PgError, and any other core refusal stays the
+// *rules.Refusal it is.
+func sqliteBehaviorError(err error, typeName string, id any) error {
+	if err == nil {
+		return nil
+	}
+	if rules.IsNotFound(err) {
+		return behaviorNotFound(err, typeName, id)
+	}
+	if refused := sqliteConstraint(err); refused != nil {
+		return fmt.Errorf("sqlite: %w", refused)
+	}
+	return err
+}
 {{- end }}
 
 // The UUID the repositories' keys and relations hold.
@@ -1221,6 +1238,45 @@ func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any)
 	return ErrNotFound
 }
 
+{{- if .HasFences }}
+
+// updateFenced sets sets, whose values args holds, on the live row whose key
+// binds as key and whose @fenced counter matches expected (D119), answering
+// ErrVersionConflict when a live row holds the key at another counter value
+// and ErrNotFound when no live row holds the key.
+func (t *sqliteTable) updateFenced(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, where string, expected any) (sqliteRecord, error) {
+	args = append(args, key)
+	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
+	args = append(args, expected)
+	query += fmt.Sprintf(where, len(args))
+	query += t.st.live + t.st.returning
+	record, err := t.one(ctx, q, query, args...)
+	if err == ErrNotFound {
+		return nil, t.fenceMiss(ctx, q, key)
+	}
+	if err != nil {
+		columns, values := sqliteAssigned(sets, args)
+		return nil, t.reference(ctx, q, err, columns, values)
+	}
+	return record, nil
+}
+
+// fenceMiss tells apart why a write fenced on a @fenced counter matched no
+// row: ErrVersionConflict when a live row holds key, ErrNotFound when none
+// does.
+func (t *sqliteTable) fenceMiss(ctx context.Context, q sqliteQuerier, key any) error {
+	rows, err := q.QueryContext(ctx, "SELECT 1 FROM "+t.quoted+" WHERE "+t.columns[t.key].quoted+" = ?1"+t.st.live, key)
+	if err != nil {
+		return sqliteFailure(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		return sqliteVersionConflict(t.typeName)
+	}
+	return ErrNotFound
+}
+{{- end }}
+
 // stamps are the assignments an update adds: updated_at at the database's
 // clock, which the row's insert's default read too, so the host's never
 // stamps a row earlier than its insert; and updated_by the update's own or
@@ -1697,10 +1753,10 @@ func sqliteRenumber(clause string, by int) string {
 	return out.String()
 }
 
-// sqliteVersionConflict is a write fenced on _version that found the row
-// at another version.
+// sqliteVersionConflict is a write fenced on _version or a @fenced counter
+// that found the row at another value.
 func sqliteVersionConflict(typeName string) error {
-	{{- if .HasVersionFences }}
+	{{- if or .HasVersionFences .HasFences }}
 	return fmt.Errorf("%s: %w", typeName, ErrVersionConflict)
 	{{- else }}
 	return fmt.Errorf("%s: the row is at another version", typeName)
@@ -1742,6 +1798,25 @@ func sqliteConstraint(err error) *pgconn.PgError {
 		return already
 	}
 	text := err.Error()
+	// A @fenced trigger aborts with "<table>.<column> is fenced: ..." (D119);
+	// map it to Postgres check_violation (23514) with constraint
+	// <table>_<column>_fence so server handlers answer HTTP 409 on both dialects.
+	if before, _, ok := strings.Cut(text, " is fenced:"); ok {
+		target := before
+		if i := strings.LastIndexAny(target, " :\t\n"); i >= 0 {
+			target = target[i+1:]
+		}
+		if table, column, ok := strings.Cut(target, "."); ok && table != "" && column != "" {
+			return &pgconn.PgError{
+				Severity:       "ERROR",
+				Code:           "23514",
+				Message:        text,
+				TableName:      table,
+				ColumnName:     column,
+				ConstraintName: table + "_" + column + "_fence",
+			}
+		}
+	}
 	for _, c := range sqliteConstraints {
 		at := strings.Index(text, c.words)
 		if at < 0 {

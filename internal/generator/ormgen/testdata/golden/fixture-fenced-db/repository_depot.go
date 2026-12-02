@@ -1576,6 +1576,51 @@ func (r *DepotRepository) createBatch(ctx context.Context, batch [][]batchInsert
 // It advances each @fenced field that covers a column the update sets by
 // one, and writes one the update sets itself as it stands (D119).
 func (r *DepotRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate) (*types.Depot, error) {
+	return r.updateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfRevision updates a single Depot only if its current revision
+// matches expected, advancing revision by one (D119). It refuses an update
+// that also sets Revision, returns ErrVersionConflict when a live row exists
+// at another revision, and returns ErrNotFound when no live row holds id.
+func (r *DepotRepository) UpdateOneIfRevision(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DepotUpdate) (*types.Depot, error) {
+	if update == nil {
+		update = &DepotUpdate{}
+	}
+	if update.Revision != nil {
+		return nil, fmt.Errorf("update Depot: UpdateOneIfRevision advances revision itself; leave Revision unset in update")
+	}
+	return r.updateOne(ctx, id, update, &fenceCondition{
+		column: `revision`,
+		bump:   `revision = depot.revision + 1`,
+		where:  ` AND revision = $%d`,
+		value:  expected,
+	})
+}
+
+// fenceMiss tells apart why a write fenced on a @fenced field matched no row:
+// ErrVersionConflict when a live row holds id at another counter value,
+// ErrNotFound when it does not exist or is soft-deleted.
+func (r *DepotRepository) fenceMiss(ctx context.Context, id types.IdentityUUID) error {
+	query := `SELECT 1 FROM depot WHERE id = $1 AND deleted_at IS NULL`
+
+	var exists int
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, id.ToUUID())
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
+	}
+	if err := row.Scan(&exists); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to check Depot existence: %w", err)
+	}
+	return ErrVersionConflict
+}
+
+func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate, fence *fenceCondition) (*types.Depot, error) {
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -1600,11 +1645,14 @@ func (r *DepotRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 
 	// Set updated_by
 
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(depotFences, setClauses)...)
-
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
+	}
+
+	// Each fence the update's columns advance moves on by one (D119).
+	setClauses = append(setClauses, fenceBumps(depotFences, setClauses)...)
+	if fence != nil && !fenceAssigned(setClauses, fence.column) {
+		setClauses = append(setClauses, fence.bump)
 	}
 
 	paramNum++
@@ -1615,6 +1663,11 @@ func (r *DepotRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
+	if fence != nil {
+		paramNum++
+		values = append(values, fence.value)
+		query += fmt.Sprintf(fence.where, paramNum)
+	}
 	query += " AND deleted_at IS NULL"
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
@@ -1648,6 +1701,9 @@ func (r *DepotRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		&result.DeletedAt,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if fence != nil {
+				return nil, r.fenceMiss(ctx, id)
+			}
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)

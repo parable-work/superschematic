@@ -182,12 +182,21 @@ type TablesInfo struct {
 }
 
 // TableRows is what the refusals of a table's writes name (D106): the
-// table's type, and for each column a write may break a constraint on, the
-// member a body sets it by and, for a foreign key, the type it points at.
+// table's type, for each column a write may break a constraint on the
+// member a body sets it by and, for a foreign key, the type it points at,
+// and for each @fenced counter the constraint its trigger raises (D119).
 type TableRows struct {
 	Var     string
 	Type    string
 	Columns []TableColumn
+	Fences  []TableFence
+}
+
+// TableFence is one @fenced counter of TableRows (D119): the constraint its
+// trigger raises (<table>_<column>_fence) and the schema field name.
+type TableFence struct {
+	Constraint string
+	Field      string
 }
 
 // TableColumn is one column of TableRows.
@@ -1103,6 +1112,9 @@ func (b *tableBuilder) tableRows(owner string, view *tableView) (string, error) 
 			continue
 		}
 		rows.Columns = append(rows.Columns, TableColumn{Column: c.Name, Member: member(c), Related: c.Relation})
+	}
+	for _, fence := range view.model.Fences {
+		rows.Fences = append(rows.Fences, TableFence{Constraint: fence.Constraint, Field: fence.Field})
 	}
 	b.rows[view.model.Type] = true
 	b.info.Rows = append(b.info.Rows, rows)

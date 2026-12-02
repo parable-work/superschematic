@@ -659,6 +659,14 @@ export interface RulesLive {
   readonly column: string;
 }
 
+/** A @fenced counter of a behavior table (D119), with unquoted column names. */
+export interface RulesFence {
+  /** The fence's counter column, unquoted. */
+  readonly column: string;
+  /** The covered columns, unquoted; absent or empty when the fence covers every update of the row. */
+  readonly covers?: readonly string[];
+}
+
 /** The layout of one table that composes behaviors. */
 export interface RulesTable {
   /** The type's name, as the core names it. */
@@ -699,6 +707,8 @@ export interface RulesTable {
   readonly events?: RulesEvents;
   /** The indexing queue of a @searchable table (D155), woken after a command writes a row of this table; absent for any other table. */
   readonly searchQueue?: string;
+  /** The table's @fenced counters (D119), in declaration order, with unquoted column names; absent for a table with none. */
+  readonly fences?: readonly RulesFence[];
   /** The type as the core runs it. */
   readonly spec: CoreTypeSpec;
 }
@@ -1446,6 +1456,26 @@ function rowList(table: RulesTable): string {
  */
 function versionMoves(table: RulesTable): string[] {
   return table.version === '' ? [] : [`${quote(table.version)} = ${quote(table.version)} + 1`];
+}
+
+/**
+ * The SET assignments that advance @fenced counters on a row update or soft
+ * delete (D119): each fence covering an assigned column, or any update when
+ * covers is empty and hasSets is true, unless the write assigns the fence
+ * column itself.
+ */
+function fenceMoves(fences: readonly RulesFence[] | undefined, assigned: ReadonlySet<string>, hasSets: boolean): string[] {
+  if (fences === undefined || fences.length === 0 || !hasSets) return [];
+  const bumps: string[] = [];
+  for (const fence of fences) {
+    if (assigned.has(fence.column)) continue;
+    const covers = fence.covers ?? [];
+    if (covers.length === 0 || covers.some(col => assigned.has(col))) {
+      const q = quote(fence.column);
+      bumps.push(`${q} = ${q} + 1`);
+    }
+  }
+  return bumps;
 }
 
 /** The condition a write holds a row's version to, bound by bind; none for a table the layout holds read-only (D152). */
@@ -2227,11 +2257,18 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
       }
       case 'update': {
         const assigned = [...ownColumns(table, dialect, write.own, mine ? options.ownColumns : undefined), ...ownedColumns(table, dialect, write.owned)];
+        const assignedCols = new Set(assigned.map(([column]) => column));
         const sets = assigned.map(([column, value]) => `${quote(column)} = ${bind(value)}`);
-        if (mine) for (const column of options.nowColumns ?? []) sets.push(`${quote(column)} = ${stampNow(dialect)}`);
+        if (mine) {
+          for (const column of options.nowColumns ?? []) {
+            sets.push(`${quote(column)} = ${stampNow(dialect)}`);
+            assignedCols.add(column);
+          }
+        }
         // The version moves on with every write, the core's own: on
         // Postgres @optimistic's trigger sets it to the same value.
         sets.push(...versionMoves(table));
+        sets.push(...fenceMoves(table.fences, assignedCols, sets.length > 0));
         const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
         statements.push({ text: `UPDATE ${quote(table.table)} SET ${sets.join(', ')} WHERE ${where}`, values, expect: 1 });
         break;
@@ -2240,8 +2277,11 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         const soft = mine ? options.softDelete : undefined;
         deleted.set(rowId(write.type, write.key), { table, key: write.key, soft: soft !== undefined });
         if (soft !== undefined) {
-          const sets = Object.entries(soft).map(([column, value]) => `${quote(column)} = ${bind(value)}`);
+          const entries = Object.entries(soft);
+          const assignedCols = new Set(entries.map(([column]) => column));
+          const sets = entries.map(([column, value]) => `${quote(column)} = ${bind(value)}`);
           sets.push(...versionMoves(table));
+          sets.push(...fenceMoves(table.fences, assignedCols, sets.length > 0));
           const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
           statements.push({ text: `UPDATE ${quote(table.table)} SET ${sets.join(', ')} WHERE ${where}`, values, expect: 1 });
           break;

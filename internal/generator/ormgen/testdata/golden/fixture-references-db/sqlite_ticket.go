@@ -637,7 +637,7 @@ func (r *TicketSQLiteRepository) UpdateOne(ctx context.Context, id types.Identit
 			return err
 		}
 		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Ticket", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out, err = (&TicketSQLiteRepository{db: r.db, tx: tx}).GetOne(ctx, id, nil)
 		return err
@@ -659,7 +659,7 @@ func (r *TicketSQLiteRepository) DeleteOne(ctx context.Context, id types.Identit
 	return r.inTx(ctx, func(tx *sql.Tx) error {
 		opts := &rules.ExecuteOptions{}
 		if err := rules.RunDelete(ctx, sqliteRulesHost(tx), "Ticket", id.String(), behaviorCaller(ctx), opts); err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		return nil
 	})
@@ -693,7 +693,7 @@ func (o ticketSQLiteCommentsOperations) Post(ctx context.Context, id types.Ident
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "post", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -727,7 +727,7 @@ func (o ticketSQLiteCommentsOperations) Edit(ctx context.Context, id types.Ident
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "edit", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -761,7 +761,7 @@ func (o ticketSQLiteCommentsOperations) DeleteMessage(ctx context.Context, id ty
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "deleteMessage", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -795,7 +795,7 @@ func (o ticketSQLiteCommentsOperations) Purge(ctx context.Context, id types.Iden
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "purge", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsPurgeResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -829,7 +829,7 @@ func (o ticketSQLiteCommentsOperations) React(ctx context.Context, id types.Iden
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "react", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -863,7 +863,7 @@ func (o ticketSQLiteCommentsOperations) Unreact(ctx context.Context, id types.Id
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "unreact", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -897,7 +897,7 @@ func (o ticketSQLiteCommentsOperations) Pin(ctx context.Context, id types.Identi
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "pin", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -931,7 +931,7 @@ func (o ticketSQLiteCommentsOperations) Unpin(ctx context.Context, id types.Iden
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "unpin", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -965,7 +965,7 @@ func (o ticketSQLiteCommentsOperations) Resolve(ctx context.Context, id types.Id
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "resolve", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -999,7 +999,7 @@ func (o ticketSQLiteCommentsOperations) Reopen(ctx context.Context, id types.Ide
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "reopen", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1033,7 +1033,7 @@ func (o ticketSQLiteCommentsOperations) MarkRead(ctx context.Context, id types.I
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "markRead", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsMarkReadResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1067,7 +1067,7 @@ func (o ticketSQLiteCommentsOperations) Follow(ctx context.Context, id types.Ide
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "follow", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsFollowResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1101,7 +1101,7 @@ func (o ticketSQLiteCommentsOperations) ListMessages(ctx context.Context, id typ
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "listMessages", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsListMessagesResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1135,7 +1135,7 @@ func (o ticketSQLiteCommentsOperations) GetMessage(ctx context.Context, id types
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "getMessage", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsCommentMessage{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1169,7 +1169,7 @@ func (o ticketSQLiteCommentsOperations) ListEdits(ctx context.Context, id types.
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "listEdits", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsListEditsResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1203,7 +1203,7 @@ func (o ticketSQLiteCommentsOperations) ListReactions(ctx context.Context, id ty
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "listReactions", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsListReactionsResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1237,7 +1237,7 @@ func (o ticketSQLiteCommentsOperations) ListPinned(ctx context.Context, id types
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Ticket", id.String(), "Comments", "listPinned", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Ticket", id)
+			return sqliteBehaviorError(err, "Ticket", id)
 		}
 		out = &TicketCommentsListPinnedResult{}
 		if err := json.Unmarshal(raw, out); err != nil {

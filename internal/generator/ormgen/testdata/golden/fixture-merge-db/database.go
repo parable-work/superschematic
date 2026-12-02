@@ -637,10 +637,11 @@ var (
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
 
-	// ErrVersionConflict is returned by UpdateOneIfVersion and
-	// DeleteOneIfVersion when the row exists at a version other than the
-	// expected one. It wraps ErrNotFound, so errors.Is(err, ErrNotFound)
-	// holds for callers written before the two were told apart.
+	// ErrVersionConflict is returned by UpdateOneIfVersion,
+	// DeleteOneIfVersion, and UpdateOneIf<Field> when the row exists at a
+	// version or fence counter other than the expected one. It wraps
+	// ErrNotFound, so errors.Is(err, ErrNotFound) holds for callers written
+	// before the two were told apart.
 	ErrVersionConflict = fmt.Errorf("%w at the expected version", ErrNotFound)
 )
 

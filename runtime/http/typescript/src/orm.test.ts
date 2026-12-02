@@ -1,6 +1,22 @@
 import { describe, expect, test } from 'bun:test';
 import { ormOf } from './orm-postgres';
-import { fenceBumps, READ_METHODS, type Clauses, type FenceDefinition, type OrmDefinition, type OrmPool, type OrmQueryable, type OrmTx, type TableDefinition, type TableStatements } from './orm';
+import { sqliteOrm } from './orm-sqlite';
+import { openSqlite } from './sqlite';
+import {
+  fenceBumps,
+  NotFoundError,
+  READ_METHODS,
+  VersionConflictError,
+  type Clauses,
+  type FenceDefinition,
+  type OrmDefinition,
+  type OrmPool,
+  type OrmQueryable,
+  type OrmTx,
+  type TableDefinition,
+  type TableStatements,
+  type WriteOptions,
+} from './orm';
 import type { RowField } from './pgcodec';
 
 // The statements an ORM's transaction runs around its function (D89),
@@ -307,5 +323,145 @@ describe('list filters on Postgres', () => {
       'SELECT item.id, item.tags, item.watchers, item.durations, item.stops FROM item WHERE item.tags @> $1 AND item.tags && $2 AND item.tags = $3 AND item.tags IS NOT NULL AND item.watchers @> $4 AND item.durations && $5 AND item.stops IS NULL LIMIT 100'
     );
     expect(queries[0]!.values).toEqual([['a', 'b'], ['c'], [], ['00000000-0000-4000-8000-000000000001'], ['1:30:00']]);
+  });
+});
+
+describe('per-fence compare-and-set (expectedFences, D119)', () => {
+  const sqliteClauses: Clauses = {
+    eq: '%s = ?%d',
+    ne: '%s IS NOT ?%d',
+    gt: '%s > ?%d',
+    gte: '%s >= ?%d',
+    lt: '%s < ?%d',
+    lte: '%s <= ?%d',
+    ilike: '%s LIKE ?%d',
+    in: '%s IN (%s)',
+    noneOf: '(%s IN (%s)) IS NOT 1',
+    isNull: '%s IS NULL',
+    isNotNull: '%s IS NOT NULL',
+    search: '%s LIKE ?%d',
+    exists: 'EXISTS (%s)',
+    notExists: 'NOT EXISTS (%s)',
+    set: '%s = ?%d',
+    setNull: '%s = NULL',
+    pageKey: 'page_key.%s',
+    placeholder: '?%d',
+    default: '',
+    where: ' WHERE ',
+    and: ' AND ',
+    orderBy: ' ORDER BY ',
+    orderTerm: '%s %s',
+    limit: ' LIMIT %d',
+    offset: ' OFFSET %d',
+    setExcluded: '%s = EXCLUDED.%s',
+    excluded: 'EXCLUDED.%s',
+    changed: '(%s) IS NOT (%s)',
+    never: 'FALSE',
+    null: 'NULL',
+    notIn: '%s NOT IN (%s)',
+    or: ' OR ',
+    group: '(%s)',
+  };
+
+  const fencedSqliteDef: OrmDefinition = {
+    dialect: 'sqlite',
+    clauses: sqliteClauses,
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      delivery: {
+        name: 'Delivery',
+        table: 'delivery',
+        key: 'id',
+        softDelete: true,
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'delivery.id', key: true, required: true, filter: ['eq'] },
+          { name: 'address', column: 'address', field: 'address', qualified: 'delivery.address', required: true },
+          { name: 'note', column: 'note', field: 'note', qualified: 'delivery.note' },
+          { name: 'planVersion', column: 'plan_version', field: 'planVersion', qualified: 'delivery.plan_version', required: true, int64: true, default: 0 },
+          { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'delivery.deleted_at', timestamp: true, audit: 'deletedAt' },
+        ],
+        statements: {
+          columns: '"id", "address", "note", "plan_version", "deleted_at"',
+          qualifiedColumns: 'delivery.id, delivery.address, delivery.note, delivery.plan_version, delivery.deleted_at',
+          getOne: 'SELECT "id", "address", "note", "plan_version", "deleted_at" FROM delivery WHERE id = ?1',
+          live: ' AND deleted_at IS NULL',
+          liveWhere: ' WHERE deleted_at IS NULL',
+          liveCondition: 'delivery.deleted_at IS NULL',
+          insert: 'INSERT INTO delivery (%s) VALUES (%s) RETURNING %s',
+          update: 'UPDATE delivery SET %s WHERE id = ?%d',
+          returning: ' RETURNING "id", "address", "note", "plan_version", "deleted_at"',
+          softDelete: 'UPDATE delivery SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL',
+        } as unknown as TableStatements,
+        fences: [
+          {
+            field: 'planVersion',
+            column: 'plan_version',
+            covers: ['address'],
+            bump: 'plan_version = delivery.plan_version + 1',
+            constraint: 'delivery_plan_version_fence',
+          },
+        ],
+        uniqueKeys: {},
+      },
+    },
+  };
+
+  test('compares and advances a fence on SQLite with trigger enforcement, telling conflict from not-found and refusing invalid usage', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      await db.exec(
+        'CREATE TABLE delivery (id TEXT PRIMARY KEY, address TEXT NOT NULL, note TEXT, plan_version INTEGER NOT NULL DEFAULT 0, deleted_at TEXT)'
+      );
+      await db.exec(
+        "CREATE TRIGGER trg_delivery_plan_version_fence AFTER UPDATE ON delivery WHEN ((NEW.address IS NOT OLD.address) AND (NEW.plan_version IS NULL OR NEW.plan_version != OLD.plan_version + 1)) OR (NEW.plan_version IS NULL OR (NEW.plan_version != OLD.plan_version AND NEW.plan_version != OLD.plan_version + 1)) BEGIN SELECT RAISE(ABORT, 'delivery.plan_version is fenced: expected +1'); END;"
+      );
+      type DeliveryRepo = {
+        createOne(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+        getOne(id: string): Promise<Record<string, unknown>>;
+        updateOne(id: string, update: Record<string, unknown>, options?: WriteOptions): Promise<Record<string, unknown>>;
+        deleteOne(id: string, options?: WriteOptions): Promise<void>;
+      };
+      const orm = sqliteOrm<{ delivery: DeliveryRepo }>(db, fencedSqliteDef, { user: '00000000-0000-4000-8000-000000000001' });
+
+      const created = await orm.delivery.createOne({ id: 'd1', address: '1 Main St' });
+      expect(created.planVersion).toBe(0);
+
+      // Matching expectedFences succeeds and advances planVersion once.
+      const updated = await orm.delivery.updateOne('d1', { address: '2 Main St' }, { expectedFences: { planVersion: 0 } });
+      expect(updated.address).toBe('2 Main St');
+      expect(updated.planVersion).toBe(1);
+
+      // Stale expectedFences throws VersionConflictError without modifying the row.
+      await expect(orm.delivery.updateOne('d1', { address: '3 Main St' }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(VersionConflictError);
+      expect((await orm.delivery.getOne('d1')).address).toBe('2 Main St');
+
+      // Uncovered field with expectedFences still advances the checked fence once.
+      const noted = await orm.delivery.updateOne('d1', { note: 'ring bell' }, { expectedFences: { planVersion: 1 } });
+      expect(noted.planVersion).toBe(2);
+
+      // Setting the checked fence field in update is refused.
+      await expect(orm.delivery.updateOne('d1', { address: '4 Main St', planVersion: 3 }, { expectedFences: { planVersion: 2 } })).rejects.toThrow(
+        /leave planVersion unset/
+      );
+
+      // Unknown fence field is refused.
+      await expect(orm.delivery.updateOne('d1', { address: '4 Main St' }, { expectedFences: { noSuchFence: 0 } })).rejects.toThrow(
+        /is not a @fenced field/
+      );
+
+      // expectedFences on deleteOne is refused.
+      await expect(orm.delivery.deleteOne('d1', { expectedFences: { planVersion: 2 } })).rejects.toThrow(/does not take expectedFences/);
+
+      // Missing key throws NotFoundError (not VersionConflictError).
+      await expect(orm.delivery.updateOne('missing', { address: 'x' }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(NotFoundError);
+
+      // Soft-deleted row throws NotFoundError (not VersionConflictError).
+      await orm.delivery.deleteOne('d1');
+      await expect(orm.delivery.updateOne('d1', { address: 'after delete' }, { expectedFences: { planVersion: 2 } })).rejects.toBeInstanceOf(NotFoundError);
+    } finally {
+      db.close();
+    }
   });
 });

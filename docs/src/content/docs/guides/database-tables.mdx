@@ -2303,8 +2303,8 @@ The build refuses a fence no write could follow, and names the type and
 the fence's field:
 
 - a fence field the class lacks, one that is nullable, one whose column
-  is not `SMALLINT`, `INTEGER` or `BIGINT`, and one a `@stateMachine`
-  governs;
+  is not `SMALLINT`, `INTEGER` or `BIGINT`, one a `@stateMachine`
+  governs, and one a behavior owns;
 - two fences on one field; a class with several fences where one lists no
   `covers`; an empty `covers`;
 - a covered field that the class lacks, that stores no column of the
@@ -2321,19 +2321,11 @@ the fence's field:
 @fenced on Delivery.runVersion: covers lists address, which the fence on Delivery.planVersion covers; one fence covers a field, so a write of it advances one counter
 ```
 
-Three more refusals keep a fence away from a writer that would not
+Two more refusals keep a fence away from a writer that would not
 advance it:
 
-- A table that composes a behavior takes no fence, with `covers` or
-  without: one that types a field as a behavior, as `status: Workflow<{
-  ... }>`, or implements one, as `implements Timers<Ticket, { ... }>`
-  ([Beyond plain tables](#beyond-plain-tables)). An update of its row,
-  the update half of an upsert and a soft delete go through the
-  behaviors' core, which writes the row's columns, the table's own
-  fields among them, with statements of its own, which advance no fence.
-  The trigger would refuse each of them. The build reports it once for
-  the class, and names the behavior.
 - In a service that lists `sqlite`, a fence on an `@optimistic` table
+  (including a table that composes behaviors, which is `@optimistic`)
   lists its `covers`. There the bump of `_version` is an update of its
   own that sets `_version` alone, which a fence over the whole row would
   refuse. List the fields the fence counts, or build the service for
@@ -2350,7 +2342,7 @@ advance it:
   them.
 
 ```
-@fenced on Ticket: Ticket composes the Workflow behavior, so the behaviors' core writes its rows, the table's own fields among them, with statements of its own, which advance no fence; a fence on a table that composes a behavior is not built
+@fenced on Ticket.status: status is owned by a behavior, and only its behavior's operations write it; declare a fence on one of Ticket's own integer fields instead
 @fenced on Delivery.planVersion: covers lists courier, a relation to Courier whose onDelete is SET NULL, so the database sets courier's column itself when the Courier it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the relation another onDelete (CASCADE, RESTRICT or NO ACTION), or leave it out of covers
 ```
 
@@ -2416,42 +2408,55 @@ and Rust, on each dialect they run:
   1 WHERE id = $2 AND deleted_at IS NULL`.
 - An upsert that inserts, or whose update sets no field, advances
   nothing.
+- On a table that composes behaviors, the behaviors' core adapters in
+  Go, TypeScript and Rust advance every covered fence on both row
+  updates (including behavior operations) and soft deletes.
 - A [`@tableOperation`](/superschematic/guides/api-routes/#operations-the-build-serves)
-  writes through the repository, so it needs nothing of its own.
+  writes through the repository, so it advances fences automatically.
+  When a write sets a fence counter directly and the database trigger
+  refuses it (Postgres `23514` naming `<table>_<column>_fence` or SQLite
+  `<table>.<column> is fenced: ...`), generated Go, TypeScript and Rust
+  servers answer HTTP `409 Conflict` with code `conflict`.
 
-A write that sets the fence field itself is written as it stands, with no
-bump added, and the trigger judges it. That is how a caller compares and
-sets through a repository: `UpdateMany` (`updateMany`) with a filter on
-the value it read, and an update that sets the next one. The count of
-rows it updated says whether the write won:
+Each repository also offers compare-and-set on a fence counter, checking
+the value the caller read, advancing the counter by one, and reporting a
+conflict when a concurrent write moved it (and not-found when no live
+row holds the key):
+
+- **Go**: `UpdateOneIf<Field>(ctx, id, expected, update)` returns
+  `orm.ErrVersionConflict` when the row exists at another counter value
+  and `orm.ErrNotFound` when no live row holds `id`. Leave `<Field>`
+  unset in `update`.
+- **TypeScript**: `updateOne(id, update, { expectedFences: { planVersion: read } })`
+  throws `VersionConflictError` on a concurrent move and `NotFoundError`
+  when no live row holds `id`.
+- **Rust**: `update_one(&id, &update, &WriteOptions::default().with_fence("planVersion", read))`
+  returns `Error::VersionConflict` on a concurrent move and
+  `Error::NotFound` when no live row holds `id`.
 
 ```go
-read := int64(delivery.PlanVersion)
-next := delivery.PlanVersion + 1
-n, err := db.Delivery.UpdateMany(ctx,
-	&orm.DeliveryFilter{Id: &orm.UUIDFilter{Eq: delivery.Id}, PlanVersion: &orm.Int64Filter{Eq: &read}},
-	&orm.DeliveryUpdate{Address: &address, PlanVersion: &next})
-// n is 0 when another planner wrote first.
+updated, err := db.Delivery.UpdateOneIfPlanVersion(ctx, delivery.Id, delivery.PlanVersion, &orm.DeliveryUpdate{
+	Address: &address,
+})
+// errors.Is(err, orm.ErrVersionConflict) when another planner wrote first.
 ```
+
+A write through `UpdateOne`, `UpdateMany` or an upsert that sets the
+fence field itself is still written as it stands, with no bump added,
+and the trigger judges it.
 
 ### What a fence does not do
 
 - An insert is not fenced.
-- The behaviors' core does not advance a fence, and it writes every
-  update of a row of a table that composes a behavior. So such a table
-  takes no fence: the build refuses one there, whatever it covers.
-- The repositories have no compare-and-set of a fence's own, as
-  `UpdateOneIfVersion` is `_version`'s. Filter on the fence field and set
-  it, as above.
+- A fence's `field` cannot be a field a behavior owns: declare `@fenced`
+  on one of the table's own integer fields (its `covers` may include
+  behavior-owned columns).
 - A member of a version graph takes no fence.
 - A fence's trigger does not tell the database's own write from a
   writer's. A relation's `SET NULL` is an update it would refuse, so the
   build refuses a fence that counts such a relation, and the delete of
   a row a covered relation names is the foreign key's to refuse
   (`RESTRICT`, `NO ACTION`) or to carry to the row (`CASCADE`).
-- A generated server has no answer of its own for a fence's refusal: it
-  is the database's error, as a state machine guard's is
-  ([What a state machine does not do](#what-a-state-machine-does-not-do)).
 
 ## Transactions
 

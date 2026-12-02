@@ -93,7 +93,10 @@ A table with a `@fenced` field keeps a counter that every write of a column
 the fence covers sets to the stored value plus one, which a trigger holds
 every writer to. `UpdateOne`, `UpdateMany` and an upsert's update advance it
 themselves when they set a covered column, and a soft delete does when the
-fence covers `deletedAt`. An update that sets the field itself is written as
+fence covers `deletedAt`. `UpdateOneIf<Field>` compares the stored counter
+against the caller's value, advances it by one, and returns
+`ErrVersionConflict` when a concurrent write moved it and `ErrNotFound` when
+no live row holds the key. An update that sets the field itself is written as
 it stands: a caller that read 4 writes 5, and filters `UpdateMany` on the 4
 it read to compare and set. `New*SnapshotUpdate` sets the field from the
 value it is given, so a replacement built with it names the counter's next

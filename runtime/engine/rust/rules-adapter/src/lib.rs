@@ -96,8 +96,8 @@ use serde_json::{Map, Value};
 
 pub use host::{Host, WAKE_HORIZON_MS};
 pub use layout::{
-    Changes, Column, Convert, Deadlines, Events, Layout, Live, Operation, OwnedField, Permissions,
-    SharedTable, SubTable, Table, Use,
+    Changes, Column, Convert, Deadlines, Events, Fence, Layout, Live, Operation, OwnedField,
+    Permissions, SharedTable, SubTable, Table, Use,
 };
 pub use superschematic_rules::{
     Action, Assurance, Caller, ChangeSet, Code, Command, Core, Refusal, Row, SubRow, TypeSpec,

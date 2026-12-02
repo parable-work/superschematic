@@ -718,7 +718,7 @@ func (r *OrderSQLiteRepository) UpdateOne(ctx context.Context, id types.Identity
 			return err
 		}
 		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Order", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
-			return behaviorNotFound(err, "Order", id)
+			return sqliteBehaviorError(err, "Order", id)
 		}
 		out, err = (&OrderSQLiteRepository{db: r.db, tx: tx}).GetOne(ctx, id, nil)
 		return err
@@ -733,7 +733,7 @@ func (r *OrderSQLiteRepository) DeleteOne(ctx context.Context, id types.Identity
 	return r.inTx(ctx, func(tx *sql.Tx) error {
 		opts := &rules.ExecuteOptions{}
 		if err := rules.RunDelete(ctx, sqliteRulesHost(tx), "Order", id.String(), behaviorCaller(ctx), opts); err != nil {
-			return behaviorNotFound(err, "Order", id)
+			return sqliteBehaviorError(err, "Order", id)
 		}
 		return nil
 	})
@@ -775,7 +775,7 @@ func (o orderSQLiteStatusOperations) Transition(ctx context.Context, id types.Id
 		}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), "Order", id.String(), "status", "transition", params, behaviorCaller(ctx), opts)
 		if err != nil {
-			return behaviorNotFound(err, "Order", id)
+			return sqliteBehaviorError(err, "Order", id)
 		}
 		out = &OrderStatusTransitionResult{}
 		if err := json.Unmarshal(raw, out); err != nil {

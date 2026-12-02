@@ -784,4 +784,70 @@ describe('an error of the transaction', () => {
     const dup = await problemOf(tableCreate(ormFor(new Error('UNIQUE constraint failed: team_member.team, team_member.member'), { id: 't1' }), nestedCreate, ctx, request({ teamId: 't1' }, { member: 'u1' })));
     expect(dup).toMatchObject({ status: 409, code: 'conflict', detail: 'TeamMember with that teamId and member already exists' });
   });
+
+  test('fence trigger refusals answer 409 conflict on Postgres and SQLite, and non-fence CHECK constraints stay unmapped (D119)', async () => {
+    const updateDelivery: TableOperation = {
+      kind: 'update',
+      type: 'Delivery',
+      repository: 'delivery',
+      key: 'id',
+      view: ['id', 'address', 'planVersion'],
+      body: ['address', 'planVersion'],
+    };
+    const deliveryDef = {
+      name: 'Delivery',
+      table: 'delivery',
+      key: 'id',
+      columns: [
+        { name: 'id', column: 'id', key: true, required: true },
+        { name: 'address', column: 'address', required: true },
+        { name: 'planVersion', column: 'plan_version', required: true },
+      ],
+      fences: [
+        { field: 'planVersion', column: 'plan_version', covers: ['address'], bump: 'plan_version = delivery.plan_version + 1', constraint: 'delivery_plan_version_fence' },
+      ],
+    };
+    const ormFor = (updateErr: unknown) => {
+      const repo = {
+        def: deliveryDef,
+        findOne: () => Promise.resolve({ id: 'd1', address: '1 Main St', planVersion: 0 }),
+        updateOne: () => Promise.reject(updateErr),
+      };
+      const tx = { delivery: repo, asSystem: () => ({ delivery: repo }) };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+
+    // Postgres 23514 matching the fence trigger constraint maps to 409 conflict.
+    const pgFence = Object.assign(new Error('delivery.plan_version is fenced'), { code: '23514', constraint: 'delivery_plan_version_fence' });
+    const pgProblem = await problemOf(tableUpdate(ormFor(pgFence), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St', planVersion: 9 })));
+    expect(pgProblem).toMatchObject({ status: 409, code: 'conflict', detail: 'Delivery planVersion conflicts with a concurrent write' });
+
+    // SQLite / D1 fence trigger abort message maps to the same 409 conflict.
+    for (const msg of [
+      'delivery.plan_version is fenced: expected stored value + 1',
+      'D1_ERROR: delivery.plan_version is fenced: expected stored value + 1: SQLITE_CONSTRAINT',
+    ]) {
+      const sqliteProblem = await problemOf(tableUpdate(ormFor(new Error(msg)), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St', planVersion: 9 })));
+      expect(sqliteProblem).toMatchObject({ status: 409, code: 'conflict', detail: 'Delivery planVersion conflicts with a concurrent write' });
+    }
+
+    // Repository VersionConflictError maps to 409 conflict.
+    const conflictErr = Object.assign(new Error('Delivery d1 is at another version'), { name: 'VersionConflictError' });
+    const casProblem = await problemOf(tableUpdate(ormFor(conflictErr), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St' })));
+    expect(casProblem).toMatchObject({ status: 409, code: 'conflict', detail: 'Delivery d1 is at another version' });
+
+    // A non-fence CHECK constraint (23514 with another constraint name) is not mapped to 409.
+    const otherCheck = Object.assign(new Error('new row violates check constraint "delivery_weight_positive"'), { code: '23514', constraint: 'delivery_weight_positive' });
+    await expect(tableUpdate(ormFor(otherCheck), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St' }))).rejects.toBe(otherCheck);
+  });
 });

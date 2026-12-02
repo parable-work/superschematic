@@ -131,6 +131,18 @@ type Table struct {
 	// SearchQueue is the indexing queue of a @searchable table (D155), woken
 	// after a command writes a row of this table; empty for any other table.
 	SearchQueue string `json:"searchQueue,omitempty"`
+	// Fences are the table's @fenced counters (D119), in declaration order,
+	// with unquoted column names, which the adapter advances on row updates
+	// and soft deletes; empty for a table with none.
+	Fences []Fence `json:"fences,omitempty"`
+}
+
+// Fence is a @fenced counter of a behavior table (D119): Column is the
+// unquoted counter column and Covers are the unquoted covered columns
+// (empty when the fence covers every update of the row).
+type Fence struct {
+	Column string   `json:"column"`
+	Covers []string `json:"covers,omitempty"`
 }
 
 // Events is a table's event queue (D104): one message per event a

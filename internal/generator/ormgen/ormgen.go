@@ -444,6 +444,12 @@ type Repository struct {
 	// reseal carry it in SQL's statements.
 	Fences []sqlutil.FenceModel
 
+	// FenceCAS holds the per-fence compare-and-set metadata for emitting
+	// UpdateOneIf<Field> on non-released tables (D119). FenceExistsSQL checks
+	// whether a live row holds the key when a fenced update matches no row.
+	FenceCAS       []FenceCAS
+	FenceExistsSQL string
+
 	// UniqueKeys are the keys UpsertOne may be keyed by (D79), each with
 	// the name of its <Type>UniqueKey constant.
 	UniqueKeys []UniqueKey
@@ -586,6 +592,21 @@ type ManyRelation struct {
 	GoField    string
 	Probe      string
 	SourceLive string
+}
+
+// FenceCAS describes one @fenced field for emitting UpdateOneIf<Field> (D119).
+type FenceCAS struct {
+	Field           string
+	GoField         string
+	GoType          string
+	Column          string // quoted SQL column name, matching tableFence.column
+	ColumnName      string // unquoted column name, for behavior OwnColumns
+	Bump            string
+	PostgresWhere   string
+	SQLiteWhere     string
+	PostgresLockSQL string
+	SQLiteReadSQL   string
+	SQLiteColumn    int
 }
 
 // UniqueKey is a key UpsertOne may be keyed by: sqlutil's, with the Go
@@ -2234,6 +2255,45 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.LiveRoot = table.LiveRoot != ""
 	if err := repo.SQL.CheckFormats(); err != nil {
 		return err
+	}
+	if len(table.Fences) > 0 && !repo.Released {
+		repo.FenceExistsSQL = "SELECT 1 FROM " + table.Quoted + " WHERE " + repo.QuotedPrimaryKey + " = $1" + repo.SQL.Live
+		sqliteLive := sqlutil.SQLiteTableStatementsOf(table).Live
+		for _, f := range table.Fences {
+			var goType string
+			for _, field := range repo.Fields {
+				if field.Name == f.Field {
+					goType = field.GoType
+					break
+				}
+			}
+			if goType == "" {
+				return fmt.Errorf("ormgen: fence %s.%s has no matching field", repo.TypeName, f.Field)
+			}
+			colIdx := -1
+			for idx, member := range repo.OrderedMembers {
+				if !member.IsRelationship && member.Field != nil && member.Field.Name == f.Field {
+					colIdx = idx
+					break
+				}
+			}
+			if colIdx < 0 {
+				return fmt.Errorf("ormgen: fence %s.%s has no matching column", repo.TypeName, f.Field)
+			}
+			repo.FenceCAS = append(repo.FenceCAS, FenceCAS{
+				Field:           f.Field,
+				GoField:         codegen.ToPascalCase(f.Field),
+				GoType:          goType,
+				Column:          f.Column,
+				ColumnName:      f.ColumnName,
+				Bump:            f.Bump,
+				PostgresWhere:   " AND " + f.Column + " = $%d",
+				SQLiteWhere:     " AND " + f.Column + " = ?%d",
+				PostgresLockSQL: "SELECT " + f.Column + " FROM " + table.Quoted + " WHERE " + repo.QuotedPrimaryKey + " = $1" + repo.SQL.Live + " FOR UPDATE",
+				SQLiteReadSQL:   "SELECT " + f.Column + " FROM " + table.Quoted + " WHERE " + repo.QuotedPrimaryKey + " = ?1" + sqliteLive,
+				SQLiteColumn:    colIdx,
+			})
+		}
 	}
 	for i := range repo.Fields {
 		field := &repo.Fields[i]

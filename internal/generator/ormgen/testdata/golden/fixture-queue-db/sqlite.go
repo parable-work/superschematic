@@ -1707,8 +1707,8 @@ func sqliteRenumber(clause string, by int) string {
 	return out.String()
 }
 
-// sqliteVersionConflict is a write fenced on _version that found the row
-// at another version.
+// sqliteVersionConflict is a write fenced on _version or a @fenced counter
+// that found the row at another value.
 func sqliteVersionConflict(typeName string) error {
 	return fmt.Errorf("%s: the row is at another version", typeName)
 }
@@ -1748,6 +1748,25 @@ func sqliteConstraint(err error) *pgconn.PgError {
 		return already
 	}
 	text := err.Error()
+	// A @fenced trigger aborts with "<table>.<column> is fenced: ..." (D119);
+	// map it to Postgres check_violation (23514) with constraint
+	// <table>_<column>_fence so server handlers answer HTTP 409 on both dialects.
+	if before, _, ok := strings.Cut(text, " is fenced:"); ok {
+		target := before
+		if i := strings.LastIndexAny(target, " :\t\n"); i >= 0 {
+			target = target[i+1:]
+		}
+		if table, column, ok := strings.Cut(target, "."); ok && table != "" && column != "" {
+			return &pgconn.PgError{
+				Severity:       "ERROR",
+				Code:           "23514",
+				Message:        text,
+				TableName:      table,
+				ColumnName:     column,
+				ConstraintName: table + "_" + column + "_fence",
+			}
+		}
+	}
 	for _, c := range sqliteConstraints {
 		at := strings.Index(text, c.words)
 		if at < 0 {

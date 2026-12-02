@@ -192,8 +192,24 @@ pub struct Table {
         skip_serializing_if = "Option::is_none"
     )]
     pub search_queue: Option<String>,
+    /// The table's `@fenced` counters (D119), in declaration order, with
+    /// unquoted column names; empty for a table with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fences: Vec<Fence>,
     /// The type as the core runs it.
     pub spec: TypeSpec,
+}
+
+/// A `@fenced` counter of a behavior table (D119): `column` is the unquoted
+/// counter column and `covers` are the unquoted covered columns (empty when
+/// the fence covers every update of the row).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fence {
+    /// The fence's counter column, unquoted.
+    pub column: String,
+    /// The covered columns, unquoted; empty when the fence covers every update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
 }
 
 /// The deadline queue of a table whose behaviors arm deadlines (D103): a

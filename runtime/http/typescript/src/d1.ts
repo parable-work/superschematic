@@ -57,7 +57,7 @@ export { enqueueSqlite, enqueueStatement } from './queue-sqlite.js';
 // ./orm/sqlite entry's createOrm calls sqliteOrm, and the predicates and
 // members a read across tables applies on SQLite as on Postgres.
 export { SQLITE_ORM_RUNTIME, sqliteOrm, sqliteOrmPool, type TransactionalSqlDatabase } from './orm-sqlite.js';
-export { AccessRefusedError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, audienceConditions, ormDialect, ormOfRuntime } from './orm.js';
+export { AccessRefusedError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, ormDialect, ormOfRuntime } from './orm.js';
 // Grants (D156), the calendar (D152) and search across tables (D155) over
 // the repositories, on SQLite and D1 as on Postgres (D186): none of them
 // imports a driver.
@@ -332,6 +332,7 @@ export type {
   RulesCore,
   RulesDeadlines,
   RulesEvents,
+  RulesFence,
   RulesHost,
   RulesLayout,
   RulesLive,

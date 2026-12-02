@@ -194,6 +194,25 @@ function columnsOf(repository: RepositoryShape): readonly ColumnShape[] {
   return repository.def?.columns ?? [];
 }
 
+/** A fence of a table's definition, as refusalOf matches a trigger refusal against it (D119). */
+interface FenceShape {
+  readonly field?: string;
+  readonly column: string;
+  readonly constraint?: string;
+}
+
+/** The @fenced counters of a repository's table, or none when it holds no definition. */
+function fencesOf(repository: RepositoryShape): readonly FenceShape[] {
+  return repository.def?.fences ?? [];
+}
+
+/** The constraint name a fence's trigger raises: the definition's own, or <table>_<column>_fence. */
+function fenceConstraint(table: string | undefined, fence: FenceShape): string | undefined {
+  if (fence.constraint !== undefined && fence.constraint !== '') return fence.constraint;
+  if (table === undefined || table === '') return undefined;
+  return `${unquoted(table)}_${unquoted(fence.column)}_fence`;
+}
+
 /** The body's validation shape (hono.ts's inputRefusal): the 400 of one member of an input that breaks a rule. */
 function memberRefusal(member: string, validator: string, message: string, cause: unknown): HttpProblem {
   return badRequest('Request body does not match the declared input', {
@@ -203,17 +222,19 @@ function memberRefusal(member: string, validator: string, message: string, cause
   });
 }
 
-/** A Postgres error, as the driver throws one: its SQLSTATE, and the words it has for the row and the columns. */
+/** A Postgres error, as the driver throws one: its SQLSTATE, and the words it has for the row, the columns and the constraint. */
 interface DatabaseError {
   readonly code: string;
   readonly detail?: string;
   readonly column?: string;
+  readonly constraint?: string;
 }
 
-/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, and a null a column does not take. */
+/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, and a @fenced check refusal. */
 const UNIQUE_VIOLATION = '23505';
 const FOREIGN_KEY_VIOLATION = '23503';
 const NOT_NULL_VIOLATION = '23502';
+const CHECK_VIOLATION = '23514';
 
 const SQLSTATE = /^[0-9A-Z]{5}$/u;
 
@@ -227,6 +248,20 @@ const SQLITE_CONSTRAINTS: readonly { readonly words: string; readonly code: stri
 
 /** Parses a SQLite or D1 constraint message into a Postgres-shaped DatabaseError, or undefined for any other message. */
 function sqliteDatabaseError(message: string): DatabaseError | undefined {
+  // A @fenced trigger aborts with "<table>.<column> is fenced: ..." (D119);
+  // map it to Postgres check_violation (23514) with <table>_<column>_fence.
+  const fencedAt = message.indexOf(' is fenced:');
+  if (fencedAt > 0) {
+    let target = message.slice(0, fencedAt);
+    const sep = Math.max(target.lastIndexOf(' '), target.lastIndexOf(':'), target.lastIndexOf('\t'), target.lastIndexOf('\n'));
+    if (sep >= 0) target = target.slice(sep + 1);
+    const dot = target.indexOf('.');
+    if (dot > 0 && dot < target.length - 1) {
+      const table = target.slice(0, dot);
+      const column = target.slice(dot + 1);
+      return { code: CHECK_VIOLATION, column, constraint: `${table}_${column}_fence` };
+    }
+  }
   for (const { words, code } of SQLITE_CONSTRAINTS) {
     const at = message.indexOf(words);
     if (at < 0) continue;
@@ -263,12 +298,19 @@ function sqliteDatabaseError(message: string): DatabaseError | undefined {
 /** The Postgres or SQLite constraint error an error is, or is caused by; undefined for any other. */
 function databaseError(error: unknown): DatabaseError | undefined {
   for (let candidate = error, depth = 0; candidate !== null && typeof candidate === 'object' && depth < 4; depth++) {
-    const { code, detail, column, message } = candidate as { code?: unknown; detail?: unknown; column?: unknown; message?: unknown };
+    const { code, detail, column, constraint, message } = candidate as {
+      code?: unknown;
+      detail?: unknown;
+      column?: unknown;
+      constraint?: unknown;
+      message?: unknown;
+    };
     if (typeof code === 'string' && SQLSTATE.test(code)) {
       return {
         code,
         ...(typeof detail === 'string' ? { detail } : {}),
         ...(typeof column === 'string' ? { column } : {}),
+        ...(typeof constraint === 'string' ? { constraint } : {}),
       };
     }
     if (typeof message === 'string') {
@@ -330,10 +372,19 @@ function listed(names: readonly string[]): string {
  * - a null a column does not take (23502): 400 at the body's member,
  *   validator required, as updateOne's own check answers it.
  */
-function refusalOf(operation: TableOperation, columns: readonly ColumnShape[], error: unknown): unknown {
+function refusalOf(
+  operation: TableOperation,
+  columns: readonly ColumnShape[],
+  error: unknown,
+  fences: readonly FenceShape[] = [],
+  tableName?: string
+): unknown {
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
   if (name === 'NotFoundError') return notFound(`${operation.type} not found`, { cause: error });
+  if (name === 'VersionConflictError') {
+    return conflict(error instanceof Error && error.message !== '' ? error.message : `${operation.type} conflicts with a concurrent write`, { cause: error });
+  }
   if (name === 'NoUserError') return unauthorized(undefined, { cause: error });
   if (name === 'PageKeyError') return refusedCursor();
   // A merge that would write a row of another table the caller may not write (D156).
@@ -371,6 +422,19 @@ function refusalOf(operation: TableOperation, columns: readonly ColumnShape[], e
       const column = columns.find(candidate => unquoted(candidate.column) === failed.column);
       return column && body.includes(column.name) ? memberRefusal(column.name, 'required', 'required field', error) : error;
     }
+    case CHECK_VIOLATION: {
+      // A @fenced trigger refuses a write that did not advance its counter by
+      // one (D119), naming <table>_<column>_fence.
+      if (failed.constraint !== undefined) {
+        const fence = fences.find(candidate => fenceConstraint(tableName, candidate) === failed.constraint);
+        if (fence) {
+          const field = fence.field ?? columns.find(candidate => unquoted(candidate.column) === unquoted(fence.column))?.name;
+          const subject = field ? `${operation.type} ${field}` : operation.type;
+          return conflict(`${subject} conflicts with a concurrent write`, { cause: error });
+        }
+      }
+      return error;
+    }
   }
   return error;
 }
@@ -387,6 +451,8 @@ function refusalOf(operation: TableOperation, columns: readonly ColumnShape[], e
  */
 async function inTransaction<T>(orm: object, operation: TableOperation, ctx: RequestContext, work: (repository: RepositoryShape, tx: TxShape) => Promise<T>): Promise<T> {
   let columns: readonly ColumnShape[] = [];
+  let fences: readonly FenceShape[] = [];
+  let tableName: string | undefined;
   const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
   try {
     return await behaviorOperation(() =>
@@ -397,11 +463,13 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
           const repository = tx[operation.repository];
           if (!repository) throw new Error(`table operation: the repositories hold no ${operation.repository}, the repository of ${operation.type}`);
           columns = columnsOf(repository);
+          fences = fencesOf(repository);
+          tableName = repository.def?.table;
           return work(repository, tx);
         })
     );
   } catch (error) {
-    throw refusalOf(operation, columns, error);
+    throw refusalOf(operation, columns, error, fences, tableName);
   }
 }
 

@@ -5,7 +5,7 @@
 // is one they allow, and a write that skips a value, or keeps the one it
 // holds, is refused.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { NotFoundError, uuidToDb } from '@superschematic/http-runtime/postgres';
+import { NotFoundError, VersionConflictError, uuidToDb } from '@superschematic/http-runtime/postgres';
 import { createOrm, type FixtureFencedDbOrm } from './orm';
 import type { GenericInt64, IdentityUUID } from './types';
 import { alice, bob, database, dsn, recording, type TestDatabase } from './harness';
@@ -220,5 +220,27 @@ describe.skipIf(dsn === '')('fences', () => {
       'UPDATE courier SET "name" = $1 WHERE id = $2 RETURNING "id", "name"',
     ]);
     expect(await counters(id)).toEqual([4, 4]);
+  });
+
+  test('updateOne with expectedFences compares and advances the counter, telling conflict from not-found (D119)', async () => {
+    const { id } = await orm.delivery.createOne({ address: '1 Main St' });
+    // Matching expectedFences updates and advances planVersion once.
+    const first = await orm.delivery.updateOne(id, { address: '2 Main St' }, { expectedFences: { planVersion: 0 } });
+    expect([first.planVersion, first.runVersion]).toEqual([1, 0]);
+    // Stale expectedFences throws VersionConflictError without modifying the row.
+    await expect(orm.delivery.updateOne(id, { address: '3 Main St' }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(VersionConflictError);
+    expect((await orm.delivery.getOne(id)).address).toBe('2 Main St');
+    // Uncovered field with expectedFences still advances the checked fence once.
+    const noted = await orm.delivery.updateOne(id, { note: 'leave at porch' }, { expectedFences: { planVersion: 1 } });
+    expect([noted.planVersion, noted.runVersion]).toEqual([2, 0]);
+    // Setting the checked fence field in update alongside expectedFences is refused.
+    await expect(orm.delivery.updateOne(id, { address: '4 Main St', planVersion: n(3) }, { expectedFences: { planVersion: 2 } })).rejects.toThrow(/leave planVersion unset/);
+    // Missing row throws NotFoundError (not VersionConflictError).
+    const missing = '00000000-0000-4000-8000-0000000000ff' as IdentityUUID;
+    await expect(orm.delivery.updateOne(missing, { address: 'nope' }, { expectedFences: { planVersion: 0 } })).rejects.toBeInstanceOf(NotFoundError);
+    // Soft-deleted row throws NotFoundError (not VersionConflictError).
+    const depot = await orm.depot.createOne({ name: 'West', capacity: n(5) });
+    await orm.depot.deleteOne(depot.id);
+    await expect(orm.depot.updateOne(depot.id, { name: 'West 2' }, { expectedFences: { revision: 0 } })).rejects.toBeInstanceOf(NotFoundError);
   });
 });

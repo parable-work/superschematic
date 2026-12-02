@@ -2136,6 +2136,70 @@ func (r *DeliveryRepository) createBatch(ctx context.Context, batch [][]batchIns
 // It advances each @fenced field that covers a column the update sets by
 // one, and writes one the update sets itself as it stands (D119).
 func (r *DeliveryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DeliveryUpdate) (*types.Delivery, error) {
+	return r.updateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfPlanVersion updates a single Delivery only if its current planVersion
+// matches expected, advancing planVersion by one (D119). It refuses an update
+// that also sets PlanVersion, returns ErrVersionConflict when a live row exists
+// at another planVersion, and returns ErrNotFound when no live row holds id.
+func (r *DeliveryRepository) UpdateOneIfPlanVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DeliveryUpdate) (*types.Delivery, error) {
+	if update == nil {
+		update = &DeliveryUpdate{}
+	}
+	if update.PlanVersion != nil {
+		return nil, fmt.Errorf("update Delivery: UpdateOneIfPlanVersion advances planVersion itself; leave PlanVersion unset in update")
+	}
+	return r.updateOne(ctx, id, update, &fenceCondition{
+		column: `plan_version`,
+		bump:   `plan_version = delivery.plan_version + 1`,
+		where:  ` AND plan_version = $%d`,
+		value:  expected,
+	})
+}
+
+// UpdateOneIfRunVersion updates a single Delivery only if its current runVersion
+// matches expected, advancing runVersion by one (D119). It refuses an update
+// that also sets RunVersion, returns ErrVersionConflict when a live row exists
+// at another runVersion, and returns ErrNotFound when no live row holds id.
+func (r *DeliveryRepository) UpdateOneIfRunVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DeliveryUpdate) (*types.Delivery, error) {
+	if update == nil {
+		update = &DeliveryUpdate{}
+	}
+	if update.RunVersion != nil {
+		return nil, fmt.Errorf("update Delivery: UpdateOneIfRunVersion advances runVersion itself; leave RunVersion unset in update")
+	}
+	return r.updateOne(ctx, id, update, &fenceCondition{
+		column: `run_version`,
+		bump:   `run_version = delivery.run_version + 1`,
+		where:  ` AND run_version = $%d`,
+		value:  expected,
+	})
+}
+
+// fenceMiss tells apart why a write fenced on a @fenced field matched no row:
+// ErrVersionConflict when a live row holds id at another counter value,
+// ErrNotFound when it does not exist.
+func (r *DeliveryRepository) fenceMiss(ctx context.Context, id types.IdentityUUID) error {
+	query := `SELECT 1 FROM delivery WHERE id = $1`
+
+	var exists int
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, id.ToUUID())
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
+	}
+	if err := row.Scan(&exists); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to check Delivery existence: %w", err)
+	}
+	return ErrVersionConflict
+}
+
+func (r *DeliveryRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *DeliveryUpdate, fence *fenceCondition) (*types.Delivery, error) {
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -2197,11 +2261,14 @@ func (r *DeliveryRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 
 	// Set updated_by
 
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(deliveryFences, setClauses)...)
-
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
+	}
+
+	// Each fence the update's columns advance moves on by one (D119).
+	setClauses = append(setClauses, fenceBumps(deliveryFences, setClauses)...)
+	if fence != nil && !fenceAssigned(setClauses, fence.column) {
+		setClauses = append(setClauses, fence.bump)
 	}
 
 	paramNum++
@@ -2212,6 +2279,11 @@ func (r *DeliveryRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
+	if fence != nil {
+		paramNum++
+		values = append(values, fence.value)
+		query += fmt.Sprintf(fence.where, paramNum)
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "address", "courier_id", "plan_version", "attempts", "proof", "run_version", "note", "updated_at"`
@@ -2256,6 +2328,9 @@ func (r *DeliveryRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		&result.UpdatedAt,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if fence != nil {
+				return nil, r.fenceMiss(ctx, id)
+			}
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)

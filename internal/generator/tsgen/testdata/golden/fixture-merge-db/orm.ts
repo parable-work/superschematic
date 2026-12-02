@@ -1254,6 +1254,11 @@ export interface LabelNoteRelations {
   readonly label: Related<LabelRow, LabelRelations, 'optional'>;
 }
 
+/** What an updateOne of LabelNote fences on (D119): each @fenced field and the counter value the caller read, which updateOne compares and advances by one ({ expectedFences }). */
+export interface LabelNoteFences {
+  readonly revision?: number;
+}
+
 /** The repository of LabelNote. */
 export type LabelNoteRepository = Repository<
   LabelNoteRow,
@@ -1265,7 +1270,10 @@ export type LabelNoteRepository = Repository<
   LabelNoteUniqueKey,
   T.IdentityUUID,
   LabelNotePageKey,
-  LabelNoteRelations
+  LabelNoteRelations,
+  Readonly<Record<string, unknown>>,
+  Readonly<Record<string, unknown>>,
+  LabelNoteFences
 >;
 
 /** The label_note table, as the runtime reads and writes it. */
@@ -1316,7 +1324,7 @@ export const labelNoteTable: TableDefinition = {
     deleteMany: "DELETE FROM label_note%s",
   },
   fences: [
-    { column: "revision", covers: ["label_id", "text"], bump: "revision = label_note.revision + 1" },
+    { field: "revision", column: "revision", covers: ["label_id", "text"], bump: "revision = label_note.revision + 1", constraint: "label_note_revision_fence" },
   ],
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = label_note.id", rows: "SELECT \"id\", \"label_id\", \"text\", \"revision\", \"updated_at\", \"updated_by\" FROM label_note WHERE (id) IN (%s)" },

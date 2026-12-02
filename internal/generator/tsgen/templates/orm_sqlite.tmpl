@@ -130,7 +130,7 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Fences}}
   fences: [
 {{- range .Fences}}
-    { column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}} },
+    { field: {{jsonString .Field}}, column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}}, constraint: {{jsonString .Constraint}} },
 {{- end}}
   ],
 {{- end}}

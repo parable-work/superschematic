@@ -1730,6 +1730,82 @@ impl<'a> Plan<'a> {
         }))
     }
 
+    /// Resolves `options.expected_fences` against this table's `@fenced` fields
+    /// (D119), refusing unknown names, duplicates, and updates that also set a
+    /// CAS-checked fence field.
+    pub(crate) fn resolve_expected_fences(
+        &self,
+        options: &WriteOptions,
+        update: &Values,
+    ) -> Result<Vec<(&'a Fence, &'a Column, i64)>, Error> {
+        if options.expected_fences.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(options.expected_fences.len());
+        let mut seen: Vec<&str> = Vec::with_capacity(options.expected_fences.len());
+        for (name, &expected) in &options.expected_fences {
+            let Some(fence) = self.table.fences.iter().find(|fence| {
+                if fence.field == *name
+                    || fence.column == *name
+                    || fence.column.trim_matches('"') == name.as_str()
+                {
+                    return true;
+                }
+                self.table
+                    .columns
+                    .iter()
+                    .find(|col| col.column == fence.column)
+                    .is_some_and(|col| col.name == *name || col.field == *name)
+            }) else {
+                return Err(invalid(format!(
+                    "update {}: {name:?} is not a @fenced field of {}",
+                    self.table.name, self.table.name
+                )));
+            };
+            let Some(column) = self
+                .table
+                .columns
+                .iter()
+                .find(|col| col.column == fence.column)
+            else {
+                return Err(Error::Definition(format!(
+                    "update {}: fence column {} is missing from {}",
+                    self.table.name, fence.column, self.table.name
+                )));
+            };
+            if seen.contains(&fence.column.as_str()) {
+                return Err(invalid(format!(
+                    "update {}: expected_fences names {} more than once",
+                    self.table.name, column.name
+                )));
+            }
+            seen.push(fence.column.as_str());
+            if update.contains_key(&column.name) {
+                return Err(invalid(format!(
+                    "update {}: expected_fences.{name} advances {} itself; leave {} unset in update",
+                    self.table.name, column.name, column.name
+                )));
+            }
+            out.push((fence, column, expected));
+        }
+        Ok(out)
+    }
+
+    /// Refuses non-empty `expected_fences` on operations that do not take them.
+    pub(crate) fn refuse_expected_fences(
+        &self,
+        options: &WriteOptions,
+        method: &str,
+    ) -> Result<(), Error> {
+        if !options.expected_fences.is_empty() {
+            return Err(invalid(format!(
+                "{method} of {} does not take expected_fences; fence updates with update_one",
+                self.table.name
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_one(
         &self,
         key: &Value,
@@ -1737,6 +1813,7 @@ impl<'a> Plan<'a> {
         options: &WriteOptions,
     ) -> Result<Statement, Error> {
         let key_bound = self.key(key)?;
+        let expected_fences = self.resolve_expected_fences(options, update)?;
         let update = self.sealed_update(update.clone(), key, "update")?;
         let mut args = Vec::new();
         let mut sets = self.set_clauses(&update, &mut args, None)?;
@@ -1748,6 +1825,12 @@ impl<'a> Plan<'a> {
             )));
         }
         self.advance(&mut sets);
+        for (fence, _, _) in &expected_fences {
+            let prefix = format!("{} = ", fence.column);
+            if !sets.iter().any(|set| set.starts_with(&prefix)) {
+                sets.push(fence.bump.clone());
+            }
+        }
         args.push(key_bound);
         let s = &self.table.statements;
         let mut sql = fill(&s.update, &[&sets.join(", "), &args.len()])?;
@@ -1755,9 +1838,60 @@ impl<'a> Plan<'a> {
             args.push(version);
             sql.push_str(&fill(&s.version_fence, &[&args.len()])?);
         }
+        for (fence, column, expected) in expected_fences {
+            args.push(self.bind(&Value::from(expected), column, "expected_fences")?);
+            sql.push_str(&format!(
+                " AND {} = {}",
+                fence.column,
+                self.placeholder(args.len())?
+            ));
+        }
         sql.push_str(&s.live);
         sql.push_str(&s.returning);
         Ok(Statement { sql, args })
+    }
+
+    /// Checks whether a live row holds `key`, to tell a `@fenced` CAS conflict
+    /// from a missing or deleted row (D119).
+    pub(crate) fn fence_exists(&self, key: &Value) -> Result<Statement, Error> {
+        let key_col = self.table.key_column();
+        let placeholder = self.placeholder(1)?;
+        let sql = format!(
+            "SELECT 1 FROM {} WHERE {} = {placeholder}{}",
+            self.table.table, key_col.column, self.table.statements.live
+        );
+        Ok(Statement {
+            sql,
+            args: vec![self.key(key)?],
+        })
+    }
+
+    /// Reads the current values of `columns` for a live behavior-table row
+    /// (locked with `FOR UPDATE` on Postgres), so `update_one` can check
+    /// `expected_fences` before calling the behaviors' core (D119).
+    pub(crate) fn fence_read(
+        &self,
+        key: &Value,
+        columns: &[&'a Column],
+    ) -> Result<Statement, Error> {
+        let key_col = self.table.key_column();
+        let placeholder = self.placeholder(1)?;
+        let cols: Vec<&str> = columns.iter().map(|col| col.column.as_str()).collect();
+        let lock = match self.definition.dialect {
+            Dialect::Postgres => " FOR UPDATE",
+            Dialect::Sqlite => "",
+        };
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {} = {placeholder}{}{lock}",
+            cols.join(", "),
+            self.table.table,
+            key_col.column,
+            self.table.statements.live
+        );
+        Ok(Statement {
+            sql,
+            args: vec![self.key(key)?],
+        })
     }
 
     /// The read of the live row's `_version`, which tells a fenced
@@ -2272,6 +2406,7 @@ impl<'a> Plan<'a> {
         key: &Value,
         options: &WriteOptions,
     ) -> Result<DeletePlan, Error> {
+        self.refuse_expected_fences(options, "delete_one")?;
         if !self.table.soft_delete {
             return self.hard_delete_one(key, options);
         }
@@ -2308,6 +2443,7 @@ impl<'a> Plan<'a> {
         key: &Value,
         options: &WriteOptions,
     ) -> Result<DeletePlan, Error> {
+        self.refuse_expected_fences(options, "hard_delete_one")?;
         let s = &self.table.statements;
         let mut args = Vec::new();
         let mut prefix = "";
@@ -2505,6 +2641,7 @@ impl<'a> Plan<'a> {
         'a: 'p,
     {
         let table = self.table;
+        let expected_fences = self.resolve_expected_fences(options, update)?;
         let sealed = self.sealed_update(update.clone(), key, "update")?;
         let owned = self.owned();
         let mut columns = Vec::new();
@@ -2540,6 +2677,12 @@ impl<'a> Plan<'a> {
                 "update {}: no fields to update",
                 table.name
             )));
+        }
+        for (_, column, expected) in expected_fences {
+            columns.push((
+                column.unquoted().to_owned(),
+                Some(self.bind(&Value::from(expected + 1), column, "expected_fences")?),
+            ));
         }
         if let Some(updated_by) = table.audit("updatedBy") {
             let by = match sealed
@@ -2581,6 +2724,7 @@ impl<'a> Plan<'a> {
     where
         'a: 'p,
     {
+        self.refuse_expected_fences(options, "delete_one")?;
         let table = self.table;
         let soft_delete = if table.soft_delete && !hard {
             let user = self.require_user()?;
@@ -2628,6 +2772,7 @@ impl<'a> Plan<'a> {
     where
         'a: 'p,
     {
+        self.refuse_expected_fences(options, "operation")?;
         let table = self.table;
         if table.behaviors.is_none() {
             return Err(invalid(format!(
@@ -2861,9 +3006,11 @@ mod tests {
     #[test]
     fn an_update_advances_each_fence_that_covers_a_column_it_sets() {
         let fence = |column: &str, covers: &[&str], table: &str| Fence {
+            field: column.to_owned(),
             column: column.to_owned(),
             covers: covers.iter().map(|&covered| covered.to_owned()).collect(),
             bump: format!("{column} = {table}.{column} + 1"),
+            constraint: format!("{table}_{column}_fence"),
         };
         let delivery = [
             fence("plan_version", &["address", "courier_id"], "delivery"),

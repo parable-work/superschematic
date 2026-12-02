@@ -1615,6 +1615,51 @@ func (r *ParcelRepository) createBatch(ctx context.Context, batch [][]batchInser
 // It advances each @fenced field that covers a column the update sets by
 // one, and writes one the update sets itself as it stands (D119).
 func (r *ParcelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ParcelUpdate) (*types.Parcel, error) {
+	return r.updateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Parcel only if its current version
+// matches expected, advancing version by one (D119). It refuses an update
+// that also sets Version, returns ErrVersionConflict when a live row exists
+// at another version, and returns ErrNotFound when no live row holds id.
+func (r *ParcelRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *ParcelUpdate) (*types.Parcel, error) {
+	if update == nil {
+		update = &ParcelUpdate{}
+	}
+	if update.Version != nil {
+		return nil, fmt.Errorf("update Parcel: UpdateOneIfVersion advances version itself; leave Version unset in update")
+	}
+	return r.updateOne(ctx, id, update, &fenceCondition{
+		column: `version`,
+		bump:   `version = parcel.version + 1`,
+		where:  ` AND version = $%d`,
+		value:  expected,
+	})
+}
+
+// fenceMiss tells apart why a write fenced on a @fenced field matched no row:
+// ErrVersionConflict when a live row holds id at another counter value,
+// ErrNotFound when it does not exist.
+func (r *ParcelRepository) fenceMiss(ctx context.Context, id types.IdentityUUID) error {
+	query := `SELECT 1 FROM parcel WHERE id = $1`
+
+	var exists int
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, id.ToUUID())
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
+	}
+	if err := row.Scan(&exists); err != nil {
+		if err == pgx.ErrNoRows {
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to check Parcel existence: %w", err)
+	}
+	return ErrVersionConflict
+}
+
+func (r *ParcelRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *ParcelUpdate, fence *fenceCondition) (*types.Parcel, error) {
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -1649,11 +1694,14 @@ func (r *ParcelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID,
 
 	// Set updated_by
 
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(parcelFences, setClauses)...)
-
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
+	}
+
+	// Each fence the update's columns advance moves on by one (D119).
+	setClauses = append(setClauses, fenceBumps(parcelFences, setClauses)...)
+	if fence != nil && !fenceAssigned(setClauses, fence.column) {
+		setClauses = append(setClauses, fence.bump)
 	}
 
 	paramNum++
@@ -1664,6 +1712,11 @@ func (r *ParcelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID,
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
+	if fence != nil {
+		paramNum++
+		values = append(values, fence.value)
+		query += fmt.Sprintf(fence.where, paramNum)
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "tracking_code", "weight_grams", "note", "version"`
@@ -1698,6 +1751,9 @@ func (r *ParcelRepository) UpdateOne(ctx context.Context, id types.IdentityUUID,
 		&result.Version,
 	); err != nil {
 		if err == pgx.ErrNoRows {
+			if fence != nil {
+				return nil, r.fenceMiss(ctx, id)
+			}
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)

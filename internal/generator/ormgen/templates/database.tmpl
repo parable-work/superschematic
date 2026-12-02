@@ -450,12 +450,27 @@ var (
 	ErrNotFound        = fmt.Errorf("record not found")
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
-{{- if .HasVersionFences }}
+{{- if or .HasVersionFences .HasFences }}
+{{- if and .HasVersionFences .HasFences }}
+
+	// ErrVersionConflict is returned by UpdateOneIfVersion,
+	// DeleteOneIfVersion, and UpdateOneIf<Field> when the row exists at a
+	// version or fence counter other than the expected one. It wraps
+	// ErrNotFound, so errors.Is(err, ErrNotFound) holds for callers written
+	// before the two were told apart.
+{{- else if .HasVersionFences }}
 
 	// ErrVersionConflict is returned by UpdateOneIfVersion and
 	// DeleteOneIfVersion when the row exists at a version other than the
 	// expected one. It wraps ErrNotFound, so errors.Is(err, ErrNotFound)
 	// holds for callers written before the two were told apart.
+{{- else }}
+
+	// ErrVersionConflict is returned by UpdateOneIf<Field> when the row exists
+	// at a fence counter other than the expected one. It wraps ErrNotFound, so
+	// errors.Is(err, ErrNotFound) holds for callers written before the two
+	// were told apart.
+{{- end }}
 	ErrVersionConflict = fmt.Errorf("%w at the expected version", ErrNotFound)
 {{- end }}
 )

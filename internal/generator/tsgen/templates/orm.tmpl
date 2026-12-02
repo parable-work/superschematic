@@ -246,6 +246,15 @@ export interface {{.Type}}Uses {
 {{- end}}
 }
 {{- end}}
+{{- if and (not .ReadOnly) .Fences}}
+
+/** What an updateOne of {{.Type}} fences on (D119): each @fenced field and the counter value the caller read, which updateOne compares and advances by one ({ expectedFences }). */
+export interface {{.Type}}Fences {
+{{- range .Fences}}
+  readonly {{.Field}}?: number;
+{{- end}}
+}
+{{- end}}
 {{- if .ReadOnly}}
 
 /** The repository of {{.Type}}, with reads alone: its rows are the released rows of {{.ReleasedOf}}, which the graph's release owns and rewrites (D139).{{if .LiveRoot}} Its reads leave out the rows of a soft-deleted root, unless they include deleted rows, and a restore of the root sees them again.{{end}} */
@@ -264,9 +273,10 @@ export type {{.Type}}Repository = {{if .NoUpserts}}WithoutUpserts<{{end}}{{if .S
   {{.Type}}UniqueKey,
   {{.KeyType}},
   {{.Type}}PageKey,
-  {{.Type}}Relations{{if or .Preconditions .CreateBehaviors}},
-  {{if .Preconditions}}{{.Type}}Preconditions{{else}}Readonly<Record<string, unknown>>{{end}}{{end}}{{if .CreateBehaviors}},
-  {{.Type}}CreateBehaviors{{end}}
+  {{.Type}}Relations{{if or .Preconditions .CreateBehaviors .Fences}},
+  {{if .Preconditions}}{{.Type}}Preconditions{{else}}Readonly<Record<string, unknown>>{{end}}{{end}}{{if or .CreateBehaviors .Fences}},
+  {{if .CreateBehaviors}}{{.Type}}CreateBehaviors{{else}}Readonly<Record<string, unknown>>{{end}}{{end}}{{if .Fences}},
+  {{.Type}}Fences{{end}}
 >{{if .NoUpserts}}>{{end}}{{if .Encrypted}} & EncryptedRepository{{end}}{{if .VectorFields}} &
   VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}>{{end}}{{if .Merge}} & MergeableRepository<{{.KeyType}}>{{end}}{{if .Uses}} & {{.Type}}Uses{{end}}{{if .Deadlines}} & BehaviorDeadlines<{{.KeyType}}>{{end}}{{if .Changes}} & BehaviorChanges<{{.KeyType}}>{{end}}{{if .Events}} & BehaviorEvents<{{.KeyType}}>{{end}};
 {{- end}}
@@ -339,7 +349,7 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Fences}}
   fences: [
 {{- range .Fences}}
-    { column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}} },
+    { field: {{jsonString .Field}}, column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}}, constraint: {{jsonString .Constraint}} },
 {{- end}}
   ],
 {{- end}}

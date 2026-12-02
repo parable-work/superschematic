@@ -55,12 +55,14 @@ import (
 )
 
 // tableRows is what the refusals of a table's writes name (D106): the
-// table's type; by column, the member a body sets the column by; and by a
-// foreign key's column, the type of the row it points at.
+// table's type; by column, the member a body sets the column by; by a
+// foreign key's column, the type of the row it points at; and by a @fenced
+// trigger's constraint name, the fence's schema field (D119).
 type tableRows struct {
 	Type    string
 	Members map[string]string
 	Related map[string]string
+	Fences  map[string]string
 }
 {{- range .Tables.Rows }}
 
@@ -79,6 +81,13 @@ var {{ .Var }} = tableRows{
 		{{- end }}
 		{{- end }}
 	},
+{{- if .Fences }}
+	Fences: map[string]string{
+		{{- range .Fences }}
+		{{ printf "%q" .Constraint }}: {{ printf "%q" .Field }},
+		{{- end }}
+	},
+{{- end }}
 }
 {{- end }}
 
@@ -250,6 +259,12 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 		if member, known := rows.Members[refused.ColumnName]; known {
 			return refuseTableMember(member, "required", "required field")
 		}
+	case "23514":
+		// check_violation: a @fenced trigger refuses a write that did not
+		// advance its counter by one (D119), naming <table>_<column>_fence.
+		if field, known := rows.Fences[refused.ConstraintName]; known {
+			return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
+		}
 	}
 	return err
 }
@@ -280,8 +295,15 @@ func tableKeyColumns(detail string) []string {
 // foreign key that restricts it (D106, D42): 409 conflict.
 func tableDeleteError(err error, rows tableRows) error {
 	var refused *pgconn.PgError
-	if errors.As(err, &refused) && refused.Code == "23503" {
-		return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case "23503":
+			return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
+		case "23514":
+			if field, known := rows.Fences[refused.ConstraintName]; known {
+				return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
+			}
+		}
 	}
 	return tableReadError(err, rows)
 }

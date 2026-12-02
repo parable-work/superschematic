@@ -640,6 +640,10 @@ pub const ACCESS_TEAM_MEMBERS: &str = "teamMembers";
 /// (`plan::fence_bumps`); a soft delete carries it in its statement.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Fence {
+    /// The fence's schema field (e.g. `planVersion`), as `expected_fences`
+    /// and 409 responses name it.
+    #[serde(default)]
+    pub field: String,
     /// The fence's column, as a statement names it.
     pub column: String,
     /// The columns a write of which advances the fence, as a statement
@@ -648,6 +652,10 @@ pub struct Fence {
     pub covers: Vec<String>,
     /// The assignment that advances the fence by one.
     pub bump: String,
+    /// The constraint name the fence's database trigger raises
+    /// (`<table>_<column>_fence`).
+    #[serde(default)]
+    pub constraint: String,
 }
 
 /// What a repository reads of the behaviors a table composes (D103): the
@@ -972,6 +980,9 @@ pub struct Constraint {
     pub kind: ConstraintKind,
     /// The columns the database named, unquoted, when it named any.
     pub columns: Vec<String>,
+    /// The constraint name the database reported, when it named one (e.g.
+    /// a `@fenced` trigger's `<table>_<column>_fence`).
+    pub constraint: Option<String>,
     /// The database's message.
     pub message: String,
 }
@@ -1116,10 +1127,26 @@ pub struct WriteOptions {
     /// Fences the write on the row's `_version`: a row that has moved from
     /// it is [`Error::VersionConflict`].
     pub expected_version: Option<i64>,
+    /// Fences `update_one` on one or more `@fenced` counters (D119): each
+    /// entry names a `@fenced` field of the table and the counter value the
+    /// caller read. The update writes only when every named counter still
+    /// holds that value, advancing each by one, and returns
+    /// [`Error::VersionConflict`] when the live row has moved or
+    /// [`Error::NotFound`] when no live row holds the key.
+    pub expected_fences: BTreeMap<String, i64>,
     /// The caller's preconditions (D16, D104), each use's entry by its use
     /// id, which the behaviors' core checks; a table that composes no
     /// behaviors refuses any.
     pub preconditions: Option<Values>,
+}
+
+impl WriteOptions {
+    /// Adds an expected `@fenced` counter value to the write options (D119).
+    #[must_use]
+    pub fn with_fence(mut self, field: impl Into<String>, expected: i64) -> Self {
+        self.expected_fences.insert(field.into(), expected);
+        self
+    }
 }
 
 /// What a create of one row takes beside its fields (#729): `behaviors`,

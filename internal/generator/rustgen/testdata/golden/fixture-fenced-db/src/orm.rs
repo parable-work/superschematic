@@ -666,20 +666,24 @@ pub const POSTGRES: &str = r#"{
       },
       "fences": [
         {
+          "field": "planVersion",
           "column": "plan_version",
           "covers": [
             "address",
             "courier_id"
           ],
-          "bump": "plan_version = delivery.plan_version + 1"
+          "bump": "plan_version = delivery.plan_version + 1",
+          "constraint": "delivery_plan_version_fence"
         },
         {
+          "field": "runVersion",
           "column": "run_version",
           "covers": [
             "attempts",
             "proof"
           ],
-          "bump": "run_version = delivery.run_version + 1"
+          "bump": "run_version = delivery.run_version + 1",
+          "constraint": "delivery_run_version_fence"
         }
       ],
       "uniqueKeys": {
@@ -822,12 +826,14 @@ pub const POSTGRES: &str = r#"{
       "softDelete": true,
       "fences": [
         {
+          "field": "revision",
           "column": "revision",
           "covers": [
             "\"name\"",
             "deleted_at"
           ],
-          "bump": "revision = depot.revision + 1"
+          "bump": "revision = depot.revision + 1",
+          "constraint": "depot_revision_fence"
         }
       ],
       "uniqueKeys": {
@@ -969,8 +975,10 @@ pub const POSTGRES: &str = r#"{
       },
       "fences": [
         {
+          "field": "version",
           "column": "version",
-          "bump": "version = parcel.version + 1"
+          "bump": "version = parcel.version + 1",
+          "constraint": "parcel_version_fence"
         }
       ],
       "uniqueKeys": {
@@ -1470,20 +1478,24 @@ pub const SQLITE: &str = r#"{
       },
       "fences": [
         {
+          "field": "planVersion",
           "column": "plan_version",
           "covers": [
             "address",
             "courier_id"
           ],
-          "bump": "plan_version = delivery.plan_version + 1"
+          "bump": "plan_version = delivery.plan_version + 1",
+          "constraint": "delivery_plan_version_fence"
         },
         {
+          "field": "runVersion",
           "column": "run_version",
           "covers": [
             "attempts",
             "proof"
           ],
-          "bump": "run_version = delivery.run_version + 1"
+          "bump": "run_version = delivery.run_version + 1",
+          "constraint": "delivery_run_version_fence"
         }
       ],
       "uniqueKeys": {
@@ -1626,12 +1638,14 @@ pub const SQLITE: &str = r#"{
       "softDelete": true,
       "fences": [
         {
+          "field": "revision",
           "column": "revision",
           "covers": [
             "\"name\"",
             "deleted_at"
           ],
-          "bump": "revision = depot.revision + 1"
+          "bump": "revision = depot.revision + 1",
+          "constraint": "depot_revision_fence"
         }
       ],
       "uniqueKeys": {
@@ -1773,8 +1787,10 @@ pub const SQLITE: &str = r#"{
       },
       "fences": [
         {
+          "field": "version",
           "column": "version",
-          "bump": "version = parcel.version + 1"
+          "bump": "version = parcel.version + 1",
+          "constraint": "parcel_version_fence"
         }
       ],
       "uniqueKeys": {

@@ -408,3 +408,74 @@ func TestOwnFields(t *testing.T) {
 		t.Errorf("Invoice's own fields = %s, want number", got)
 	}
 }
+
+// A behavior table's @fenced declarations appear in its layout document with
+// unquoted column names (matching Table.Table, Key.Column, Version and Live),
+// because all three rules adapters double-quote every identifier themselves.
+func TestLayoutFencesUnquotedColumns(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema := ir.NewSchema("fenced-behaviors-db", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Generic.Int64"] = &ir.ScalarDef{Name: "Generic.Int64", TypeMappings: map[string]string{"sql": "BIGINT"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+	zero := "0"
+	schema.Types["Ticket"] = &ir.TypeDef{
+		Name:       "Ticket",
+		Role:       ir.RoleDBTable,
+		Optimistic: true,
+		Behaviors:  []ir.BehaviorRef{{Name: "Workflow", Field: "status", Config: json.RawMessage(`{"states":["open","closed"],"transitions":[{"from":"open","to":"closed"}]}`)}},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			// "name" is a SQL reserved keyword quoted by sqlutil as "\"name\"".
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			{Name: "status", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Behavior: &ir.FieldBehavior{Use: "status", Behavior: "Workflow", Field: "status", Value: true}},
+			{Name: "statusEnteredAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true, Behavior: &ir.FieldBehavior{Use: "status", Behavior: "Workflow", Field: "enteredAt"}},
+			{Name: "revision", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, Required: true, Default: &zero},
+			{Name: "rowFence", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, Required: true, Default: &zero},
+			{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}},
+		},
+		Fences: []*ir.Fence{
+			{Field: "revision", Covers: []string{"name", "status", "deletedAt"}},
+			{Field: "rowFence"},
+		},
+	}
+	layout, err := behaviorlayout.Of(schema, reg)
+	if err != nil {
+		t.Fatalf("Of: %v", err)
+	}
+	table := layout.Types["Ticket"]
+	if table == nil {
+		t.Fatal("layout missing Ticket")
+	}
+	want := []behaviorlayout.Fence{
+		{Column: "revision", Covers: []string{"name", "status", "deleted_at"}},
+		{Column: "row_fence"},
+	}
+	if len(table.Fences) != len(want) {
+		t.Fatalf("Fences = %+v, want %+v", table.Fences, want)
+	}
+	for i := range want {
+		if table.Fences[i].Column != want[i].Column {
+			t.Errorf("Fences[%d].Column = %q, want %q", i, table.Fences[i].Column, want[i].Column)
+		}
+		if len(table.Fences[i].Covers) != len(want[i].Covers) {
+			t.Fatalf("Fences[%d].Covers = %q, want %q", i, table.Fences[i].Covers, want[i].Covers)
+		}
+		for j := range want[i].Covers {
+			if table.Fences[i].Covers[j] != want[i].Covers[j] {
+				t.Errorf("Fences[%d].Covers[%d] = %q, want %q", i, j, table.Fences[i].Covers[j], want[i].Covers[j])
+			}
+		}
+	}
+	data, err := json.Marshal(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip behaviorlayout.Layout
+	if err := json.Unmarshal(data, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if len(roundTrip.Types["Ticket"].Fences) != 2 || roundTrip.Types["Ticket"].Fences[0].Covers[0] != "name" {
+		t.Fatalf("round-trip fences = %+v", roundTrip.Types["Ticket"].Fences)
+	}
+}

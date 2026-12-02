@@ -376,6 +376,7 @@ pub fn order_table(type_name: &str, table: &str) -> Table {
         changes: None,
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec: TypeSpec::new(type_name).with(UseSpec::on_field("status", "Workflow", flow())),
     }
 }
@@ -576,6 +577,7 @@ pub fn task_table() -> Table {
         changes: None,
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec,
     }
 }
@@ -796,6 +798,7 @@ pub fn job_table() -> Table {
         changes: None,
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec,
     }
 }
@@ -961,6 +964,7 @@ pub fn store_layout_in(room: &str) -> Layout {
         changes: None,
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec: TypeSpec::new("Booking").with(UseSpec::on_type("OneRoom", json!({"room": room}))),
     };
     let loud = Table {
@@ -1084,6 +1088,7 @@ pub fn probe_table() -> Table {
         }),
         events: None,
         search_queue: None,
+        fences: Vec::new(),
         spec: TypeSpec::new("Probe")
             .with(UseSpec::on_type("Echo", json!({})))
             .with(UseSpec::on_type(

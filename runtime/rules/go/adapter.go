@@ -1325,19 +1325,25 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 			if err != nil {
 				return nil, err
 			}
-			sets := make([]string, 0, len(own)+len(owned)+len(opts.NowColumns)+1)
+			sets := make([]string, 0, len(own)+len(owned)+len(opts.NowColumns)+1+len(table.Fences))
+			assignedCols := make(map[string]bool, len(own)+len(owned)+len(opts.NowColumns))
 			for _, a := range append(own, owned...) {
 				sets = append(sets, quote(a.column)+" = "+bind(a.value))
+				assignedCols[a.column] = true
 			}
 			if mine {
 				for _, column := range opts.NowColumns {
 					sets = append(sets, quote(column)+" = "+stampNow(dialect))
+					assignedCols[column] = true
 				}
 			}
 			// The version moves on with every write, the core's own: on
 			// Postgres @optimistic's trigger sets it to the same value. A
 			// table the layout holds read-only (D152) has none to move.
 			sets = append(sets, versionBump(table)...)
+			// Each @fenced counter covering an assigned column (or every
+			// update when covers is empty) advances by one unless set itself.
+			sets = append(sets, fenceBumps(table.Fences, assignedCols, len(sets) > 0)...)
 			where, err := fencedWhere(table, *write.Key, write.ExpectedVersion, bind)
 			if err != nil {
 				return nil, err
@@ -1353,11 +1359,14 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 			}
 			if mine && opts.SoftDelete != nil {
 				soft := sortedAssignments(opts.SoftDelete)
-				sets := make([]string, 0, len(soft)+1)
+				sets := make([]string, 0, len(soft)+1+len(table.Fences))
+				assignedCols := make(map[string]bool, len(soft))
 				for _, a := range soft {
 					sets = append(sets, quote(a.column)+" = "+bind(a.value))
+					assignedCols[a.column] = true
 				}
 				sets = append(sets, versionBump(table)...)
+				sets = append(sets, fenceBumps(table.Fences, assignedCols, len(sets) > 0)...)
 				where, err := fencedWhere(table, *write.Key, write.ExpectedVersion, bind)
 				if err != nil {
 					return nil, err
@@ -1518,6 +1527,34 @@ func versionBump(table *Table) []string {
 		return nil
 	}
 	return []string{quote(table.Version) + " = " + quote(table.Version) + " + 1"}
+}
+
+// fenceBumps returns the SET assignments that advance @fenced counters on a
+// row update or soft delete (D119): each fence covering an assigned column,
+// or any update when Covers is empty and hasSets is true, unless the write
+// assigns the fence column itself.
+func fenceBumps(fences []Fence, assigned map[string]bool, hasSets bool) []string {
+	if len(fences) == 0 || !hasSets {
+		return nil
+	}
+	var bumps []string
+	for _, fence := range fences {
+		if assigned[fence.Column] {
+			continue
+		}
+		covered := len(fence.Covers) == 0
+		for _, col := range fence.Covers {
+			if assigned[col] {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			q := quote(fence.Column)
+			bumps = append(bumps, q+" = "+q+" + 1")
+		}
+	}
+	return bumps
 }
 
 // rawOrJSON is a row write as the core wrote it, for a message.

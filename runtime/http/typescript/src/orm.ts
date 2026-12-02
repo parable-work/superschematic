@@ -595,12 +595,16 @@ export function audienceConditions(definition: AudienceDefinition, caller: Acces
  * delete and a reseal carry it in their statements.
  */
 export interface FenceDefinition {
+  /** The fence's schema field (e.g. "planVersion"), as expectedFences and 409 responses name it. */
+  readonly field?: string;
   /** The fence's column, as a statement names it. */
   readonly column: string;
   /** The columns a write of which advances the fence, as a statement names them; absent for a fence that counts every update of the row. */
   readonly covers?: readonly string[];
   /** The assignment that advances the fence by one. */
   readonly bump: string;
+  /** The constraint name the fence's database trigger raises (<table>_<column>_fence). */
+  readonly constraint?: string;
 }
 
 /**
@@ -622,6 +626,62 @@ export function fenceBumps(fences: readonly FenceDefinition[] | undefined, sets:
     if (covers.length === 0 ? sets.length > 0 : covers.some(assigned)) bumps.push(fence.bump);
   }
   return bumps;
+}
+
+/** One expected @fenced counter value resolved against a table's definition (D119). */
+interface ExpectedFence {
+  readonly fence: FenceDefinition;
+  readonly column: TableColumn;
+  readonly expected: number;
+}
+
+/**
+ * Resolves options.expectedFences against def's @fenced fields (D119),
+ * refusing unknown names, non-integer values, duplicates, and updates that
+ * also set a CAS-checked fence field.
+ */
+function resolveExpectedFences(def: TableDefinition, expectedFences: Readonly<Record<string, unknown>> | undefined, update: Values): ExpectedFence[] {
+  if (expectedFences === undefined || expectedFences === null) return [];
+  const columnNamed = (unquotedCol: string): TableColumn | undefined => def.columns.find(c => columnKey(c.column) === unquotedCol);
+  const out: ExpectedFence[] = [];
+  const seen = new Set<string>();
+  for (const [name, raw] of Object.entries(expectedFences)) {
+    if (raw === undefined) continue;
+    const fence = (def.fences ?? []).find(f => {
+      if (f.field === name || f.column === name || columnKey(f.column) === name) return true;
+      const col = columnNamed(columnKey(f.column));
+      return col !== undefined && (col.name === name || col.field === name);
+    });
+    if (!fence) {
+      throw new Error(`orm: update ${def.name}: ${JSON.stringify(name)} is not a @fenced field of ${def.name}`);
+    }
+    const column = columnNamed(columnKey(fence.column));
+    if (!column) {
+      throw new Error(`orm: update ${def.name}: fence column ${fence.column} is missing from ${def.name}`);
+    }
+    if (seen.has(fence.column)) {
+      throw new Error(`orm: update ${def.name}: expectedFences names ${column.name} more than once`);
+    }
+    seen.add(fence.column);
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) {
+      throw new Error(`orm: update ${def.name}: expectedFences.${name} must be an integer, not ${JSON.stringify(raw)}`);
+    }
+    if (update && update[column.name] !== undefined) {
+      throw new Error(`orm: update ${def.name}: expectedFences.${name} advances ${column.name} itself; leave ${column.name} unset in update`);
+    }
+    out.push({ fence, column, expected: raw });
+  }
+  return out;
+}
+
+/** Refuses non-empty expectedFences on operations that do not support per-fence CAS. */
+function refuseExpectedFences(tableName: string, expectedFences: Readonly<Record<string, unknown>> | undefined, method: string): void {
+  if (expectedFences === undefined || expectedFences === null) return;
+  for (const value of Object.values(expectedFences)) {
+    if (value !== undefined) {
+      throw new Error(`orm: ${method} of ${tableName} does not take expectedFences; fence updates with updateOne`);
+    }
+  }
 }
 
 /** A to-one relation of a table to another of its database (D90). */
@@ -807,6 +867,14 @@ export class NotFoundError extends Error {
   constructor(message = 'record not found') {
     super(message);
     this.name = 'NotFoundError';
+  }
+}
+
+/** The error of a write fenced on a @fenced counter or version the row has moved from (D119). */
+export class VersionConflictError extends Error {
+  constructor(message = 'record is at another version') {
+    super(message);
+    this.name = 'VersionConflictError';
   }
 }
 
@@ -1134,12 +1202,15 @@ export interface ReadRepository<Row, Filter, OrderField extends string, SortFiel
  * What a write of one row through updateOne or deleteOne takes beside its
  * key and fields: the caller's preconditions (D16, D104), each use's entry
  * by its use id ({ Lease: { token } }), which the behaviors' core checks
- * before it reads the row and each use's guard holds the write to. The
- * generated orm.ts types them per table (<Type>Preconditions); a table that
- * composes no behaviors refuses them.
+ * before it reads the row and each use's guard holds the write to; and on
+ * updateOne, expectedFences (D119), each @fenced field and the counter value
+ * the caller read, which the update compares and advances by one, throwing
+ * VersionConflictError when the live row has moved or NotFoundError when no
+ * live row holds the key.
  */
-export interface WriteOptions<Preconditions = Readonly<Record<string, unknown>>> {
+export interface WriteOptions<Preconditions = Readonly<Record<string, unknown>>, Fences = Readonly<Record<string, number>>> {
   readonly preconditions?: Preconditions;
+  readonly expectedFences?: Fences;
 }
 
 /**
@@ -1170,13 +1241,14 @@ export interface Repository<
   Relations = unknown,
   Preconditions = Readonly<Record<string, unknown>>,
   CreateBehaviors = Readonly<Record<string, unknown>>,
+  Fences = Readonly<Record<string, number>>,
 > extends ReadRepository<Row, Filter, OrderField, SortField, Key, PageKey, Relations> {
   /** Inserts a row; an optional member left unset takes its column's default. options.behaviors are a behavior table's create parameters, by use member (#729). */
   createOne(input: Create, options?: CreateOptions<CreateBehaviors>): Promise<Row>;
   /** Inserts the rows in one statement, DEFAULT for each column a row leaves unset that another sets. */
   createMany(inputs: readonly Create[]): Promise<Row[]>;
-  /** Sets the members update sets, null setting a column NULL, on the live row whose key is id; NotFoundError when there is none. options.preconditions are a behavior table's (D104). */
-  updateOne(id: Key, update: Update, options?: WriteOptions<Preconditions>): Promise<Row>;
+  /** Sets the members update sets, null setting a column NULL, on the live row whose key is id; NotFoundError when there is none, VersionConflictError when an expectedFences counter has moved. */
+  updateOne(id: Key, update: Update, options?: WriteOptions<Preconditions, Fences>): Promise<Row>;
   /** Sets the members update sets on the live rows filter finds, and resolves to how many. */
   updateMany(filter: Filter | null, update: Update): Promise<number>;
   /**
@@ -1303,7 +1375,8 @@ export interface SoftDeleteRepository<
   Relations = unknown,
   Preconditions = Readonly<Record<string, unknown>>,
   CreateBehaviors = Readonly<Record<string, unknown>>,
-> extends Repository<Row, Create, Update, Filter, OrderField, SortField, UniqueKey, Key, PageKey, Relations, Preconditions, CreateBehaviors> {
+  Fences = Readonly<Record<string, number>>,
+> extends Repository<Row, Create, Update, Filter, OrderField, SortField, UniqueKey, Key, PageKey, Relations, Preconditions, CreateBehaviors, Fences> {
   /** Removes the row whose key is id, deleted or not; NotFoundError when there is none. */
   hardDeleteOne(id: Key): Promise<void>;
 }
@@ -2690,18 +2763,38 @@ class TableRepository implements PlainRepository<Values> {
   async updateOne(id: unknown, update: Values, options: WriteOptions = {}): Promise<Values> {
     // A row the caller may not write is not there (D156).
     await this.requireReach(id, true);
-    if (this.behaviors) return this.atomically(repo => repo.updateThroughCore(id, update, options.preconditions));
+    const fences = resolveExpectedFences(this.def, options.expectedFences, update);
+    if (this.behaviors) return this.atomically(repo => repo.updateThroughCore(id, update, options.preconditions, fences));
     this.refusePreconditions(options.preconditions);
     const args: unknown[] = [];
     const sets = this.setClauses(this.sealedUpdate(update, id, 'update'), args, true);
     if (sets.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
     // Each fence the assignments advance, their stamps among them (D119).
     sets.push(...fenceBumps(this.def.fences, sets));
-    args.push(this.encode(id, this.keyColumn(), 'key'));
+    for (const { fence } of fences) {
+      if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
+    }
+    const encodedKey = this.encode(id, this.keyColumn(), 'key');
+    args.push(encodedKey);
     const s = this.def.statements;
-    const text = fill(s.update, sets.join(', '), args.length) + s.live + s.returning;
+    let text = fill(s.update, sets.join(', '), args.length);
+    for (const { fence, column, expected } of fences) {
+      args.push(this.encode(expected, column, 'expectedFences'));
+      text += ` AND ${fence.column} = ${fill(this.clauses.placeholder, args.length)}`;
+    }
+    text += s.live + s.returning;
     const { rows } = await run(this.runner, text, args);
-    if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    if (rows.length === 0) {
+      if (fences.length > 0) {
+        const exists = await run(
+          this.runner,
+          `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${s.live}`,
+          [encodedKey]
+        );
+        if (exists.rows.length > 0) throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
+      }
+      throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    }
     this.wakeSearch(1);
     return this.decode(rows[0]!);
   }
@@ -3331,6 +3424,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async deleteOne(id: unknown, options: WriteOptions = {}): Promise<void> {
+    refuseExpectedFences(this.def.name, options.expectedFences, 'deleteOne');
     await this.requireReach(id, true);
     if (this.behaviors) return this.atomically(repo => repo.deleteThroughCore(id, options.preconditions));
     this.refusePreconditions(options.preconditions);
@@ -3639,13 +3733,38 @@ class TableRepository implements PlainRepository<Values> {
     return params;
   }
 
-  /** updateOne through the core, in a transaction (this repository's), presenting the caller's preconditions. */
-  private async updateThroughCore(id: unknown, update: Values, preconditions?: Readonly<Record<string, unknown>>): Promise<Values> {
+  /** updateOne through the core, in a transaction (this repository's), presenting the caller's preconditions and any expectedFences (D119). */
+  private async updateThroughCore(
+    id: unknown,
+    update: Values,
+    preconditions?: Readonly<Record<string, unknown>>,
+    fences: readonly ExpectedFence[] = []
+  ): Promise<Values> {
+    if (fences.length > 0) {
+      const cols = fences.map(f => f.fence.column).join(', ');
+      const lock = this.orm.dialect === 'sqlite' ? '' : ' FOR UPDATE';
+      const encodedKey = this.encode(id, this.keyColumn(), 'key');
+      const current = await run(
+        this.runner,
+        `SELECT ${cols} FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${this.def.statements.live}${lock}`,
+        [encodedKey]
+      );
+      if (current.rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+      for (const { fence, column, expected } of fences) {
+        const stored = Number(current.rows[0]![columnKey(fence.column)]);
+        if (stored !== expected) {
+          throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
+        }
+      }
+    }
     const sealed = this.sealedUpdate(update, id, 'update');
     const patch = this.coreOwn(sealed);
     const ownColumns = this.updateColumns(sealed);
     const nowColumns = this.nowColumns();
     if (Object.keys(patch).length === 0 && Object.keys(ownColumns).length === 0 && nowColumns.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
+    for (const { fence, column, expected } of fences) {
+      ownColumns[columnKey(fence.column)] = this.encode(expected + 1, column, 'expectedFences');
+    }
     try {
       await runUpdate(this.rulesHost(), this.def.name, this.wireKey(id), patch, this.caller(), { ownColumns, nowColumns, preconditions });
     } catch (error) {

@@ -59,6 +59,8 @@ type DeliveryRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *types.Delivery, on DeliveryUniqueKey, update *DeliveryUpdate, opts *UpsertOptions) (UpsertResult[*types.Delivery], error)
 	UpsertMany(ctx context.Context, inputs []*types.Delivery, on DeliveryUniqueKey, update DeliveryFields, opts *UpsertOptions) ([]UpsertResult[*types.Delivery], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *DeliveryUpdate) (*types.Delivery, error)
+	UpdateOneIfPlanVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DeliveryUpdate) (*types.Delivery, error)
+	UpdateOneIfRunVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DeliveryUpdate) (*types.Delivery, error)
 	UpdateMany(ctx context.Context, filter *DeliveryFilter, update *DeliveryUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *DeliveryFilter) (int, error)
@@ -86,6 +88,7 @@ type DepotRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *types.Depot, on DepotUniqueKey, update *DepotUpdate, opts *UpsertOptions) (UpsertResult[*types.Depot], error)
 	UpsertMany(ctx context.Context, inputs []*types.Depot, on DepotUniqueKey, update DepotFields, opts *UpsertOptions) ([]UpsertResult[*types.Depot], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate) (*types.Depot, error)
+	UpdateOneIfRevision(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *DepotUpdate) (*types.Depot, error)
 	UpdateMany(ctx context.Context, filter *DepotFilter, update *DepotUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *DepotFilter) (int, error)
@@ -114,6 +117,7 @@ type ParcelRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *types.Parcel, on ParcelUniqueKey, update *ParcelUpdate, opts *UpsertOptions) (UpsertResult[*types.Parcel], error)
 	UpsertMany(ctx context.Context, inputs []*types.Parcel, on ParcelUniqueKey, update ParcelFields, opts *UpsertOptions) ([]UpsertResult[*types.Parcel], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ParcelUpdate) (*types.Parcel, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expected types.GenericInt64, update *ParcelUpdate) (*types.Parcel, error)
 	UpdateMany(ctx context.Context, filter *ParcelFilter, update *ParcelUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *ParcelFilter) (int, error)
@@ -442,6 +446,14 @@ func (r *NoOpDeliveryRepository) UpdateOne(_ context.Context, _ types.IdentityUU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpDeliveryRepository) UpdateOneIfPlanVersion(_ context.Context, _ types.IdentityUUID, _ types.GenericInt64, _ *DeliveryUpdate) (*types.Delivery, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpDeliveryRepository) UpdateOneIfRunVersion(_ context.Context, _ types.IdentityUUID, _ types.GenericInt64, _ *DeliveryUpdate) (*types.Delivery, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpDeliveryRepository) UpdateMany(_ context.Context, _ *DeliveryFilter, _ *DeliveryUpdate) (int, error) {
 	return 0, nil
 }
@@ -521,6 +533,10 @@ func (r *NoOpDepotRepository) UpsertMany(_ context.Context, inputs []*types.Depo
 }
 
 func (r *NoOpDepotRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *DepotUpdate) (*types.Depot, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpDepotRepository) UpdateOneIfRevision(_ context.Context, _ types.IdentityUUID, _ types.GenericInt64, _ *DepotUpdate) (*types.Depot, error) {
 	return nil, ErrNotFound
 }
 
@@ -607,6 +623,10 @@ func (r *NoOpParcelRepository) UpsertMany(_ context.Context, inputs []*types.Par
 }
 
 func (r *NoOpParcelRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *ParcelUpdate) (*types.Parcel, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpParcelRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ types.GenericInt64, _ *ParcelUpdate) (*types.Parcel, error) {
 	return nil, ErrNotFound
 }
 

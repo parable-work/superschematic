@@ -55,6 +55,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,6 +359,48 @@ func TestFencesOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "PRE
 	// A table with no fence is written as before.
 	if _, err := db.Courier.UpdateOne(ctx, *ada.Id, &CourierUpdate{Name: text("Ada L.")}); err != nil {
 		t.Fatalf("update the courier: %v", err)
+	}
+
+	// Per-fence compare-and-set (UpdateOneIf<Field>, D119): succeeds at the
+	// expected counter, advances it once, returns ErrVersionConflict on a
+	// stale counter, returns ErrNotFound on a missing or deleted row, and
+	// refuses setting the checked fence field in update.
+	casDelivery, err := db.Delivery.CreateOne(ctx, &types.Delivery{Address: "10 CAS Way"})
+	if err != nil {
+		t.Fatalf("create cas delivery: %v", err)
+	}
+	casID := *casDelivery.Id
+	got, err := db.Delivery.UpdateOneIfPlanVersion(ctx, casID, 0, &DeliveryUpdate{Address: text("11 CAS Way")})
+	if err != nil {
+		t.Fatalf("UpdateOneIfPlanVersion(0): %v", err)
+	}
+	if got.PlanVersion != 1 || got.RunVersion != 0 || got.Address != "11 CAS Way" {
+		t.Fatalf("UpdateOneIfPlanVersion(0) = %+v, want planVersion=1 runVersion=0", got)
+	}
+	if _, err := db.Delivery.UpdateOneIfPlanVersion(ctx, casID, 0, &DeliveryUpdate{Address: text("12 CAS Way")}); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale UpdateOneIfPlanVersion(0) = %v, want ErrVersionConflict", err)
+	}
+	// Uncovered field update still advances the checked fence once.
+	got, err = db.Delivery.UpdateOneIfPlanVersion(ctx, casID, 1, &DeliveryUpdate{Note: text("gate 4")})
+	if err != nil || got.PlanVersion != 2 || got.RunVersion != 0 {
+		t.Fatalf("uncovered UpdateOneIfPlanVersion(1) = %+v, %v; want planVersion=2", got, err)
+	}
+	// Setting the checked fence field in update is refused.
+	if _, err := db.Delivery.UpdateOneIfPlanVersion(ctx, casID, 2, &DeliveryUpdate{Address: text("13 CAS Way"), PlanVersion: count(3)}); err == nil || !strings.Contains(err.Error(), "leave PlanVersion unset") {
+		t.Fatalf("UpdateOneIfPlanVersion setting PlanVersion = %v, want refusal", err)
+	}
+	// Independent fence (runVersion) still succeeds at 0.
+	got, err = db.Delivery.UpdateOneIfRunVersion(ctx, casID, 0, &DeliveryUpdate{Attempts: count(1)})
+	if err != nil || got.PlanVersion != 2 || got.RunVersion != 1 {
+		t.Fatalf("UpdateOneIfRunVersion(0) = %+v, %v; want (2, 1)", got, err)
+	}
+	// Missing key returns ErrNotFound, NOT ErrVersionConflict.
+	if _, err := db.Delivery.UpdateOneIfPlanVersion(ctx, types.NewUUID(), 0, &DeliveryUpdate{Address: text("missing")}); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("missing UpdateOneIfPlanVersion = %v, want plain ErrNotFound", err)
+	}
+	// Soft-deleted Depot returns ErrNotFound, NOT ErrVersionConflict.
+	if _, err := db.Depot.UpdateOneIfRevision(ctx, north, 2, &DepotUpdate{Name: text("Ghost Yard")}); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("deleted UpdateOneIfRevision = %v, want plain ErrNotFound", err)
 	}
 }
 `

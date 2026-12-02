@@ -1297,3 +1297,78 @@ func TestParseLayout(t *testing.T) {
 	}()
 	rules.MustParseLayout([]byte(`{}`))
 }
+
+// A behavior table's @fenced counters advance on row updates (own fields and
+// behavior-owned fields) and soft deletes, skip double-setting when OwnColumns
+// sets the fence column directly, and satisfy a database fence trigger (D119).
+func TestBehaviorTableFencesAdvanceOnUpdateAndSoftDelete(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		types := db.ColumnTypes()
+		db.Exec(t, fmt.Sprintf(
+			`CREATE TABLE "order" (id %s, title TEXT NOT NULL, note TEXT, status TEXT NOT NULL, status_entered_at %s NOT NULL, revision BIGINT NOT NULL DEFAULT 0, row_fence BIGINT NOT NULL DEFAULT 0, deleted_at %s, _version %s)`,
+			types.Key, types.Timestamp, types.Timestamp, types.Version,
+		))
+		if db.Dialect == rules.DialectSQLite {
+			db.Exec(t, `CREATE TRIGGER trg_order_revision_fence AFTER UPDATE ON "order"
+WHEN (NEW.title IS NOT OLD.title OR NEW.status IS NOT OLD.status OR NEW.deleted_at IS NOT OLD.deleted_at)
+  AND (NEW.revision IS NULL OR NEW.revision != OLD.revision + 1)
+BEGIN SELECT RAISE(ABORT, 'order.revision is fenced: expected +1'); END;`)
+		}
+		layout := orderLayout("string", true)
+		table := layout.Types["Order"]
+		table.Own = append(table.Own,
+			rules.Column{Field: "note", Column: "note", Type: "string"},
+			rules.Column{Field: "revision", Column: "revision", Type: "Generic.Int64"},
+			rules.Column{Field: "rowFence", Column: "row_fence", Type: "Generic.Int64"},
+		)
+		table.Fences = []rules.Fence{
+			{Column: "revision", Covers: []string{"title", "status", "deleted_at"}},
+			{Column: "row_fence"},
+		}
+		counters := func() (int64, int64) {
+			rows := db.Rows(t, `SELECT revision, row_fence FROM "order" WHERE id = 'o1'`)
+			if len(rows) != 1 {
+				t.Fatalf("rows = %v, want 1", rows)
+			}
+			var rev, rf int64
+			fmt.Sscan(fmt.Sprint(rows[0][0]), &rev)
+			fmt.Sscan(fmt.Sprint(rows[0][1]), &rf)
+			return rev, rf
+		}
+		err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			ctx := context.Background()
+			if _, err := rules.RunCreate(ctx, host, "Order", map[string]any{"title": "Desk"}, alice, &rules.CreateOptions{ID: "o1"}); err != nil {
+				return err
+			}
+			// Uncovered own field leaves revision alone, bumps row_fence.
+			if err := rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"note": "fragile"}, alice, nil); err != nil {
+				return err
+			}
+			// Covered own field bumps both revision and row_fence.
+			if err := rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"title": "Oak Desk"}, alice, nil); err != nil {
+				return err
+			}
+			// Covered behavior-owned field (status) bumps both revision and row_fence.
+			if _, err := rules.RunOperation(ctx, host, "Order", "o1", "status", "transition", map[string]any{"to": "paid"}, alice, nil); err != nil {
+				return err
+			}
+			// Explicit OwnColumns setting revision (e.g. CAS) writes it once without double-bumping.
+			if err := rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"note": "boxed"}, alice, &rules.ExecuteOptions{
+				OwnColumns: map[string]any{"note": "boxed", "revision": int64(3)},
+			}); err != nil {
+				return err
+			}
+			// Soft delete touches deleted_at (covered by revision) and bumps both fences.
+			return rules.RunDelete(ctx, host, "Order", "o1", alice, &rules.ExecuteOptions{
+				SoftDelete: map[string]any{"deleted_at": at(db, 9000)},
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev, rf := counters()
+		if rev != 4 || rf != 5 {
+			t.Errorf("counters after writes = (revision=%d, row_fence=%d), want (4, 5)", rev, rf)
+		}
+	})
+}
