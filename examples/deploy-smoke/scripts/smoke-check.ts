@@ -9,10 +9,12 @@
 // --environment reads the site's public address from a resolved
 // environment, its node outputs filled in from `stack outputs`.
 //
-// It needs nothing but Bun: fetch, with the session cookie kept by hand,
-// since the gcp target without a domain serves the origin over HTTP, where
-// a browser keeps no Secure cookie and the identity runtime sets one
-// (D91). The administrator is SMOKE_ADMIN_LOGIN (admin@smoke.test unless
+// It needs nothing but Bun: fetch, with the session cookie kept by hand.
+// Both Gcp (under its domain, with a Google-managed certificate) and
+// Cloudflare serve the origin over HTTPS, where the identity runtime sets
+// a Secure __Host-session cookie that a browser keeps (D91, D97); Dev runs
+// over plain HTTP under stack dev with a non-Secure session cookie. The
+// administrator is SMOKE_ADMIN_LOGIN (admin@smoke.test unless
 // set) with SMOKE_ADMIN_PASSWORD: registered as the database's first user
 // on a fresh database, and signed in on one an earlier run left. Each run
 // registers a member of its own, and names its line items with a prefix

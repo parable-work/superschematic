@@ -6973,7 +6973,7 @@
         "type": "cloudflare:index/accountToken:AccountToken",
         "properties": {
           "accountId": "0123456789abcdef0123456789abcdef",
-          "name": "smoke-stack-cloudflare-smoke-api-sync-all-linked-accounts-smoke-files",
+          "name": "smoke-stack-cloudflare-smoke-api-sync-all-linked-accoun-b6652bd",
           "policies": [
             {
               "effect": "allow",

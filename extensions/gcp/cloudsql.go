@@ -68,6 +68,10 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if n, ok := d.Settings["diskSize"]; ok {
 		settings["diskSize"] = n
 	}
+	migrator := migratorUser(env.Stack, v.project)
+	if err := checkPostgresUser("the migrator IAM database user of "+d.Name, migrator, accountID(env.Stack, "migrator"), v.project, "the stack"); err != nil {
+		return registry.Lowered{}, err
+	}
 	inherited := len(env.Parameters) > 0
 	out := registry.Lowered{Resources: []*ir.Resource{{
 		ID:        instance,
@@ -88,7 +92,7 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 		Properties: map[string]any{
 			"project":        v.project,
 			"instance":       ir.Output{Resource: instance, Name: "name"},
-			"name":           migratorUser(env.Stack, v.project),
+			"name":           migrator,
 			"type":           "CLOUD_IAM_SERVICE_ACCOUNT",
 			"databaseRoles":  []any{"cloudsqlsuperuser"},
 			"deletionPolicy": "ABANDON",
@@ -97,8 +101,8 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	for _, svc := range d.Services {
 		// A database is named after its DB service, shortened when over
 		// Postgres's 63 characters (D97).
-		name, _ := fitted(env, snake(svc.Name), "_", 63)
-		if err := checkLength("the database name of "+svc.Name, name, 1, 63, "the DB service"); err != nil {
+		name, _ := fitted(env, snake(svc.Name), "_", postgresIdentifierMax)
+		if err := checkLength("the database name of "+svc.Name, name, 1, postgresIdentifierMax, "the DB service"); err != nil {
 			return registry.Lowered{}, err
 		}
 		out.Resources = append(out.Resources, &ir.Resource{

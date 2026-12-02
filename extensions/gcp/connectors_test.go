@@ -367,3 +367,94 @@ func TestAccountIDLength(t *testing.T) {
 		t.Fatalf("err = %v, want the service account id refused for its length", err)
 	}
 }
+
+// TestIAMDatabaseUserLength checks that Cloud SQL IAM database users
+// (<account>@<project>.iam) are checked against Postgres's 63-byte
+// identifier limit for both workload accounts (plain and parameterized)
+// and the stack's migrator account (D97).
+func TestIAMDatabaseUserLength(t *testing.T) {
+	reg := assemble(t)
+	project30 := "a-thirty-character-gcp-project"
+	if len(project30) != 30 {
+		t.Fatalf("len(project30) = %d, want 30", len(project30))
+	}
+	withProject := func(s *ir.Stack, project string) *ir.Stack {
+		for _, env := range s.Environments {
+			if env.Values != nil {
+				env.Values["project"] = project
+			}
+		}
+		return s
+	}
+
+	t.Run("plain workload account at 63 bytes passes and past 63 refuses", func(t *testing.T) {
+		renameOrders := func(name string) *ir.Stack {
+			s := withProject(shop(), project30)
+			s.Deployables[0].Name = name
+			for _, env := range s.Environments {
+				for _, set := range env.Settings {
+					if set.Of.Deployable == "Orders" {
+						set.Of.Deployable = name
+					}
+				}
+			}
+			return s
+		}
+		// 28-char account + "@" + 30-char project + ".iam" = 63 bytes.
+		ok28 := strings.Repeat("o", 28)
+		if _, err := stack.Resolve(reg, stack.Input{Stack: renameOrders(ok28), Services: stacktest.AcmeShop(), Environment: "Staging"}); err != nil {
+			t.Fatalf("63-byte workload IAM user failed: %v", err)
+		}
+		// 29-char account + "@" + 30-char project + ".iam" = 64 bytes.
+		bad29 := strings.Repeat("o", 29)
+		_, err := stack.Resolve(reg, stack.Input{Stack: renameOrders(bad29), Services: stacktest.AcmeShop(), Environment: "Staging"})
+		if err == nil || !strings.Contains(err.Error(), bad29) || !strings.Contains(err.Error(), project30) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+			t.Fatalf("64-byte workload IAM user err = %v, want refusal naming account, project and 63-byte Postgres limit", err)
+		}
+	})
+
+	t.Run("shortened 30-char job account in 30-char project refuses", func(t *testing.T) {
+		s := withProject(shop(), project30)
+		_, err := stack.Resolve(reg, stack.Input{Stack: s, Services: longNamesShop(), Environment: "Staging"})
+		if err == nil || !strings.Contains(err.Error(), project30) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+			t.Fatalf("65-byte shortened job IAM user err = %v, want refusal naming project and 63-byte Postgres limit", err)
+		}
+	})
+
+	t.Run("parameterized workload account leaves room within 63 bytes", func(t *testing.T) {
+		// In Preview (parameter pr), shop-orders-fulfil-orders (25 chars) + "-pr" (3) = 28 literal chars.
+		// With a 24-char project: 28 + 1 + 24 + 4 = 57 literal bytes; 57 + 6 = 63 (ok).
+		project24 := "a-24-char-gcp-project-id"
+		if len(project24) != 24 {
+			t.Fatalf("len(project24) = %d, want 24", len(project24))
+		}
+		if _, err := stack.Resolve(reg, stack.Input{Stack: withProject(shop(), project24), Services: stacktest.AcmeShop(), Environment: "Preview"}); err != nil {
+			t.Fatalf("57-byte parameterized workload IAM user (63 with room) failed: %v", err)
+		}
+		// With a 25-char project: 28 + 1 + 25 + 4 = 58 literal bytes; 58 + 6 = 64 > 63 (refused).
+		project25 := "a-25-char-gcp-project-id0"
+		if len(project25) != 25 {
+			t.Fatalf("len(project25) = %d, want 25", len(project25))
+		}
+		_, err := stack.Resolve(reg, stack.Input{Stack: withProject(shop(), project25), Services: stacktest.AcmeShop(), Environment: "Preview"})
+		if err == nil || !strings.Contains(err.Error(), "shop-orders-fulfil-orders-pr<pr>") || !strings.Contains(err.Error(), project25) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+			t.Fatalf("58-byte parameterized workload IAM user err = %v, want refusal naming account, project and 63-byte Postgres limit", err)
+		}
+	})
+
+	t.Run("migrator user at 63 bytes passes and past 63 refuses", func(t *testing.T) {
+		// 19-char stack -> accountID(..., "migrator") is 28 chars -> 28 + 1 + 30 + 4 = 63 bytes.
+		sOK := withProject(shop(), project30)
+		sOK.Name = strings.Repeat("s", 19)
+		if _, err := stack.Resolve(reg, stack.Input{Stack: sOK, Services: stacktest.AcmeShop(), Environment: "Staging"}); err != nil {
+			t.Fatalf("63-byte migrator IAM user failed: %v", err)
+		}
+		// Long stack shortens to 21 chars + "-migrator" = 30 chars -> 30 + 1 + 30 + 4 = 65 bytes.
+		sBad := withProject(shop(), project30)
+		sBad.Name = "FinancesProductionStackOfTheHousehold"
+		_, err := stack.Resolve(reg, stack.Input{Stack: sBad, Services: stacktest.AcmeShop(), Environment: "Staging"})
+		if err == nil || !strings.Contains(err.Error(), "-migrator") || !strings.Contains(err.Error(), project30) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+			t.Fatalf("65-byte migrator IAM user err = %v, want refusal naming migrator account, project and 63-byte Postgres limit", err)
+		}
+	})
+}

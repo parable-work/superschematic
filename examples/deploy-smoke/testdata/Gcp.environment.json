@@ -8,6 +8,34 @@
     "project": "superschematic-smoke",
     "region": "us-central1"
   },
+  "domain": "smoke.example.dev",
+  "dns": {
+    "platform": "gcp.clouddns",
+    "records": [
+      {
+        "name": "smoke-web.smoke.example.dev",
+        "type": "A",
+        "value": {
+          "$output": {
+            "resource": "smoke-web.address",
+            "name": "address"
+          }
+        },
+        "deployable": "smoke-web"
+      },
+      {
+        "name": "_acme-challenge.smoke-web.smoke.example.dev",
+        "type": "CNAME",
+        "value": {
+          "$output": {
+            "resource": "smoke-web.dns-authorization",
+            "name": "dnsResourceRecords[0].data"
+          }
+        },
+        "deployable": "smoke-web"
+      }
+    ]
+  },
   "deployables": [
     {
       "name": "smoke-api",
@@ -983,45 +1011,14 @@
       },
       "exposed": true,
       "resourceName": "smoke-web",
-      "address": {
-        "$concat": [
-          "http://",
-          {
-            "$output": {
-              "resource": "smoke-web.address",
-              "name": "address"
-            }
-          }
-        ]
-      },
-      "publicAddress": {
-        "$concat": [
-          "http://",
-          {
-            "$output": {
-              "resource": "smoke-web.address",
-              "name": "address"
-            }
-          }
-        ]
-      },
+      "address": "https://smoke-web.smoke.example.dev",
+      "publicAddress": "https://smoke-web.smoke.example.dev",
       "bindings": [
         {
           "field": "smoke-api",
           "source": "derived",
           "value": {
-            "url": {
-              "$concat": [
-                "http://",
-                {
-                  "$output": {
-                    "resource": "smoke-web.address",
-                    "name": "address"
-                  }
-                },
-                "/api/smoke-api"
-              ]
-            }
+            "url": "https://smoke-web.smoke.example.dev/api/smoke-api"
           },
           "edge": "site:smoke-web->smoke-api"
         }
@@ -1308,6 +1305,58 @@
   ],
   "resources": {
     "resources": [
+      {
+        "id": "dns.smoke-web.a",
+        "type": "gcp:dns/recordSet:RecordSet",
+        "properties": {
+          "managedZone": "smoke-example-dev",
+          "name": "smoke-web.smoke.example.dev.",
+          "project": "superschematic-smoke",
+          "rrdatas": [
+            {
+              "$output": {
+                "resource": "smoke-web.address",
+                "name": "address"
+              }
+            }
+          ],
+          "ttl": 300,
+          "type": "A"
+        },
+        "dependsOn": [
+          "smoke-web.address"
+        ],
+        "phase": "exposure",
+        "owners": [
+          "dns"
+        ]
+      },
+      {
+        "id": "dns.smoke-web.cname",
+        "type": "gcp:dns/recordSet:RecordSet",
+        "properties": {
+          "managedZone": "smoke-example-dev",
+          "name": "_acme-challenge.smoke-web.smoke.example.dev.",
+          "project": "superschematic-smoke",
+          "rrdatas": [
+            {
+              "$output": {
+                "resource": "smoke-web.dns-authorization",
+                "name": "dnsResourceRecords[0].data"
+              }
+            }
+          ],
+          "ttl": 300,
+          "type": "CNAME"
+        },
+        "dependsOn": [
+          "smoke-web.dns-authorization"
+        ],
+        "phase": "exposure",
+        "owners": [
+          "dns"
+        ]
+      },
       {
         "id": "smoke-api-alert-reactions.account",
         "type": "gcp:serviceaccount/account:Account",
@@ -4319,6 +4368,90 @@
         ]
       },
       {
+        "id": "smoke-web.certificate",
+        "type": "gcp:certificatemanager/certificate:Certificate",
+        "properties": {
+          "managed": {
+            "dnsAuthorizations": [
+              {
+                "$output": {
+                  "resource": "smoke-web.dns-authorization",
+                  "name": "id"
+                }
+              }
+            ],
+            "domains": [
+              "smoke-web.smoke.example.dev"
+            ]
+          },
+          "name": "smoke-web-cert",
+          "project": "superschematic-smoke"
+        },
+        "dependsOn": [
+          "smoke-web.dns-authorization"
+        ],
+        "phase": "exposure",
+        "owners": [
+          "smoke-web"
+        ]
+      },
+      {
+        "id": "smoke-web.certificate-map",
+        "type": "gcp:certificatemanager/certificateMap:CertificateMap",
+        "properties": {
+          "name": "smoke-web-certs",
+          "project": "superschematic-smoke"
+        },
+        "phase": "exposure",
+        "owners": [
+          "smoke-web"
+        ]
+      },
+      {
+        "id": "smoke-web.certificate-map-entry",
+        "type": "gcp:certificatemanager/certificateMapEntry:CertificateMapEntry",
+        "properties": {
+          "certificates": [
+            {
+              "$output": {
+                "resource": "smoke-web.certificate",
+                "name": "id"
+              }
+            }
+          ],
+          "hostname": "smoke-web.smoke.example.dev",
+          "map": {
+            "$output": {
+              "resource": "smoke-web.certificate-map",
+              "name": "name"
+            }
+          },
+          "name": "smoke-web-certs-host",
+          "project": "superschematic-smoke"
+        },
+        "dependsOn": [
+          "smoke-web.certificate",
+          "smoke-web.certificate-map"
+        ],
+        "phase": "exposure",
+        "owners": [
+          "smoke-web"
+        ]
+      },
+      {
+        "id": "smoke-web.dns-authorization",
+        "type": "gcp:certificatemanager/dnsAuthorization:DnsAuthorization",
+        "properties": {
+          "domain": "smoke-web.smoke.example.dev",
+          "name": "smoke-web-dns-auth",
+          "project": "superschematic-smoke"
+        },
+        "phase": "exposure",
+        "owners": [
+          "smoke-web"
+        ]
+      },
+      {
         "id": "smoke-web.forwarding-rule",
         "type": "gcp:compute/globalForwardingRule:GlobalForwardingRule",
         "properties": {
@@ -4330,19 +4463,19 @@
           },
           "ipProtocol": "TCP",
           "loadBalancingScheme": "EXTERNAL_MANAGED",
-          "name": "smoke-web-http",
-          "portRange": "80",
+          "name": "smoke-web-https",
+          "portRange": "443",
           "project": "superschematic-smoke",
           "target": {
             "$output": {
-              "resource": "smoke-web.http-proxy",
+              "resource": "smoke-web.https-proxy",
               "name": "id"
             }
           }
         },
         "dependsOn": [
           "smoke-web.address",
-          "smoke-web.http-proxy"
+          "smoke-web.https-proxy"
         ],
         "phase": "exposure",
         "owners": [
@@ -4350,10 +4483,21 @@
         ]
       },
       {
-        "id": "smoke-web.http-proxy",
-        "type": "gcp:compute/targetHttpProxy:TargetHttpProxy",
+        "id": "smoke-web.https-proxy",
+        "type": "gcp:compute/targetHttpsProxy:TargetHttpsProxy",
         "properties": {
-          "name": "smoke-web-http",
+          "certificateMap": {
+            "$concat": [
+              "//certificatemanager.googleapis.com/",
+              {
+                "$output": {
+                  "resource": "smoke-web.certificate-map",
+                  "name": "id"
+                }
+              }
+            ]
+          },
+          "name": "smoke-web-https",
           "project": "superschematic-smoke",
           "urlMap": {
             "$output": {
@@ -4363,6 +4507,8 @@
           }
         },
         "dependsOn": [
+          "smoke-web.certificate-map",
+          "smoke-web.certificate-map-entry",
           "smoke-web.url-map"
         ],
         "phase": "exposure",
@@ -4721,8 +4867,14 @@
     {
       "step": "exposure",
       "resources": [
+        "dns.smoke-web.a",
+        "dns.smoke-web.cname",
+        "smoke-web.certificate",
+        "smoke-web.certificate-map",
+        "smoke-web.certificate-map-entry",
+        "smoke-web.dns-authorization",
         "smoke-web.forwarding-rule",
-        "smoke-web.http-proxy"
+        "smoke-web.https-proxy"
       ]
     }
   ]

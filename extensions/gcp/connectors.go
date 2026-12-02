@@ -49,8 +49,13 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}
 	// A service account's Postgres user is its email without
 	// `.gserviceaccount.com`. The account's id is the server's, the job's
-	// or the worker's name (lowerWorkload).
+	// or the worker's name (lowerWorkload). Check it against Postgres's
+	// 63-byte identifier limit (D97): a 30-character account in a
+	// 30-character project reaches 65 bytes.
 	user := join(from.ResourceName, "@", v.project, ".iam")
+	if err := checkPostgresUser("the IAM database user of "+from.Name, user, from.ResourceName, v.project, renameOf(from)); err != nil {
+		return registry.Connected{}, err
+	}
 	return registry.Connected{
 		Resources: []*ir.Resource{
 			grant("cloudsql-client", "roles/cloudsql.client"),

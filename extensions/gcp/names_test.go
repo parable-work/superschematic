@@ -202,6 +202,46 @@ func TestCIAccountNames(t *testing.T) {
 	}
 }
 
+// TestCheckPostgresUser: an IAM database user (<account>@<project>.iam) is
+// allowed up to Postgres's 63-byte identifier limit, and under a parameter
+// must also leave parameterRoom bytes for parameter values (D97).
+func TestCheckPostgresUser(t *testing.T) {
+	project := "a-thirty-character-gcp-project"
+	if len(project) != 30 {
+		t.Fatalf("len(project) = %d, want 30", len(project))
+	}
+	account28 := strings.Repeat("a", 28) // 28 + 1 + 30 + 4 = 63
+	account29 := strings.Repeat("a", 29) // 29 + 1 + 30 + 4 = 64
+	account30 := strings.Repeat("a", 30) // 30 + 1 + 30 + 4 = 65
+	if err := checkPostgresUser("user", join(account28, "@", project, ".iam"), account28, project, "the deployable"); err != nil {
+		t.Errorf("63-byte plain user refused: %v", err)
+	}
+	for _, acct := range []string{account29, account30} {
+		err := checkPostgresUser("user", join(acct, "@", project, ".iam"), acct, project, "the deployable")
+		if err == nil || !strings.Contains(err.Error(), acct) || !strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+			t.Errorf("plain user for %d-char account = %v, want refusal naming account, project and 63-byte Postgres limit", len(acct), err)
+		}
+	}
+
+	// Parameterized: 19 + 3 ("-pr") + 1 + 30 + 4 = 57; 57 + 6 = 63 (ok).
+	paramAccount19 := ir.Concat{strings.Repeat("a", 19) + "-pr", ir.Parameter("pr")}
+	if err := checkPostgresUser("user", join(paramAccount19, "@", project, ".iam"), paramAccount19, project, "the deployable"); err != nil {
+		t.Errorf("57-byte parameterized user (63 with room) refused: %v", err)
+	}
+	// 20 + 3 + 1 + 30 + 4 = 58; 58 + 6 = 64 > 63 (refused).
+	paramAccount20 := ir.Concat{strings.Repeat("a", 20) + "-pr", ir.Parameter("pr")}
+	err := checkPostgresUser("user", join(paramAccount20, "@", project, ".iam"), paramAccount20, project, "the deployable")
+	if err == nil || !strings.Contains(err.Error(), strings.Repeat("a", 20)+"-pr<pr>") || !strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+		t.Errorf("58-byte parameterized user = %v, want refusal naming account, project and 63-byte Postgres limit", err)
+	}
+	// 25 + 3 + 1 + 30 + 4 = 63 >= 63 (refused).
+	paramAccount25 := ir.Concat{strings.Repeat("a", 25) + "-pr", ir.Parameter("pr")}
+	err = checkPostgresUser("user", join(paramAccount25, "@", project, ".iam"), paramAccount25, project, "the deployable")
+	if err == nil || !strings.Contains(err.Error(), "63 bytes before its parameter values") || !strings.Contains(err.Error(), "Postgres allows at most 63") {
+		t.Errorf("63-byte parameterized user = %v, want refusal before parameter values", err)
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)

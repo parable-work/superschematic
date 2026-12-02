@@ -306,18 +306,19 @@ func wholeNumber(v any) (int64, bool) {
 
 // checkBucketName refuses, as unrealizable, a bucket name R2 does not
 // take: outside 3 to 63 characters, or under a parameter one that leaves no
-// room for the value; with a character other than a lowercase letter, a
-// digit or a hyphen, or a hyphen at an end; or the name of a bucket
-// bootstrap makes in every account. parts are what the name joins.
+// room for the value (such as when parameters leave too little room to
+// shorten, D97); with a character other than a lowercase letter, a digit or
+// a hyphen, or a hyphen at an end; or the name of a bucket bootstrap makes
+// in every account. parts are what the name joins.
 func checkBucketName(bucket string, name any, parts []namePart) error {
 	n, refs := literalLength(name)
 	switch {
 	case !refs && n > maxBucketName:
-		return registry.Unrealizable("the R2 bucket of %s would be named %q, %d characters, and R2 takes a name of %d to %d: %s", bucket, name, n, minBucketName, maxBucketName, shorten(parts))
+		return registry.Unrealizable("the R2 bucket of %s would be named %q, %d characters, and R2 takes a name of %d to %d: %s", bucket, name, n, minBucketName, maxBucketName, shortenHint(parts))
 	case !refs && n < minBucketName:
 		return registry.Unrealizable("the R2 bucket of %s would be named %q, %d characters, and R2 takes a name of %d to %d; give the Bucket service a longer name", bucket, name, n, minBucketName, maxBucketName)
 	case refs && n >= maxBucketName:
-		return registry.Unrealizable("the R2 bucket of %s would be named with %d characters before its parameter values, and R2 takes a name of at most %d: %s", bucket, n, maxBucketName, shorten(parts))
+		return registry.Unrealizable("the R2 bucket of %s would be named with %d characters before its parameter values, and R2 takes a name of at most %d: %s", bucket, n, maxBucketName, shortenHint(parts))
 	}
 	literal := literalText(name)
 	if !bucketNamePattern.MatchString(literal) {

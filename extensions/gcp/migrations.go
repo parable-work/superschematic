@@ -480,7 +480,8 @@ func (e Extension) migrateImage(ctx context.Context, env *ir.ResolvedEnvironment
 func migrationJobName(stack string) string { return kebab(stack) + "-migrate" }
 
 // migratorUser is the IAM database user of the stack's migrator account:
-// its email without `.gserviceaccount.com`.
+// its email without `.gserviceaccount.com`. lowerDatabase checks it
+// against Postgres's 63-byte identifier limit (postgresIdentifierMax, D97).
 func migratorUser(stack, project string) string {
 	return accountID(stack, "migrator") + "@" + project + ".iam"
 }

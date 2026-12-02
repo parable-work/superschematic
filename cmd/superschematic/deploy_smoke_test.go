@@ -116,6 +116,12 @@ func TestDeploySmokeEnvironments(t *testing.T) {
 	if labels, _ := json.Marshal(job["labels"]); string(labels) != `{"superschematic-deployable":"smoke-api-sync-all-linked-accounts"}` {
 		t.Errorf("the job's labels are %s, want its deployable's whole name (D97)", labels)
 	}
+	if domain, _ := gcp["domain"].(string); domain != "smoke.example.dev" {
+		t.Errorf("Gcp domain = %q, want placeholder smoke.example.dev (D97)", domain)
+	}
+	props(t, gcp, "smoke-web.https-proxy")
+	props(t, gcp, "smoke-web.certificate")
+	props(t, gcp, "dns.smoke-web.a")
 
 	cf := envs["Cloudflare"]
 	platforms := map[string]string{}
@@ -153,6 +159,9 @@ func TestDeploySmokeEnvironments(t *testing.T) {
 	// releases their objects drains at each firing (D154).
 	props(t, cf, "smoke-files.bucket")
 	props(t, cf, "smoke-api.r2.smoke-files.token")
+	if tokName, _ := props(t, cf, "smoke-api-sync-all-linked-accounts.r2.smoke-files.token")["name"].(string); len(tokName) > 63 {
+		t.Errorf("job bucket token name = %q (%d), want shortened within 63 characters (D97)", tokName, len(tokName))
+	}
 	api, _ := json.Marshal(props(t, cf, "smoke-api.version")["bindings"])
 	for _, want := range []string{`"name":"SMOKE_FILES_BUCKET"`, `"type":"r2_bucket"`, `"name":"SMOKE_FILES_BUCKET_R2_ACCESS_KEY_ID"`, `"name":"SMOKE_FILES_BUCKET_R2_TOKEN"`} {
 		if !bytes.Contains(api, []byte(want)) {

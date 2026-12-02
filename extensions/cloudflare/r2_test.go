@@ -112,25 +112,51 @@ func TestR2Bucket(t *testing.T) {
 	}
 }
 
-// TestR2Refusals: a bucket whose name R2 would refuse is refused as
-// unrealizable, saying which part of the name to shorten; a jurisdiction, which the
-// runtime's signed URLs cannot reach, and gcp's versioning are refused as
-// settings R2 does not take.
+// TestR2Refusals: a long bucket name is shortened within 63 characters
+// (D97); a bucket whose parameters leave too little room to shorten or
+// whose name R2 would otherwise refuse is refused as unrealizable; a
+// jurisdiction the runtime's signed URLs cannot reach, and gcp's
+// versioning are refused as settings R2 does not take.
 func TestR2Refusals(t *testing.T) {
 	reg := assemble(t)
 	t.Run("a long name", func(t *testing.T) {
 		s := callsStack()
 		s.Name = strings.Repeat("calls", 12)
-		_, errs := resolveOver(t, reg, s, callsServices(), "Staging")
-		refusedWith(t, errs, stack.CodeUnrealizable, "the R2 bucket of shop-media would be named \""+s.Name+"-staging-shop-media\", 79 characters, and R2 takes a name of 3 to 63: "+
-			"it joins stack's \""+s.Name+"\" (60), environment's \"staging\" (7), Bucket service's \"shop-media\" (10) with hyphens; shorten the stack's name, the longest")
+		env, errs := resolveOver(t, reg, s, callsServices(), "Staging")
+		if errs != nil {
+			t.Fatalf("a long bucket name should shorten within 63 characters (D97): %v", errs)
+		}
+		got, _ := node(t, env, "shop-media.bucket").Properties["name"].(string)
+		if want := cloudflare.R2BucketName(s.Name, "Staging", "shop-media"); got != want || len(got) > 63 {
+			t.Errorf("bucket name = %q (%d), want %q within 63", got, len(got), want)
+		}
+		tok, _ := node(t, env, "shop-storefront.r2.shop-media.token").Properties["name"].(string)
+		if want := cloudflare.AccountName(s.Name, "Staging", "shop-storefront", "shop-media"); tok != want || len(tok) > 63 {
+			t.Errorf("bucket token name = %q (%d), want %q within 63", tok, len(tok), want)
+		}
 	})
 	t.Run("a long name under a parameter", func(t *testing.T) {
 		s := callsStack()
 		s.Name = strings.Repeat("c", 52)
+		env, errs := resolveOver(t, reg, s, callsServices(), "Preview")
+		if errs != nil {
+			t.Fatalf("a long bucket name under a parameter should shorten within 63 characters (D97): %v", errs)
+		}
+		got := jsonOf(t, node(t, env, "shop-media.bucket").Properties["name"])
+		if !strings.Contains(got, `"$parameter":"pr"`) || strings.Contains(got, s.Name) {
+			t.Errorf("preview bucket name = %s, want shortened prefix with parameter pr", got)
+		}
+	})
+	t.Run("parameters leaving too little room to shorten", func(t *testing.T) {
+		s := callsStack()
+		for _, e := range s.Environments {
+			if e.Name == "Preview" {
+				e.Parameters = []string{"pullrequestnumber", "environmentname", "attemptnumber", "shard"}
+			}
+		}
 		_, errs := resolveOver(t, reg, s, callsServices(), "Preview")
-		refusedWith(t, errs, stack.CodeUnrealizable, "the R2 bucket of shop-media would be named with 74 characters before its parameter values, and R2 takes a name of at most 63: "+
-			"it joins stack's \""+s.Name+"\" (52), environment's \"preview\" (7), Bucket service's \"shop-media\" (10), parameter pr's \"pr\" (2)")
+		refusedWith(t, errs, stack.CodeUnrealizable, "the R2 bucket of shop-media would be named with")
+		refusedWith(t, errs, stack.CodeUnrealizable, "and R2 takes a name of at most 63")
 	})
 	for setting, value := range map[string]any{"jurisdiction": "us", "versioning": true} {
 		t.Run(setting, func(t *testing.T) {

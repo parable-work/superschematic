@@ -433,19 +433,44 @@ func TestWorkersRefusals(t *testing.T) {
 		long := strings.Repeat("storefront", 6) + "-edge"
 		s.Deployables = []*ir.DeployableDecl{{Name: long, Kind: ir.DeployableServer, Serves: []ir.ServiceRef{stacktest.ShopStorefront}}}
 		s.Expose = []ir.DeployableRef{{Deployable: long}}
-		_, errs := resolveOver(t, reg, s, stacktest.AcmeShop(), "Staging")
-		refusedWith(t, errs, stack.CodeUnrealizable, "the Worker of server "+long+" would be named \"storefront-stack-staging-"+long+"\", 90 characters, and a Worker's name is at most 63, one DNS label under workers.dev: "+
-			"it joins stack's \"storefront-stack\" (16), environment's \"staging\" (7), deployable's \""+long+"\" (65) with hyphens; shorten the deployable's name, the longest")
+		env, errs := resolveOver(t, reg, s, stacktest.AcmeShop(), "Staging")
+		if errs != nil {
+			t.Fatalf("a long server name should shorten within 63 characters (D97): %v", errs)
+		}
+		name, _ := node(t, env, long+".worker").Properties["name"].(string)
+		if want := cloudflare.AccountName(s.Name, "Staging", long); name != want || len(name) > cloudflare.MaxWorkerName {
+			t.Errorf("worker name = %q (%d), want %q within %d", name, len(name), want, cloudflare.MaxWorkerName)
+		}
 	})
 	t.Run("a name under a parameter", func(t *testing.T) {
 		s := workersStack()
 		name := strings.Repeat("s", 40)
 		s.Deployables = []*ir.DeployableDecl{{Name: name, Kind: ir.DeployableServer, Serves: []ir.ServiceRef{shopPricing}}}
-		_, errs := resolveOver(t, reg, s, workersServices(), "Preview")
-		refusedWith(t, errs, stack.CodeUnrealizable, "would be named with 65 characters before its parameter values")
-		if _, errs := resolveOver(t, reg, s, workersServices(), "Staging"); errs != nil {
+		preview, errs := resolveOver(t, reg, s, workersServices(), "Preview")
+		if errs != nil {
+			t.Fatalf("a long server name under a parameter should shorten within 63 characters (D97): %v", errs)
+		}
+		got := jsonOf(t, node(t, preview, name+".worker").Properties["name"])
+		if !strings.Contains(got, `"$parameter":"pr"`) || strings.Contains(got, name) {
+			t.Errorf("preview worker name = %s, want shortened prefix with parameter pr", got)
+		}
+		staging, errs := resolveOver(t, reg, s, workersServices(), "Staging")
+		if errs != nil {
 			t.Errorf("a 40-character name, 62 with the stack and the environment, without a parameter: %v", errs)
 		}
+		if got := node(t, staging, name+".worker").Properties["name"]; got != "workers-stack-staging-"+name {
+			t.Errorf("staging worker name = %v, want unchanged name that already fits", got)
+		}
+	})
+	t.Run("parameters leaving too little room to shorten", func(t *testing.T) {
+		s := workersStack()
+		for _, e := range s.Environments {
+			if e.Name == "Preview" {
+				e.Parameters = []string{"pr", "pullrequestnumber", "environmentname", "attemptnumber", "shard"}
+			}
+		}
+		_, errs := resolveOver(t, reg, s, workersServices(), "Preview")
+		refusedWith(t, errs, stack.CodeUnrealizable, "before its parameter values, and a Worker's name is at most 63")
 	})
 	t.Run("no workers.dev subdomain", func(t *testing.T) {
 		s := storefrontStack()

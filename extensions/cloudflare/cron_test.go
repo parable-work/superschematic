@@ -124,9 +124,10 @@ func TestJobSchedules(t *testing.T) {
 
 // TestJobRefusals: a schedule in another time zone than UTC, a timeout
 // times tries over Cloudflare's fifteen minutes for a scheduled run, a
-// Worker's name over 63 characters, and a Go job are refused as
-// unrealizable; a time zone with no schedule, and a job at the limit, are
-// not; settings Cron does not take are refused.
+// Worker's name whose parameters leave too little room to shorten, and a
+// Go job are refused as unrealizable; a long job name is shortened within
+// 63 characters (D97); a time zone with no schedule, and a job at the
+// limit, are not; settings Cron does not take are refused.
 func TestJobRefusals(t *testing.T) {
 	reg := assemble(t)
 	withJob := func(edit func(*ir.Job)) []stack.Service {
@@ -167,9 +168,28 @@ func TestJobRefusals(t *testing.T) {
 		long := strings.Repeat("Sweep", 10) + "Carts"
 		s := webStack()
 		s.Environments[0].Settings = nil
-		_, errs := resolveOver(t, reg, s, withJob(func(j *ir.Job) { j.Name = long }), "Staging")
-		refusedWith(t, errs, stack.CodeUnrealizable, "the Worker of job shop-storefront-"+ir.Kebab(long)+" would be named")
-		refusedWith(t, errs, stack.CodeUnrealizable, "shorten the job's name, the longest")
+		env, errs := resolveOver(t, reg, s, withJob(func(j *ir.Job) { j.Name = long }), "Staging")
+		if errs != nil {
+			t.Fatalf("a long job name should shorten within 63 characters (D97): %v", errs)
+		}
+		jobName := "shop-storefront-" + ir.Kebab(long)
+		got, _ := node(t, env, jobName+".worker").Properties["name"].(string)
+		if want := cloudflare.AccountName(s.Name, "Staging", jobName); got != want || len(got) > cloudflare.MaxWorkerName {
+			t.Errorf("job worker name = %q (%d), want %q within %d", got, len(got), want, cloudflare.MaxWorkerName)
+		}
+		if wf := node(t, env, jobName+".workflow").Properties["workflowName"]; wf != got {
+			t.Errorf("job workflowName = %v, want %q", wf, got)
+		}
+	})
+	t.Run("parameters leaving too little room to shorten", func(t *testing.T) {
+		s := webStack()
+		for _, e := range s.Environments {
+			if e.Name == "Preview" {
+				e.Parameters = []string{"pullrequestnumber", "environmentname", "attemptnumber", "shard"}
+			}
+		}
+		_, errs := resolveOver(t, reg, s, webServices(), "Preview")
+		refusedWith(t, errs, stack.CodeUnrealizable, "the Worker of job "+sweepCartsJob+" would be named")
 	})
 	t.Run("a Go job", func(t *testing.T) {
 		s := webStack()

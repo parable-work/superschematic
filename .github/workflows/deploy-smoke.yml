@@ -14,7 +14,7 @@ name: deploy-smoke
 # CONTRIBUTING.md, "A deploy to the cloud", has the one-time bootstrap,
 # and the variables and secrets each GitHub environment holds:
 #
-#   Gcp         vars  SMOKE_GCP_PROJECT, SMOKE_GCP_REGION,
+#   Gcp         vars  SMOKE_GCP_PROJECT, SMOKE_GCP_REGION, SMOKE_GCP_DOMAIN,
 #                     SMOKE_GCP_WORKLOAD_IDENTITY_PROVIDER, SMOKE_GCP_SERVICE_ACCOUNT
 #               secrets SMOKE_ADMIN_PASSWORD
 #   Cloudflare  vars  SMOKE_CLOUDFLARE_ACCOUNT_ID, SMOKE_CLOUDFLARE_WORKERS_SUBDOMAIN,
@@ -139,6 +139,7 @@ jobs:
         env:
           SMOKE_GCP_PROJECT: ${{ vars.SMOKE_GCP_PROJECT }}
           SMOKE_GCP_REGION: ${{ vars.SMOKE_GCP_REGION }}
+          SMOKE_GCP_DOMAIN: ${{ vars.SMOKE_GCP_DOMAIN }}
           SMOKE_ADMIN_PASSWORD: ${{ secrets.SMOKE_ADMIN_PASSWORD }}
           KEEP: ${{ inputs.keep }}
         run: |

@@ -137,7 +137,7 @@ whose queue's database is on D1 is refused (`NoQueueClaims`).
 | `secrets.go` | the secret store over the Secrets Store, `<Stack>-<Environment>-<Type>-<FIELD>` |
 | `bootstrap.go`, `github.go` | bootstrap: the state and bootstrap buckets, their passphrases and each one's PBKDF2 check, written once, the Secrets Store, the deployer, planner and preview account tokens, kept in the bootstrap bucket, and `--github` through `gh` |
 | `ci.go` | the CI identity, `cloudflare-api-token`, naming the GitHub secrets each job reads, `<NAME>_<STACK>_<ENV>` |
-| `names.go` | every name in the account, `<stack>-<env>-<name>` (`AccountName`), suffixed per member, and the refusal of a Worker name over 63 characters, naming the part to shorten |
+| `names.go` | every name in the account, `<stack>-<env>-<name>` (`AccountName`), suffixed per member and shortened past 63 characters to a prefix and a hash (D97), and the refusal of a Worker name whose parameters leave no room |
 | `workers.go` | the `cloudflare.workers` platform: a TypeScript server as a Worker, its version and its deployment, its config as bindings, its custom domain |
 | `bundles.go` | the bundle store: each bundle's files in the state bucket under their digest, and back |
 | `calls.go` | `cloudflare.workers-workers`, the connector of a call between Workers: a service binding and a signed token with the edge's key |

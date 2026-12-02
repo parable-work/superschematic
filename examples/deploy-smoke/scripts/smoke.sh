@@ -33,10 +33,13 @@
 # resolve offline; for a deploy the script writes these in their place and
 # puts the placeholders back when it exits:
 #
-#   Gcp:        SMOKE_GCP_PROJECT, SMOKE_GCP_REGION; application default
-#               credentials, the pulumi CLI and gcloud. SUPERSCHEMATIC_MIGRATE_IMAGE
-#               when set, else scripts/migrate-dev-image.sh builds the
-#               migration runner's image from the checkout.
+#   Gcp:        SMOKE_GCP_PROJECT, SMOKE_GCP_REGION, SMOKE_GCP_DOMAIN (a
+#               domain whose Cloud DNS managed zone already exists in the
+#               project, named as the domain with dots as hyphens);
+#               application default credentials, the pulumi CLI and gcloud.
+#               SUPERSCHEMATIC_MIGRATE_IMAGE when set, else
+#               scripts/migrate-dev-image.sh builds the migration runner's
+#               image from the checkout.
 #   Cloudflare: SMOKE_CLOUDFLARE_ACCOUNT_ID, SMOKE_CLOUDFLARE_WORKERS_SUBDOMAIN,
 #               SMOKE_CLOUDFLARE_SECRETS_STORE_ID (the last two recorded by
 #               --bootstrap), SMOKE_HYPERDRIVE_ID, the Hyperdrive config of
@@ -170,7 +173,7 @@ need SMOKE_ADMIN_PASSWORD
 have pulumi
 case "$env_name" in
   Gcp)
-    need SMOKE_GCP_PROJECT SMOKE_GCP_REGION
+    need SMOKE_GCP_PROJECT SMOKE_GCP_REGION SMOKE_GCP_DOMAIN
     [[ -n "${SUPERSCHEMATIC_MIGRATE_IMAGE:-}" || -n "$destroy_only" ]] || have gcloud
     ;;
   Cloudflare)
@@ -196,17 +199,24 @@ finish() {
 trap finish EXIT
 
 # Each placeholder of the committed stack, and the variable that replaces it.
-SMOKE_SCHEMA="$SCHEMA" bun -e '
+SMOKE_SCHEMA="$SCHEMA" SMOKE_ENV="$env_name" bun -e '
 const path = process.env.SMOKE_SCHEMA;
+const envName = process.env.SMOKE_ENV;
 let text = await Bun.file(path).text();
-for (const [placeholder, name] of [
-  ["superschematic-smoke", "SMOKE_GCP_PROJECT"],
-  ["us-central1", "SMOKE_GCP_REGION"],
-  ["0123456789abcdef0123456789abcdef", "SMOKE_CLOUDFLARE_ACCOUNT_ID"],
-  ["smoke-subdomain", "SMOKE_CLOUDFLARE_WORKERS_SUBDOMAIN"],
-  ["fedcba9876543210fedcba9876543210", "SMOKE_CLOUDFLARE_SECRETS_STORE_ID"],
-  ["00000000000000000000000000000000", "SMOKE_HYPERDRIVE_ID"],
-]) {
+const replacements =
+  envName === "Gcp"
+    ? [
+        ["superschematic-smoke", "SMOKE_GCP_PROJECT"],
+        ["us-central1", "SMOKE_GCP_REGION"],
+        ["smoke.example.dev", "SMOKE_GCP_DOMAIN"],
+      ]
+    : [
+        ["0123456789abcdef0123456789abcdef", "SMOKE_CLOUDFLARE_ACCOUNT_ID"],
+        ["smoke-subdomain", "SMOKE_CLOUDFLARE_WORKERS_SUBDOMAIN"],
+        ["fedcba9876543210fedcba9876543210", "SMOKE_CLOUDFLARE_SECRETS_STORE_ID"],
+        ["00000000000000000000000000000000", "SMOKE_HYPERDRIVE_ID"],
+      ];
+for (const [placeholder, name] of replacements) {
   const value = process.env[name];
   if (value) text = text.replaceAll(JSON.stringify(placeholder), JSON.stringify(value));
 }

@@ -241,9 +241,24 @@ func TestSiteRefusals(t *testing.T) {
 		services[len(services)-1].Name = long
 		s := webStack()
 		s.Deploy[1] = ir.ServiceRef{Name: long, Kind: ir.SchemaKindSite}
-		_, errs := resolveOver(t, reg, s, services, "Staging")
-		refusedWith(t, errs, stack.CodeUnrealizable, "the Worker of site "+long+" would be named \"web-stack-staging-"+long+"\", 82 characters")
-		refusedWith(t, errs, stack.CodeUnrealizable, "shorten the site's name, the longest")
+		env, errs := resolveOver(t, reg, s, services, "Staging")
+		if errs != nil {
+			t.Fatalf("a long site name should shorten within 63 characters (D97): %v", errs)
+		}
+		got, _ := node(t, env, long+".worker").Properties["name"].(string)
+		if want := cloudflare.AccountName(s.Name, "Staging", long); got != want || len(got) > cloudflare.MaxWorkerName {
+			t.Errorf("site worker name = %q (%d), want %q within %d", got, len(got), want, cloudflare.MaxWorkerName)
+		}
+	})
+	t.Run("parameters leaving too little room to shorten", func(t *testing.T) {
+		s := webStack()
+		for _, e := range s.Environments {
+			if e.Name == "Preview" {
+				e.Parameters = []string{"pullrequestnumber", "environmentname", "attemptnumber", "shard"}
+			}
+		}
+		_, errs := resolveOver(t, reg, s, webServices(), "Preview")
+		refusedWith(t, errs, stack.CodeUnrealizable, "the Worker of site storefront-web would be named")
 	})
 	t.Run("an API that is not exposed", func(t *testing.T) {
 		s := webStack()

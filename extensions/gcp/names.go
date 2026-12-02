@@ -113,6 +113,10 @@ const (
 	// the fewest of the names a workload's deployable makes.
 	accountIDMax = 30
 
+	// postgresIdentifierMax is how many bytes a Postgres identifier holds
+	// (NAMEDATALEN - 1), limiting database names and IAM database users.
+	postgresIdentifierMax = 63
+
 	// nameLabel is the label that holds a shortened resource's
 	// deployable, and labelMax how many characters a label's value holds.
 	nameLabel = "superschematic-deployable"
@@ -219,6 +223,45 @@ func checkLength(what string, name any, min, max int, rename string) error {
 		return fmt.Errorf("%s %q is %d characters, and GCP allows %d; give %s a shorter name", what, name, n, max, rename)
 	case refs && n >= max:
 		return fmt.Errorf("%s is %d characters before its parameter values, and GCP allows %d in all; give %s a shorter name", what, n, max, rename)
+	}
+	return nil
+}
+
+// describeName formats a literal or parameterized name for error messages.
+func describeName(name any) string {
+	switch name := name.(type) {
+	case string:
+		return name
+	case ir.Parameter:
+		return "<" + string(name) + ">"
+	case ir.Concat:
+		var b strings.Builder
+		for _, part := range name {
+			b.WriteString(describeName(part))
+		}
+		return b.String()
+	default:
+		return fmt.Sprint(name)
+	}
+}
+
+// checkPostgresUser refuses an IAM database user (`<account>@<project>.iam`)
+// that exceeds Postgres's 63-byte identifier limit (postgresIdentifierMax,
+// D97): a 30-character service account in a 30-character project reaches 65
+// bytes. Under a parameterized environment it requires parameterRoom bytes
+// of room for parameter values so each member's user fits within 63 bytes.
+func checkPostgresUser(what string, user, account any, project, rename string) error {
+	n, refs := literalLength(user)
+	switch {
+	case !refs && n > postgresIdentifierMax:
+		return fmt.Errorf("%s %q (service account %q in project %q) is %d bytes, and Postgres allows at most %d; give %s or the GCP project a shorter name",
+			what, user, describeName(account), project, n, postgresIdentifierMax, rename)
+	case refs && n >= postgresIdentifierMax:
+		return fmt.Errorf("%s (service account %q in project %q) is %d bytes before its parameter values, and Postgres allows at most %d; give %s or the GCP project a shorter name",
+			what, describeName(account), project, n, postgresIdentifierMax, rename)
+	case refs && n+parameterRoom > postgresIdentifierMax:
+		return fmt.Errorf("%s (service account %q in project %q) is %d bytes before its parameter values, leaving fewer than %d bytes of room for them, and Postgres allows at most %d; give %s or the GCP project a shorter name",
+			what, describeName(account), project, n, parameterRoom, postgresIdentifierMax, rename)
 	}
 	return nil
 }

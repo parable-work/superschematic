@@ -32,7 +32,8 @@ name: ci
 # checks, `go test -short` (which skips compiling and running generated
 # modules), the runtimes' and the version graph's own test suites, and the
 # docs build. The full tier adds the Go tests without -short, the CLI smoke,
-# examples/migrations, the acme job, examples/engine-notes,
+# examples/migrations, the acme job (which also runs examples/deploy-smoke
+# on Dev), examples/engine-notes,
 # examples/engine-jobs and every version-graph scenario through the Go,
 # Rust, TypeScript and Python engines. It runs when release.yml calls this
 # workflow: before every release, on a dry run, and twice a day as the
@@ -756,7 +757,7 @@ jobs:
     # when its stack's Rust servers compile with nothing cached.
     if: inputs.tier == 'full'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -876,6 +877,19 @@ jobs:
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
         run: examples/acme-shop/scripts/check.sh
+
+      # The live deploy smoke's local pass (D97): builds the installed CLI
+      # and the TypeScript HTTP and rules runtimes, brings up smoke-stack's
+      # Dev environment under stack dev, runs every check through the site's
+      # origin and removes its data.
+      - name: deploy-smoke (stack dev checked through the site's origin)
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        run: |
+          make cli
+          (cd runtime/http/typescript && bun install --frozen-lockfile && bun run build)
+          (cd runtime/rules/typescript && bun install --frozen-lockfile && bun run build)
+          examples/deploy-smoke/scripts/smoke.sh Dev
 
   typescript:
     # The authoring packages, the schema, rules, rules-handler and http

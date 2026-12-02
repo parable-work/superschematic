@@ -20,12 +20,13 @@ export abstract class Dev {}
 
 // Google Cloud: Cloud SQL with pgvector, smoke-api on Cloud Run behind the
 // site's load balancer, its worker a worker pool, its job a Cloud Run job
-// on Cloud Scheduler. The project and region are placeholders, which
-// resolve offline: scripts/smoke.sh writes a maintainer's own from
-// SMOKE_GCP_PROJECT and SMOKE_GCP_REGION for a deploy and puts these back
-// after.
+// on Cloud Scheduler. The project, region and domain are placeholders,
+// which resolve offline: scripts/smoke.sh writes a maintainer's own from
+// SMOKE_GCP_PROJECT, SMOKE_GCP_REGION and SMOKE_GCP_DOMAIN for a deploy
+// and puts these back after.
 @environment({
   target: "gcp",
+  domain: "smoke.example.dev",
   gcp: { project: "superschematic-smoke", region: "us-central1" },
   settings: [{ of: SmokeApi, env: { SMS: "stub-relay" } }],
 })
