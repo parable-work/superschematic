@@ -47,7 +47,9 @@ func TestWriteAPIGoldenComments(t *testing.T) {
 		calls = append(calls, ep.Method+" "+ep.Path+" "+ep.BehaviorRepositoryCall()+" "+ep.BehaviorRunner())
 	}
 	slices.Sort(calls)
-	var want []string
+	want := []string{
+		"GET /api/ticket/{id}/comments/view GetTicketRepository().Comments().View runBehaviorView",
+	}
 	for _, route := range commentsRoutes {
 		path, method, _ := strings.Cut(route, " ")
 		want = append(want, "POST /api/ticket/{id}/comments/"+path+" GetTicketRepository().Comments()."+method+" runBehaviorOperation")

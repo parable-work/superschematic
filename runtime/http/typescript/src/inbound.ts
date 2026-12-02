@@ -133,6 +133,8 @@ export interface RunRequest {
   readonly threadId?: string;
   /** True when the message arrived in a group chat thread. */
   readonly isGroup?: boolean;
+  /** The channel kind the inbound message came on (sms, email, ...), carried onto the run's behavior caller (via). */
+  readonly channel?: string;
 }
 
 /** What receive takes: a message an adapter read, and the channel kind and slot it came on. */
@@ -627,6 +629,7 @@ export function createInbound(options: InboundOptions): Inbound {
       grant: sameId(grant.id),
       ...(input.threadId ? { threadId: input.threadId } : {}),
       ...(input.isGroup ? { isGroup: true } : {}),
+      ...(input.channel ? { channel: input.channel } : {}),
     };
     await orm.transaction((tx: any) => enqueue(tx, options.runs, request));
     return {
@@ -674,7 +677,10 @@ export function createInbound(options: InboundOptions): Inbound {
         ...(grant ? { triage: 'closed', triageClosedAt: now() } : {}),
       });
       await conversations(tx).updateOne(conversation.id, { lastMessageAt: row.at ?? now() });
-      if (grant) await enqueue(tx, options.runs, { trigger: 'inbound', party, message: sameId(row.id), grant: sameId(grant.id) } satisfies RunRequest);
+      if (grant) {
+        const via = typeof row.via === 'string' && row.via.length > 0 ? row.via : undefined;
+        await enqueue(tx, options.runs, { trigger: 'inbound', party, message: sameId(row.id), grant: sameId(grant.id), ...(via ? { channel: via } : {}) } satisfies RunRequest);
+      }
     });
     await refer(orm, String(row.id), party, 'from');
     return { outcome: grant ? 'run' : 'timeline', message: String(row.id), conversation: String(conversation.id), party, ...(grant ? { grant: sameId(grant.id) } : {}) };

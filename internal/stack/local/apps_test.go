@@ -310,3 +310,37 @@ func TestRunJobWithAnApp(t *testing.T) {
 		t.Errorf("RunJob with the app not listening = %v, want it refused with %q", err, want)
 	}
 }
+
+// TestAppProcessLanguages verifies that local.AppPlatform lowers Go and
+// TypeScript apps with the right language and listening readiness (#654).
+func TestAppProcessLanguages(t *testing.T) {
+	reg := assemble(t)
+	for _, tc := range []struct {
+		lang     string
+		propLang string
+	}{
+		{registry.APILanguageGo, "go"},
+		{registry.APILanguageTypeScript, "typescript"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			services := appShop()
+			for i := range services {
+				if services[i].Name == stacktest.ShopOrders.Name {
+					services[i].Language = tc.lang
+				}
+			}
+			env := resolve(t, reg, rustOrdersStack(), services, "Dev")
+			d := env.Deployable(backofficeApp)
+			if d == nil || d.Kind != ir.DeployableApp || d.Platform != local.AppPlatform || d.Language != tc.lang || d.Artifact != ir.ArtifactImage {
+				t.Fatalf("app = %+v, want %s on %s", d, tc.lang, local.AppPlatform)
+			}
+			proc := env.Resources.Resource(backofficeApp + ".process")
+			if proc == nil {
+				t.Fatalf("no process for %s", backofficeApp)
+			}
+			if proc.Properties["language"] != tc.propLang || proc.Properties["kind"] != "app" || proc.Properties["readiness"] != local.ReadinessListening {
+				t.Errorf("process properties = %+v, want language=%s kind=app readiness=%s", proc.Properties, tc.propLang, local.ReadinessListening)
+			}
+		})
+	}
+}

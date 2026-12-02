@@ -9,27 +9,27 @@ use crate::scalars::*;
 {{range .Behaviors}}
 {{- range .Enums}}
 {{rustDoc .Doc 0}}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum {{.Name}} {
 {{- range .Members}}
-    #[serde(rename = {{rustString .Value}})]
     {{rustBehaviorVariant .Name}},
 {{- end}}
 }
+
+{{emitBehaviorEnumSerde .}}
 {{end}}
 {{- range .Structs}}
 {{rustDoc .Doc 0}}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.Name}} {
 {{- range .Members}}
 {{- with rustDoc .Comment 1}}
 {{.}}
 {{- end}}
-{{- with rustBehaviorAttr .}}
-    {{.}}
-{{- end}}
     pub {{rustBehaviorField .}}: {{rustBehaviorType .Shape .Required}},
 {{- end}}
 }
+
+{{emitBehaviorStructSerde .}}
 {{end}}
 {{- end}}

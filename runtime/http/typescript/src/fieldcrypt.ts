@@ -1,8 +1,10 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { revealed, type Revealable } from './secret.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
+import { FIELD_ENVELOPE_VERSION, isFieldKeyring, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
 
 export { FieldEncryptionError, type FieldEncryptionReason } from './fieldcrypt-error.js';
+export { FIELD_ENVELOPE_VERSION, isFieldKeyring, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
 
 /*
 The envelopes of a DB table's Encrypted<T> fields (D85), which the
@@ -24,19 +26,9 @@ keys in base64, separated by commas. The first seals; each opens the
 envelopes that name its id, the first 8 hex digits of a SHA-256 over it.
 */
 
-/** The envelope's version, its first part. */
-export const FIELD_ENVELOPE_VERSION = 'v1';
-
 const KEY_SIZE = 32;
 const NONCE_SIZE = 12;
 const TAG_SIZE = 16;
-
-/** What an envelope is bound to: the table type and field, as the schema names them, and the row's key as text. */
-export interface FieldCell {
-  readonly table: string;
-  readonly field: string;
-  readonly row: string;
-}
 
 function additionalData(cell: FieldCell): Buffer {
   return Buffer.from(`superschematic field ${FIELD_ENVELOPE_VERSION}\0${cell.table}\0${cell.field}\0${cell.row}`, 'utf8');
@@ -72,7 +64,7 @@ function decodeBase64Url(text: string): Buffer | undefined {
  * The keys a DB service's key secret names: the first seals, and each
  * opens the envelopes sealed under it. Build it with parseFieldKeys.
  */
-export class FieldKeyring {
+export class FieldKeyring implements FieldKeyringLike {
   readonly #keys: ReadonlyMap<string, Buffer>;
   readonly #current: string;
 
@@ -139,12 +131,12 @@ export class FieldKeyring {
   }
 }
 
-/** The keyring of a key secret: its text, a SecretValue of it (an env config's), or a keyring already read. */
-export type FieldKeys = string | Revealable<string> | FieldKeyring;
-
 /** Reads keys into a keyring; FieldEncryptionError('bad-keys') for a malformed secret. */
-export function parseFieldKeys(keys: FieldKeys): FieldKeyring {
+export function parseFieldKeys(keys: string | Revealable<string> | FieldKeyring): FieldKeyring;
+export function parseFieldKeys(keys: FieldKeys): FieldKeyringLike;
+export function parseFieldKeys(keys: FieldKeys): FieldKeyringLike {
   if (keys instanceof FieldKeyring) return keys;
+  if (isFieldKeyring(keys)) return keys;
   return FieldKeyring.parse(revealed(keys));
 }
 

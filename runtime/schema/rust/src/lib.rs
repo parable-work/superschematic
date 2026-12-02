@@ -17,6 +17,7 @@ mod parse;
 mod path;
 mod pattern;
 mod rules;
+pub mod stream;
 mod text;
 
 pub use errors::{Entry, ScalarResult, ValidationError, ValidationErrors, REQUIRED_MESSAGE};

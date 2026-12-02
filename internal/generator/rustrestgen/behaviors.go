@@ -73,6 +73,10 @@ type BehaviorInfo struct {
 	// runs it as a command without a row (behaviors::run_table_operation).
 	Table bool
 
+	// View is true for a behavior's per-reader view (#713): its route takes
+	// the row's key alone and its handler runs behaviors::run_view.
+	View bool
+
 	// Writes is the declaration's writes: the operation changes stored
 	// state.
 	Writes bool
@@ -136,6 +140,7 @@ func behaviorInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*BehaviorInf
 		Operation:   op.Operation,
 		Writes:      op.Writes,
 		Table:       op.Table,
+		View:        op.View,
 		Permissions: op.Permissions,
 	}
 	if op.Table {
@@ -184,6 +189,18 @@ func (o *APIOutput) HasBehaviorOperations() bool {
 func (o *APIOutput) HasTableBehaviorOperations() bool {
 	for _, endpoint := range o.Endpoints {
 		if endpoint.Behavior != nil && endpoint.Behavior.Table {
+			return true
+		}
+	}
+	return false
+}
+
+// HasViewBehaviorOperations reports whether the router mounts a behavior's
+// per-reader view (#713): src/behaviors.rs then has run_view, which that
+// operation's handler calls.
+func (o *APIOutput) HasViewBehaviorOperations() bool {
+	for _, endpoint := range o.Endpoints {
+		if endpoint.Behavior != nil && endpoint.Behavior.View {
 			return true
 		}
 	}
@@ -380,7 +397,10 @@ func (o *APIOutput) RulesLayout() string {
 // Rust types', in the order rustfmt sorts them: what its behavior
 // operations name, and what its behavior workers name.
 func (o *APIOutput) BehaviorUses() []string {
-	adapter := []string{"postgres", "Caller", "Core", "Host", "Layout"}
+	adapter := []string{"postgres", "Core", "Host", "Layout"}
+	if o.HasBehaviorCaller() {
+		adapter = append(adapter, "Caller")
+	}
 	// The host's wake of the behavior workers' queues (D145, D151).
 	runtime := []string{"wake"}
 	var types []string
@@ -401,7 +421,7 @@ func (o *APIOutput) BehaviorUses() []string {
 			adapter = append(adapter, "TableChange")
 		}
 		// EventRun's operation answers the adapter's Error (D104).
-		if o.EmitsEvents() && !o.HasBehaviorOperations() {
+		if o.HasUserEvents() && !o.HasBehaviorOperations() {
 			adapter = append(adapter, "Error", "Refusal")
 		}
 		runtime = append(runtime, "BoxError")
@@ -413,7 +433,7 @@ func (o *APIOutput) BehaviorUses() []string {
 	}
 	postgresItems := []string{"Pool"}
 	if o.EmitsEvents() {
-		// EventRun holds a transaction of the pool (D104).
+		// EventRun or event dispatch holds a transaction of the pool (D104).
 		postgresItems = append(postgresItems, "tokio_postgres")
 	}
 	if o.BehaviorsHeld() {
@@ -427,6 +447,9 @@ func (o *APIOutput) BehaviorUses() []string {
 		rustutil.UseLine(strings.ReplaceAll(RulesAdapterCrate, "-", "_"), adapter),
 		pool,
 	}
+	if o.HasNotifierEvents() {
+		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
+	}
 	if len(o.BehaviorWorkers) > 0 {
 		uses = append(uses,
 			"use "+o.RuntimeCrateIdent+"::queue::{PostgresQueue, QueueDefinition};",
@@ -436,7 +459,7 @@ func (o *APIOutput) BehaviorUses() []string {
 	if len(runtime) > 0 {
 		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent, runtime))
 	}
-	slices.Sort(uses)
+	slices.SortFunc(uses, compareUses)
 	if len(types) > 0 {
 		// The crate's own, in a group of their own after the crates', the
 		// types before the constants, as rustfmt orders them.
@@ -564,9 +587,11 @@ func (w WorkerInfo) eventMethods() []string {
 // ("Schedules emits", "Schedules and Pool emit").
 func (w WorkerInfo) emitters() string {
 	var behaviors []string
-	for _, h := range w.EventHandlers() {
-		if !slices.Contains(behaviors, h.Behavior) {
-			behaviors = append(behaviors, h.Behavior)
+	if w.Behavior != nil {
+		for _, event := range w.Behavior.Events {
+			if !slices.Contains(behaviors, event.Behavior) {
+				behaviors = append(behaviors, event.Behavior)
+			}
 		}
 	}
 	switch len(behaviors) {
@@ -680,6 +705,18 @@ func rustCall(indent, fn string, args []string, tail string) string {
 // behaviors::run_table_operation, with no key (D104).
 func (e EndpointInfo) BehaviorCall() string {
 	b := e.Behavior
+	const indent = "    "
+	if b.View {
+		args := []string{
+			"&state.implementations.behaviors",
+			"&ctx",
+			rustString(b.Type),
+			"&args." + b.KeyField,
+			rustString(b.Use),
+		}
+		head := indent + "let result: Result<" + e.OutputRustType + ", ApiError> = behaviors::run_view("
+		return head + "\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
+	}
 	params := "&Value::Object(Default::default())"
 	if e.Input != nil {
 		params = "&args.input"
@@ -688,7 +725,6 @@ func (e EndpointInfo) BehaviorCall() string {
 	if b.Preconditions {
 		run = "run_operation_with_preconditions"
 	}
-	const indent = "    "
 	args := []string{
 		"&state.implementations.behaviors",
 		"&ctx",
@@ -764,7 +800,10 @@ func (o *APIOutput) BehaviorsTemplate() string {
 // HTTP runtime's, and the queues' messages and descriptors from the
 // database's Rust types.
 func (o *APIOutput) SQLiteBehaviorUses() []string {
-	adapter := []string{"sqlite", "Caller", "Core", "Host", "Layout"}
+	adapter := []string{"sqlite", "Core", "Host", "Layout"}
+	if o.HasBehaviorCaller() {
+		adapter = append(adapter, "Caller")
+	}
 	var root, types, uses []string
 	if o.HasBehaviorOperations() {
 		// The operations run on the file's writing connection, and answer
@@ -794,7 +833,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 	if o.HasChangeQueues() {
 		adapter = append(adapter, "TableChange")
 	}
-	if o.EmitsEvents() {
+	if o.HasUserEvents() {
 		// EventRun's operation answers the adapter's Error, its `with`
 		// lends the unit's connection, and an event's method is awaited
 		// where the drain runs (D104).
@@ -803,6 +842,9 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		}
 		root = append(root, "block_on")
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::sqlite::rusqlite::Connection;")
+	}
+	if o.HasNotifierEvents() {
+		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
 	}
 	for _, w := range o.BehaviorWorkers {
 		for _, q := range w.BehaviorQueues {
@@ -867,15 +909,54 @@ func (w WorkerInfo) WorkerFunc() string {
 }
 
 // SQLiteWorkerSignature is the signature of the function that builds the
-// behavior worker on a SQLite file, through its opening brace: it takes the
-// API's Workers when the table's behaviors emit events, each of which goes
-// to a method of them (D104).
+// behavior worker on a SQLite file, through its opening brace: it takes
+// the API's Workers and/or Notifier when the table's behaviors emit events
+// (D104, #713).
 func (w WorkerInfo) SQLiteWorkerSignature() string {
 	var params []string
-	if w.Behavior.Emits() {
+	if w.NeedsWorkers() {
 		params = append(params, "workers: Arc<dyn crate::Workers>")
 	}
+	if w.Notifies() {
+		params = append(params, "notifier: Notifier")
+	}
 	return rustFn("", "pub fn "+w.WorkerFunc(), params, "Result<SqliteWorker, BoxError>")
+}
+
+// SQLiteEventDispatchCall formats the call to the worker's event dispatcher
+// inside a SQLite event handler, matching rustfmt's fn_call_width (60).
+func (w WorkerInfo) SQLiteEventDispatchCall() string {
+	var args []string
+	if w.NeedsWorkers() {
+		args = append(args, "workers")
+	}
+	if w.Notifies() {
+		args = append(args, "notifier")
+	}
+	if w.NeedsWorkers() {
+		args = append(args, "&run", "&claimed.message")
+	} else {
+		args = append(args, "unit", "&claimed.message")
+	}
+	fn := w.EventDispatchFunc()
+	joined := strings.Join(args, ", ")
+	call := fn + "(" + joined + ")"
+	if w.NeedsWorkers() {
+		if len(call) <= 60 && len("    block_on("+call+")") <= 100 {
+			return "    block_on(" + call + ")"
+		}
+		var b strings.Builder
+		b.WriteString("    block_on(" + fn + "(\n")
+		for _, arg := range args {
+			b.WriteString("        " + arg + ",\n")
+		}
+		b.WriteString("    ))")
+		return b.String()
+	}
+	if len(call) <= 60 && len("    "+call) <= 100 {
+		return "    " + call
+	}
+	return rustCall("    ", fn, args, "")
 }
 
 // SQLiteQueueVar is the variable the worker's function holds a behavior
@@ -887,11 +968,17 @@ func (w WorkerInfo) SQLiteQueueVar(q BehaviorQueue) string {
 // SQLiteHandlerSignature is the signature of the function that runs a
 // message claimed from the queue on a SQLite file, through its opening
 // brace: it takes the unit the drain runs the message in and the time the
-// drain was given, and an event queue's the API's Workers too (D104).
-func (q BehaviorQueue) SQLiteHandlerSignature() string {
+// drain was given, and an event queue's takes the API's Workers and/or
+// Notifier too (D104, #713).
+func (w WorkerInfo) SQLiteHandlerSignature(q BehaviorQueue) string {
 	params := []string{"unit: &Unit<'_>"}
 	if q.Events() {
-		params = append(params, "workers: &dyn crate::Workers")
+		if w.NeedsWorkers() {
+			params = append(params, "workers: &dyn crate::Workers")
+		}
+		if w.Notifies() {
+			params = append(params, "notifier: &Notifier")
+		}
 	}
 	params = append(params, "claimed: Claimed<"+q.Queue+">", "now: SystemTime")
 	return rustFn("", "pub fn "+q.Handler, params, "Result<(), BoxError>")

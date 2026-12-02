@@ -63,7 +63,7 @@ import type { Pool } from 'pg';
 {{- end }}
 {{- template "ts-orm-imports" . }}
 import * as {{ $api.Module }} from '{{ $api.Package }}';
-{{- if .Worker.Behavior.Emits }}
+{{- if or .Worker.Behavior.NeedsWorkers (and .Worker.Behavior.Emits $api.Runtime) }}
 import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
 {{- end }}
 {{- range .Clients }}
@@ -212,16 +212,18 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
 {{- template "ts-workers-memory-stores" . }}
 {{- if .Worker.Behavior.Emits }}
 
-  // {{ $api.Service }}'s Workers, built from its Deps, whose methods take the
-  // events of {{ .Worker.Behavior.Table }}'s behaviors (D104).
+  // {{ $api.Service }}'s {{ if .Worker.Behavior.Notifies }}{{ if .Worker.Behavior.NeedsWorkers }}Workers, built from its {{ end }}Deps, with the notifier wired (D104, #713).{{ else }}Workers, built from its Deps, whose methods take the
+  // events of {{ .Worker.Behavior.Table }}'s behaviors (D104).{{ end }}
   {{ template "ts-deps" $api }}
+{{- if .Worker.Behavior.NeedsWorkers }}
   const workers = await construct({{ tsQuote $api.Service }}, 'workers', () => {{ $api.Impl }}.createWorkers({{ $api.Deps }}));
+{{- end }}
 {{- end }}
 
   // {{ $api.Service }}'s behavior worker {{ .Worker.Name }}: {{ .Worker.Behavior.Table }}'s queues, run
   // through {{ $db.Service }}'s repositories.
   const orm = {{ $db.ORM }}({{ $db.Var }}{{ if $api.ORMFieldKeys }}, { fieldKeys: {{ $api.ORMFieldKeys }} }{{ end }});
-  const queues = {{ $api.Module }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, orm, {{ if .Worker.Behavior.Emits }}workers, {{ end }}logger.child({ api: {{ tsQuote $api.Service }} }));
+  const queues = {{ $api.Module }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, orm, {{ if .Worker.Behavior.NeedsWorkers }}workers, {{ end }}{{ if .Worker.Behavior.Notifies }}{{ $api.Deps }}.notifier, {{ end }}logger.child({ api: {{ tsQuote $api.Service }} }));
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queues: queues.map(queue => queue.name), concurrency, drainSeconds, ...on });
   await runFiring(
     queues.map(queue => ({

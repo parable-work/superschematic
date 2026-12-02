@@ -7,8 +7,7 @@ use crate::enums::*;
 
 /// One row of a supplier's product feed. A key this type does not declare is
 /// a supplier's mistake, so every decoder refuses it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FeedItem {
     pub sku: IdentitySlug,
     pub name: String,
@@ -18,10 +17,247 @@ pub struct FeedItem {
     pub attributes: HashMap<String, String>,
 }
 
+impl Serialize for FeedItem {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("FeedItem", 5)?;
+        state.serialize_field("sku", &self.sku)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("price", &self.price)?;
+        state.serialize_field("tags", &self.tags)?;
+        state.serialize_field("attributes", &self.attributes)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FeedItem {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["sku", "name", "price", "tags", "attributes"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "sku" => Ok(Field::F0),
+                    "name" => Ok(Field::F1),
+                    "price" => Ok(Field::F2),
+                    "tags" => Ok(Field::F3),
+                    "attributes" => Ok(Field::F4),
+                    _ => Err(E::unknown_field(value, FIELDS)),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = FeedItem;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct FeedItem")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentitySlug> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Price> = None;
+                let mut f_3: Option<Vec<String>> = None;
+                let mut f_4: Option<HashMap<String, String>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sku"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("price"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tags"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("attributes"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("sku"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("price"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("tags"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("attributes"))?;
+                Ok(FeedItem {
+                    sku: f_0,
+                    name: f_1,
+                    price: f_2,
+                    tags: f_3,
+                    attributes: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("FeedItem", FIELDS, StructVisitor)
+    }
+}
+
 /// A price in the currency's smallest unit: 1999 EUR is 19.99 euros.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Price {
-    #[serde(rename = "amountCents")]
     pub amount_cents: GenericInt64,
     pub currency: Currency,
+}
+
+impl Serialize for Price {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("Price", 2)?;
+        state.serialize_field("amountCents", &self.amount_cents)?;
+        state.serialize_field("currency", &self.currency)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Price {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["amountCents", "currency"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "amountCents" => Ok(Field::F0),
+                    "currency" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Price;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Price")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<GenericInt64> = None;
+                let mut f_1: Option<Currency> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("amountCents"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("currency"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("amountCents"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("currency"))?;
+                Ok(Price {
+                    amount_cents: f_0,
+                    currency: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Price", FIELDS, StructVisitor)
+    }
 }

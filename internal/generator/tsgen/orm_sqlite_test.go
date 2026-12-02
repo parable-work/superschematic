@@ -9,11 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // tableDefinitionBlock is the block of a template that writes a table's
@@ -173,5 +176,24 @@ func TestTheRuntimesParameterLimitsAreSqlutils(t *testing.T) {
 		if want := fmt.Sprintf("export const %s = %d;", name, limit); !strings.Contains(string(source), want) {
 			t.Errorf("orm-sqlite.ts holds no %q, sqlutil's limit", want)
 		}
+	}
+}
+
+// TestSQLiteMergeRefusesVersionedCollisionDelete: generating orm-sqlite.ts for
+// a Mergeable table whose merge deletes colliding rows of a @versioned table
+// fails cleanly with sqlutil.SQLiteMergePlanOf's HistoryActor refusal,
+// mirroring rustgen (D147, #611).
+func TestSQLiteMergeRefusesVersionedCollisionDelete(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, mergeSQLiteFixture), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", mergeSQLiteFixture, err)
+	}
+	dl := schema.Types["DocumentLabel"]
+	dl.Versioned = true
+	dl.Fields = append(dl.Fields, &ir.FieldDef{Name: "updatedBy", TypeRef: ir.TypeRef{Name: "Identity.UUID"}})
+	_, err = Generate(schema, Options{SchemaName: mergeSQLiteFixture, Registry: reg, SQLite: true})
+	if err == nil || !strings.Contains(err.Error(), "deletes rows of a @versioned table") {
+		t.Fatalf("Generate(SQLite: true) with @versioned collision table = %v, want @versioned SQLite merge refusal", err)
 	}
 }

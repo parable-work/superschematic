@@ -939,6 +939,104 @@ func TestApplyRunsARustServer(t *testing.T) {
 	}
 }
 
+// TestApplyRunsARustServerWithCraneliftCodegen verifies that opting into
+// RustCodegen="cranelift" builds Rust deployables with nightly cg_clif in
+// dev profile into target-cranelift, pins crypto/SIMD crates present in
+// Cargo.lock back to LLVM, and never passes --release.
+func TestApplyRunsARustServerWithCraneliftCodegen(t *testing.T) {
+	t.Setenv("RUST_CRANELIFT_TOOLCHAIN", "")
+	f := newFixtureWith(t, rustStack(), rustShop(), "Dev")
+	f.prov.SetRustCodegen(local.RustCodegenCranelift)
+	f.writeCrate(t, "shop-api", crate("shop-api-server"))
+	lockContent := "[[package]]\nname = \"sha2\"\nversion = \"0.11.1\"\n\n[[package]]\nname = \"ring\"\nversion = \"0.17.14\"\n"
+	if err := os.WriteFile(filepath.Join(f.req.OutputRoot, "Cargo.lock"), []byte(lockContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.runner.rules = []rule{
+		{prefix: inspectPrefix, stderr: "Error response from daemon: No such container: superschematic-rust-stack-dev-postgres"},
+		{prefix: migrateStatus, stderr: "superschematic-migrate: service shop-db has no applied model"},
+	}
+	if err := f.applyAll(t); err != nil {
+		t.Fatalf("%v\n%s", err, f.out)
+	}
+	module := filepath.Join(f.req.OutputRoot, local.ModulePath(f.env.Stack, "shop-api"))
+	target, err := filepath.Abs(filepath.Join(f.req.Dir, local.RustCraneliftTargetDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cargo []local.Command
+	for _, cmd := range f.runner.commands {
+		if cmd.Path == "/bin/cargo" {
+			cargo = append(cargo, cmd)
+		}
+	}
+	if len(cargo) != 1 || cargo[0].Dir != module {
+		t.Fatalf("cargo ran %+v, want once in %s", cargo, module)
+	}
+	gotArgs := strings.Join(cargo[0].Args, " ")
+	wantArgs := strings.Join([]string{
+		"+" + local.DefaultRustCraneliftNightly,
+		"build", "--locked", "--quiet",
+		"--target-dir", target,
+		"-Zcodegen-backend",
+		"--config", `profile.dev.package.ring.codegen-backend="llvm"`,
+		"--config", `profile.dev.package.sha2.codegen-backend="llvm"`,
+	}, " ")
+	if gotArgs != wantArgs {
+		t.Fatalf("cargo args =\n  %s\nwant:\n  %s", gotArgs, wantArgs)
+	}
+	if strings.Contains(gotArgs, "--release") {
+		t.Fatalf("cranelift dev build must never pass --release: %s", gotArgs)
+	}
+	if got := envValue(cargo[0].Env, "CARGO_PROFILE_DEV_CODEGEN_BACKEND"); got != "cranelift" {
+		t.Errorf("CARGO_PROFILE_DEV_CODEGEN_BACKEND = %q, want cranelift", got)
+	}
+	if got := envValue(cargo[0].Env, "CARGO_PROFILE_DEV_DEBUG"); got != "0" {
+		t.Errorf("CARGO_PROFILE_DEV_DEBUG = %q, want 0", got)
+	}
+	var api *fakeProcess
+	for _, p := range f.runner.started {
+		if strings.HasSuffix(p.cmd.Path, "shop-api-server") {
+			api = p
+		}
+	}
+	if binary := filepath.Join(target, "debug", "shop-api-server"); api == nil || api.cmd.Path != binary {
+		t.Fatalf("shop-api started as %+v, want %s", api, binary)
+	}
+	wantLog := fmt.Sprintf("build shop-api: cargo +%s build --locked (cranelift) in server/rust-stack/shop-api", local.DefaultRustCraneliftNightly)
+	if !strings.Contains(f.out.String(), wantLog) {
+		t.Errorf("output lacks %q:\n%s", wantLog, f.out)
+	}
+	f.runner.rules = []rule{{prefix: inspectPrefix, stderr: "Error: No such object: superschematic-rust-stack-dev-postgres"}}
+	if err := f.prov.Destroy(context.Background(), f.req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateRustCodegen(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "", want: local.RustCodegenLLVM},
+		{in: "llvm", want: local.RustCodegenLLVM},
+		{in: "LLVM", want: local.RustCodegenLLVM},
+		{in: "cranelift", want: local.RustCodegenCranelift},
+		{in: "  Cranelift ", want: local.RustCodegenCranelift},
+		{in: "gcc", wantErr: true},
+	} {
+		got, err := local.ValidateRustCodegen(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ValidateRustCodegen(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ValidateRustCodegen(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // TestApplyRefusesARustServerItCannotRun: without cargo on PATH, without a
 // crate, with a build that fails, or with a crate whose binary cargo would
 // not name alone, shop-api's wave fails and says why. A failed build's

@@ -776,6 +776,14 @@ pub(super) fn refusal_body(status: u16, code: &str, detail: &str) -> Value {
     json!({ "type": "about:blank", "title": code, "status": status, "code": code, "detail": detail })
 }
 
+pub(super) fn run_channel(run: &Values) -> Option<&str> {
+    run.get("input")
+        .and_then(Value::as_object)
+        .and_then(|input| input.get("channel"))
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+}
+
 impl RunTools {
     async fn call_app(
         &self,
@@ -812,7 +820,8 @@ impl RunTools {
             let mut client = agents.store().client().await?;
             let tx = client.transaction().await?;
             let result = {
-                let repositories = agents.as_principal(tx.db(), &self.principal)?;
+                let repositories =
+                    agents.as_principal(tx.db(), &self.principal, run_channel(&self.run))?;
                 let ctx = AgentToolContext {
                     repositories: &repositories,
                     principal: &self.principal,
@@ -1094,7 +1103,8 @@ impl RunTools {
             let mut client = agents.store().client().await?;
             let tx = client.transaction().await?;
             let message = {
-                let repositories = agents.as_principal(tx.db(), &self.principal)?;
+                let repositories =
+                    agents.as_principal(tx.db(), &self.principal, run_channel(&self.run))?;
                 agents
                     .thread()
                     .post(&repositories, &row, &question, principal)

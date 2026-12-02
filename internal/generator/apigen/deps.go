@@ -255,6 +255,21 @@ type BehaviorWorkerInfo struct {
 	// deps lacks the database.
 	Hearing []string
 	HeardBy []string
+
+	// HasNotifier reports whether the API's database declares a notifier
+	// (@notifier("dispatch")), so events of Comments and Recurrence are
+	// forwarded directly to the notifier instead of requiring Workers
+	// methods (#713).
+	HasNotifier bool
+}
+
+// NotifierBehaviorEvent reports whether events emitted by behavior are
+// forwarded directly to the API database's notifier when the database
+// declares one (#713): Comments (mentioned, replied) and Recurrence
+// (opened, reminded, due, missed). Other emitting behaviors (Schedules,
+// Pool, custom) remain methods of the implementation's Workers.
+func NotifierBehaviorEvent(behavior string) bool {
+	return behavior == "Comments" || behavior == "Recurrence"
 }
 
 // BehaviorWorkerOf is what the @behaviorWorker w of the API schema runs
@@ -294,9 +309,12 @@ func BehaviorWorkerOf(schema *ir.Schema, deps map[string]*ir.Schema, w *ir.Worke
 	}
 	info.Behaviors = ArmingBehaviors(schema, deps, bw.Type)
 	if db, _, ok := schema.Database(); ok {
-		if queue := deps[db].BehaviorQueueOf(bw.Type, ir.BehaviorQueueChanges); queue != nil {
-			info.Hearing = slices.Clone(queue.BehaviorQueue.Behaviors)
-			info.HeardBy = slices.Clone(queue.BehaviorQueue.HeardBy)
+		if dbSchema := deps[db]; dbSchema != nil {
+			if queue := dbSchema.BehaviorQueueOf(bw.Type, ir.BehaviorQueueChanges); queue != nil {
+				info.Hearing = slices.Clone(queue.BehaviorQueue.Behaviors)
+				info.HeardBy = slices.Clone(queue.BehaviorQueue.HeardBy)
+			}
+			info.HasNotifier = dbSchema.UsesNotifications() && dbSchema.NotifierTable(ir.NotifierDispatch) != nil
 		}
 	}
 	return info
@@ -317,8 +335,49 @@ func behaviorQueueName(table, kind string) string {
 }
 
 // Emits reports whether the worker's table's behaviors emit events (D104),
-// each of which its event queue hands to a method of the API's Workers.
-func (b *BehaviorWorkerInfo) Emits() bool { return len(b.Events) > 0 }
+// handed to the notifier (Notifies) and/or methods of the API's Workers
+// (NeedsWorkers).
+func (b *BehaviorWorkerInfo) Emits() bool { return b != nil && len(b.Events) > 0 }
+
+// NotifierEvents are the events this worker forwards directly to the
+// database's notifier (NotifierBehaviorEvent, #713).
+func (b *BehaviorWorkerInfo) NotifierEvents() []ir.BehaviorWorkerEvent {
+	if b == nil || !b.HasNotifier {
+		return nil
+	}
+	var out []ir.BehaviorWorkerEvent
+	for _, event := range b.Events {
+		if NotifierBehaviorEvent(event.Behavior) {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+// WorkerEvents are the events this worker hands to methods of the
+// implementation's Workers: every event when the database declares no
+// notifier, or non-notifier events when it does (#713).
+func (b *BehaviorWorkerInfo) WorkerEvents() []ir.BehaviorWorkerEvent {
+	if b == nil {
+		return nil
+	}
+	var out []ir.BehaviorWorkerEvent
+	for _, event := range b.Events {
+		if b.HasNotifier && NotifierBehaviorEvent(event.Behavior) {
+			continue
+		}
+		out = append(out, event)
+	}
+	return out
+}
+
+// Notifies reports whether this worker forwards any behavior event
+// directly to the database's notifier (#713).
+func (b *BehaviorWorkerInfo) Notifies() bool { return len(b.NotifierEvents()) > 0 }
+
+// NeedsWorkers reports whether this worker hands any behavior event to
+// methods of the implementation's Workers (#713).
+func (b *BehaviorWorkerInfo) NeedsWorkers() bool { return len(b.WorkerEvents()) > 0 }
 
 // Runs names what the worker runs for a generator's refusal: Deadlines()
 // alone, "<Table>'s changes" alone, "<Table>'s deadlines and changes", or,
@@ -503,11 +562,12 @@ func (e WorkerEventInfo) Doc() string {
 
 // WorkerEvents are the events the API's behavior workers hand to methods
 // of its Workers (D104), worker by worker in name order, each worker's in
-// the order the loader listed them.
+// the order the loader listed them, omitting those forwarded directly to
+// the database's notifier (#713).
 func (o *APIOutput) WorkerEvents() []WorkerEventInfo {
 	var out []WorkerEventInfo
 	for _, w := range o.BehaviorWorkers() {
-		for _, event := range w.Behavior.Events {
+		for _, event := range w.Behavior.WorkerEvents() {
 			out = append(out, WorkerEventInfo{Worker: w.Name, Table: w.Behavior.Table, Queue: w.Behavior.EventQueue, Subject: w.Behavior.Subject, BehaviorWorkerEvent: event})
 		}
 	}
@@ -523,6 +583,23 @@ func (o *APIOutput) WorkersDoc() string {
 // HasWorkerEvents reports whether a behavior worker of the API hands
 // events to methods of its Workers (D104).
 func (o *APIOutput) HasWorkerEvents() bool { return len(o.WorkerEvents()) > 0 }
+
+// HasNotifierWorkerEvents reports whether a behavior worker of the API
+// forwards events directly to the database's notifier (#713).
+func (o *APIOutput) HasNotifierWorkerEvents() bool {
+	for _, w := range o.BehaviorWorkers() {
+		if w.Behavior.Notifies() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAnyWorkerEvents reports whether any behavior worker of the API runs
+// an event queue, either forwarding to the notifier or handing to Workers.
+func (o *APIOutput) HasAnyWorkerEvents() bool {
+	return o.HasWorkerEvents() || o.HasNotifierWorkerEvents()
+}
 
 // HasOrdinaryWorkers reports whether the API declares a @worker, each a
 // method of Workers that handles a message of a queue of its database,
@@ -607,6 +684,14 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	}
 	o.Deps = deps
 	o.setWorkerRuntimes()
+	hasNotifier := deps.Wiring != nil && deps.Wiring.Notifier != ""
+	for i := range o.Workers {
+		if o.Workers[i].Behavior != nil {
+			b := *o.Workers[i].Behavior
+			b.HasNotifier = hasNotifier
+			o.Workers[i].Behavior = &b
+		}
+	}
 	// tables.go reads and writes the rows of the database's tables (D106).
 	o.setTableDeps()
 	return nil

@@ -715,4 +715,33 @@ mod tests {
         assert!(is_tool_allowed(&neg_only, "read"));
         assert!(!is_tool_allowed(&neg_only, "bash"));
     }
+
+    #[test]
+    fn inbound_run_request_carries_channel_and_tools_reads_it() {
+        use crate::orm::Values;
+
+        let inbound_req = super::super::inbound::RunRequest {
+            trigger: "inbound".to_owned(),
+            party: crate::orm::parties::PartyRef {
+                table: "Party".to_owned(),
+                key: "party-1".to_owned(),
+            },
+            grant: "grant-1".to_owned(),
+            message: "msg-1".to_owned(),
+            thread_id: None,
+            is_group: false,
+            channel: Some("sms".to_owned()),
+        };
+        let agent_req = AgentRunRequest::from(inbound_req);
+        assert_eq!(agent_req.channel.as_deref(), Some("sms"));
+
+        let mut run = Values::new();
+        run.insert("input".to_owned(), serde_json::json!({ "channel": "sms" }));
+        assert_eq!(tools::run_channel(&run), Some("sms"));
+
+        let mut empty_channel = Values::new();
+        empty_channel.insert("input".to_owned(), serde_json::json!({ "channel": "" }));
+        assert_eq!(tools::run_channel(&empty_channel), None);
+        assert_eq!(tools::run_channel(&Values::new()), None);
+    }
 }

@@ -3,21 +3,14 @@
 use serde::{Deserialize, Serialize};
 
 /// The entity kinds of the Recipe version graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecipeEntityKind {
-    #[serde(rename = "cover")]
     Cover,
-    #[serde(rename = "ingredient")]
     Ingredient,
-    #[serde(rename = "note")]
     Note,
-    #[serde(rename = "part")]
     Part,
-    #[serde(rename = "step")]
     Step,
-    #[serde(rename = "tasting")]
     Tasting,
-    #[serde(rename = "utensil")]
     Utensil,
 }
 
@@ -37,6 +30,49 @@ impl RecipeEntityKind {
     }
 }
 
+impl Serialize for RecipeEntityKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeEntityKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["cover", "ingredient", "note", "part", "step", "tasting", "utensil"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = RecipeEntityKind;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for RecipeEntityKind")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "cover" => Ok(RecipeEntityKind::Cover),
+                    "ingredient" => Ok(RecipeEntityKind::Ingredient),
+                    "note" => Ok(RecipeEntityKind::Note),
+                    "part" => Ok(RecipeEntityKind::Part),
+                    "step" => Ok(RecipeEntityKind::Step),
+                    "tasting" => Ok(RecipeEntityKind::Tasting),
+                    "utensil" => Ok(RecipeEntityKind::Utensil),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 impl std::fmt::Display for RecipeEntityKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
@@ -44,13 +80,10 @@ impl std::fmt::Display for RecipeEntityKind {
 }
 
 /// What a patch of the Recipe version graph does to one entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecipePatchOperation {
-    #[serde(rename = "ADD")]
     Add,
-    #[serde(rename = "UPDATE")]
     Update,
-    #[serde(rename = "DELETE")]
     Delete,
 }
 
@@ -66,6 +99,45 @@ impl RecipePatchOperation {
     }
 }
 
+impl Serialize for RecipePatchOperation {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipePatchOperation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["ADD", "UPDATE", "DELETE"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = RecipePatchOperation;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for RecipePatchOperation")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "ADD" => Ok(RecipePatchOperation::Add),
+                    "UPDATE" => Ok(RecipePatchOperation::Update),
+                    "DELETE" => Ok(RecipePatchOperation::Delete),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 impl std::fmt::Display for RecipePatchOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
@@ -73,13 +145,10 @@ impl std::fmt::Display for RecipePatchOperation {
 }
 
 /// How a tasting went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Verdict {
-    #[serde(rename = "again")]
     Again,
-    #[serde(rename = "tweak")]
     Tweak,
-    #[serde(rename = "never")]
     Never,
 }
 
@@ -92,6 +161,45 @@ impl Verdict {
             Self::Tweak => "tweak",
             Self::Never => "never",
         }
+    }
+}
+
+impl Serialize for Verdict {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Verdict {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["again", "tweak", "never"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = Verdict;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for Verdict")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "again" => Ok(Verdict::Again),
+                    "tweak" => Ok(Verdict::Tweak),
+                    "never" => Ok(Verdict::Never),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
     }
 }
 

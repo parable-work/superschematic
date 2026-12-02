@@ -118,6 +118,7 @@ type RunRequest struct {
 	Grant    string                 `json:"grant"`
 	ThreadID string                 `json:"threadId,omitempty"`
 	IsGroup  bool                   `json:"isGroup,omitempty"`
+	Channel  string                 `json:"channel,omitempty"`
 }
 
 // ReceivedMessage is what Receive takes: a message an adapter read, and
@@ -762,6 +763,7 @@ func (in *Inbound) fromParty(ctx context.Context, input ReceivedMessage, address
 		Grant:    notify.SameID(grant.ID),
 		ThreadID: input.ThreadID,
 		IsGroup:  input.IsGroup,
+		Channel:  input.Channel,
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -1472,6 +1474,7 @@ func (in *Inbound) fileAsFrom(ctx context.Context, row orchestration.Row, identi
 				Party:   party,
 				Message: notify.SameID(row.Str("id")),
 				Grant:   notify.SameID(grant.ID),
+				Channel: row.Str("via"),
 			}
 			data, err := json.Marshal(request)
 			if err != nil {

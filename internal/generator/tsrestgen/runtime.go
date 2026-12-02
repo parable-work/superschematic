@@ -66,6 +66,11 @@ type DepsProviders struct {
 	// exports extensionKeys and callerAuthenticator, which a server wraps
 	// its routes' authenticator in, outermost.
 	CallerKeys bool
+
+	// Apps transiently carries the schema's @app declarations from the
+	// generator dispatch layer into SetDeps so apps.ts can be written
+	// without changing Generate or SetDeps signatures (#654).
+	Apps []AppInfo
 }
 
 // DepsProviderSlot is one provider slot: its config field and the

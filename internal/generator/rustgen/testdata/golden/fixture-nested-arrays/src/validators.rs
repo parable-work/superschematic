@@ -174,6 +174,12 @@ pub fn parse_drawing(value: Value, unknown_fields: rt::UnknownFields) -> Result<
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
+/// Parses raw JSON bytes as `Drawing`.
+pub fn parse_drawing_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Drawing, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_drawing(value, unknown_fields)
+}
+
 /// The fields `Point` declares, by their wire names.
 pub const POINT_FIELDS: &[&str] = &["x", "y"];
 
@@ -227,4 +233,77 @@ pub fn prepare_point(value: Value, unknown_fields: rt::UnknownFields) -> Result<
 pub fn parse_point(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::Point, rt::ParseError> {
     let value = prepare_point(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `Point` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
+pub fn parse_point_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Point, rt::ParseError> {
+    #[derive(Default)]
+    struct RawFields {
+        f_0: rt::stream::FloatVal,
+        f_1: rt::stream::FloatVal,
+        unknown: Vec<String>,
+    }
+
+    struct ObjectVisitor {
+        track_unknown: bool,
+    }
+    impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+        type Value = rt::stream::RawObject<RawFields>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            rt::stream::drain_seq_not_object(seq)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut raw = RawFields::default();
+            while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                match key.as_str() {
+                    "x" => raw.f_0 = map.next_value_seed(rt::stream::FloatSlot)?,
+                    "y" => raw.f_1 = map.next_value_seed(rt::stream::FloatSlot)?,
+                    _ => {
+                        if self.track_unknown {
+                            rt::stream::record_unknown(&mut raw.unknown, key);
+                        }
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(rt::stream::RawObject::Object(raw))
+        }
+    }
+
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let raw = rt::stream::parse_object_bytes(bytes, ObjectVisitor { track_unknown })?;
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let mut errors = ValidationErrors::new();
+    match &raw.f_0 {
+        rt::stream::FloatVal::Absent | rt::stream::FloatVal::Null => errors.push("x", ValidationError::required()),
+        rt::stream::FloatVal::WrongType => errors.add("x", "type", "expected a number"),
+        _ => {}
+    }
+    match &raw.f_1 {
+        rt::stream::FloatVal::Absent | rt::stream::FloatVal::Null => errors.push("y", ValidationError::required()),
+        rt::stream::FloatVal::WrongType => errors.add("y", "type", "expected a number"),
+        _ => {}
+    }
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(crate::types::Point {
+        x: match raw.f_0 { rt::stream::FloatVal::Value(n) => n, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("x"))) },
+        y: match raw.f_1 { rt::stream::FloatVal::Value(n) => n, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("y"))) },
+    })
 }

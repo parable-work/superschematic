@@ -48,25 +48,158 @@ use crate::unions::*;
 /// A row of `Step`.
 ///
 /// One step of a run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "StepRowWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepRow {
     pub id: IdentityUUID,
     pub title: String,
     pub kind: StepKind,
-    #[serde(default)]
     pub result: Option<StepResult>,
+}
+
+impl Serialize for StepRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("StepRow", 4)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("kind", &self.kind)?;
+        state.serialize_field("result", &self.result)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StepRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = StepRowWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `StepRow` as it is read: each variant field (D149) held as JSON, which
 /// `TryFrom` decodes as the member its sibling names.
-#[derive(Deserialize)]
 struct StepRowWire {
     id: IdentityUUID,
     title: String,
     kind: StepKind,
-    #[serde(default)]
     result: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for StepRowWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "kind", "result"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "kind" => Ok(Field::F2),
+                    "result" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = StepRowWire;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct StepRowWire")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<StepKind> = None;
+                let mut f_3: Option<Option<serde_json::Value>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("result"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                let f_3 = f_3.unwrap_or_default();
+                Ok(StepRowWire {
+                    id: f_0,
+                    title: f_1,
+                    kind: f_2,
+                    result: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("StepRowWire", FIELDS, StructVisitor)
+    }
 }
 
 impl TryFrom<StepRowWire> for StepRow {
@@ -88,44 +221,132 @@ impl TryFrom<StepRowWire> for StepRow {
 
 /// What a create of a row of `Step` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
     pub kind: StepKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<StepResult>,
 }
 
+impl Serialize for StepCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.result.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("kind", &self.kind)?;
+        if let Some(ref value) = self.result {
+            state.serialize_field("result", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Step` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepUpdate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<StepKind>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Option<StepResult>>,
+}
+
+impl Serialize for StepUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.kind.is_some() {
+            len += 1;
+        }
+        if self.result.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepUpdate", len)?;
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.kind {
+            state.serialize_field("kind", value)?;
+        }
+        if let Some(ref value) = self.result {
+            state.serialize_field("result", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Step` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<orm::Text<StepKind>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<StepFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<StepFilter>,
+}
+
+impl Serialize for StepFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.kind.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.kind {
+            state.serialize_field("kind", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// The string a variant field's sibling holds (D149), which names the

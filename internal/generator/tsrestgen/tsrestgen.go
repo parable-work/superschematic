@@ -389,6 +389,9 @@ type BehaviorRoute struct {
 	// the adapter runs as a command without a row. It never carries
 	// preconditions, which only a row's command presents.
 	Table bool
+	// View reports a behavior's per-reader view (#713): a read-only GET
+	// route calling options.orm.<repo>.<member>.view(key, { caller }).
+	View bool
 	// Optional are the input's optional members, by their wire names in
 	// the input type's order: the members the API's types take null for as
 	// their absence, which the handler leaves out of the repository's
@@ -1652,6 +1655,7 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 		Operation:  op.Operation,
 		Repository: lowerFirst(op.Type),
 		Member:     b.useMember(op),
+		View:       op.View,
 	}
 	for _, member := range []string{route.Repository, route.Member, route.Operation} {
 		if !identifierPattern.MatchString(member) {

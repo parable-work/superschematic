@@ -1,0 +1,54 @@
+// The program of app {{ .App.Name }} of {{ .SchemaName }} (D78, #654):
+// the project's own HTTP program over the API, which a stack runs as a
+// deployable of its own. The app's entrypoint, which the stack's build
+// writes, builds its parts from the environment as the API's server builds
+// its own, and calls serve.
+//
+// superschematic wrote this package once, as a scaffold, because it was
+// missing, and never writes it again: it is yours.
+
+import type { {{ .App.Parts }}, {{ .App.Name }}Serve } from '{{ .PackageName }}';
+
+const NOT_IMPLEMENTED = 'app {{ .App.Name }} of {{ .SchemaName }} does not serve yet: write its serve\n';
+
+interface BunServer {
+  stop(closeActiveConnections?: boolean): Promise<void>;
+}
+
+interface BunRuntime {
+  serve(options: {
+    port: number;
+    development: boolean;
+    fetch: (request: Request) => Response | Promise<Response>;
+  }): BunServer;
+}
+
+/**
+ * Serves app {{ .App.Name }} on parts.port until parts.signal aborts, with the
+ * API's Deps and implementations in parts. Resolve when the process should
+ * exit; a rejection fails it.
+ *
+ * It serves nothing yet: it listens on parts.port and answers every request
+ * with 501 Not Implemented, so the stack runs it, and finds it ready, until
+ * you write it.
+ */
+export const serve: {{ .App.Name }}Serve = async (parts: {{ .App.Parts }}): Promise<void> => {
+  const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
+  const server = bun.serve({
+    port: parts.port,
+    development: false,
+    fetch: () =>
+      new Response(NOT_IMPLEMENTED, {
+        status: 501,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      }),
+  });
+  await new Promise<void>(resolve => {
+    if (parts.signal.aborted) {
+      resolve();
+      return;
+    }
+    parts.signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  await server.stop(true);
+};

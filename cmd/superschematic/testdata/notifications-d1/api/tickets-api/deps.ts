@@ -5,17 +5,15 @@
 // sections 8.5 and 8.6). The server's entrypoint fills Deps from the
 // connections and clients the server shares between the APIs it serves.
 //
-// It also declares Workers, a method per worker of tickets-api and one per
-// event its behavior workers' tables emit (D104), and the type of the
-// implementation's createWorkers (D53; section 8.8).
+// It also declares Workers, a method per worker of tickets-api, and the type
+// of the implementation's createWorkers (D53; section 8.8).
 
 import type { Authenticator, Logger } from '@superschematic/http-runtime';
 import type { SqlDatabase } from '@superschematic/http-runtime/d1';
 import type { ReferenceCleared } from '@schemas/tickets-db-types';
-import type { TicketsDbOrm, TicketsDbTx } from '@schemas/tickets-db-types/orm';
+import type { TicketsDbOrm } from '@schemas/tickets-db-types/orm';
 import type { Notifier, NotifierOptions, NotifierRoutesOptions } from '@superschematic/http-runtime/d1';
 import type { Providers } from '@superschematic/http-runtime/providers';
-import type { DutyRecurrenceDueEvent, DutyRecurrenceMissedEvent, DutyRecurrenceOpenedEvent, DutyRecurrenceRemindedEvent } from '@schemas/tickets-api-types/types';
 import type { EnvConfig } from './config';
 import type { Implementations } from './interfaces';
 
@@ -107,26 +105,10 @@ export type AuthenticatorFactory = (deps: Deps) => Authenticator | Promise<Authe
  * resolves; a rejection fails it, and the queue retries it after its
  * backoff until its retries are spent. A message may come again after a
  * worker dies holding it, so a method is idempotent.
- *
- * The handlers of the events the tables of tickets-api's behavior workers
- * emit (D104), a method per event of each use, named for the worker, the
- * use and the kind. A behavior worker's entrypoint claims each event of its
- * table's event queue, one row's in the order written, and calls the
- * method with the database's repositories in the transaction that spends
- * the claim, as the worker's caller, and with a signal that aborts when
- * the worker stops and its grace is over.
  */
 export interface Workers {
   /** Handles a message of the queue ReferenceCleared, one at a time unless an environment changes the worker's concurrency. */
   hearCleared(message: ReferenceCleared, signal: AbortSignal): Promise<void>;
-  /** Handles an event opened of Duty's Recurrence, which the behavior worker DutyDeadlines claims from DutyEvent: tx is tickets-db's repositories in the transaction the event's completion commits in, as the worker's caller (tickets-api/DutyDeadlines). The event is done when it resolves; a rejection fails it, and the queue retries it after its backoff until its retries are spent. An event may come again after a worker dies holding it, so a method is idempotent. */
-  dutyDeadlinesRecurrenceOpened(event: DutyRecurrenceOpenedEvent, tx: TicketsDbTx, signal: AbortSignal): Promise<void>;
-  /** Handles an event reminded of Duty's Recurrence, which the behavior worker DutyDeadlines claims from DutyEvent: tx is tickets-db's repositories in the transaction the event's completion commits in, as the worker's caller (tickets-api/DutyDeadlines). The event is done when it resolves; a rejection fails it, and the queue retries it after its backoff until its retries are spent. An event may come again after a worker dies holding it, so a method is idempotent. */
-  dutyDeadlinesRecurrenceReminded(event: DutyRecurrenceRemindedEvent, tx: TicketsDbTx, signal: AbortSignal): Promise<void>;
-  /** Handles an event due of Duty's Recurrence, which the behavior worker DutyDeadlines claims from DutyEvent: tx is tickets-db's repositories in the transaction the event's completion commits in, as the worker's caller (tickets-api/DutyDeadlines). The event is done when it resolves; a rejection fails it, and the queue retries it after its backoff until its retries are spent. An event may come again after a worker dies holding it, so a method is idempotent. */
-  dutyDeadlinesRecurrenceDue(event: DutyRecurrenceDueEvent, tx: TicketsDbTx, signal: AbortSignal): Promise<void>;
-  /** Handles an event missed of Duty's Recurrence, which the behavior worker DutyDeadlines claims from DutyEvent: tx is tickets-db's repositories in the transaction the event's completion commits in, as the worker's caller (tickets-api/DutyDeadlines). The event is done when it resolves; a rejection fails it, and the queue retries it after its backoff until its retries are spent. An event may come again after a worker dies holding it, so a method is idempotent. */
-  dutyDeadlinesRecurrenceMissed(event: DutyRecurrenceMissedEvent, tx: TicketsDbTx, signal: AbortSignal): Promise<void>;
 }
 
 /**

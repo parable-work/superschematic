@@ -16,6 +16,10 @@
 //! An operation of a table as a whole (D104), routed with no key, calls
 //! `run_table_operation`, which the core runs as a command without a row.
 {{- end }}
+{{- if .HasViewBehaviorOperations }}
+//! A behavior's per-reader view (#713), routed with the row's key alone,
+//! calls `run_view`, which reads the caller's fields through the core's read.
+{{- end }}
 {{- if .BehaviorsHeld }}
 //! The rows of {{ .BehaviorDatabase }} keep to a caller (D156, D181): an
 //! operation runs on a row only for a caller who may write it, or for one
@@ -39,11 +43,11 @@ use std::time::Duration;
 {{ if .HasBehaviorOperations }}
 use http::StatusCode;
 {{- end }}
-{{- if or .HasBehaviorOperations .EmitsEvents }}
+{{- if or .HasBehaviorOperations .HasUserEvents }}
 use serde::de::DeserializeOwned;
 {{- end }}
 use serde::Serialize;
-{{- if or .HasBehaviorPreconditions .EmitsEvents }}
+{{- if or .HasBehaviorPreconditions .HasUserEvents }}
 use serde_json::{Map, Value};
 {{- else }}
 use serde_json::Value;
@@ -198,6 +202,50 @@ where
         Err(err) => Err(internal(err)),
     }
 }
+{{- if .HasViewBehaviorOperations }}
+
+/// Reads the caller's per-reader fields of the use `use_id` on the row of
+/// `type_name` whose key is `key` (#713), in a transaction of the pool, as
+/// the request's caller, through the core's read action.{{ if .BehaviorsHeld }} A row the caller
+/// does not see is not found before the core runs (`reach_row`).{{ end }} Its refusals and
+/// failures are answered as `run_operation`'s.
+pub(crate) async fn run_view<K, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+    let mut client = behaviors.pool.get().await.map_err(internal)?;
+    let tx = client.transaction().await.map_err(internal)?;
+    {{- if .BehaviorsHeld }}
+    reach_row(&tx, ctx, type_name, &key, false).await?;
+    {{- end }}
+    let host = host();
+    let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(ctx)).await;
+    match ran {
+        Ok(mut read) => {
+            tx.commit().await.map_err(internal)?;
+            let view = read
+                .remove(use_id)
+                .filter(Value::is_object)
+                .unwrap_or_else(|| Value::Object(Default::default()));
+            serde_json::from_value(view).map_err(internal)
+        }
+        // Dropping the transaction rolls it back.
+        Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
+        Err(err) => Err(internal(err)),
+    }
+}
+{{- end }}
 {{- if .HasTableBehaviorOperations }}
 
 /// Runs `operation` of the use `use_id` on the table of `type_name` as a
@@ -392,6 +440,18 @@ async fn reach(
                 .find(|declared| declared.name == operation)
         })
         .is_none_or(|declared| declared.writes);
+    reach_row(tx, ctx, type_name, key, writes).await
+}
+
+/// Refuses a call on the row of `type_name` whose key is `key` when the
+/// request's caller does not hold the required read or write reach on it.
+async fn reach_row(
+    tx: &deadpool_postgres::Transaction<'_>,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &str,
+    writes: bool,
+) -> Result<(), ApiError> {
     let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
     let repositories = orm::postgres::Repositories::new(tx, definition)
         .map_err(internal)?
@@ -441,7 +501,7 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 }
 {{- end }}
 
-{{- if .EmitsEvents }}
+{{- if .HasUserEvents }}
 
 /// What an event handler of the API's Workers runs in (D104): the
 /// transaction of {{ .BehaviorDatabase }} its event's message is spent in, which
@@ -515,12 +575,14 @@ fn unconverted(err: serde_json::Error) -> Error {
 {{- end }}
 
 {{- range $w := .BehaviorWorkers }}
+{{- if $w.NeedsCaller }}
 
 /// The caller {{ $w.Name }}'s commands run as (D103): the worker, not a user,
 /// holding the permissions its @behaviorWorker grants.
 fn {{ $w.CallerFunc }}() -> Caller {
 {{ $w.BehaviorWorkerCaller }}
 }
+{{- end }}
 {{- range $q := $w.BehaviorQueues }}
 {{- if $q.Events }}
 
@@ -534,6 +596,15 @@ fn {{ $w.CallerFunc }}() -> Caller {
     Ok(SelfCompleting::new(queue))
 }
 
+{{ if $w.Notifies -}}
+/// Spends a claimed event of {{ $w.Behavior.Table }} in a transaction of the pool and
+/// hands it to {{ if $w.NeedsWorkers }}the Workers method or notifier{{ else }}the notifier{{ end }} of its use and kind, then
+/// commits both (D104, #713): the handler's writes and the message's
+/// completion commit together or not at all. A claim lost runs nothing,
+/// which it logs; a handler error, an unhandled event and a failure of the
+/// database roll the transaction back and fail the message, which the queue
+/// retries after its backoff until its retries are spent.
+{{- else -}}
 /// Spends a claimed event of {{ $w.Behavior.Table }} in a transaction of the pool and
 /// hands it to the Workers method of its use and kind, as the worker, then
 /// commits both (D104): the method's writes and the message's completion
@@ -541,7 +612,8 @@ fn {{ $w.CallerFunc }}() -> Caller {
 /// the method's error, an event no method takes and a failure of the
 /// database roll the transaction back and fail the message, which the queue
 /// retries after its backoff until its retries are spent.
-{{ $q.EventHandlerSignature }}
+{{- end }}
+{{ $w.EventHandlerSignature $q }}
     let claim = Claim {
         id: claimed.id.clone(),
         token: claimed.token.clone(),
@@ -558,26 +630,60 @@ fn {{ $w.CallerFunc }}() -> Caller {
         );
         return Ok(());
     }
+{{- if $w.NeedsWorkers }}
     let run = EventRun {
         tx: &tx,
         caller: {{ $w.CallerFunc }}(),
     };
-    {{ $w.EventDispatchFunc }}(workers, &run, &claimed.message).await?;
+    {{ $w.EventDispatchFunc }}(workers, {{ if $w.Notifies }}notifier, {{ end }}&run, &claimed.message).await?;
+{{- else }}
+    {{ $w.EventDispatchFunc }}(notifier, &tx, &claimed.message).await?;
+{{- end }}
     tx.commit().await?;
     Ok(())
 }
 
+{{ if $w.Notifies -}}
+/// Hands an event of {{ $w.Behavior.Table }}'s event queue to {{ if $w.NeedsWorkers }}the Workers method or notifier{{ else }}the notifier{{ end }} of its use
+/// and kind (D104, #713). An unhandled event fails its message, which is dead
+/// after its retries, for an operator.
+{{- else -}}
 /// Hands an event of {{ $w.Behavior.Table }}'s event queue to the Workers method of its use
 /// and kind (D104), the event read as the method's type through serde_json.
 /// An event no method takes fails its message, which is dead after its
 /// retries, for an operator.
+{{- end }}
 async fn {{ $w.EventDispatchFunc }}(
+{{- if $w.NeedsWorkers }}
     workers: &dyn crate::Workers,
+{{- end }}
+{{- if $w.Notifies }}
+    notifier: &Notifier,
+{{- end }}
+{{- if $w.NeedsWorkers }}
     run: &EventRun<'_>,
+{{- else }}
+    tx: &tokio_postgres::Transaction<'_>,
+{{- end }}
     message: &{{ $q.Queue }},
 ) -> Result<(), BoxError> {
     let event = event_of(message)?;
     match (event.use_id.as_str(), event.kind.as_str()) {
+{{- range $w.NotifierEventHandlers }}
+        ({{ rustString .Use }}, {{ rustString .Kind }}) => {
+            notifier
+                .from_behavior_event(
+                    {{ if $w.NeedsWorkers }}run.client(){{ else }}tx{{ end }},
+                    {{ rustString .Table }},
+                    {{ rustString .Member }},
+                    event.kind.as_str(),
+                    event.key.as_str(),
+                    event.payload.as_ref(),
+                )
+                .await?;
+            Ok(())
+        }
+{{- end }}
 {{- range $w.EventHandlers }}
         ({{ rustString .Use }}, {{ rustString .Kind }}) => {
             let typed = serde_json::from_value(event.event)?;
@@ -713,7 +819,12 @@ struct EventMessage {
     use_id: String,
     kind: String,
     key: String,
+{{- if .HasUserEvents }}
     event: Value,
+{{- end }}
+{{- if .HasNotifierEvents }}
+    payload: Option<Value>,
+{{- end }}
 }
 
 fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
@@ -732,14 +843,23 @@ fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
         .remove("rowKey")
         .filter(|key| !key.is_null())
         .ok_or("an event's message has no rowKey")?;
+{{- if .HasUserEvents }}
     let at = fields
         .remove("at")
         .filter(Value::is_number)
         .ok_or("an event's message has no at")?;
+{{- end }}
     let key = match &row_key {
         Value::String(key) => key.clone(),
         other => other.to_string(),
     };
+{{- if and .HasUserEvents .HasNotifierEvents }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+    let mut event = Map::new();
+    event.insert("key".to_owned(), row_key);
+    event.insert("at".to_owned(), at);
+    event.insert("payload".to_owned(), payload.clone().unwrap_or(Value::Null));
+{{- else if .HasUserEvents }}
     let mut event = Map::new();
     event.insert("key".to_owned(), row_key);
     event.insert("at".to_owned(), at);
@@ -747,11 +867,19 @@ fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
         "payload".to_owned(),
         fields.remove("payload").unwrap_or(Value::Null),
     );
+{{- else }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+{{- end }}
     Ok(EventMessage {
         use_id,
         kind,
         key,
+{{- if .HasUserEvents }}
         event: Value::Object(event),
+{{- end }}
+{{- if .HasNotifierEvents }}
+        payload,
+{{- end }}
     })
 }
 {{- end }}

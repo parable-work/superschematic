@@ -10,6 +10,9 @@ publish.workspace = true
 
 [features]
 default = []
+# Opt-in Cranelift JIT acceleration for development-mode validation and list
+# filter evaluation on native hosts.
+jit = ["superschematic-rules-handler/jit", "superschematic-rules-runtime?/jit"]
 # PgStore: the development layout in a schema of a Postgres database, and
 # with the server feature a move of one to a Postgres runtime database.
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-runtime?/postgres"]

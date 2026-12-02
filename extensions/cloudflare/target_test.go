@@ -29,6 +29,7 @@ func TestTarget(t *testing.T) {
 	}
 	if want := map[ir.DeployableKind]string{
 		ir.DeployableServer:   cloudflare.Workers,
+		ir.DeployableApp:      cloudflare.ContainerApp,
 		ir.DeployableBucket:   cloudflare.R2,
 		ir.DeployableDatabase: cloudflare.D1Platform,
 		ir.DeployableJob:      cloudflare.Cron,

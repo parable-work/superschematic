@@ -216,6 +216,8 @@ export interface AgentRunRequest {
   readonly threadId?: string | null;
   /** True when triggered from a multi-party group chat thread. */
   readonly isGroup?: boolean | null;
+  /** The channel kind an inbound message came on (sms, email, ...), carried onto the run's behavior caller (via). */
+  readonly channel?: string | null;
   /** The run a watch, a retry, a follow-up or an approved start is of. */
   readonly run?: string | null;
   /** An ask's deadline. */
@@ -1602,6 +1604,7 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(request.message !== undefined && request.message !== null ? { message: request.message } : {}),
       ...(request.threadId ? { threadId: request.threadId } : {}),
       ...(request.isGroup ? { isGroup: true } : {}),
+      ...(request.channel ? { channel: request.channel } : {}),
     },
     requestedBy: request.requestedBy?.subject ?? null,
     requestedByKind: request.requestedBy?.kind ?? null,
@@ -2509,7 +2512,9 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     const run = await runOf(principal);
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
-    const caller = callerOf(principal);
+    const runInput = run.input as Values | null | undefined;
+    const runChannel = typeof runInput?.channel === 'string' && runInput.channel.length > 0 ? runInput.channel : undefined;
+    const caller = runChannel ? { ...callerOf(principal), channel: runChannel } : callerOf(principal);
     const offered: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
     const offeredNames = new Set<string>();
     const addOffered = (entry: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }) => {

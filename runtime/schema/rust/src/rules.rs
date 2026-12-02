@@ -96,8 +96,8 @@ pub fn check_value_rules(errors: &mut ValidationErrors, path: &str, value: &Valu
 /// The digits of a Generic.Decimal's canonical form (D84): before the
 /// point, without leading zeros, and after it, without trailing zeros. None
 /// for a value that is no decimal's text, which the scalar reports.
-fn decimal_digits(value: &Value) -> Option<(usize, usize)> {
-    let text = value.as_str()?.trim();
+pub(crate) fn decimal_digits_str(text: &str) -> Option<(usize, usize)> {
+    let text = text.trim();
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (whole, fraction) = match unsigned.split_once('.') {
         Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
@@ -112,6 +112,10 @@ fn decimal_digits(value: &Value) -> Option<(usize, usize)> {
         whole.trim_start_matches('0').len(),
         fraction.trim_end_matches('0').len(),
     ))
+}
+
+fn decimal_digits(value: &Value) -> Option<(usize, usize)> {
+    decimal_digits_str(value.as_str()?)
 }
 
 /// The length of an Embedding.Vector: the JSON array, or the array its JSON

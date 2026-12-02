@@ -45,293 +45,1231 @@ use crate::types::*;
 /// A row of `Cover`.
 ///
 /// The recipe's cover photo: at most one per ref.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CoverRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "photoUrl")]
     pub photo_url: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for CoverRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("CoverRow", 7)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("photoUrl", &self.photo_url)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CoverRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "photoUrl", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "photoUrl" => Ok(Field::F2),
+                    "entityKey" => Ok(Field::F3),
+                    "refId" => Ok(Field::F4),
+                    "deletedOnRef" => Ok(Field::F5),
+                    "_version" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = CoverRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct CoverRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<bool> = None;
+                let mut f_6: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("photoUrl"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("photoUrl"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_6 = f_6.unwrap_or_default();
+                Ok(CoverRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    photo_url: f_2,
+                    entity_key: f_3,
+                    ref_id: f_4,
+                    deleted_on_ref: f_5,
+                    version: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("CoverRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Cover` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CoverCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "photoUrl")]
     pub photo_url: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for CoverCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("CoverCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("photoUrl", &self.photo_url)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Cover` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoverUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
-    #[serde(rename = "photoUrl", skip_serializing_if = "Option::is_none")]
     pub photo_url: Option<String>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for CoverUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.photo_url.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("CoverUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.photo_url {
+            state.serialize_field("photoUrl", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Cover` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoverFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "photoUrl", skip_serializing_if = "Option::is_none")]
     pub photo_url: Option<orm::Text<String>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<CoverFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<CoverFilter>,
+}
+
+impl Serialize for CoverFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.photo_url.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("CoverFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.photo_url {
+            state.serialize_field("photoUrl", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Ingredient`.
 ///
 /// An ingredient one step uses.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IngredientRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "stepKey")]
     pub step_key: IdentityUUID,
     pub quantity: String,
     pub substitutes: GenericJSON,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for IngredientRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("IngredientRow", 9)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("stepKey", &self.step_key)?;
+        state.serialize_field("quantity", &self.quantity)?;
+        state.serialize_field("substitutes", &self.substitutes)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for IngredientRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "stepKey", "quantity", "substitutes", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "stepKey" => Ok(Field::F2),
+                    "quantity" => Ok(Field::F3),
+                    "substitutes" => Ok(Field::F4),
+                    "entityKey" => Ok(Field::F5),
+                    "refId" => Ok(Field::F6),
+                    "deletedOnRef" => Ok(Field::F7),
+                    "_version" => Ok(Field::F8),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = IngredientRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct IngredientRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<GenericJSON> = None;
+                let mut f_5: Option<IdentityUUID> = None;
+                let mut f_6: Option<IdentityUUID> = None;
+                let mut f_7: Option<bool> = None;
+                let mut f_8: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("stepKey"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("quantity"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("substitutes"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("stepKey"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("quantity"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("substitutes"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_8 = f_8.unwrap_or_default();
+                Ok(IngredientRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    step_key: f_2,
+                    quantity: f_3,
+                    substitutes: f_4,
+                    entity_key: f_5,
+                    ref_id: f_6,
+                    deleted_on_ref: f_7,
+                    version: f_8,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("IngredientRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Ingredient` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IngredientCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "stepKey")]
     pub step_key: IdentityUUID,
     pub quantity: String,
     pub substitutes: GenericJSON,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for IngredientCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 5_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IngredientCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("stepKey", &self.step_key)?;
+        state.serialize_field("quantity", &self.quantity)?;
+        state.serialize_field("substitutes", &self.substitutes)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Ingredient` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct IngredientUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
-    #[serde(rename = "stepKey", skip_serializing_if = "Option::is_none")]
     pub step_key: Option<IdentityUUID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub substitutes: Option<GenericJSON>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for IngredientUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.step_key.is_some() {
+            len += 1;
+        }
+        if self.quantity.is_some() {
+            len += 1;
+        }
+        if self.substitutes.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IngredientUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.step_key {
+            state.serialize_field("stepKey", value)?;
+        }
+        if let Some(ref value) = self.quantity {
+            state.serialize_field("quantity", value)?;
+        }
+        if let Some(ref value) = self.substitutes {
+            state.serialize_field("substitutes", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Ingredient` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct IngredientFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "stepKey", skip_serializing_if = "Option::is_none")]
     pub step_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub quantity: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub substitutes: Option<orm::Equals<GenericJSON>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<IngredientFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<IngredientFilter>,
+}
+
+impl Serialize for IngredientFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.step_key.is_some() {
+            len += 1;
+        }
+        if self.quantity.is_some() {
+            len += 1;
+        }
+        if self.substitutes.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("IngredientFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.step_key {
+            state.serialize_field("stepKey", value)?;
+        }
+        if let Some(ref value) = self.quantity {
+            state.serialize_field("quantity", value)?;
+        }
+        if let Some(ref value) = self.substitutes {
+            state.serialize_field("substitutes", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Note`.
 ///
 /// A cook's note, threaded under another note.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoteRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(default, rename = "replyTo")]
     pub reply_to: Option<IdentityUUID>,
     pub body: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for NoteRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("NoteRow", 8)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("replyTo", &self.reply_to)?;
+        state.serialize_field("body", &self.body)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "replyTo", "body", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "replyTo" => Ok(Field::F2),
+                    "body" => Ok(Field::F3),
+                    "entityKey" => Ok(Field::F4),
+                    "refId" => Ok(Field::F5),
+                    "deletedOnRef" => Ok(Field::F6),
+                    "_version" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = NoteRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct NoteRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<Option<IdentityUUID>> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<IdentityUUID> = None;
+                let mut f_6: Option<bool> = None;
+                let mut f_7: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("replyTo"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("body"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("body"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_7 = f_7.unwrap_or_default();
+                Ok(NoteRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    reply_to: f_2,
+                    body: f_3,
+                    entity_key: f_4,
+                    ref_id: f_5,
+                    deleted_on_ref: f_6,
+                    version: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("NoteRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Note` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoteCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "replyTo", skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<IdentityUUID>,
     pub body: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for NoteCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.reply_to.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        if let Some(ref value) = self.reply_to {
+            state.serialize_field("replyTo", value)?;
+        }
+        state.serialize_field("body", &self.body)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Note` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "replyTo", skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Option<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for NoteUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.reply_to.is_some() {
+            len += 1;
+        }
+        if self.body.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.reply_to {
+            state.serialize_field("replyTo", value)?;
+        }
+        if let Some(ref value) = self.body {
+            state.serialize_field("body", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Note` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "replyTo", skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<orm::Text<String>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<NoteFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<NoteFilter>,
+}
+
+impl Serialize for NoteFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.reply_to.is_some() {
+            len += 1;
+        }
+        if self.body.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.reply_to {
+            state.serialize_field("replyTo", value)?;
+        }
+        if let Some(ref value) = self.body {
+            state.serialize_field("body", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Part`.
@@ -340,917 +1278,3862 @@ pub struct NoteFilter {
 /// a string order key, so Arrange places it among its siblings, and the
 /// parts a recipe has released are kept in a table of their own, with the
 /// index a reader of them uses.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PartRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(default, rename = "parentKey")]
     pub parent_key: Option<IdentityUUID>,
     pub rank: String,
     pub heading: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for PartRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("PartRow", 9)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("parentKey", &self.parent_key)?;
+        state.serialize_field("rank", &self.rank)?;
+        state.serialize_field("heading", &self.heading)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PartRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "parentKey", "rank", "heading", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "parentKey" => Ok(Field::F2),
+                    "rank" => Ok(Field::F3),
+                    "heading" => Ok(Field::F4),
+                    "entityKey" => Ok(Field::F5),
+                    "refId" => Ok(Field::F6),
+                    "deletedOnRef" => Ok(Field::F7),
+                    "_version" => Ok(Field::F8),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = PartRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct PartRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<Option<IdentityUUID>> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<String> = None;
+                let mut f_5: Option<IdentityUUID> = None;
+                let mut f_6: Option<IdentityUUID> = None;
+                let mut f_7: Option<bool> = None;
+                let mut f_8: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("parentKey"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rank"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("heading"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("rank"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("heading"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_8 = f_8.unwrap_or_default();
+                Ok(PartRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    parent_key: f_2,
+                    rank: f_3,
+                    heading: f_4,
+                    entity_key: f_5,
+                    ref_id: f_6,
+                    deleted_on_ref: f_7,
+                    version: f_8,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("PartRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Part` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PartCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
-    #[serde(rename = "parentKey", skip_serializing_if = "Option::is_none")]
     pub parent_key: Option<IdentityUUID>,
     pub rank: String,
     pub heading: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for PartCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.parent_key.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("PartCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        if let Some(ref value) = self.parent_key {
+            state.serialize_field("parentKey", value)?;
+        }
+        state.serialize_field("rank", &self.rank)?;
+        state.serialize_field("heading", &self.heading)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Part` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PartUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "parentKey", skip_serializing_if = "Option::is_none")]
     pub parent_key: Option<Option<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rank: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for PartUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.parent_key.is_some() {
+            len += 1;
+        }
+        if self.rank.is_some() {
+            len += 1;
+        }
+        if self.heading.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("PartUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.parent_key {
+            state.serialize_field("parentKey", value)?;
+        }
+        if let Some(ref value) = self.rank {
+            state.serialize_field("rank", value)?;
+        }
+        if let Some(ref value) = self.heading {
+            state.serialize_field("heading", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Part` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PartFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "parentKey", skip_serializing_if = "Option::is_none")]
     pub parent_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rank: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<orm::Text<String>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<PartFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<PartFilter>,
+}
+
+impl Serialize for PartFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.parent_key.is_some() {
+            len += 1;
+        }
+        if self.rank.is_some() {
+            len += 1;
+        }
+        if self.heading.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("PartFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.parent_key {
+            state.serialize_field("parentKey", value)?;
+        }
+        if let Some(ref value) = self.rank {
+            state.serialize_field("rank", value)?;
+        }
+        if let Some(ref value) = self.heading {
+            state.serialize_field("heading", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `PartReleased`.
 ///
 /// The released rows of Part: what each root's release of the Recipe version graph holds of it. A release rewrites them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PartReleasedRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     /// The entity's logical identity, as its rows on every ref hold it.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(default, rename = "parentKey")]
     pub parent_key: Option<IdentityUUID>,
     pub rank: String,
     pub heading: String,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
     /// That commit's sequence: the published version whose release last wrote the row.
     pub sequence: GenericInt64,
 }
 
+impl Serialize for PartReleasedRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("PartReleasedRow", 8)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("parentKey", &self.parent_key)?;
+        state.serialize_field("rank", &self.rank)?;
+        state.serialize_field("heading", &self.heading)?;
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("sequence", &self.sequence)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PartReleasedRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "entityKey", "parentKey", "rank", "heading", "commitId", "sequence"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "entityKey" => Ok(Field::F2),
+                    "parentKey" => Ok(Field::F3),
+                    "rank" => Ok(Field::F4),
+                    "heading" => Ok(Field::F5),
+                    "commitId" => Ok(Field::F6),
+                    "sequence" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = PartReleasedRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct PartReleasedRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<Option<IdentityUUID>> = None;
+                let mut f_4: Option<String> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<IdentityUUID> = None;
+                let mut f_7: Option<GenericInt64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("parentKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rank"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("heading"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("commitId"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sequence"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("rank"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("heading"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("commitId"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("sequence"))?;
+                Ok(PartReleasedRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    entity_key: f_2,
+                    parent_key: f_3,
+                    rank: f_4,
+                    heading: f_5,
+                    commit_id: f_6,
+                    sequence: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("PartReleasedRow", FIELDS, StructVisitor)
+    }
+}
+
 /// The rows of `PartReleased` a read finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PartReleasedFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "parentKey", skip_serializing_if = "Option::is_none")]
     pub parent_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rank: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<orm::Text<String>>,
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<orm::Ordered<GenericInt64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose commit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<Box<RecipeCommitFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<PartReleasedFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<PartReleasedFilter>,
+}
+
+impl Serialize for PartReleasedFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.parent_key.is_some() {
+            len += 1;
+        }
+        if self.rank.is_some() {
+            len += 1;
+        }
+        if self.heading.is_some() {
+            len += 1;
+        }
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.sequence.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.commit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("PartReleasedFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.parent_key {
+            state.serialize_field("parentKey", value)?;
+        }
+        if let Some(ref value) = self.rank {
+            state.serialize_field("rank", value)?;
+        }
+        if let Some(ref value) = self.heading {
+            state.serialize_field("heading", value)?;
+        }
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.sequence {
+            state.serialize_field("sequence", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.commit {
+            state.serialize_field("commit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Recipe`.
 ///
 /// A recipe: the stable identity its steps and ingredients are versioned
 /// under. Its commits and its releases each enqueue a message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeRow {
     pub id: IdentityUUID,
     pub title: String,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(rename = "createdBy")]
     pub created_by: IdentityUUID,
+}
+
+impl Serialize for RecipeRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipeRow", 4)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "createdAt", "createdBy"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "createdAt" => Ok(Field::F2),
+                    "createdBy" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipeRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipeRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<TemporalDateTime> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                Ok(RecipeRow {
+                    id: f_0,
+                    title: f_1,
+                    created_at: f_2,
+                    created_by: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipeRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Recipe` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub title: String,
 }
 
+impl Serialize for RecipeCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.end()
+    }
+}
+
 /// What an update of a row of `Recipe` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeUpdate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+impl Serialize for RecipeUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.title.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeUpdate", len)?;
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Recipe` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<orm::Text<String>>,
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<orm::Equals<IdentityUUID>>,
     /// The rows some Cover row's recipe points at, or those none does.
-    #[serde(rename = "referencedByCoverRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_cover_recipe: Option<orm::ReferencedBy>,
     /// The rows some Ingredient row's recipe points at, or those none does.
-    #[serde(rename = "referencedByIngredientRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_ingredient_recipe: Option<orm::ReferencedBy>,
     /// The rows some Note row's recipe points at, or those none does.
-    #[serde(rename = "referencedByNoteRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_note_recipe: Option<orm::ReferencedBy>,
     /// The rows some Part row's recipe points at, or those none does.
-    #[serde(rename = "referencedByPartRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_part_recipe: Option<orm::ReferencedBy>,
     /// The rows some PartReleased row's recipe points at, or those none does.
-    #[serde(rename = "referencedByPartReleasedRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_part_released_recipe: Option<orm::ReferencedBy>,
     /// The rows some RecipeCommit row's root points at, or those none does.
-    #[serde(rename = "referencedByRecipeCommitRoot", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_commit_root: Option<orm::ReferencedBy>,
     /// The rows some RecipeRef row's root points at, or those none does.
-    #[serde(rename = "referencedByRecipeRefRoot", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_ref_root: Option<orm::ReferencedBy>,
     /// The rows some RecipeRelease row's root points at, or those none does.
-    #[serde(rename = "referencedByRecipeReleaseRoot", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_release_root: Option<orm::ReferencedBy>,
     /// The rows some Step row's recipe points at, or those none does.
-    #[serde(rename = "referencedByStepRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_step_recipe: Option<orm::ReferencedBy>,
     /// The rows some Tasting row's recipe points at, or those none does.
-    #[serde(rename = "referencedByTastingRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_tasting_recipe: Option<orm::ReferencedBy>,
     /// The rows some Utensil row's recipe points at, or those none does.
-    #[serde(rename = "referencedByUtensilRecipe", skip_serializing_if = "Option::is_none")]
     pub referenced_by_utensil_recipe: Option<orm::ReferencedBy>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipeFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipeFilter>,
+}
+
+impl Serialize for RecipeFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_cover_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_ingredient_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_note_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_part_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_part_released_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_commit_root.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_ref_root.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_release_root.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_step_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_tasting_recipe.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_utensil_recipe.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_cover_recipe {
+            state.serialize_field("referencedByCoverRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_ingredient_recipe {
+            state.serialize_field("referencedByIngredientRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_note_recipe {
+            state.serialize_field("referencedByNoteRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_part_recipe {
+            state.serialize_field("referencedByPartRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_part_released_recipe {
+            state.serialize_field("referencedByPartReleasedRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_commit_root {
+            state.serialize_field("referencedByRecipeCommitRoot", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_ref_root {
+            state.serialize_field("referencedByRecipeRefRoot", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_release_root {
+            state.serialize_field("referencedByRecipeReleaseRoot", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_step_recipe {
+            state.serialize_field("referencedByStepRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_tasting_recipe {
+            state.serialize_field("referencedByTastingRecipe", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_utensil_recipe {
+            state.serialize_field("referencedByUtensilRecipe", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `RecipeCommit`.
 ///
 /// A commit of the Recipe version graph: the exact row versions one ref sealed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeCommitRow {
     pub id: IdentityUUID,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
-    #[serde(default, rename = "parentCommitId")]
     pub parent_commit_id: Option<IdentityUUID>,
-    #[serde(default)]
     pub message: Option<String>,
-    #[serde(rename = "schemaEpoch")]
     pub schema_epoch: GenericInt64,
-    #[serde(rename = "contentHash")]
     pub content_hash: String,
-    #[serde(default)]
     pub sequence: Option<GenericInt64>,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(rename = "createdBy")]
     pub created_by: IdentityUUID,
+}
+
+impl Serialize for RecipeCommitRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipeCommitRow", 10)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("rootId", &self.root_id)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("parentCommitId", &self.parent_commit_id)?;
+        state.serialize_field("message", &self.message)?;
+        state.serialize_field("schemaEpoch", &self.schema_epoch)?;
+        state.serialize_field("contentHash", &self.content_hash)?;
+        state.serialize_field("sequence", &self.sequence)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeCommitRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "rootId", "refId", "parentCommitId", "message", "schemaEpoch", "contentHash", "sequence", "createdAt", "createdBy"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "rootId" => Ok(Field::F1),
+                    "refId" => Ok(Field::F2),
+                    "parentCommitId" => Ok(Field::F3),
+                    "message" => Ok(Field::F4),
+                    "schemaEpoch" => Ok(Field::F5),
+                    "contentHash" => Ok(Field::F6),
+                    "sequence" => Ok(Field::F7),
+                    "createdAt" => Ok(Field::F8),
+                    "createdBy" => Ok(Field::F9),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipeCommitRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipeCommitRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<Option<IdentityUUID>> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<GenericInt64> = None;
+                let mut f_6: Option<String> = None;
+                let mut f_7: Option<Option<GenericInt64>> = None;
+                let mut f_8: Option<TemporalDateTime> = None;
+                let mut f_9: Option<IdentityUUID> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rootId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("parentCommitId"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("message"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("schemaEpoch"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("contentHash"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sequence"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("rootId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("schemaEpoch"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("contentHash"))?;
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                Ok(RecipeCommitRow {
+                    id: f_0,
+                    root_id: f_1,
+                    ref_id: f_2,
+                    parent_commit_id: f_3,
+                    message: f_4,
+                    schema_epoch: f_5,
+                    content_hash: f_6,
+                    sequence: f_7,
+                    created_at: f_8,
+                    created_by: f_9,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipeCommitRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `RecipeCommit` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeCommitCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
-    #[serde(rename = "parentCommitId", skip_serializing_if = "Option::is_none")]
     pub parent_commit_id: Option<IdentityUUID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(rename = "schemaEpoch")]
     pub schema_epoch: GenericInt64,
-    #[serde(rename = "contentHash")]
     pub content_hash: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<GenericInt64>,
 }
 
+impl Serialize for RecipeCommitCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.parent_commit_id.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.sequence.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeCommitCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("rootId", &self.root_id)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.parent_commit_id {
+            state.serialize_field("parentCommitId", value)?;
+        }
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        state.serialize_field("schemaEpoch", &self.schema_epoch)?;
+        state.serialize_field("contentHash", &self.content_hash)?;
+        if let Some(ref value) = self.sequence {
+            state.serialize_field("sequence", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `RecipeCommit` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeCommitUpdate {
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "parentCommitId", skip_serializing_if = "Option::is_none")]
     pub parent_commit_id: Option<Option<IdentityUUID>>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<Option<String>>,
-    #[serde(rename = "schemaEpoch", skip_serializing_if = "Option::is_none")]
     pub schema_epoch: Option<GenericInt64>,
-    #[serde(rename = "contentHash", skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<Option<GenericInt64>>,
+}
+
+impl Serialize for RecipeCommitUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.parent_commit_id.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.schema_epoch.is_some() {
+            len += 1;
+        }
+        if self.content_hash.is_some() {
+            len += 1;
+        }
+        if self.sequence.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeCommitUpdate", len)?;
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.parent_commit_id {
+            state.serialize_field("parentCommitId", value)?;
+        }
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.schema_epoch {
+            state.serialize_field("schemaEpoch", value)?;
+        }
+        if let Some(ref value) = self.content_hash {
+            state.serialize_field("contentHash", value)?;
+        }
+        if let Some(ref value) = self.sequence {
+            state.serialize_field("sequence", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `RecipeCommit` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeCommitFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "parentCommitId", skip_serializing_if = "Option::is_none")]
     pub parent_commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<orm::Text<String>>,
-    #[serde(rename = "schemaEpoch", skip_serializing_if = "Option::is_none")]
     pub schema_epoch: Option<orm::Ordered<GenericInt64>>,
-    #[serde(rename = "contentHash", skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<orm::Ordered<GenericInt64>>,
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<orm::Equals<IdentityUUID>>,
     /// The rows whose root is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows whose parentCommit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(rename = "parentCommit", skip_serializing_if = "Option::is_none")]
     pub parent_commit: Option<Box<RecipeCommitFilter>>,
     /// The rows some PartReleased row's commit points at, or those none does.
-    #[serde(rename = "referencedByPartReleasedCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_part_released_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipeCommit row's parentCommit points at, or those none does.
-    #[serde(rename = "referencedByRecipeCommitParentCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_commit_parent_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipePatch row's commit points at, or those none does.
-    #[serde(rename = "referencedByRecipePatchCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_patch_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipeRef row's baseCommit points at, or those none does.
-    #[serde(rename = "referencedByRecipeRefBaseCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_ref_base_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipeRef row's headCommit points at, or those none does.
-    #[serde(rename = "referencedByRecipeRefHeadCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_ref_head_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipeRelease row's commit points at, or those none does.
-    #[serde(rename = "referencedByRecipeReleaseCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_release_commit: Option<orm::ReferencedBy>,
     /// The rows some RecipeSnapshotEntry row's commit points at, or those none does.
-    #[serde(rename = "referencedByRecipeSnapshotEntryCommit", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_snapshot_entry_commit: Option<orm::ReferencedBy>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipeCommitFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipeCommitFilter>,
+}
+
+impl Serialize for RecipeCommitFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.parent_commit_id.is_some() {
+            len += 1;
+        }
+        if self.message.is_some() {
+            len += 1;
+        }
+        if self.schema_epoch.is_some() {
+            len += 1;
+        }
+        if self.content_hash.is_some() {
+            len += 1;
+        }
+        if self.sequence.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.root.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if self.parent_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_part_released_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_commit_parent_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_patch_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_ref_base_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_ref_head_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_release_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_snapshot_entry_commit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeCommitFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.parent_commit_id {
+            state.serialize_field("parentCommitId", value)?;
+        }
+        if let Some(ref value) = self.message {
+            state.serialize_field("message", value)?;
+        }
+        if let Some(ref value) = self.schema_epoch {
+            state.serialize_field("schemaEpoch", value)?;
+        }
+        if let Some(ref value) = self.content_hash {
+            state.serialize_field("contentHash", value)?;
+        }
+        if let Some(ref value) = self.sequence {
+            state.serialize_field("sequence", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.root {
+            state.serialize_field("root", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if let Some(ref value) = self.parent_commit {
+            state.serialize_field("parentCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_part_released_commit {
+            state.serialize_field("referencedByPartReleasedCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_commit_parent_commit {
+            state.serialize_field("referencedByRecipeCommitParentCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_patch_commit {
+            state.serialize_field("referencedByRecipePatchCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_ref_base_commit {
+            state.serialize_field("referencedByRecipeRefBaseCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_ref_head_commit {
+            state.serialize_field("referencedByRecipeRefHeadCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_release_commit {
+            state.serialize_field("referencedByRecipeReleaseCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_snapshot_entry_commit {
+            state.serialize_field("referencedByRecipeSnapshotEntryCommit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `RecipePatch`.
 ///
 /// One entity a commit of the Recipe version graph changed, pinned to the row version it sealed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipePatchRow {
     pub id: IdentityUUID,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
-    #[serde(rename = "entityKind")]
     pub entity_kind: RecipeEntityKind,
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "entityId")]
     pub entity_id: IdentityUUID,
-    #[serde(rename = "entityVersion")]
     pub entity_version: GenericInt64,
     pub operation: RecipePatchOperation,
+}
+
+impl Serialize for RecipePatchRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipePatchRow", 7)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("entityKind", &self.entity_kind)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("entityId", &self.entity_id)?;
+        state.serialize_field("entityVersion", &self.entity_version)?;
+        state.serialize_field("operation", &self.operation)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipePatchRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "commitId", "entityKind", "entityKey", "entityId", "entityVersion", "operation"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "commitId" => Ok(Field::F1),
+                    "entityKind" => Ok(Field::F2),
+                    "entityKey" => Ok(Field::F3),
+                    "entityId" => Ok(Field::F4),
+                    "entityVersion" => Ok(Field::F5),
+                    "operation" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipePatchRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipePatchRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<RecipeEntityKind> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<GenericInt64> = None;
+                let mut f_6: Option<RecipePatchOperation> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("commitId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKind"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityId"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityVersion"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("operation"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("commitId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("entityKind"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("entityId"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("entityVersion"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("operation"))?;
+                Ok(RecipePatchRow {
+                    id: f_0,
+                    commit_id: f_1,
+                    entity_kind: f_2,
+                    entity_key: f_3,
+                    entity_id: f_4,
+                    entity_version: f_5,
+                    operation: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipePatchRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `RecipePatch` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipePatchCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
-    #[serde(rename = "entityKind")]
     pub entity_kind: RecipeEntityKind,
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "entityId")]
     pub entity_id: IdentityUUID,
-    #[serde(rename = "entityVersion")]
     pub entity_version: GenericInt64,
     pub operation: RecipePatchOperation,
 }
 
+impl Serialize for RecipePatchCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 6_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipePatchCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("entityKind", &self.entity_kind)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("entityId", &self.entity_id)?;
+        state.serialize_field("entityVersion", &self.entity_version)?;
+        state.serialize_field("operation", &self.operation)?;
+        state.end()
+    }
+}
+
 /// What an update of a row of `RecipePatch` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipePatchUpdate {
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<IdentityUUID>,
-    #[serde(rename = "entityKind", skip_serializing_if = "Option::is_none")]
     pub entity_kind: Option<RecipeEntityKind>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "entityId", skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<IdentityUUID>,
-    #[serde(rename = "entityVersion", skip_serializing_if = "Option::is_none")]
     pub entity_version: Option<GenericInt64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<RecipePatchOperation>,
+}
+
+impl Serialize for RecipePatchUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.entity_kind.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.entity_id.is_some() {
+            len += 1;
+        }
+        if self.entity_version.is_some() {
+            len += 1;
+        }
+        if self.operation.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipePatchUpdate", len)?;
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.entity_kind {
+            state.serialize_field("entityKind", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.entity_id {
+            state.serialize_field("entityId", value)?;
+        }
+        if let Some(ref value) = self.entity_version {
+            state.serialize_field("entityVersion", value)?;
+        }
+        if let Some(ref value) = self.operation {
+            state.serialize_field("operation", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `RecipePatch` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipePatchFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityKind", skip_serializing_if = "Option::is_none")]
     pub entity_kind: Option<orm::Text<RecipeEntityKind>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityId", skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityVersion", skip_serializing_if = "Option::is_none")]
     pub entity_version: Option<orm::Ordered<GenericInt64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<orm::Text<RecipePatchOperation>>,
     /// The rows whose commit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<Box<RecipeCommitFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipePatchFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipePatchFilter>,
+}
+
+impl Serialize for RecipePatchFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.entity_kind.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.entity_id.is_some() {
+            len += 1;
+        }
+        if self.entity_version.is_some() {
+            len += 1;
+        }
+        if self.operation.is_some() {
+            len += 1;
+        }
+        if self.commit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipePatchFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.entity_kind {
+            state.serialize_field("entityKind", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.entity_id {
+            state.serialize_field("entityId", value)?;
+        }
+        if let Some(ref value) = self.entity_version {
+            state.serialize_field("entityVersion", value)?;
+        }
+        if let Some(ref value) = self.operation {
+            state.serialize_field("operation", value)?;
+        }
+        if let Some(ref value) = self.commit {
+            state.serialize_field("commit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `RecipeRef`.
 ///
 /// A line of the Recipe version graph: a primary line when parentRef is null, else a change set.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeRefRow {
     pub id: IdentityUUID,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(default, rename = "parentRefId")]
     pub parent_ref_id: Option<IdentityUUID>,
-    #[serde(default, rename = "baseCommitId")]
     pub base_commit_id: Option<IdentityUUID>,
-    #[serde(default, rename = "headCommitId")]
     pub head_commit_id: Option<IdentityUUID>,
     pub name: String,
-    #[serde(default, rename = "sealedAt")]
     pub sealed_at: Option<TemporalDateTime>,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(rename = "createdBy")]
     pub created_by: IdentityUUID,
-    #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
-    #[serde(rename = "updatedBy")]
     pub updated_by: IdentityUUID,
-    #[serde(default, rename = "deletedAt")]
     pub deleted_at: Option<TemporalDateTime>,
-    #[serde(default, rename = "deletedBy")]
     pub deleted_by: Option<IdentityUUID>,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for RecipeRefRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipeRefRow", 14)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("rootId", &self.root_id)?;
+        state.serialize_field("parentRefId", &self.parent_ref_id)?;
+        state.serialize_field("baseCommitId", &self.base_commit_id)?;
+        state.serialize_field("headCommitId", &self.head_commit_id)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("sealedAt", &self.sealed_at)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.serialize_field("updatedBy", &self.updated_by)?;
+        state.serialize_field("deletedAt", &self.deleted_at)?;
+        state.serialize_field("deletedBy", &self.deleted_by)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeRefRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "rootId", "parentRefId", "baseCommitId", "headCommitId", "name", "sealedAt", "createdAt", "createdBy", "updatedAt", "updatedBy", "deletedAt", "deletedBy", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "rootId" => Ok(Field::F1),
+                    "parentRefId" => Ok(Field::F2),
+                    "baseCommitId" => Ok(Field::F3),
+                    "headCommitId" => Ok(Field::F4),
+                    "name" => Ok(Field::F5),
+                    "sealedAt" => Ok(Field::F6),
+                    "createdAt" => Ok(Field::F7),
+                    "createdBy" => Ok(Field::F8),
+                    "updatedAt" => Ok(Field::F9),
+                    "updatedBy" => Ok(Field::F10),
+                    "deletedAt" => Ok(Field::F11),
+                    "deletedBy" => Ok(Field::F12),
+                    "_version" => Ok(Field::F13),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipeRefRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipeRefRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<Option<IdentityUUID>> = None;
+                let mut f_3: Option<Option<IdentityUUID>> = None;
+                let mut f_4: Option<Option<IdentityUUID>> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<Option<TemporalDateTime>> = None;
+                let mut f_7: Option<TemporalDateTime> = None;
+                let mut f_8: Option<IdentityUUID> = None;
+                let mut f_9: Option<TemporalDateTime> = None;
+                let mut f_10: Option<IdentityUUID> = None;
+                let mut f_11: Option<Option<TemporalDateTime>> = None;
+                let mut f_12: Option<Option<IdentityUUID>> = None;
+                let mut f_13: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rootId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("parentRefId"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("baseCommitId"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("headCommitId"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sealedAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedBy"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedAt"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedBy"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("rootId"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("updatedAt"))?;
+                let f_10 = f_10.ok_or_else(|| serde::de::Error::missing_field("updatedBy"))?;
+                let f_11 = f_11.unwrap_or_default();
+                let f_12 = f_12.unwrap_or_default();
+                let f_13 = f_13.unwrap_or_default();
+                Ok(RecipeRefRow {
+                    id: f_0,
+                    root_id: f_1,
+                    parent_ref_id: f_2,
+                    base_commit_id: f_3,
+                    head_commit_id: f_4,
+                    name: f_5,
+                    sealed_at: f_6,
+                    created_at: f_7,
+                    created_by: f_8,
+                    updated_at: f_9,
+                    updated_by: f_10,
+                    deleted_at: f_11,
+                    deleted_by: f_12,
+                    version: f_13,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipeRefRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `RecipeRef` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeRefCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(rename = "parentRefId", skip_serializing_if = "Option::is_none")]
     pub parent_ref_id: Option<IdentityUUID>,
-    #[serde(rename = "baseCommitId", skip_serializing_if = "Option::is_none")]
     pub base_commit_id: Option<IdentityUUID>,
-    #[serde(rename = "headCommitId", skip_serializing_if = "Option::is_none")]
     pub head_commit_id: Option<IdentityUUID>,
     pub name: String,
-    #[serde(rename = "sealedAt", skip_serializing_if = "Option::is_none")]
     pub sealed_at: Option<TemporalDateTime>,
 }
 
+impl Serialize for RecipeRefCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.parent_ref_id.is_some() {
+            len += 1;
+        }
+        if self.base_commit_id.is_some() {
+            len += 1;
+        }
+        if self.head_commit_id.is_some() {
+            len += 1;
+        }
+        if self.sealed_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeRefCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("rootId", &self.root_id)?;
+        if let Some(ref value) = self.parent_ref_id {
+            state.serialize_field("parentRefId", value)?;
+        }
+        if let Some(ref value) = self.base_commit_id {
+            state.serialize_field("baseCommitId", value)?;
+        }
+        if let Some(ref value) = self.head_commit_id {
+            state.serialize_field("headCommitId", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        if let Some(ref value) = self.sealed_at {
+            state.serialize_field("sealedAt", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `RecipeRef` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeRefUpdate {
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<IdentityUUID>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "parentRefId", skip_serializing_if = "Option::is_none")]
     pub parent_ref_id: Option<Option<IdentityUUID>>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "baseCommitId", skip_serializing_if = "Option::is_none")]
     pub base_commit_id: Option<Option<IdentityUUID>>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "headCommitId", skip_serializing_if = "Option::is_none")]
     pub head_commit_id: Option<Option<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "sealedAt", skip_serializing_if = "Option::is_none")]
     pub sealed_at: Option<Option<TemporalDateTime>>,
     /// Who made the update, the acting user unless set.
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<IdentityUUID>,
+}
+
+impl Serialize for RecipeRefUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.parent_ref_id.is_some() {
+            len += 1;
+        }
+        if self.base_commit_id.is_some() {
+            len += 1;
+        }
+        if self.head_commit_id.is_some() {
+            len += 1;
+        }
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.sealed_at.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeRefUpdate", len)?;
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.parent_ref_id {
+            state.serialize_field("parentRefId", value)?;
+        }
+        if let Some(ref value) = self.base_commit_id {
+            state.serialize_field("baseCommitId", value)?;
+        }
+        if let Some(ref value) = self.head_commit_id {
+            state.serialize_field("headCommitId", value)?;
+        }
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.sealed_at {
+            state.serialize_field("sealedAt", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `RecipeRef` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeRefFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "parentRefId", skip_serializing_if = "Option::is_none")]
     pub parent_ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "baseCommitId", skip_serializing_if = "Option::is_none")]
     pub base_commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "headCommitId", skip_serializing_if = "Option::is_none")]
     pub head_commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<orm::Text<String>>,
-    #[serde(rename = "sealedAt", skip_serializing_if = "Option::is_none")]
     pub sealed_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose root is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<Box<RecipeFilter>>,
     /// The rows whose parentRef is among the RecipeRef rows the filter finds (D90).
-    #[serde(rename = "parentRef", skip_serializing_if = "Option::is_none")]
     pub parent_ref: Option<Box<RecipeRefFilter>>,
     /// The rows whose baseCommit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(rename = "baseCommit", skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<Box<RecipeCommitFilter>>,
     /// The rows whose headCommit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(rename = "headCommit", skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<Box<RecipeCommitFilter>>,
     /// The rows some Cover row's ref points at, or those none does.
-    #[serde(rename = "referencedByCoverRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_cover_ref: Option<orm::ReferencedBy>,
     /// The rows some Ingredient row's ref points at, or those none does.
-    #[serde(rename = "referencedByIngredientRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_ingredient_ref: Option<orm::ReferencedBy>,
     /// The rows some Note row's ref points at, or those none does.
-    #[serde(rename = "referencedByNoteRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_note_ref: Option<orm::ReferencedBy>,
     /// The rows some Part row's ref points at, or those none does.
-    #[serde(rename = "referencedByPartRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_part_ref: Option<orm::ReferencedBy>,
     /// The rows some RecipeCommit row's ref points at, or those none does.
-    #[serde(rename = "referencedByRecipeCommitRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_commit_ref: Option<orm::ReferencedBy>,
     /// The rows some RecipeRef row's parentRef points at, or those none does.
-    #[serde(rename = "referencedByRecipeRefParentRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_recipe_ref_parent_ref: Option<orm::ReferencedBy>,
     /// The rows some Step row's ref points at, or those none does.
-    #[serde(rename = "referencedByStepRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_step_ref: Option<orm::ReferencedBy>,
     /// The rows some Tasting row's ref points at, or those none does.
-    #[serde(rename = "referencedByTastingRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_tasting_ref: Option<orm::ReferencedBy>,
     /// The rows some Utensil row's ref points at, or those none does.
-    #[serde(rename = "referencedByUtensilRef", skip_serializing_if = "Option::is_none")]
     pub referenced_by_utensil_ref: Option<orm::ReferencedBy>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipeRefFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipeRefFilter>,
+}
+
+impl Serialize for RecipeRefFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.parent_ref_id.is_some() {
+            len += 1;
+        }
+        if self.base_commit_id.is_some() {
+            len += 1;
+        }
+        if self.head_commit_id.is_some() {
+            len += 1;
+        }
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.sealed_at.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.root.is_some() {
+            len += 1;
+        }
+        if self.parent_ref.is_some() {
+            len += 1;
+        }
+        if self.base_commit.is_some() {
+            len += 1;
+        }
+        if self.head_commit.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_cover_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_ingredient_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_note_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_part_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_commit_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_recipe_ref_parent_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_step_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_tasting_ref.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_utensil_ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeRefFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.parent_ref_id {
+            state.serialize_field("parentRefId", value)?;
+        }
+        if let Some(ref value) = self.base_commit_id {
+            state.serialize_field("baseCommitId", value)?;
+        }
+        if let Some(ref value) = self.head_commit_id {
+            state.serialize_field("headCommitId", value)?;
+        }
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.sealed_at {
+            state.serialize_field("sealedAt", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.root {
+            state.serialize_field("root", value)?;
+        }
+        if let Some(ref value) = self.parent_ref {
+            state.serialize_field("parentRef", value)?;
+        }
+        if let Some(ref value) = self.base_commit {
+            state.serialize_field("baseCommit", value)?;
+        }
+        if let Some(ref value) = self.head_commit {
+            state.serialize_field("headCommit", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_cover_ref {
+            state.serialize_field("referencedByCoverRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_ingredient_ref {
+            state.serialize_field("referencedByIngredientRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_note_ref {
+            state.serialize_field("referencedByNoteRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_part_ref {
+            state.serialize_field("referencedByPartRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_commit_ref {
+            state.serialize_field("referencedByRecipeCommitRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_recipe_ref_parent_ref {
+            state.serialize_field("referencedByRecipeRefParentRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_step_ref {
+            state.serialize_field("referencedByStepRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_tasting_ref {
+            state.serialize_field("referencedByTastingRef", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_utensil_ref {
+            state.serialize_field("referencedByUtensilRef", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `RecipeRelease`.
 ///
 /// The released commit of one root of the Recipe version graph; its history is the release log.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeReleaseRow {
     pub id: IdentityUUID,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(rename = "createdBy")]
     pub created_by: IdentityUUID,
-    #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
-    #[serde(rename = "updatedBy")]
     pub updated_by: IdentityUUID,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for RecipeReleaseRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipeReleaseRow", 8)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("rootId", &self.root_id)?;
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.serialize_field("updatedBy", &self.updated_by)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeReleaseRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "rootId", "commitId", "createdAt", "createdBy", "updatedAt", "updatedBy", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "rootId" => Ok(Field::F1),
+                    "commitId" => Ok(Field::F2),
+                    "createdAt" => Ok(Field::F3),
+                    "createdBy" => Ok(Field::F4),
+                    "updatedAt" => Ok(Field::F5),
+                    "updatedBy" => Ok(Field::F6),
+                    "_version" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipeReleaseRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipeReleaseRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<TemporalDateTime> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<TemporalDateTime> = None;
+                let mut f_6: Option<IdentityUUID> = None;
+                let mut f_7: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rootId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("commitId"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedBy"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("rootId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("commitId"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("updatedAt"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("updatedBy"))?;
+                let f_7 = f_7.unwrap_or_default();
+                Ok(RecipeReleaseRow {
+                    id: f_0,
+                    root_id: f_1,
+                    commit_id: f_2,
+                    created_at: f_3,
+                    created_by: f_4,
+                    updated_at: f_5,
+                    updated_by: f_6,
+                    version: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipeReleaseRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `RecipeRelease` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeReleaseCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "rootId")]
     pub root_id: IdentityUUID,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
 }
 
+impl Serialize for RecipeReleaseCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeReleaseCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("rootId", &self.root_id)?;
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.end()
+    }
+}
+
 /// What an update of a row of `RecipeRelease` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeReleaseUpdate {
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<IdentityUUID>,
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<IdentityUUID>,
     /// Who made the update, the acting user unless set.
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<IdentityUUID>,
+}
+
+impl Serialize for RecipeReleaseUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeReleaseUpdate", len)?;
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `RecipeRelease` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeReleaseFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "rootId", skip_serializing_if = "Option::is_none")]
     pub root_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose root is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<Box<RecipeFilter>>,
     /// The rows whose commit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<Box<RecipeCommitFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipeReleaseFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipeReleaseFilter>,
+}
+
+impl Serialize for RecipeReleaseFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.root_id.is_some() {
+            len += 1;
+        }
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.root.is_some() {
+            len += 1;
+        }
+        if self.commit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeReleaseFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.root_id {
+            state.serialize_field("rootId", value)?;
+        }
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.root {
+            state.serialize_field("root", value)?;
+        }
+        if let Some(ref value) = self.commit {
+            state.serialize_field("commit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `RecipeSnapshotEntry`.
 ///
 /// One entity of a snapshotted commit of the Recipe version graph, pinned to the row version its tree holds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeSnapshotEntryRow {
     pub id: IdentityUUID,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
-    #[serde(rename = "entityKind")]
     pub entity_kind: RecipeEntityKind,
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "entityId")]
     pub entity_id: IdentityUUID,
-    #[serde(rename = "entityVersion")]
     pub entity_version: GenericInt64,
+}
+
+impl Serialize for RecipeSnapshotEntryRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RecipeSnapshotEntryRow", 6)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("entityKind", &self.entity_kind)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("entityId", &self.entity_id)?;
+        state.serialize_field("entityVersion", &self.entity_version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeSnapshotEntryRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "commitId", "entityKind", "entityKey", "entityId", "entityVersion"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "commitId" => Ok(Field::F1),
+                    "entityKind" => Ok(Field::F2),
+                    "entityKey" => Ok(Field::F3),
+                    "entityId" => Ok(Field::F4),
+                    "entityVersion" => Ok(Field::F5),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = RecipeSnapshotEntryRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct RecipeSnapshotEntryRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<RecipeEntityKind> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<GenericInt64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("commitId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKind"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityId"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityVersion"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("commitId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("entityKind"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("entityId"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("entityVersion"))?;
+                Ok(RecipeSnapshotEntryRow {
+                    id: f_0,
+                    commit_id: f_1,
+                    entity_kind: f_2,
+                    entity_key: f_3,
+                    entity_id: f_4,
+                    entity_version: f_5,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RecipeSnapshotEntryRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `RecipeSnapshotEntry` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeSnapshotEntryCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "commitId")]
     pub commit_id: IdentityUUID,
-    #[serde(rename = "entityKind")]
     pub entity_kind: RecipeEntityKind,
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "entityId")]
     pub entity_id: IdentityUUID,
-    #[serde(rename = "entityVersion")]
     pub entity_version: GenericInt64,
 }
 
+impl Serialize for RecipeSnapshotEntryCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 5_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeSnapshotEntryCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("commitId", &self.commit_id)?;
+        state.serialize_field("entityKind", &self.entity_kind)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("entityId", &self.entity_id)?;
+        state.serialize_field("entityVersion", &self.entity_version)?;
+        state.end()
+    }
+}
+
 /// What an update of a row of `RecipeSnapshotEntry` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeSnapshotEntryUpdate {
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<IdentityUUID>,
-    #[serde(rename = "entityKind", skip_serializing_if = "Option::is_none")]
     pub entity_kind: Option<RecipeEntityKind>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "entityId", skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<IdentityUUID>,
-    #[serde(rename = "entityVersion", skip_serializing_if = "Option::is_none")]
     pub entity_version: Option<GenericInt64>,
+}
+
+impl Serialize for RecipeSnapshotEntryUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.entity_kind.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.entity_id.is_some() {
+            len += 1;
+        }
+        if self.entity_version.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeSnapshotEntryUpdate", len)?;
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.entity_kind {
+            state.serialize_field("entityKind", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.entity_id {
+            state.serialize_field("entityId", value)?;
+        }
+        if let Some(ref value) = self.entity_version {
+            state.serialize_field("entityVersion", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `RecipeSnapshotEntry` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecipeSnapshotEntryFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "commitId", skip_serializing_if = "Option::is_none")]
     pub commit_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityKind", skip_serializing_if = "Option::is_none")]
     pub entity_kind: Option<orm::Text<RecipeEntityKind>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityId", skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityVersion", skip_serializing_if = "Option::is_none")]
     pub entity_version: Option<orm::Ordered<GenericInt64>>,
     /// The rows whose commit is among the RecipeCommit rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<Box<RecipeCommitFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<RecipeSnapshotEntryFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<RecipeSnapshotEntryFilter>,
+}
+
+impl Serialize for RecipeSnapshotEntryFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.commit_id.is_some() {
+            len += 1;
+        }
+        if self.entity_kind.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.entity_id.is_some() {
+            len += 1;
+        }
+        if self.entity_version.is_some() {
+            len += 1;
+        }
+        if self.commit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("RecipeSnapshotEntryFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.commit_id {
+            state.serialize_field("commitId", value)?;
+        }
+        if let Some(ref value) = self.entity_kind {
+            state.serialize_field("entityKind", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.entity_id {
+            state.serialize_field("entityId", value)?;
+        }
+        if let Some(ref value) = self.entity_version {
+            state.serialize_field("entityVersion", value)?;
+        }
+        if let Some(ref value) = self.commit {
+            state.serialize_field("commit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Step`.
 ///
 /// One step of a recipe, ordered by position; updatedBy names its row's writer.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub position: GenericInt64,
     pub instruction: String,
     pub timings: GenericJSON,
-    #[serde(default)]
     pub scratch: Option<String>,
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(rename = "createdBy")]
     pub created_by: IdentityUUID,
-    #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
-    #[serde(rename = "updatedBy")]
     pub updated_by: IdentityUUID,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for StepRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("StepRow", 14)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("position", &self.position)?;
+        state.serialize_field("instruction", &self.instruction)?;
+        state.serialize_field("timings", &self.timings)?;
+        state.serialize_field("scratch", &self.scratch)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.serialize_field("updatedBy", &self.updated_by)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StepRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "position", "instruction", "timings", "scratch", "createdAt", "createdBy", "updatedAt", "updatedBy", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "position" => Ok(Field::F2),
+                    "instruction" => Ok(Field::F3),
+                    "timings" => Ok(Field::F4),
+                    "scratch" => Ok(Field::F5),
+                    "createdAt" => Ok(Field::F6),
+                    "createdBy" => Ok(Field::F7),
+                    "updatedAt" => Ok(Field::F8),
+                    "updatedBy" => Ok(Field::F9),
+                    "entityKey" => Ok(Field::F10),
+                    "refId" => Ok(Field::F11),
+                    "deletedOnRef" => Ok(Field::F12),
+                    "_version" => Ok(Field::F13),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = StepRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct StepRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<GenericInt64> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<GenericJSON> = None;
+                let mut f_5: Option<Option<String>> = None;
+                let mut f_6: Option<TemporalDateTime> = None;
+                let mut f_7: Option<IdentityUUID> = None;
+                let mut f_8: Option<TemporalDateTime> = None;
+                let mut f_9: Option<IdentityUUID> = None;
+                let mut f_10: Option<IdentityUUID> = None;
+                let mut f_11: Option<IdentityUUID> = None;
+                let mut f_12: Option<bool> = None;
+                let mut f_13: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("position"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("instruction"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("timings"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("scratch"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedBy"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("position"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("instruction"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("timings"))?;
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("updatedAt"))?;
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("updatedBy"))?;
+                let f_10 = f_10.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_11 = f_11.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_12 = f_12.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_13 = f_13.unwrap_or_default();
+                Ok(StepRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    position: f_2,
+                    instruction: f_3,
+                    timings: f_4,
+                    scratch: f_5,
+                    created_at: f_6,
+                    created_by: f_7,
+                    updated_at: f_8,
+                    updated_by: f_9,
+                    entity_key: f_10,
+                    ref_id: f_11,
+                    deleted_on_ref: f_12,
+                    version: f_13,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("StepRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Step` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub position: GenericInt64,
     pub instruction: String,
     pub timings: GenericJSON,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<String>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for StepCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 5_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.scratch.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("position", &self.position)?;
+        state.serialize_field("instruction", &self.instruction)?;
+        state.serialize_field("timings", &self.timings)?;
+        if let Some(ref value) = self.scratch {
+            state.serialize_field("scratch", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Step` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<GenericInt64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<GenericJSON>,
     /// `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<Option<String>>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
     /// Who made the update, the acting user unless set.
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<IdentityUUID>,
+}
+
+impl Serialize for StepUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.position.is_some() {
+            len += 1;
+        }
+        if self.instruction.is_some() {
+            len += 1;
+        }
+        if self.timings.is_some() {
+            len += 1;
+        }
+        if self.scratch.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.position {
+            state.serialize_field("position", value)?;
+        }
+        if let Some(ref value) = self.instruction {
+            state.serialize_field("instruction", value)?;
+        }
+        if let Some(ref value) = self.timings {
+            state.serialize_field("timings", value)?;
+        }
+        if let Some(ref value) = self.scratch {
+            state.serialize_field("scratch", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Step` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<orm::Ordered<GenericInt64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub instruction: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub timings: Option<orm::Equals<GenericJSON>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<orm::Text<String>>,
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "createdBy", skip_serializing_if = "Option::is_none")]
     pub created_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "updatedBy", skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<StepFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<StepFilter>,
+}
+
+impl Serialize for StepFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.position.is_some() {
+            len += 1;
+        }
+        if self.instruction.is_some() {
+            len += 1;
+        }
+        if self.timings.is_some() {
+            len += 1;
+        }
+        if self.scratch.is_some() {
+            len += 1;
+        }
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if self.updated_by.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.position {
+            state.serialize_field("position", value)?;
+        }
+        if let Some(ref value) = self.instruction {
+            state.serialize_field("instruction", value)?;
+        }
+        if let Some(ref value) = self.timings {
+            state.serialize_field("timings", value)?;
+        }
+        if let Some(ref value) = self.scratch {
+            state.serialize_field("scratch", value)?;
+        }
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if let Some(ref value) = self.updated_by {
+            state.serialize_field("updatedBy", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Tasting`.
 ///
 /// A tasting of the recipe. Its columns hold a value of every class a
 /// descriptor names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TastingRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub taster: IdentityUserID,
     pub salty: bool,
     pub score: f64,
     pub servings: GenericInt64,
-    #[serde(rename = "tastedOn")]
     pub tasted_on: TemporalDate,
-    #[serde(rename = "tastedAt")]
     pub tasted_at: TemporalDateTime,
-    #[serde(rename = "servedAt")]
     pub served_at: TemporalTime,
     pub rested: TemporalDuration,
     pub verdict: Verdict,
@@ -1259,34 +5142,332 @@ pub struct TastingRow {
     pub helpers: Vec<IdentityUUID>,
     pub bites: Vec<Vec<GenericInt64>>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for TastingRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TastingRow", 19)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("taster", &self.taster)?;
+        state.serialize_field("salty", &self.salty)?;
+        state.serialize_field("score", &self.score)?;
+        state.serialize_field("servings", &self.servings)?;
+        state.serialize_field("tastedOn", &self.tasted_on)?;
+        state.serialize_field("tastedAt", &self.tasted_at)?;
+        state.serialize_field("servedAt", &self.served_at)?;
+        state.serialize_field("rested", &self.rested)?;
+        state.serialize_field("verdict", &self.verdict)?;
+        state.serialize_field("remarks", &self.remarks)?;
+        state.serialize_field("tags", &self.tags)?;
+        state.serialize_field("helpers", &self.helpers)?;
+        state.serialize_field("bites", &self.bites)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TastingRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "taster", "salty", "score", "servings", "tastedOn", "tastedAt", "servedAt", "rested", "verdict", "remarks", "tags", "helpers", "bites", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            F11,
+            F12,
+            F13,
+            F14,
+            F15,
+            F16,
+            F17,
+            F18,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "taster" => Ok(Field::F2),
+                    "salty" => Ok(Field::F3),
+                    "score" => Ok(Field::F4),
+                    "servings" => Ok(Field::F5),
+                    "tastedOn" => Ok(Field::F6),
+                    "tastedAt" => Ok(Field::F7),
+                    "servedAt" => Ok(Field::F8),
+                    "rested" => Ok(Field::F9),
+                    "verdict" => Ok(Field::F10),
+                    "remarks" => Ok(Field::F11),
+                    "tags" => Ok(Field::F12),
+                    "helpers" => Ok(Field::F13),
+                    "bites" => Ok(Field::F14),
+                    "entityKey" => Ok(Field::F15),
+                    "refId" => Ok(Field::F16),
+                    "deletedOnRef" => Ok(Field::F17),
+                    "_version" => Ok(Field::F18),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TastingRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TastingRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<IdentityUserID> = None;
+                let mut f_3: Option<bool> = None;
+                let mut f_4: Option<f64> = None;
+                let mut f_5: Option<GenericInt64> = None;
+                let mut f_6: Option<TemporalDate> = None;
+                let mut f_7: Option<TemporalDateTime> = None;
+                let mut f_8: Option<TemporalTime> = None;
+                let mut f_9: Option<TemporalDuration> = None;
+                let mut f_10: Option<Verdict> = None;
+                let mut f_11: Option<GenericJSON> = None;
+                let mut f_12: Option<Vec<String>> = None;
+                let mut f_13: Option<Vec<IdentityUUID>> = None;
+                let mut f_14: Option<Vec<Vec<GenericInt64>>> = None;
+                let mut f_15: Option<IdentityUUID> = None;
+                let mut f_16: Option<IdentityUUID> = None;
+                let mut f_17: Option<bool> = None;
+                let mut f_18: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("taster"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("salty"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("score"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("servings"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tastedOn"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tastedAt"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("servedAt"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("rested"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("verdict"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::F11 => {
+                            if f_11.is_some() {
+                                return Err(serde::de::Error::duplicate_field("remarks"));
+                            }
+                            f_11 = Some(map.next_value()?);
+                        }
+                        Field::F12 => {
+                            if f_12.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tags"));
+                            }
+                            f_12 = Some(map.next_value()?);
+                        }
+                        Field::F13 => {
+                            if f_13.is_some() {
+                                return Err(serde::de::Error::duplicate_field("helpers"));
+                            }
+                            f_13 = Some(map.next_value()?);
+                        }
+                        Field::F14 => {
+                            if f_14.is_some() {
+                                return Err(serde::de::Error::duplicate_field("bites"));
+                            }
+                            f_14 = Some(map.next_value()?);
+                        }
+                        Field::F15 => {
+                            if f_15.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_15 = Some(map.next_value()?);
+                        }
+                        Field::F16 => {
+                            if f_16.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_16 = Some(map.next_value()?);
+                        }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("taster"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("salty"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("score"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("servings"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("tastedOn"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("tastedAt"))?;
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("servedAt"))?;
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("rested"))?;
+                let f_10 = f_10.ok_or_else(|| serde::de::Error::missing_field("verdict"))?;
+                let f_11 = f_11.ok_or_else(|| serde::de::Error::missing_field("remarks"))?;
+                let f_12 = f_12.ok_or_else(|| serde::de::Error::missing_field("tags"))?;
+                let f_13 = f_13.ok_or_else(|| serde::de::Error::missing_field("helpers"))?;
+                let f_14 = f_14.ok_or_else(|| serde::de::Error::missing_field("bites"))?;
+                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_16 = f_16.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_17 = f_17.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_18 = f_18.unwrap_or_default();
+                Ok(TastingRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    taster: f_2,
+                    salty: f_3,
+                    score: f_4,
+                    servings: f_5,
+                    tasted_on: f_6,
+                    tasted_at: f_7,
+                    served_at: f_8,
+                    rested: f_9,
+                    verdict: f_10,
+                    remarks: f_11,
+                    tags: f_12,
+                    helpers: f_13,
+                    bites: f_14,
+                    entity_key: f_15,
+                    ref_id: f_16,
+                    deleted_on_ref: f_17,
+                    version: f_18,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TastingRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Tasting` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TastingCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub taster: IdentityUserID,
     pub salty: bool,
     pub score: f64,
     pub servings: GenericInt64,
-    #[serde(rename = "tastedOn")]
     pub tasted_on: TemporalDate,
-    #[serde(rename = "tastedAt")]
     pub tasted_at: TemporalDateTime,
-    #[serde(rename = "servedAt")]
     pub served_at: TemporalTime,
     pub rested: TemporalDuration,
     pub verdict: Verdict,
@@ -1295,198 +5476,749 @@ pub struct TastingCreate {
     pub helpers: Vec<IdentityUUID>,
     pub bites: Vec<Vec<GenericInt64>>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for TastingCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 15_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TastingCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("taster", &self.taster)?;
+        state.serialize_field("salty", &self.salty)?;
+        state.serialize_field("score", &self.score)?;
+        state.serialize_field("servings", &self.servings)?;
+        state.serialize_field("tastedOn", &self.tasted_on)?;
+        state.serialize_field("tastedAt", &self.tasted_at)?;
+        state.serialize_field("servedAt", &self.served_at)?;
+        state.serialize_field("rested", &self.rested)?;
+        state.serialize_field("verdict", &self.verdict)?;
+        state.serialize_field("remarks", &self.remarks)?;
+        state.serialize_field("tags", &self.tags)?;
+        state.serialize_field("helpers", &self.helpers)?;
+        state.serialize_field("bites", &self.bites)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Tasting` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TastingUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub taster: Option<IdentityUserID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub salty: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub servings: Option<GenericInt64>,
-    #[serde(rename = "tastedOn", skip_serializing_if = "Option::is_none")]
     pub tasted_on: Option<TemporalDate>,
-    #[serde(rename = "tastedAt", skip_serializing_if = "Option::is_none")]
     pub tasted_at: Option<TemporalDateTime>,
-    #[serde(rename = "servedAt", skip_serializing_if = "Option::is_none")]
     pub served_at: Option<TemporalTime>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rested: Option<TemporalDuration>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub remarks: Option<GenericJSON>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub helpers: Option<Vec<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub bites: Option<Vec<Vec<GenericInt64>>>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for TastingUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.taster.is_some() {
+            len += 1;
+        }
+        if self.salty.is_some() {
+            len += 1;
+        }
+        if self.score.is_some() {
+            len += 1;
+        }
+        if self.servings.is_some() {
+            len += 1;
+        }
+        if self.tasted_on.is_some() {
+            len += 1;
+        }
+        if self.tasted_at.is_some() {
+            len += 1;
+        }
+        if self.served_at.is_some() {
+            len += 1;
+        }
+        if self.rested.is_some() {
+            len += 1;
+        }
+        if self.verdict.is_some() {
+            len += 1;
+        }
+        if self.remarks.is_some() {
+            len += 1;
+        }
+        if self.tags.is_some() {
+            len += 1;
+        }
+        if self.helpers.is_some() {
+            len += 1;
+        }
+        if self.bites.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TastingUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.taster {
+            state.serialize_field("taster", value)?;
+        }
+        if let Some(ref value) = self.salty {
+            state.serialize_field("salty", value)?;
+        }
+        if let Some(ref value) = self.score {
+            state.serialize_field("score", value)?;
+        }
+        if let Some(ref value) = self.servings {
+            state.serialize_field("servings", value)?;
+        }
+        if let Some(ref value) = self.tasted_on {
+            state.serialize_field("tastedOn", value)?;
+        }
+        if let Some(ref value) = self.tasted_at {
+            state.serialize_field("tastedAt", value)?;
+        }
+        if let Some(ref value) = self.served_at {
+            state.serialize_field("servedAt", value)?;
+        }
+        if let Some(ref value) = self.rested {
+            state.serialize_field("rested", value)?;
+        }
+        if let Some(ref value) = self.verdict {
+            state.serialize_field("verdict", value)?;
+        }
+        if let Some(ref value) = self.remarks {
+            state.serialize_field("remarks", value)?;
+        }
+        if let Some(ref value) = self.tags {
+            state.serialize_field("tags", value)?;
+        }
+        if let Some(ref value) = self.helpers {
+            state.serialize_field("helpers", value)?;
+        }
+        if let Some(ref value) = self.bites {
+            state.serialize_field("bites", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Tasting` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TastingFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub taster: Option<orm::Equals<IdentityUserID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub salty: Option<orm::Equals<bool>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<orm::Ordered<f64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub servings: Option<orm::Ordered<GenericInt64>>,
-    #[serde(rename = "tastedOn", skip_serializing_if = "Option::is_none")]
     pub tasted_on: Option<orm::Ordered<TemporalDate>>,
-    #[serde(rename = "tastedAt", skip_serializing_if = "Option::is_none")]
     pub tasted_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "servedAt", skip_serializing_if = "Option::is_none")]
     pub served_at: Option<orm::Text<TemporalTime>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rested: Option<orm::Ordered<TemporalDuration>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<orm::Text<Verdict>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub remarks: Option<orm::Equals<GenericJSON>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<orm::List<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub helpers: Option<orm::List<IdentityUUID>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<TastingFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<TastingFilter>,
+}
+
+impl Serialize for TastingFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.taster.is_some() {
+            len += 1;
+        }
+        if self.salty.is_some() {
+            len += 1;
+        }
+        if self.score.is_some() {
+            len += 1;
+        }
+        if self.servings.is_some() {
+            len += 1;
+        }
+        if self.tasted_on.is_some() {
+            len += 1;
+        }
+        if self.tasted_at.is_some() {
+            len += 1;
+        }
+        if self.served_at.is_some() {
+            len += 1;
+        }
+        if self.rested.is_some() {
+            len += 1;
+        }
+        if self.verdict.is_some() {
+            len += 1;
+        }
+        if self.remarks.is_some() {
+            len += 1;
+        }
+        if self.tags.is_some() {
+            len += 1;
+        }
+        if self.helpers.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TastingFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.taster {
+            state.serialize_field("taster", value)?;
+        }
+        if let Some(ref value) = self.salty {
+            state.serialize_field("salty", value)?;
+        }
+        if let Some(ref value) = self.score {
+            state.serialize_field("score", value)?;
+        }
+        if let Some(ref value) = self.servings {
+            state.serialize_field("servings", value)?;
+        }
+        if let Some(ref value) = self.tasted_on {
+            state.serialize_field("tastedOn", value)?;
+        }
+        if let Some(ref value) = self.tasted_at {
+            state.serialize_field("tastedAt", value)?;
+        }
+        if let Some(ref value) = self.served_at {
+            state.serialize_field("servedAt", value)?;
+        }
+        if let Some(ref value) = self.rested {
+            state.serialize_field("rested", value)?;
+        }
+        if let Some(ref value) = self.verdict {
+            state.serialize_field("verdict", value)?;
+        }
+        if let Some(ref value) = self.remarks {
+            state.serialize_field("remarks", value)?;
+        }
+        if let Some(ref value) = self.tags {
+            state.serialize_field("tags", value)?;
+        }
+        if let Some(ref value) = self.helpers {
+            state.serialize_field("helpers", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `Utensil`.
 ///
 /// A utensil the recipe needs, keyed by a plain UUID rather than an
 /// AutoGenerate one.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UtensilRow {
     pub id: IdentityUUID,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub name: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey")]
     pub entity_key: IdentityUUID,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef")]
     pub deleted_on_ref: bool,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for UtensilRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("UtensilRow", 7)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("entityKey", &self.entity_key)?;
+        state.serialize_field("refId", &self.ref_id)?;
+        state.serialize_field("deletedOnRef", &self.deleted_on_ref)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for UtensilRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "recipeId", "name", "entityKey", "refId", "deletedOnRef", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "recipeId" => Ok(Field::F1),
+                    "name" => Ok(Field::F2),
+                    "entityKey" => Ok(Field::F3),
+                    "refId" => Ok(Field::F4),
+                    "deletedOnRef" => Ok(Field::F5),
+                    "_version" => Ok(Field::F6),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = UtensilRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct UtensilRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<IdentityUUID> = None;
+                let mut f_2: Option<String> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<IdentityUUID> = None;
+                let mut f_5: Option<bool> = None;
+                let mut f_6: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("recipeId"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("entityKey"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("refId"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedOnRef"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("recipeId"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("entityKey"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("refId"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("deletedOnRef"))?;
+                let f_6 = f_6.unwrap_or_default();
+                Ok(UtensilRow {
+                    id: f_0,
+                    recipe_id: f_1,
+                    name: f_2,
+                    entity_key: f_3,
+                    ref_id: f_4,
+                    deleted_on_ref: f_5,
+                    version: f_6,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("UtensilRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Utensil` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UtensilCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "recipeId")]
     pub recipe_id: IdentityUUID,
     pub name: String,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId")]
     pub ref_id: IdentityUUID,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
 }
 
+impl Serialize for UtensilCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("UtensilCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("recipeId", &self.recipe_id)?;
+        state.serialize_field("name", &self.name)?;
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        state.serialize_field("refId", &self.ref_id)?;
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Utensil` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UtensilUpdate {
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<IdentityUUID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The entity's logical identity, shared by its rows on every ref.
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<IdentityUUID>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<IdentityUUID>,
     /// True when the row deletes the entity on its ref.
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<bool>,
+}
+
+impl Serialize for UtensilUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("UtensilUpdate", len)?;
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Utensil` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UtensilFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "recipeId", skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<orm::Text<String>>,
-    #[serde(rename = "entityKey", skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "refId", skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "deletedOnRef", skip_serializing_if = "Option::is_none")]
     pub deleted_on_ref: Option<orm::Equals<bool>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose recipe is among the Recipe rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Box<RecipeFilter>>,
     /// The rows whose ref is among the RecipeRef rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<Box<RecipeRefFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<UtensilFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<UtensilFilter>,
+}
+
+impl Serialize for UtensilFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.recipe_id.is_some() {
+            len += 1;
+        }
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.entity_key.is_some() {
+            len += 1;
+        }
+        if self.ref_id.is_some() {
+            len += 1;
+        }
+        if self.deleted_on_ref.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.recipe.is_some() {
+            len += 1;
+        }
+        if self.r#ref.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("UtensilFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.recipe_id {
+            state.serialize_field("recipeId", value)?;
+        }
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.entity_key {
+            state.serialize_field("entityKey", value)?;
+        }
+        if let Some(ref value) = self.ref_id {
+            state.serialize_field("refId", value)?;
+        }
+        if let Some(ref value) = self.deleted_on_ref {
+            state.serialize_field("deletedOnRef", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.recipe {
+            state.serialize_field("recipe", value)?;
+        }
+        if let Some(ref value) = self.r#ref {
+            state.serialize_field("ref", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// The tables of `fixture-version-graph-db` and the clauses their statements are written

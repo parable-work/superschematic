@@ -21,14 +21,31 @@ func customTemplateFuncs() template.FuncMap {
 		"rustStrings":     rustStrings,
 		"fieldNames":      fieldNames,
 		"fieldData":       fieldData,
-		"structFields":    structFields,
 
 		"rustBehaviorVariant": rustBehaviorVariant,
-		"rustBehaviorAttr":    rustBehaviorAttr,
 		"rustBehaviorField":   rustBehaviorField,
 		"rustBehaviorType":    rustBehaviorType,
-		"rustOperationAttr":   rustOperationAttr,
 		"rustOperationType":   rustOperationType,
+
+		"emitEnumSerde":             emitEnumSerde,
+		"emitBehaviorEnumSerde":     emitBehaviorEnumSerde,
+		"emitHistoryRecordSerde":    emitHistoryRecordSerde,
+		"emitTypeSerde":             emitTypeSerde,
+		"emitWireDeserialize":       emitWireDeserialize,
+		"emitBehaviorStructSerde":   emitBehaviorStructSerde,
+		"emitOperationStructSerde":  emitOperationStructSerde,
+		"emitORMRowSerde":           emitORMRowSerde,
+		"emitORMRowWireDeserialize": emitORMRowWireDeserialize,
+		"emitORMQueryPageKeySerde":  emitORMQueryPageKeySerde,
+		"emitORMCreateSerialize":    emitORMCreateSerialize,
+		"emitORMUpdateSerialize":    emitORMUpdateSerialize,
+		"emitORMFilterSerialize":    emitORMFilterSerialize,
+		"emitQueueEnqueueSerialize": emitQueueEnqueueSerialize,
+		"emitInlineStructSerde":     emitInlineStructSerde,
+		"emitUnionSerialize":        emitUnionSerialize,
+		"emitParseBytes":            emitParseBytes,
+		"hasDiscriminatedUnions":    hasDiscriminatedUnions,
+		"taggedSerializerHelper":    func() string { return taggedSerializerHelper },
 
 		"rulesAdapterCrate":   func() string { return RulesAdapterCrate },
 		"rulesBehaviorsCrate": func() string { return RulesBehaviorsCrate },
@@ -161,24 +178,4 @@ func toRustEnumVariant(name string) string {
 		return out + "_"
 	}
 	return out
-}
-
-// structFieldsData is what the "structFields" template renders: a struct's
-// fields, and the JSON adapters a Generic.JSON field reads through.
-type structFieldsData struct {
-	Fields                   []FieldInfo
-	JSONFieldAdapter         string
-	OptionalJSONFieldAdapter string
-	OrderedJSONMapAdapter    string
-}
-
-// structFields pairs a struct's fields with the module's JSON adapters, so
-// a type and its variant wire struct (D149) render their fields alike.
-func structFields(module *ModuleOutput, fields []FieldInfo) structFieldsData {
-	return structFieldsData{
-		Fields:                   fields,
-		JSONFieldAdapter:         module.JSONFieldAdapter(),
-		OptionalJSONFieldAdapter: module.OptionalJSONFieldAdapter(),
-		OrderedJSONMapAdapter:    module.OrderedJSONMapAdapter(),
-	}
 }

@@ -56,18 +56,17 @@ use {{.CrateModule}} as {{.Alias}};
 
 /// What an enqueue of `{{.Name}}` sets: each `Default<T, "now">` field is
 /// optional and left to the database's clock when `None`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.Name}}Enqueue {
 {{- range .EnqueueFields}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
-{{- if or .SerdeRename .SkipIf}}
-    #[serde({{if .SerdeRename}}rename = "{{escapeString .SerdeRename}}"{{end}}{{if and .SerdeRename .SkipIf}}, {{end}}{{if .SkipIf}}skip_serializing_if = "{{.SkipIf}}"{{end}})]
-{{- end}}
     pub {{.RustName}}: {{.RustType}},
 {{- end}}
 }
+
+{{emitQueueEnqueueSerialize .}}
 {{- end}}
 
 /// The queue of `{{.Name}}` messages, whose descriptor this is.

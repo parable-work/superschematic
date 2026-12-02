@@ -576,7 +576,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		output.Validators = buildValidators(validatorInputs{
 			schema:          schema,
 			scalars:         codegenScalars,
+			rustScalars:     output.Scalars,
 			types:           validatedTypes,
+			rustTypes:       output.Types,
 			localEnums:      output.Enums,
 			importedEnums:   imported.enums,
 			importedObjects: imported.objectValidators,

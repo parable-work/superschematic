@@ -331,7 +331,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -414,7 +414,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -595,7 +595,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -676,7 +676,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -830,7 +830,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -910,7 +910,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1019,7 +1019,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1102,7 +1102,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1182,7 +1182,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1262,7 +1262,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1342,7 +1342,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1422,7 +1422,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1507,7 +1507,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1651,7 +1651,7 @@
                 "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
                 "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
                 "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-                "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+                "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
                 "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
                 "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
                 "blocks": {
@@ -1732,7 +1732,7 @@
               "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
               "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
               "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-              "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+              "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
               "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
               "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
               "blocks": {
@@ -1812,7 +1812,7 @@
           "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
           "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
           "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-          "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+          "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
           "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
           "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
           "blocks": {
@@ -1983,7 +1983,7 @@
                 "quotes": { "description": "The id of the message of the thread the reply quotes.", "type": "integer" },
                 "author": { "description": "The subject of the caller who posted or began it.", "type": "string" },
                 "for": { "description": "The subject the message was written for: the person the agent or service that posted or began it acted for (D77); absent when it acted for nobody.", "type": "string" },
-                "via": { "description": "The deployable of the service whose call posted or began it (D37).", "type": "string" },
+                "via": { "description": "The channel kind its author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began it (D37).", "type": "string" },
                 "state": { "description": "composing, posted, interrupted or deleted. A composing message holds its place while its author writes it; an interrupted one holds what its author wrote before it stopped appending; a deleted one keeps its place, its author and its replies, and holds no text.", "enum": ["composing", "posted", "interrupted", "deleted"] },
                 "body": { "description": "The text, Markdown: the draft so far while composing; empty once deleted.", "type": "string" },
                 "blocks": {
@@ -2131,7 +2131,7 @@
                 "thread": { "description": "The id of the thread's top-level message, when the message is a reply.", "type": "integer" },
                 "author": { "description": "The message's author.", "type": "string" },
                 "for": { "description": "The subject the message was written for, when its author acted for someone.", "type": "string" },
-                "via": { "description": "The deployable of the service whose call posted or began the message (D37).", "type": "string" },
+                "via": { "description": "The channel kind the message's author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began the message (D37).", "type": "string" },
                 "state": { "description": "The message's: posted, or interrupted when its author stopped before finishing it.", "enum": ["posted", "interrupted"] },
                 "postedAt": { "description": "When the message came to stand, in epoch milliseconds.", "type": "integer" },
                 "editedAt": { "description": "When the message was last edited, in epoch milliseconds; absent when it never was.", "type": "integer" },
@@ -2202,7 +2202,7 @@
                 },
                 "author": { "description": "The message's author.", "type": "string" },
                 "for": { "description": "The subject the message was written for, when its author acted for someone.", "type": "string" },
-                "via": { "description": "The deployable of the service whose call posted or began the message (D37).", "type": "string" },
+                "via": { "description": "The channel kind the message's author's call came over (D157): sms, email or another a channel adapter names, as a reply or an inbound message runs as its sender; absent for a call over the API; or, on an engine type, the deployable of the service whose call posted or began the message (D37).", "type": "string" },
                 "state": { "description": "The message's: posted, or interrupted when its author stopped before finishing it.", "enum": ["posted", "interrupted"] },
                 "postedAt": { "description": "When the message came to stand, in epoch milliseconds.", "type": "integer" },
                 "body": { "description": "The message's body as it is now, Markdown, at most its first 4000 code points.", "type": "string" },

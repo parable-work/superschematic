@@ -152,7 +152,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		Name:          Target,
 		Extension:     Name,
 		Platforms:     platforms,
-		Unplaced:      map[ir.DeployableKind]string{ir.DeployableDeriver: noDerivers, ir.DeployableApp: noApps},
+		Unplaced:      map[ir.DeployableKind]string{ir.DeployableDeriver: noDerivers},
 		Values:        json.RawMessage(targetValues),
 		DNS:           DNS,
 		Provisioner:   Provisioner,
@@ -184,24 +184,20 @@ func (e Extension) Register(r *registry.Registry) error {
 const noDerivers = "a deriver fills Derived fields in a loop that lasts as long as its process, through its API's repositories, and a Worker runs only per request or per firing; " +
 	"run the stack's derivers in an environment on the gcp target, whose gcp.cloudrunderiver runs them, or under stack dev on the local target"
 
-// noApps is why the target places no app (D78), which resolution says
-// when it refuses one.
-const noApps = "an app is the project's own Rust program, which serves HTTP until it is stopped, and cloudflare runs TypeScript Workers only; " +
-	"run the stack's apps in an environment on the gcp target, whose gcp.cloudrunapp runs them, or under stack dev on the local target"
-
 // platforms are the target's platforms, one per deployable kind it
 // places; the target names each for its kind. Each gets the extension
 // and the provider when it registers: Workers for servers (workers.go),
-// R2 for buckets (r2.go), D1 for databases (d1.go), Cron for jobs
-// (cron.go), sites (sites.go) (section 18.2), and the drainer for queue
-// workers (drainer.go, D92). Hyperdrive places a database whose DB
-// services list postgres first (hyperdrive.go, D92), which the target
-// names by its dialect.
+// Cloudflare Containers for apps (containers.go), R2 for buckets (r2.go),
+// D1 for databases (d1.go), Cron for jobs (cron.go), sites (sites.go)
+// (section 18.2), and the drainer for queue workers (drainer.go, D92).
+// Hyperdrive places a database whose DB services list postgres first
+// (hyperdrive.go, D92), which the target names by its dialect.
 func (e Extension) platforms() []registry.PlatformSpec {
 	return []registry.PlatformSpec{
 		workersPlatform(),
 		containerPlatform(),
 		containerWorkerPlatform(),
+		containerAppPlatform(),
 		r2Platform(),
 		d1Platform(),
 		cronPlatform(),
@@ -247,6 +243,10 @@ func connectors() []registry.ConnectorSpec {
 		{Name: ContainerWorkerToWorkersConnector, Edge: ir.EdgeHTTP, From: ContainerWorker, To: Workers, Connect: connectWorkers},
 		{Name: ContainerWorkerR2Connector, Edge: ir.EdgeBucket, From: ContainerWorker, To: R2, Connect: connectR2},
 		{Name: ContainerWorkerHyperdriveConnector, Edge: ir.EdgeSQL, From: ContainerWorker, To: HyperdrivePlatform, Connect: connectHyperdrive},
+		{Name: ContainerAppHTTPConnector, Edge: ir.EdgeHTTP, From: ContainerApp, To: Container, Connect: connectWorkers},
+		{Name: ContainerAppToWorkersConnector, Edge: ir.EdgeHTTP, From: ContainerApp, To: Workers, Connect: connectWorkers},
+		{Name: ContainerAppR2Connector, Edge: ir.EdgeBucket, From: ContainerApp, To: R2, Connect: connectR2},
+		{Name: ContainerAppHyperdriveConnector, Edge: ir.EdgeSQL, From: ContainerApp, To: HyperdrivePlatform, Connect: connectHyperdrive},
 	}
 }
 

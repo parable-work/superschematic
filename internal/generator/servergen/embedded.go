@@ -307,10 +307,11 @@ type EmbeddedWorker struct {
 
 	// Behavior is the function of the API crate's behaviors module that
 	// builds a @behaviorWorker's queues (D103), which takes the
-	// implementation's Workers when Emits; QueueNames are those queues, as
-	// the worker's log names them.
+	// implementation's Workers when Emits and/or Notifier when Notifies;
+	// QueueNames are those queues, as the worker's log names them.
 	Behavior   string
 	Emits      bool
+	Notifies   bool
 	QueueNames string
 
 	Concurrency  int
@@ -325,13 +326,16 @@ func (w *EmbeddedWorker) QueuesLets() []string {
 	if w.Func != "" {
 		fn = w.Func
 	}
-	if w.Handlers == "" {
-		return []string{rustLetCall(w.Queues, fn, "?")}
+	var lets, args []string
+	if w.Handlers != "" {
+		lets = append(lets, rustLetCall(w.Handlers, "Arc::clone", "", "&"+w.API.Workers))
+		args = append(args, w.Handlers)
 	}
-	return []string{
-		rustLetCall(w.Handlers, "Arc::clone", "", "&"+w.API.Workers),
-		rustLetCall(w.Queues, fn, "?", w.Handlers),
+	if w.Notifies && w.API.Wiring != nil {
+		args = append(args, w.API.Wiring.Wired+".notifier.clone()")
 	}
+	lets = append(lets, rustLetCall(w.Queues, fn, "?", args...))
+	return lets
 }
 
 // WorkerLet is the statement that joins the worker's queues with the file
@@ -689,7 +693,8 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		case b >= 0:
 			info := o.BehaviorWorkers[b]
 			w.Behavior = api.Alias + "::behaviors::" + snake + "_worker"
-			w.Emits = info.Behavior != nil && info.Behavior.Emits()
+			w.Emits = info.Behavior != nil && info.Behavior.NeedsWorkers()
+			w.Notifies = info.Behavior != nil && info.Behavior.Notifies()
 			names := make([]string, len(info.BehaviorQueues))
 			for j, q := range info.BehaviorQueues {
 				names[j] = q.Queue

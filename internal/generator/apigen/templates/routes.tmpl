@@ -814,6 +814,10 @@ var {{ .VarName }} = {{ .Literal }}
 // table as a whole (D104), through the ORM of {{ .Database }}, which runs it
 // through the behaviors' core as a command without a row in a transaction:
 // no implementation method serves it.
+{{- else if .View }}
+// It reads {{ .Type }}'s {{ .Use }} per-reader view, {{ behaviorArticle .Behavior }} (#713),
+// through the ORM of {{ .Database }}, which runs it through the behaviors' core
+// as the caller: no implementation method serves it.
 {{- else }}
 // It runs {{ .Type }}'s {{ .Use }} {{ .Operation }}, {{ behaviorArticle .Behavior }} (D103), through the
 // ORM of {{ .Database }}, which runs it through the behaviors' core in a
@@ -1795,7 +1799,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result {{ .BehaviorResultGoType }}
+		{{- if .BehaviorOperation.View }}
+		if err := {{ .BehaviorRunner }}(r.Context(), db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, &result); err != nil {
+		{{- else }}
 		if err := {{ .BehaviorRunner }}(r.Context(), db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, {{ if .HasInput }}input{{ else }}nil{{ end }}, &result); err != nil {
+		{{- end }}
 			respondBehaviorError(w, r, err)
 			return
 		}

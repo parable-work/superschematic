@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -31,7 +32,46 @@ import (
 const (
 	MigrateEnv    = "SUPERSCHEMATIC_MIGRATE"
 	MigrateBinary = "superschematic-migrate"
+
+	// RustCodegenEnv selects the Rust codegen backend for local stack dev
+	// builds when Provisioner.RustCodegen is unset ("llvm" or "cranelift").
+	RustCodegenEnv       = "SUPERSCHEMATIC_RUST_CODEGEN"
+	RustCodegenLLVM      = "llvm"
+	RustCodegenCranelift = "cranelift"
+
+	// DefaultRustCraneliftNightly matches tools.env's RUST_CRANELIFT_NIGHTLY.
+	DefaultRustCraneliftNightly = "nightly-2026-12-01"
+	rustCraneliftToolchainEnv   = "RUST_CRANELIFT_TOOLCHAIN"
 )
+
+// rustCraneliftLLVMPinnedCrates are crypto, bigint, and SIMD crates pinned
+// back to LLVM when building Rust deployables with rustc_codegen_cranelift.
+var rustCraneliftLLVMPinnedCrates = []string{
+	"aes-gcm",
+	"argon2",
+	"num-bigint-dig",
+	"rand",
+	"ring",
+	"rsa",
+	"safe_arch",
+	"sha2",
+	"vsimd",
+	"zmij",
+}
+
+// ValidateRustCodegen normalizes and validates a --rust-codegen /
+// SUPERSCHEMATIC_RUST_CODEGEN value ("" or "llvm" or "cranelift").
+func ValidateRustCodegen(mode string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	switch normalized {
+	case "", RustCodegenLLVM:
+		return RustCodegenLLVM, nil
+	case RustCodegenCranelift:
+		return RustCodegenCranelift, nil
+	default:
+		return "", fmt.Errorf("local: unsupported rust codegen %q (want %q or %q)", mode, RustCodegenLLVM, RustCodegenCranelift)
+	}
+}
 
 // inheritedVariables are the variables of the provisioner's own
 // environment a server process inherits: what a program needs to run on
@@ -123,6 +163,11 @@ type Provisioner struct {
 	// dev --build-sites.
 	BuildSites bool
 
+	// RustCodegen selects the Rust codegen backend for local builds:
+	// "" or "llvm" (default, cargo build --release --locked) or "cranelift"
+	// (opt-in nightly cg_clif dev-profile build with per-package LLVM pins).
+	RustCodegen string
+
 	mu      sync.Mutex
 	console *console
 	running map[string][]*runningServer
@@ -164,6 +209,13 @@ func (p *Provisioner) SetBuildSites(build bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.BuildSites = build
+}
+
+// SetRustCodegen sets RustCodegen, for the command that runs the provisioner.
+func (p *Provisioner) SetRustCodegen(mode string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.RustCodegen = mode
 }
 
 func (p *Provisioner) runner() Runner {
@@ -1154,16 +1206,115 @@ func (j *Job) crate() rustCrate    { return rustCrate{j.ID, "job", j.Deployable,
 // cargo's progress out of a failure, whose diagnostics reach the user in
 // the error, as `go build`'s do.
 func (p *Provisioner) buildRust(ctx context.Context, req registry.ProvisionRequest, c rustCrate, cargo, binary string) (string, error) {
+	p.mu.Lock()
+	rawMode := p.RustCodegen
+	p.mu.Unlock()
+	if rawMode == "" {
+		rawMode = os.Getenv(RustCodegenEnv)
+	}
+	mode, err := ValidateRustCodegen(rawMode)
+	if err != nil {
+		return "", err
+	}
+	module := filepath.Join(req.OutputRoot, filepath.FromSlash(c.module))
+	if mode == RustCodegenCranelift {
+		return p.buildRustCranelift(ctx, req, c, cargo, module, binary)
+	}
 	target, err := filepath.Abs(filepath.Join(req.Dir, RustTargetDir))
 	if err != nil {
 		return "", err
 	}
 	p.printf("build %s: cargo build --release --locked in %s", c.deployable, c.module)
-	module := filepath.Join(req.OutputRoot, filepath.FromSlash(c.module))
 	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: []string{"build", "--release", "--locked", "--quiet", "--target-dir", target}, Dir: module, Env: os.Environ()}); err != nil {
 		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
 	}
 	return filepath.Join(target, "release", binary), nil
+}
+
+func (p *Provisioner) buildRustCranelift(ctx context.Context, req registry.ProvisionRequest, c rustCrate, cargo, module, binary string) (string, error) {
+	target, err := filepath.Abs(filepath.Join(req.Dir, RustCraneliftTargetDir))
+	if err != nil {
+		return "", err
+	}
+	toolchain := strings.TrimSpace(os.Getenv(rustCraneliftToolchainEnv))
+	if toolchain == "" {
+		toolchain = DefaultRustCraneliftNightly
+	}
+	args := []string{
+		"+" + toolchain,
+		"build",
+		"--locked",
+		"--quiet",
+		"--target-dir", target,
+		"-Zcodegen-backend",
+	}
+	for _, pkg := range rustCraneliftLLVMPins(req.OutputRoot, module) {
+		args = append(args, "--config", fmt.Sprintf("profile.dev.package.%s.codegen-backend=\"llvm\"", pkg))
+	}
+	env := append([]string(nil), os.Environ()...)
+	env = setEnvVar(env, "CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift")
+	env = setEnvVar(env, "CARGO_PROFILE_DEV_DEBUG", "0")
+	if runtime.GOARCH == "arm64" {
+		const abiFlag = "-Cunsafe-allow-abi-mismatch=target-feature"
+		rustflags := getEnvVar(env, "RUSTFLAGS")
+		if !strings.Contains(rustflags, abiFlag) {
+			if rustflags != "" {
+				rustflags += " "
+			}
+			rustflags += abiFlag
+			env = setEnvVar(env, "RUSTFLAGS", rustflags)
+		}
+	}
+	p.printf("build %s: cargo +%s build --locked (cranelift) in %s", c.deployable, toolchain, c.module)
+	if _, err := p.runner().Run(ctx, Command{Path: cargo, Args: args, Dir: module, Env: env}); err != nil {
+		return "", fmt.Errorf("local: build %s %s: %w", c.what, c.deployable, err)
+	}
+	return filepath.Join(target, "debug", binary), nil
+}
+
+func rustCraneliftLLVMPins(outputRoot, module string) []string {
+	var data []byte
+	for _, candidate := range []string{
+		filepath.Join(outputRoot, "Cargo.lock"),
+		filepath.Join(module, "Cargo.lock"),
+	} {
+		if b, err := os.ReadFile(candidate); err == nil {
+			data = b
+			break
+		}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	content := string(data)
+	var pinned []string
+	for _, pkg := range rustCraneliftLLVMPinnedCrates {
+		if strings.Contains(content, fmt.Sprintf("name = %q", pkg)) {
+			pinned = append(pinned, pkg)
+		}
+	}
+	return pinned
+}
+
+func getEnvVar(env []string, key string) string {
+	prefix := key + "="
+	for _, entry := range env {
+		if val, ok := strings.CutPrefix(entry, prefix); ok {
+			return val
+		}
+	}
+	return ""
+}
+
+func setEnvVar(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
 }
 
 // rustBinaries returns the binary each Rust server, worker and job of the

@@ -110,34 +110,28 @@ use crate::unions::*;
 ///
 {{.}}
 {{- end}}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-{{- if .RowWireName}}
-#[serde(try_from = "{{.RowWireName}}")]
-{{- end}}
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.Type}}Row {
 {{- range .Row}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
-{{- if or .Default .Rename}}
-    #[serde({{if .Default}}default{{end}}{{if and .Default .Rename}}, {{end}}{{if .Rename}}rename = "{{escapeString .Rename}}"{{end}})]
-{{- end}}
     pub {{.Name}}: {{.Type}},
 {{- end}}
 }
+
+{{emitORMRowSerde .}}
 {{- if .RowWireName}}
 
 /// `{{.Type}}Row` as it is read: each variant field (D149) held as JSON, which
 /// `TryFrom` decodes as the member its sibling names.
-#[derive(Deserialize)]
 struct {{.RowWireName}} {
 {{- range .RowWire}}
-{{- if or .Default .Rename}}
-    #[serde({{if .Default}}default{{end}}{{if and .Default .Rename}}, {{end}}{{if .Rename}}rename = "{{escapeString .Rename}}"{{end}})]
-{{- end}}
     {{.Name}}: {{.Type}},
 {{- end}}
 }
+
+{{emitORMRowWireDeserialize .}}
 
 impl TryFrom<{{.RowWireName}}> for {{.Type}}Row {
     type Error = serde_json::Error;
@@ -170,49 +164,49 @@ impl TryFrom<{{.RowWireName}}> for {{.Type}}Row {
 
 /// What a create of a row of `{{.Type}}` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.Type}}Create {
 {{- range .Create}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
-{{- if or .Optional .Rename}}
-    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}"{{end}}{{if and .Optional .Rename}}, {{end}}{{if .Optional}}skip_serializing_if = "Option::is_none"{{end}})]
-{{- end}}
     pub {{.Name}}: {{if .Optional}}Option<{{.Type}}>{{else}}{{.Type}}{{end}},
 {{- end}}
 }
 
+{{emitORMCreateSerialize .}}
+
 /// What an update of a row of `{{.Type}}` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct {{.Type}}Update {
 {{- range .Update}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
-    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}", {{end}}skip_serializing_if = "Option::is_none")]
     pub {{.Name}}: Option<{{.Type}}>,
 {{- end}}
 }
+
+{{emitORMUpdateSerialize .}}
 {{- end}}
 
 /// The rows of `{{.Type}}` a read{{if not .ReadOnly}} or a write{{end}} finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct {{.Type}}Filter {
 {{- range .Filter}}
 {{- with rustDoc .Doc 1}}
 {{.}}
 {{- end}}
 {{- if .EmptyList}}
-    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}", {{end}}skip_serializing_if = "Vec::is_empty")]
     pub {{.Name}}: {{.Type}},
 {{- else}}
-    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}", {{end}}skip_serializing_if = "Option::is_none")]
     pub {{.Name}}: Option<{{.Type}}>,
 {{- end}}
 {{- end}}
 }
+
+{{emitORMFilterSerialize .}}
 {{end}}
 {{- if .ORM.HasVariants}}
 /// The string a variant field's sibling holds (D149), which names the
@@ -230,27 +224,27 @@ fn variant_by<T: Serialize>(by: &T) -> Option<String> {
 {{- $q := .}}
 {{- with .Page}}
 /// The position of a row of the query `{{$q.Name}}` in its order: the fields its pages are keyed by.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.KeyType}} {
 {{- range .Key}}
-{{- if or .Optional .Rename}}
-    #[serde({{if .Rename}}rename = "{{escapeString .Rename}}"{{end}}{{if and .Optional .Rename}}, {{end}}{{if .Optional}}default, skip_serializing_if = "Option::is_none"{{end}})]
-{{- end}}
     pub {{.Name}}: {{if .Optional}}Option<{{.Type}}>{{else}}{{.Type}}{{end}},
 {{- end}}
 }
+
+{{emitORMQueryPageKeySerde .}}
 
 {{- end}}
 {{- end}}
 {{- range .ORM.OperationEnums}}
 {{rustDoc .Doc 0}}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum {{.Name}} {
 {{- range .Members}}
-    #[serde(rename = {{rustString .Value}})]
     {{rustBehaviorVariant .Name}},
 {{- end}}
 }
+
+{{emitBehaviorEnumSerde .}}
 {{end}}
 {{- if .ORM.HasOptionalNullableOperationMembers}}
 /// Deserializes an optional, nullable behavior operation member, keeping absent
@@ -266,18 +260,17 @@ where
 {{end -}}
 {{- range .ORM.OperationStructs}}
 {{rustDoc .Doc 0}}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct {{.Name}} {
 {{- range .Members}}
 {{- with rustDoc .Comment 1}}
 {{.}}
 {{- end}}
-{{- with rustOperationAttr .}}
-    {{.}}
-{{- end}}
     pub {{rustBehaviorField .}}: {{rustOperationType .Shape .Required}},
 {{- end}}
 }
+
+{{emitOperationStructSerde .}}
 {{end}}
 {{if .BindsRules -}}
 /// The layout document of the tables of `{{.SchemaName}}` that compose behaviors

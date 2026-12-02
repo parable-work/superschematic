@@ -47,6 +47,10 @@ Version sites (relative to the repository root):
                                       superschematic-schema-runtime requirement
   runtime/http/rust/Cargo.lock        the superschematic-http-runtime package
                                       and the schema runtime it builds on
+  runtime/dataplane/rust/Cargo.toml   [package] version and the
+                                      superschematic-schema-runtime requirement
+  runtime/dataplane/rust/Cargo.lock   the superschematic-dataplane-jit package
+                                      and the schema runtime it builds on
   examples/acme-shop/rust/Cargo.lock  the superschematic-schema-runtime package
   examples/acme-shop/rust-server/Cargo.lock
                                       the superschematic-http-runtime and
@@ -344,6 +348,26 @@ def sites():
             ROOT / "runtime" / "http" / "rust" / "Cargo.lock",
             [
                 (r'(\[\[package\]\]\nname = "superschematic-http-runtime"\nversion = ")' + V + r'(")', 1),
+                (r'(\[\[package\]\]\nname = "superschematic-schema-runtime"\nversion = ")' + V + r'(")', 1),
+            ],
+            "semver",
+        )
+    )
+    out.append(
+        (
+            ROOT / "runtime" / "dataplane" / "rust" / "Cargo.toml",
+            [
+                (r'(\[package\]\nname = "superschematic-dataplane-jit"\nversion = ")' + V + r'(")', 1),
+                (r'(^superschematic-schema-runtime = \{ version = ")' + V + r'(")', 1),
+            ],
+            "semver",
+        )
+    )
+    out.append(
+        (
+            ROOT / "runtime" / "dataplane" / "rust" / "Cargo.lock",
+            [
+                (r'(\[\[package\]\]\nname = "superschematic-dataplane-jit"\nversion = ")' + V + r'(")', 1),
                 (r'(\[\[package\]\]\nname = "superschematic-schema-runtime"\nversion = ")' + V + r'(")', 1),
             ],
             "semver",

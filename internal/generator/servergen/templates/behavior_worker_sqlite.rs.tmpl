@@ -57,7 +57,7 @@ use std::time::Duration;
 {{ range .RuntimeUses }}
 {{ . }}
 {{- end }}
-{{ range .CrateUses }}
+{{ range .BehaviorWorkerCrateUses }}
 {{ . }}
 {{- end }}
 
@@ -111,7 +111,9 @@ async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
 {{- if $w.Emits }}
 {{- template "rs-background-deps" . }}
+{{- if $w.Behavior.NeedsWorkers }}
 {{ rustLetChain "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
+{{- end }}
 {{- else }}
 {{- if $api.Config }}
 {{ rustLetCall $api.Config "configure" "?" (rustString $api.Service) (printf "%s::config::%s()" $api.Alias $api.ConfigLoader) }}
@@ -126,7 +128,7 @@ async fn run() -> Result<(), Failure> {
 
     // {{ $w.Behavior.Table }}'s behavior queues ({{ $w.QueueNames }}), as a worker the
     // runtime drains.
-{{ $w.DrainLet }}
+{{ $w.BehaviorDrainLet $api }}
     // The worker's own connections to the file, each of which drains.
     let connections = (0..concurrency)
         .map(|_| worker::drain::open({{ $db.Var }}.path()))

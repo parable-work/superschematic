@@ -53,14 +53,14 @@
 {{- end }}
 
 use std::process::ExitCode;
-{{- if $w.Emits }}
+{{- if .BehaviorWorkerUsesArc }}
 use std::sync::Arc;
 {{- end }}
 use std::time::Duration;
 {{ range .RuntimeUses }}
 {{ . }}
 {{- end }}
-{{ range .CrateUses }}
+{{ range .BehaviorWorkerCrateUses }}
 {{ . }}
 {{- end }}
 
@@ -114,7 +114,9 @@ async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
 {{- if $w.Emits }}
 {{- template "rs-background-deps" . }}
+{{- if $w.Behavior.NeedsWorkers }}
 {{ rustLetChain "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
+{{- end }}
 {{- else }}
 {{- if $api.Config }}
 {{ rustLetCall $api.Config "configure" "?" (rustString $api.Service) (printf "%s::config::%s()" $api.Alias $api.ConfigLoader) }}
@@ -148,9 +150,12 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{ $w.QueueLet . }}
     let pool = {{ $db.Var }}.clone();
+{{- if and .Events $w.Behavior.Notifies }}
+    let notifier = {{ if $w.Behavior.NeedsWorkers }}{{ $api.Wiring.Wired }}.notifier.clone(){{ else }}{{ $api.Deps }}.notifier{{ end }};
+{{- end }}
     let {{ $w.HandlerVar . }} = move |claimed| {
         let pool = pool.clone();
-{{ $w.HandlerBlock . }}
+{{ $w.BehaviorHandlerBlock . }}
     };
 {{- end }}
 {{- if eq (len $w.Queues) 1 }}

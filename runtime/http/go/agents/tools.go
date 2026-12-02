@@ -177,9 +177,28 @@ func (a *Agents) record(ctx context.Context, runID, name string, args any, outco
 	return a.appendEntries(ctx, runID, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome})
 }
 
+// runChannel returns the channel kind recorded on an inbound run's input,
+// or "" when absent.
+func runChannel(run orchestration.Row) string {
+	input := run.Object("input")
+	if input == nil {
+		switch raw := run["input"].(type) {
+		case string:
+			_ = json.Unmarshal([]byte(raw), &input)
+		case []byte:
+			_ = json.Unmarshal(raw, &input)
+		}
+	}
+	channel, _ := input["channel"].(string)
+	return channel
+}
+
 // acting runs fn in a transaction as the run's principal, whose behaviors'
-// commands run as it.
-func (a *Agents) acting(ctx context.Context, principal RunPrincipal, fn func(ctx context.Context, h orchestration.Host) error) error {
+// commands run as it (carrying the run's inbound channel when set, #713).
+func (a *Agents) acting(ctx context.Context, principal RunPrincipal, run orchestration.Row, fn func(ctx context.Context, h orchestration.Host) error) error {
+	if channel := runChannel(run); channel != "" {
+		ctx = notifications.WithChannel(ctx, channel)
+	}
 	as := a.host.Acting(ctx, principal.Principal.Principal, principal.Permissions)
 	return a.host.Transaction(as, func(nh notifications.Host) error {
 		h, err := orchestration.Of(nh)
@@ -272,7 +291,7 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 				return problem(gated.Status, gated.Code, gated.Detail, gated.Approval), nil
 			}
 			var result any
-			runErr := a.acting(ctx, principal, func(ctx context.Context, h orchestration.Host) error {
+			runErr := a.acting(ctx, principal, run, func(ctx context.Context, h orchestration.Host) error {
 				var err error
 				result, err = tool.Run(ToolContext{Ctx: ctx, Tx: h.Tx(), Host: h, Principal: principal, Run: run, Args: args})
 				return err
@@ -601,7 +620,7 @@ func (a *Agents) askPrincipal(ctx context.Context, principal RunPrincipal, run o
 	question := orchestration.TextOf(args["question"])
 	asked, _ := args["principal"].(string)
 	var message string
-	if err := a.acting(ctx, principal, func(ctx context.Context, h orchestration.Host) error {
+	if err := a.acting(ctx, principal, run, func(ctx context.Context, h orchestration.Host) error {
 		var err error
 		message, err = a.thread().Post(ctx, h, row, question, asked)
 		return err

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The repositories of a DB schema on SQLite and D1 in TypeScript (D182):
@@ -51,16 +52,25 @@ type ORMRefusal struct {
 }
 
 // sqliteORMTable is table as orm-sqlite.ts writes it, from t, its model:
-// its statements and unique keys in SQLite's words, its JSON columns read
-// as the text SQLite holds them in, its audience compared through
-// json_each, and no merge or history actor, which SQLite has no form of.
-// The reason is SQLite's refusal of the table, "" for none.
-func sqliteORMTable(t *sqlutil.TableModel, table ORMTable) (ORMTable, string) {
+// its statements, merge plan (sqlutil.SQLiteMergePlanOf, D147) and unique
+// keys in SQLite's words, its JSON columns read as the text SQLite holds
+// them in, its audience compared through json_each, and no history actor,
+// which SQLite has no form of. The reason is SQLite's refusal of the table,
+// "" for none; err is a build-time refusal of the table's SQLite merge plan
+// (e.g. a merge that deletes rows of a @versioned table).
+func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.TableModel, tables []ORMTable, table ORMTable) (ORMTable, string, error) {
 	if reason := sqlutil.SQLiteTableRefusal(t); reason != "" {
-		return ORMTable{}, reason
+		return ORMTable{}, reason, nil
 	}
 	out := table
 	out.Merge, out.HistoryActor = nil, false
+	if td := schema.Types[t.Type]; td != nil && td.Mergeable {
+		plan, err := sqlutil.SQLiteMergePlanOf(schema, models, t.Type)
+		if err != nil {
+			return ORMTable{}, "", err
+		}
+		out.Merge = ormMergeOf(plan, tables)
+	}
 	statements := map[string]string{}
 	for _, st := range sqlutil.SQLiteTableStatementsOf(t).AllStatements() {
 		statements[st.Name] = st.SQL
@@ -93,18 +103,18 @@ func sqliteORMTable(t *sqlutil.TableModel, table ORMTable) (ORMTable, string) {
 	if table.Teams != "" {
 		teams, err := sqlutil.SQLiteTeamsSQL(*t)
 		if err != nil {
-			return ORMTable{}, err.Error()
+			return ORMTable{}, err.Error(), nil
 		}
 		out.Teams = teams
 	}
 	if table.Searchable != "" {
 		searchable, err := sqliteSearchable(table.Searchable)
 		if err != nil {
-			return ORMTable{}, err.Error()
+			return ORMTable{}, err.Error(), nil
 		}
 		out.Searchable = searchable
 	}
-	return out, ""
+	return out, "", nil
 }
 
 // sqliteSearchable is a @searchable table's definition on SQLite (D186):

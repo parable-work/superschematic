@@ -58,7 +58,7 @@ func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Databas
 		return
 	}
 	isSearchWorker := s.Worker != nil && s.Worker.Runtime == apigen.RuntimeSearch && len(s.APIs) == 1 && s.APIs[0].Wiring != nil && s.APIs[0].Wiring.SearchEnvironment
-	hasServerSearch := !s.Background() && slices.ContainsFunc(s.APIs, func(a *API) bool {
+	hasServerSearch := !s.Background() && s.App == nil && slices.ContainsFunc(s.APIs, func(a *API) bool {
 		return a.Wiring != nil && a.Wiring.SearchEnvironment
 	})
 	if !isSearchWorker && !hasServerSearch {
@@ -153,7 +153,7 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 		return
 	}
 	isSearchWorker := s.Worker != nil && s.Worker.Handler == "indexSearchMessage" && len(in.APIs) == 1 && in.APIs[0].Output.HasSearchEnvironment()
-	hasServerSearch := !s.Background() && slices.ContainsFunc(in.APIs, func(a TypeScriptAPIInput) bool {
+	hasServerSearch := !s.Background() && s.App == nil && slices.ContainsFunc(in.APIs, func(a TypeScriptAPIInput) bool {
 		return a.Output.HasSearchEnvironment()
 	})
 	if !isSearchWorker && !hasServerSearch {

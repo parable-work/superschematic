@@ -813,6 +813,14 @@ type RustDocker struct {
 	// Image is what the stack adds to the image, nil when it adds
 	// nothing (D144).
 	Image *Image
+
+	// TopcoatAssets is true for a Rust app whose crate depends on topcoat
+	// directly or through a path dependency (#654): Dockerfile.rs.tmpl then
+	// installs topcoat-cli at TopcoatCLIVersion, runs `topcoat asset bundle`
+	// against the built release binary, and copies the resulting /assets
+	// directory beside /<Binary> so AssetBundle::load finds it at runtime.
+	TopcoatAssets     bool
+	TopcoatCLIVersion string
 }
 
 // rustBinaryName is the shape of a binary's name cargo builds, which the
@@ -1644,10 +1652,99 @@ func planRustDocker(in RustInput, s *RustServer, dir string) (*RustDocker, strin
 			return nil, why, err
 		}
 		d.Include = append(d.Include, crates...)
+		usesTopcoat, err := appUsesTopcoat(in, s)
+		if err != nil {
+			return nil, "", err
+		}
+		if usesTopcoat {
+			d.TopcoatAssets = true
+			d.TopcoatCLIVersion = TopcoatCLIVersion
+		}
 	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
 	return d, "", nil
+}
+
+// appUsesTopcoat reports whether an app crate, or any crate it reaches by
+// path through its mirror's re-based dependencies, depends on the `topcoat`
+// package (#654).
+func appUsesTopcoat(in RustInput, s *RustServer) (bool, error) {
+	if s.App == nil || in.App == nil || in.App.Implementation.Manifest == nil {
+		return false, nil
+	}
+	var rootDoc map[string]any
+	if _, err := toml.Decode(string(in.App.Implementation.Manifest), &rootDoc); err != nil {
+		return false, nil
+	}
+	if manifestDependsOnPackage(rootDoc, "topcoat") {
+		return true, nil
+	}
+	var mirror *RustMirror
+	for _, m := range s.Mirrors {
+		if m.App != "" {
+			mirror = m
+			break
+		}
+	}
+	if mirror == nil {
+		return false, nil
+	}
+	queue, err := mirror.pathDependencies(in.App.Implementation.Manifest)
+	if err != nil {
+		return false, err
+	}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		data, err := os.ReadFile(filepath.Join(dir, RustManifestFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		var doc map[string]any
+		if _, err := toml.Decode(string(data), &doc); err != nil {
+			return false, fmt.Errorf("the crate at %s, which %s reaches by path: Cargo.toml: %w", dir, mirror.what(), err)
+		}
+		if manifestDependsOnPackage(doc, "topcoat") {
+			return true, nil
+		}
+		for _, dep := range pathDependencies(doc) {
+			p := filepath.FromSlash(dep.path)
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			queue = append(queue, filepath.Clean(p))
+		}
+	}
+	return false, nil
+}
+
+// manifestDependsOnPackage reports whether doc declares a normal or build
+// dependency on the Cargo package named target (directly or renamed via
+// `package = "..."`).
+func manifestDependsOnPackage(doc map[string]any, target string) bool {
+	for _, deps := range buildDependencyTables(doc) {
+		for name, spec := range deps {
+			pkg := ""
+			if s, ok := spec.(map[string]any); ok {
+				pkg, _ = s["package"].(string)
+			}
+			if pkg == "" {
+				pkg, _, _ = strings.Cut(name, ":")
+			}
+			if pkg == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // appDockerIncludes are the crates an app's image reads that the context

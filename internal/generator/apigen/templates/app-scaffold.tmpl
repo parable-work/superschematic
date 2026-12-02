@@ -1,0 +1,59 @@
+// Package {{ .PackageName }} is the program of app {{ .App.Name }} of {{ .SchemaName }} (D78, #654):
+// the project's own HTTP program over the API, which a stack runs as a
+// deployable of its own. The app's entrypoint, which the stack's build writes,
+// builds its parts from the environment as the API's server builds its own,
+// and calls Serve.
+//
+// superschematic wrote this package once, as a scaffold, because it was
+// missing, and never writes it again: it is yours.
+package {{ .PackageName }}
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	api "{{ .ModulePath }}"
+)
+
+// Serve runs app {{ .App.Name }} of {{ .SchemaName }} on parts.Addr until ctx ends,
+// with the API's Deps and implementations in parts. Return when the process
+// should exit: a non-nil error fails it.
+//
+// It serves nothing yet: it listens on parts.Addr and answers every request
+// with 501 Not Implemented, so the stack runs it, and finds it ready, until
+// you write it.
+func Serve(ctx context.Context, parts api.{{ .App.Parts }}) error {
+	const body = "app {{ .App.Name }} of {{ .SchemaName }} does not serve yet: write its Serve\n"
+	srv := &http.Server{
+		Addr:              parts.Addr,
+		ReadHeaderTimeout: 10 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(body))
+		}),
+	}
+	errc := make(chan error, 1)
+	go func() {
+		errc <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+var _ func(context.Context, api.{{ .App.Parts }}) error = Serve

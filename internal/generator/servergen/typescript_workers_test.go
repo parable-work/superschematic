@@ -144,6 +144,26 @@ func TestTypeScriptWorkersRefusals(t *testing.T) {
 	if _, err := servergen.PlanTypeScript(in); err == nil || !strings.Contains(err.Error(), "a Workers entrypoint is built for a server, a job or a worker alone") {
 		t.Fatalf("PlanTypeScript(deriver on Workers) = %v, want Workers refusal", err)
 	}
+	// A @tableOperation merge route over a sqlite-first database is allowed on
+	// Bun (openSqlite runs interactive transactions) and refused on Cloudflare
+	// Workers (D1 has no interactive transactions, D147, D182, #611).
+	sqliteMerge := func(o *tsrestgen.APIOutput, c *envgen.ConfigOutput) {
+		sqliteDB(o, c)
+		o.Deps.DatabaseTypesPackage = "@schemas/shop-db-types"
+		o.Deps.ORM = "ShopDbOrm"
+		o.Endpoints = []tsrestgen.EndpointInfo{{
+			Name:  "mergeLabel",
+			Table: &tsrestgen.TableRoute{Kind: ir.TableOperationMerge, Type: "Label", Repository: "label", Key: "id"},
+		}}
+	}
+	if _, err := servergen.PlanTypeScript(input(sqliteMerge)); err == nil || !strings.Contains(err.Error(), "D1 has no interactive transactions so mergeInto is refused") {
+		t.Fatalf("PlanTypeScript(SQLite merge route on Workers) = %v, want D1 merge refusal", err)
+	}
+	bunMerge := input(sqliteMerge)
+	bunMerge.Workers = false
+	if s, err := servergen.PlanTypeScript(bunMerge); err != nil || s.Workers {
+		t.Fatalf("PlanTypeScript(SQLite merge route on Bun) = %+v, %v, want allowed", s, err)
+	}
 }
 
 // TestTypeScriptWorkersD1IdentityWiring checks that a Workers server whose

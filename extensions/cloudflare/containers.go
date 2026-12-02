@@ -14,13 +14,14 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// Cloudflare Containers platforms (`cloudflare.container` for HTTP servers and
-// `cloudflare.container-worker` for background workers): unlike
+// Cloudflare Containers platforms (`cloudflare.container` for HTTP servers,
+// `cloudflare.container-worker` for background workers, and
+// `cloudflare.container-app` for `@app` HTTP programs): unlike
 // `cloudflare.workers`, which runs V8 isolates with no socket or companion
 // process support, a Cloudflare Container runs a full Linux OCI image backed
 // by a Worker + Durable Object shim (`container-proxy.js`).
 //
-// Both container platforms support Go, TypeScript, and Rust images
+// All container platforms support Go, TypeScript, and Rust images
 // (`ir.ArtifactImage`) and private overlay network attachments in
 // `in-container` mode (PID 1 wrapper via `superschematic-net-tailscale --exec`).
 // `cloudflare.workers`, `cloudflare.cron`, `cloudflare.drainer`, and
@@ -28,10 +29,12 @@ import (
 // plain Worker to a private overlay network fails offline during resolution
 // with an actionable suggestion to switch to `cloudflare.container`.
 
-// Container and ContainerWorker are the Cloudflare Containers platform names.
+// Container, ContainerWorker, and ContainerApp are the Cloudflare Containers
+// platform names.
 const (
 	Container       = "cloudflare.container"
 	ContainerWorker = "cloudflare.container-worker"
+	ContainerApp    = "cloudflare.container-app"
 )
 
 // Connectors for Cloudflare Containers.
@@ -48,6 +51,10 @@ const (
 	ContainerWorkerToWorkersConnector  = "cloudflare.container-worker-workers"
 	ContainerWorkerR2Connector         = "cloudflare.container-worker-r2"
 	ContainerWorkerHyperdriveConnector = "cloudflare.container-worker-hyperdrive"
+	ContainerAppHTTPConnector          = "cloudflare.container-app-container"
+	ContainerAppToWorkersConnector     = "cloudflare.container-app-workers"
+	ContainerAppR2Connector            = "cloudflare.container-app-r2"
+	ContainerAppHyperdriveConnector    = "cloudflare.container-app-hyperdrive"
 )
 
 // Embedded Worker shim and Durable Object configuration constants.
@@ -146,6 +153,37 @@ func containerWorkerPlatform() registry.PlatformSpec {
 	}
 }
 
+func containerAppPlatform() registry.PlatformSpec {
+	return registry.PlatformSpec{
+		Name:              ContainerApp,
+		Kind:              ir.DeployableApp,
+		Languages:         []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
+		Artifact:          ir.ArtifactImage,
+		NetworkModes:      []registry.NetworkMode{registry.NetworkModeInContainer},
+		Settings:          json.RawMessage(containerSettings),
+		NoIdentity:        noContainerIdentity,
+		NameOf:            workerName,
+		AddressOf:         containerAppAddress,
+		PublicAddressOf:   containerAppPublicAddress,
+		Lower:             lowerContainerApp,
+		IdentityDatabases: []string{HyperdrivePlatform},
+	}
+}
+
+func containerAppAddress(ctx registry.PlatformContext) any {
+	if app := ctx.Deployable.App; app == nil || !app.Enabled {
+		return nil
+	}
+	return workerAddress(ctx)
+}
+
+func containerAppPublicAddress(ctx registry.PlatformContext) any {
+	if app := ctx.Deployable.App; app == nil || !app.Enabled {
+		return nil
+	}
+	return workerPublicAddress(ctx)
+}
+
 // ContainerImageRepo returns the Cloudflare Container Registry repository path
 // for a container deployable (`registry.cloudflare.com/<account>/<stack>-<deployable>`).
 // Written into CONTAINER_IMAGE so `stack.PinImages` pins it to `@sha256:<digest>`.
@@ -210,6 +248,40 @@ func lowerContainerWorker(ctx registry.PlatformContext) (registry.Lowered, error
 	out := registry.Lowered{Resources: workerNodes(d, v, false, settingBool(d.Settings, "logs", true), version)}
 	out.Resources[0].DependsOn = bindingDependencies(d)
 	waitForWakes(out.Resources, waits)
+	return out, nil
+}
+
+func lowerContainerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
+	d := ctx.Deployable
+	if d.App == nil {
+		return registry.Lowered{}, fmt.Errorf("app %s has no run", d.Name)
+	}
+	if !d.App.Enabled {
+		return registry.Lowered{}, nil
+	}
+	env := ctx.Environment
+	v := targetValuesOf(env.Values)
+	if err := checkWorkerName("the Container Worker of app "+d.Name, d.ResourceName, workerNameParts(env, d, "the app")); err != nil {
+		return registry.Lowered{}, err
+	}
+	workersDev := d.Exposed && env.Domain == ""
+	if workersDev && v.workersSubdomain == "" {
+		return registry.Lowered{}, fmt.Errorf("app %s is exposed without a domain, at workers.dev, and environment %s records no workersSubdomain; run stack bootstrap %s, which records the account's workers.dev subdomain beside accountId, or set a domain", d.Name, env.Name, env.Name)
+	}
+	version, err := containerVersion(ctx, v, "app")
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	waits, err := addWakes(d, version, false)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	out := registry.Lowered{Resources: workerNodes(d, v, workersDev, settingBool(d.Settings, "logs", true), version)}
+	out.Resources[0].DependsOn = bindingDependencies(d)
+	waitForWakes(out.Resources, waits)
+	if d.Exposed && env.Domain != "" {
+		out.Resources = append(out.Resources, customDomain(d, v, env))
+	}
 	return out, nil
 }
 
@@ -365,15 +437,20 @@ func containerEnvValue(v any) (any, error) {
 	}
 }
 
-// hasContainers reports whether any deployable in env runs on a Cloudflare
-// Containers platform.
+// hasContainers reports whether any active deployable in env runs on a
+// Cloudflare Containers platform.
 func hasContainers(env *ir.ResolvedEnvironment) bool {
 	if env == nil {
 		return false
 	}
 	for _, d := range env.Deployables {
-		if d.Platform == Container || d.Platform == ContainerWorker {
+		switch d.Platform {
+		case Container, ContainerWorker:
 			return true
+		case ContainerApp:
+			if d.App == nil || d.App.Enabled {
+				return true
+			}
 		}
 	}
 	return false

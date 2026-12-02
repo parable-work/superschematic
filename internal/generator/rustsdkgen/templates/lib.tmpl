@@ -17,9 +17,11 @@ pub use client::{
 };
 pub use errors::{ApiProblem, ClientTooOld, SDKError};
 pub use runtime::{
-    EncryptedPayloadEnvelope, EncryptedRequestOptions, ForwardedUser, MultipartBody, PublicEncryptionKey,
-    RequestHook, RequestOptions, UploadFile,
+    ForwardedUser, MultipartBody, RequestHook, RequestOptions, UploadFile,
 };
+{{- if .HasEncryptedEndpoints}}
+pub use runtime::{EncryptedPayloadEnvelope, EncryptedRequestOptions, PublicEncryptionKey};
+{{- end}}
 {{- if .HasFilteredEndpoints}}
 pub use runtime::{Equals, Ordered, Text};
 {{- end}}

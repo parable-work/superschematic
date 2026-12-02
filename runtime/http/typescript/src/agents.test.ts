@@ -262,6 +262,199 @@ describe('autonomy', () => {
     expect(gatedMissing.run).toBe(false);
     expect(gatedMissing.status).toBe(428);
   });
+
+  test('carries inbound request.channel onto run.input and tool behavior caller (#713)', async () => {
+    let seq = 0;
+    const makeTable = (def: Record<string, unknown>, initial: Record<string, unknown>[] = []) => {
+      const rows = [...initial];
+      const matches = (row: Record<string, unknown>, filter?: Record<string, unknown>): boolean => {
+        if (!filter) return true;
+        for (const [k, cond] of Object.entries(filter)) {
+          if (!cond || typeof cond !== 'object' || Array.isArray(cond)) continue;
+          const c = cond as Record<string, unknown>;
+          const val = row[k];
+          if ('eq' in c && val !== c.eq) return false;
+          if ('in' in c && Array.isArray(c.in) && !c.in.includes(val)) return false;
+          if ('isNull' in c && Boolean(val === null || val === undefined) !== Boolean(c.isNull)) return false;
+        }
+        return true;
+      };
+      return {
+        def,
+        rows,
+        async getOne(id: unknown) {
+          return rows.find(r => r.id === id) ?? null;
+        },
+        async findOne(filter?: Record<string, unknown>) {
+          return rows.find(r => matches(r, filter)) ?? null;
+        },
+        async findMany(filter?: Record<string, unknown>) {
+          const matched = rows.filter(r => matches(r, filter));
+          return { rows: matched, total: matched.length };
+        },
+        async createOne(input: Record<string, unknown>) {
+          const defaults = def.agents === 'runs' ? { status: 'queued' } : {};
+          const row = { id: input.id ?? `id-${++seq}`, ...defaults, ...input };
+          rows.push(row);
+          return row;
+        },
+        async updateOne(id: unknown, patch: Record<string, unknown>) {
+          const row = rows.find(r => r.id === id);
+          if (!row) throw new Error(`missing row ${String(id)}`);
+          Object.assign(row, patch);
+          return row;
+        },
+      };
+    };
+
+    const definitions = makeTable({ name: 'Agent', key: 'id', agents: 'definitions' }, [
+      { id: 'agent-1', name: 'responder', role: 'worker', inbound: true, _version: 1, tools: ['comments.post'] },
+    ]);
+    const runs = makeTable({ name: 'AgentRun', key: 'id', agents: 'runs' });
+    const policies = makeTable({ name: 'AgentPolicy', key: 'id', agents: 'policies' });
+    const approvals = makeTable({ name: 'AgentApproval', key: 'id', agents: 'approvals' });
+    const controls = makeTable({ name: 'AgentControl', key: 'id', agents: 'controls', relations: [] }, [
+      { id: 'ctrl-all', agent: null, paused: false },
+      { id: 'ctrl-1', agent: 'agent-1', paused: false },
+    ]);
+    const roles = makeTable({ name: 'UserRole', key: 'id', access: 'roles' }, [
+      { id: 'role-worker', name: 'worker', permissions: ['comments.write'], reaches: [] },
+      { id: 'role-customer', name: 'customer', permissions: ['comments.write'], reaches: [] },
+    ]);
+    const grants = makeTable({ name: 'AccessGrant', key: 'id', access: 'grants' }, [
+      {
+        id: 'party-grant-1',
+        holder: 'party-1',
+        holderKind: 'party',
+        role: 'customer',
+        targetType: 'Ticket',
+        targetId: 'ticket-1',
+        tokenHash: 'party-hash',
+        startsAt: new Date('2026-01-01T00:00:00Z'),
+        endsAt: null,
+        revokedAt: null,
+      },
+    ]);
+    const channelTrust = makeTable({ name: 'ChannelTrust', key: 'id', notifier: 'channelTrust' }, [
+      { id: 'ct-sms', channelKind: 'sms', level: 'standard', permissions: [] },
+    ]);
+    // Message row intentionally omits channel/via so request.channel is the sole source.
+    const customInbound = makeTable({ name: 'CustomInbound', key: 'id' }, [
+      { id: 'cmsg-1', body: 'Running late, there by 4.', trust: 'verified' },
+    ]);
+    const customer = makeTable({ name: 'Customer', key: 'id', party: { title: 'name' } }, [
+      { id: 'party-1', name: 'Ben' },
+    ]);
+    const ticket = makeTable({ name: 'Ticket', key: 'id' }, [
+      { id: 'ticket-1', title: 'Boiler pressure low' },
+    ]);
+
+    const capturedCallers: Record<string, unknown>[] = [];
+    const orm: any = {
+      definitions,
+      runs,
+      policies,
+      approvals,
+      controls,
+      roles,
+      grants,
+      channelTrust,
+      customInbound,
+      customer,
+      ticket,
+      as() {
+        return orm;
+      },
+      asSystem() {
+        return orm;
+      },
+      withBehaviorCaller(caller: Record<string, unknown>) {
+        capturedCallers.push(caller);
+        return orm;
+      },
+      async transaction(fn: (tx: any) => Promise<unknown>) {
+        return fn(orm);
+      },
+      async query() {
+        return { rows: [] };
+      },
+    };
+
+    const requests: QueueDefinition<any> = {
+      name: 'AgentRunRequest',
+      table: 'agent_run_request_queue',
+      retries: 3,
+      backoffSeconds: 10,
+      maxBackoffSeconds: 60,
+      leaseSeconds: 60,
+      retainSeconds: 0,
+      fields: [{ name: 'step', column: 'step' }, { name: 'run', column: 'run' }],
+      statements: { insert: 'INSERT INTO agent_run_request_queue', dueIn: 'now()', expire: '', claim: '', complete: '', fail: '', extend: '', release: '', prune: '', slot: '', nextDue: '' },
+    };
+
+    let capturedToken = '';
+    const providers: any = {
+      configured(iface: string) {
+        return iface === 'sandbox' ? [{ slot: 'SANDBOX' }] : [];
+      },
+      async sandbox() {
+        return {
+          async start(spec: { secrets: Record<string, SecretValue<string>> }) {
+            capturedToken = spec.secrets.AGENT_RUN_TOKEN!.reveal();
+            return { id: 'inst-1', startedAt: new Date('2026-11-30T12:00:00Z') };
+          },
+          async status() { return { state: 'running' }; },
+          async cancel() {},
+          async cost() { return {}; },
+        };
+      },
+    };
+
+    let toolCaller: Record<string, unknown> | undefined;
+    const agents = createAgents({
+      orm,
+      requests,
+      endpoint: 'http://localhost/api/agents',
+      providers,
+      now: () => new Date('2026-11-30T12:00:00Z'),
+      tools: {
+        'comments.post': {
+          description: 'Post a comment',
+          inputSchema: { type: 'object' },
+          class: 'internalWrite',
+          async run(ctx) {
+            toolCaller = ctx.caller as unknown as Record<string, unknown>;
+            return { posted: true };
+          },
+        },
+      },
+    });
+
+    await agents.handle({
+      step: 'start',
+      trigger: 'inbound',
+      party: { table: 'Customer', key: 'party-1' },
+      grant: 'party-grant-1',
+      message: { table: 'CustomInbound', key: 'cmsg-1' },
+      channel: 'sms',
+    });
+
+    expect(runs.rows).toHaveLength(1);
+    const run = runs.rows[0]!;
+    expect((run.input as Record<string, unknown>).channel).toBe('sms');
+    run.status = 'running';
+
+    const req = new Request('http://localhost/api/agents/mcp', { headers: { authorization: `Bearer ${capturedToken}` } });
+    const principal = await agents.principalOf(req);
+    expect(principal).not.toBeNull();
+    capturedCallers.length = 0;
+
+    const toolSet = await agents.mcpTools(principal!, req);
+    const outcome = await toolSet.call('comments.post', { body: 'Running late' });
+    expect(outcome.problem).toBeUndefined();
+    expect(toolCaller).toMatchObject({ kind: 'agent', actingFor: 'party-1', channel: 'sms' });
+    expect(capturedCallers.some(c => c.channel === 'sms' && c.actingFor === 'party-1')).toBe(true);
+  });
 });
 
 /** An endpoint that answers as the agent routes do: two turns, a tool call held for an approval once, and a record of what it was told. */
