@@ -459,12 +459,23 @@ func (w *walker) resolveWrapper(node *astNode, id symbolIdentity) (*typeInfo, *S
 		if serr != nil {
 			return nil, serr
 		}
-		info.validate = cfg
 		_, hasListMin := cfg["listMin"]
 		_, hasListMax := cfg["listMax"]
 		if hasListMin || hasListMax {
 			info.listBoundsDepth = info.ref.ArrayDepth()
 		}
+		// The type inside can carry rules of its own, as the element does
+		// in Validate<Validate<string, { maxLength: 256 }>[], { listMax: 6 }>.
+		// The field keeps both sets: on a list field a value rule holds
+		// for each element and a list rule for the list. A key both set is
+		// refused, since one bound would be dropped without a word.
+		for key, value := range info.validate {
+			if _, twice := cfg[key]; twice {
+				return nil, errorAtNode(node, "Validate config key %q is set twice, on the type and on its Validate<> wrapper; keep one", key)
+			}
+			cfg[key] = value
+		}
+		info.validate = cfg
 
 	case "Secret":
 		info.secret = true
