@@ -253,50 +253,67 @@ types:
 	}
 }
 
-// TestFencedRefusedBesideABehavior: the behaviors' core writes the rows of
-// a table that composes a behavior, the table's own fields among them,
-// with statements that advance no fence, so the build refuses every fence
-// of such a table, once for the class (D119): with a field-anchored use
-// and with an implements one, with covers of the table's own fields, with
-// none, and with the behavior's field among them. The same table with no
-// behavior loads.
-func TestFencedRefusedBesideABehavior(t *testing.T) {
+// TestFencedBesideABehavior: a table that composes a behavior may declare
+// @fenced counters on its own integer fields, and the behaviors' core
+// adapters advance them on covered writes and soft deletes (D119):
+//   - field-anchored and implements behavior tables with explicit covers
+//     (own fields, a behavior's field, or multiple fences) load cleanly on
+//     both Postgres and SQLite;
+//   - a fence with no covers loads for Postgres alone and is refused when
+//     sqlite is listed, since behavior tables are @optimistic;
+//   - a fence whose own counter field is owned by a behavior is refused.
+func TestFencedBesideABehavior(t *testing.T) {
 	const workflow = `"behaviors": [{"name": "Workflow", "field": "status", "config": {
 		"states": ["open", "closed"], "transitions": [{"from": "open", "to": "closed"}]}}], `
 	const timers = `"behaviors": [{"name": "Timers", "implements": true, "config": {
 		"deadlines": {"respond": {"start": {"create": true}, "afterMs": 1500}}}}], `
-	const refusal = " behavior, so the behaviors' core writes its rows, the table's own fields among them, with statements of its own, which advance no fence; a fence on a table that composes a behavior is not built"
 	const ownFields = `[{"field": "planVersion", "covers": ["label", "owner"]}]`
+	const postgresOnly = `["postgres"]`
+
+	for _, tc := range []struct {
+		name      string
+		dialects  string
+		behavior  string
+		fences    string
+		wantCount int
+	}{
+		{"a field use, covers of the table's own fields", bothDialects, workflow, ownFields, 1},
+		{"a field use, a covers that names the behavior's field", bothDialects, workflow, `[{"field": "planVersion", "covers": ["label", "status"]}]`, 1},
+		{"a field use, two fences", bothDialects, workflow, `[{"field": "planVersion", "covers": ["label"]}, {"field": "executionVersion", "covers": ["progress"]}]`, 2},
+		{"a field use, no covers on postgres alone", postgresOnly, workflow, `[{"field": "planVersion"}]`, 1},
+		{"an implements use, covers of the table's own fields", bothDialects, timers, ownFields, 1},
+		{"an implements use, no covers on postgres alone", postgresOnly, timers, `[{"field": "planVersion"}]`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema, err := LoadService(fencedService(t, tc.dialects, tc.behavior+`"fences": `+tc.fences))
+			if err != nil {
+				t.Fatalf("LoadService = %v, want nil", err)
+			}
+			job := schema.Types["Job"]
+			if job == nil || len(job.Fences) != tc.wantCount || len(job.TableBehaviors()) == 0 {
+				t.Errorf("Job = %s", marshal(t, job))
+			}
+		})
+	}
+
+	const sqliteRefusal = `@fenced on Job.planVersion: Job is @optimistic and temp-db lists the sqlite dialect, where the bump of _version is an update of its own that sets _version alone, which a fence with no covers would refuse; list in covers the fields the fence counts, or build temp-db for postgres alone (outputs.sql.dialects: ["postgres"])`
 	for _, tc := range []struct {
 		name     string
 		behavior string
 		fences   string
 		want     string
 	}{
-		{"a field use, covers of the table's own fields", workflow, ownFields, "@fenced on Job: Job composes the Workflow" + refusal},
-		{"a field use, no covers", workflow, `[{"field": "planVersion"}]`, "@fenced on Job: Job composes the Workflow" + refusal},
-		{"a field use, a covers that names the behavior's field", workflow, `[{"field": "planVersion", "covers": ["label", "status"]}]`, "@fenced on Job: Job composes the Workflow" + refusal},
-		{"a field use, two fences", workflow, `[{"field": "planVersion", "covers": ["label"]}, {"field": "executionVersion", "covers": ["progress"]}]`, "@fenced on Job: Job composes the Workflow" + refusal},
-		{"an implements use, covers of the table's own fields", timers, ownFields, "@fenced on Job: Job composes the Timers" + refusal},
-		{"an implements use, no covers", timers, `[{"field": "planVersion"}]`, "@fenced on Job: Job composes the Timers" + refusal},
+		{"a field use, no covers on sqlite", workflow, `[{"field": "planVersion"}]`, sqliteRefusal},
+		{"an implements use, no covers on sqlite", timers, `[{"field": "planVersion"}]`, sqliteRefusal},
+		{"a fence whose field is the behavior anchor", workflow, `[{"field": "status", "covers": ["label"]}]`, "@fenced on Job.status: status is owned by the Workflow behavior, so only its operations change it and it cannot be a fence counter"},
+		{"a fence whose field is expanded by the behavior", workflow, `[{"field": "statusEnteredAt", "covers": ["label"]}]`, "@fenced on Job.statusEnteredAt: statusEnteredAt is owned by the Workflow behavior, so only its operations change it and it cannot be a fence counter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadService(fencedService(t, bothDialects, tc.behavior+`"fences": `+tc.fences))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("LoadService = %v, want an error containing %q", err, tc.want)
 			}
-			// Once for the class, and nothing of a fence of its own.
-			if n := strings.Count(err.Error(), "@fenced on Job"); n != 1 {
-				t.Errorf("LoadService reports %d fence errors, want 1: %v", n, err)
-			}
 		})
-	}
-	schema, err := LoadService(fencedService(t, bothDialects, `"fences": `+ownFields))
-	if err != nil {
-		t.Fatalf("LoadService: %v", err)
-	}
-	if job := schema.Types["Job"]; len(job.Fences) != 1 || len(job.TableBehaviors()) != 0 {
-		t.Errorf("Job = %s", marshal(t, job))
 	}
 }
 
