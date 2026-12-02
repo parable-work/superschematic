@@ -1,4 +1,4 @@
-import { Network } from "superscalar";
+import { Finance, Network } from "superscalar";
 import { Default, Secret, docs, icon, purpose } from "@superschematic/schema";
 import { envVars } from "@acme/schema-config";
 
@@ -27,6 +27,6 @@ export abstract class ShopConfig {
 
 // A currency amount as the API renders it.
 export abstract class Money {
-  amountCents: number;
-  currency: string;
+  amountCents: Finance.Money;
+  currency: Finance.Currency;
 }

@@ -1262,6 +1262,23 @@ func (o *ORMInfo) UsesTypes() bool {
 				return true
 			}
 		}
+		for _, u := range t.Uses {
+			for _, op := range slices.Concat(u.Operations, u.TableOperations) {
+				if strings.Contains(op.Params, "T.") || strings.Contains(op.Result, "T.") {
+					return true
+				}
+			}
+		}
+		for _, p := range t.Preconditions {
+			if strings.Contains(p.Type, "T.") {
+				return true
+			}
+		}
+		for _, cb := range t.CreateBehaviors {
+			if strings.Contains(cb.Type, "T.") {
+				return true
+			}
+		}
 	}
 	return false
 }

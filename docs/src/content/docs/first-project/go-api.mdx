@@ -22,8 +22,8 @@ the caller is.
   makes it a view of the table, and the loader checks that each field
   matches a field of the table with a compatible type. It lists only the
   columns a caller may see.
-- `CreateProductInput` is a plain type. `Validate<Generic.Int64, { min: 0 }>`
-  adds a constraint that the generated Go types enforce, so the Go SDK
+- `CreateProductInput` is a plain type. `Finance.Money` is non-negative,
+  a constraint that the generated Go types enforce, so the Go SDK
   refuses to send a negative price and the Go server refuses to accept one.
 - A class of methods is an operation set. `@rest` gives each method its
   HTTP method and path, and the server mounts the paths under `/api`. The

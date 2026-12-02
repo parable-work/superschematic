@@ -61,7 +61,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -693,7 +693,7 @@ export const collectionPointTable: TableDefinition = {
 export interface InventoryRow {
   id: T.IdentityUUID;
   sku: string;
-  priceCents: T.GenericInt64;
+  priceCents: T.FinanceMoney;
   reorderAt: T.GenericInt64 | null;
   stockOnHand: T.GenericInt64 | null;
   stockHeld: T.GenericInt64 | null;
@@ -704,14 +704,14 @@ export interface InventoryRow {
 export interface InventoryCreate {
   id?: T.IdentityUUID | null;
   sku: string;
-  priceCents: T.GenericInt64;
+  priceCents: T.FinanceMoney;
   reorderAt?: T.GenericInt64 | null;
 }
 
 /** What an update of a row of Inventory sets: each member set, null setting a column that may be null to NULL. */
 export interface InventoryUpdate {
   sku?: string;
-  priceCents?: T.GenericInt64;
+  priceCents?: T.FinanceMoney;
   reorderAt?: T.GenericInt64 | null;
 }
 
@@ -719,7 +719,7 @@ export interface InventoryUpdate {
 export interface InventoryFilter {
   id?: UuidFilter<T.IdentityUUID>;
   sku?: StringFilter<string>;
-  priceCents?: NumberFilter<T.GenericInt64>;
+  priceCents?: NumberFilter<T.FinanceMoney>;
   reorderAt?: NumberFilter<T.GenericInt64> & NullFilter;
   stockOnHand?: NumberFilter<T.GenericInt64> & NullFilter;
   stockHeld?: NumberFilter<T.GenericInt64> & NullFilter;
@@ -991,6 +991,7 @@ export interface OAuthClientFilter {
   kind?: StringFilter<string>;
   name?: StringFilter<string>;
   uri?: StringFilter<string> & NullFilter;
+  redirectUris?: ListFilter<string>;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   refreshedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   freshUntil?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -1050,7 +1051,7 @@ export const oAuthClientTable: TableDefinition = {
     { name: "kind", column: "kind", field: "kind", qualified: "oauth_client.kind", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "oauth_client.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "uri", column: "uri", field: "uri", qualified: "oauth_client.uri", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "redirectUris", column: "redirect_uris", field: "redirectUris", qualified: "oauth_client.redirect_uris", list: true, required: true },
+    { name: "redirectUris", column: "redirect_uris", field: "redirectUris", qualified: "oauth_client.redirect_uris", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "oauth_client.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "refreshedAt", column: "refreshed_at", field: "refreshedAt", qualified: "oauth_client.refreshed_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "freshUntil", column: "fresh_until", field: "freshUntil", qualified: "oauth_client.fresh_until", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -1329,6 +1330,7 @@ export interface OAuthGrantFilter {
   id?: UuidFilter<T.IdentityUUID>;
   userId?: UuidFilter<T.IdentityUUID>;
   clientId?: UuidFilter<T.IdentityUUID>;
+  permissions?: ListFilter<string> & NullFilter;
   resource?: StringFilter<string>;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   expiresAt?: DateTimeFilter<T.TemporalDateTime>;
@@ -1393,7 +1395,7 @@ export const oAuthGrantTable: TableDefinition = {
     { name: "id", column: "id", field: "id", qualified: "oauth_grant.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "userId", column: "user_id", field: "user", qualified: "oauth_grant.user_id", uuid: true, required: true, relation: "User", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "clientId", column: "client_id", field: "client", qualified: "oauth_grant.client_id", uuid: true, required: true, relation: "OAuthClient", filter: ["eq", "ne", "in", "notIn", "isNull"] },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "oauth_grant.permissions", list: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "oauth_grant.permissions", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "resource", column: "resource", field: "resource", qualified: "oauth_grant.resource", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "oauth_grant.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "expiresAt", column: "expires_at", field: "expiresAt", qualified: "oauth_grant.expires_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
@@ -1611,7 +1613,7 @@ export interface OrderRow {
   shippingAddress: T.ShippingAddress;
   cancelReason: string | null;
   checkoutId: T.IdentityUUID | null;
-  totalCents: T.GenericInt64;
+  totalCents: T.FinanceMoney;
 }
 
 /** What a create of a row of Order sets; a member left unset takes its column's default, or the schema's. */
@@ -1623,7 +1625,7 @@ export interface OrderCreate {
   shippingAddress: T.ShippingAddress;
   cancelReason?: string | null;
   checkoutId?: T.IdentityUUID | null;
-  totalCents: T.GenericInt64;
+  totalCents: T.FinanceMoney;
 }
 
 /** What an update of a row of Order sets: each member set, null setting a column that may be null to NULL. */
@@ -1634,7 +1636,7 @@ export interface OrderUpdate {
   shippingAddress?: T.ShippingAddress;
   cancelReason?: string | null;
   checkoutId?: T.IdentityUUID | null;
-  totalCents?: T.GenericInt64;
+  totalCents?: T.FinanceMoney;
 }
 
 /** The rows of Order a read or a write finds: each member set is one condition, all of them ANDed. */
@@ -1647,7 +1649,7 @@ export interface OrderFilter {
   placedAt?: DateTimeFilter<T.TemporalDateTime>;
   cancelReason?: StringFilter<string> & NullFilter;
   checkoutId?: UuidFilter<T.IdentityUUID> & NullFilter;
-  totalCents?: NumberFilter<T.GenericInt64>;
+  totalCents?: NumberFilter<T.FinanceMoney>;
   /** The rows a OrderLine row's order points at, or none does. */
   referencedByOrderLineOrder?: ReferencedByFilter;
   /** The rows whose customer is among the User rows the filter finds (D90). */
@@ -1766,7 +1768,7 @@ export interface OrderLineRow {
   orderId: T.IdentityUUID;
   productId: T.IdentityUUID;
   quantity: T.GenericInt64;
-  unitPriceCents: T.GenericInt64;
+  unitPriceCents: T.FinanceMoney;
 }
 
 /** What a create of a row of OrderLine sets; a member left unset takes its column's default, or the schema's. */
@@ -1775,7 +1777,7 @@ export interface OrderLineCreate {
   orderId: T.IdentityUUID;
   productId: T.IdentityUUID;
   quantity: T.GenericInt64;
-  unitPriceCents: T.GenericInt64;
+  unitPriceCents: T.FinanceMoney;
 }
 
 /** What an update of a row of OrderLine sets: each member set, null setting a column that may be null to NULL. */
@@ -1783,7 +1785,7 @@ export interface OrderLineUpdate {
   orderId?: T.IdentityUUID;
   productId?: T.IdentityUUID;
   quantity?: T.GenericInt64;
-  unitPriceCents?: T.GenericInt64;
+  unitPriceCents?: T.FinanceMoney;
 }
 
 /** The rows of OrderLine a read or a write finds: each member set is one condition, all of them ANDed. */
@@ -1792,7 +1794,7 @@ export interface OrderLineFilter {
   orderId?: UuidFilter<T.IdentityUUID>;
   productId?: UuidFilter<T.IdentityUUID>;
   quantity?: NumberFilter<T.GenericInt64>;
-  unitPriceCents?: NumberFilter<T.GenericInt64>;
+  unitPriceCents?: NumberFilter<T.FinanceMoney>;
   /** The rows whose order is among the Order rows the filter finds (D90). */
   order?: OrderFilter;
   /** The rows whose product is among the Product rows the filter finds (D90). */
@@ -1901,7 +1903,7 @@ export interface ProductRow {
   id: T.IdentityUUID;
   sku: T.IdentitySlug;
   name: T.IdentityName;
-  priceCents: T.GenericInt64;
+  priceCents: T.FinanceMoney;
   inStock: boolean;
   imageObject: string | null;
 }
@@ -1911,7 +1913,7 @@ export interface ProductCreate {
   id?: T.IdentityUUID | null;
   sku: T.IdentitySlug;
   name: T.IdentityName;
-  priceCents: T.GenericInt64;
+  priceCents: T.FinanceMoney;
   inStock?: boolean | null;
   imageObject?: string | null;
 }
@@ -1920,7 +1922,7 @@ export interface ProductCreate {
 export interface ProductUpdate {
   sku?: T.IdentitySlug;
   name?: T.IdentityName;
-  priceCents?: T.GenericInt64;
+  priceCents?: T.FinanceMoney;
   inStock?: boolean;
   imageObject?: string | null;
 }
@@ -1932,7 +1934,7 @@ export interface ProductFilter {
   id?: UuidFilter<T.IdentityUUID>;
   sku?: StringFilter<T.IdentitySlug>;
   name?: StringFilter<T.IdentityName>;
-  priceCents?: NumberFilter<T.GenericInt64>;
+  priceCents?: NumberFilter<T.FinanceMoney>;
   inStock?: BoolFilter;
   imageObject?: StringFilter<string> & NullFilter;
   /** The rows a OrderLine row's product points at, or none does. */
@@ -2060,7 +2062,7 @@ export const productTable: TableDefinition = {
 export interface RefundRow {
   id: T.IdentityUUID;
   checkoutId: T.IdentityUUID;
-  amountCents: T.GenericInt64;
+  amountCents: T.FinanceMoney;
   reason: string;
   createdBy: T.IdentityUUID;
   paymentsDue: T.GenericInt64 | null;
@@ -2082,14 +2084,14 @@ export interface RefundRow {
 export interface RefundCreate {
   id?: T.IdentityUUID | null;
   checkoutId: T.IdentityUUID;
-  amountCents: T.GenericInt64;
+  amountCents: T.FinanceMoney;
   reason: string;
 }
 
 /** What an update of a row of Refund sets: each member set, null setting a column that may be null to NULL. */
 export interface RefundUpdate {
   checkoutId?: T.IdentityUUID;
-  amountCents?: T.GenericInt64;
+  amountCents?: T.FinanceMoney;
   reason?: string;
 }
 
@@ -2097,7 +2099,7 @@ export interface RefundUpdate {
 export interface RefundFilter {
   id?: UuidFilter<T.IdentityUUID>;
   checkoutId?: UuidFilter<T.IdentityUUID>;
-  amountCents?: NumberFilter<T.GenericInt64>;
+  amountCents?: NumberFilter<T.FinanceMoney>;
   reason?: StringFilter<string>;
   createdBy?: UuidFilter<T.IdentityUUID>;
   paymentsDue?: NumberFilter<T.GenericInt64> & NullFilter;
@@ -2736,6 +2738,7 @@ export interface RoleFilter {
   updatedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   id?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<T.IdentitySlug>;
+  permissions?: ListFilter<string>;
   /** The rows a UserRoleGrant row's role points at, or none does. */
   referencedByUserRoleGrantRole?: ReferencedByFilter;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
@@ -2787,7 +2790,7 @@ export const roleTable: TableDefinition = {
     { name: "updatedAt", column: "updated_at", field: "updatedAt", qualified: "role.updated_at", timestamp: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "id", column: "id", field: "id", qualified: "role.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "role.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "role.permissions", list: true, required: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "role.permissions", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
   ],
   statements: {
     columns: "\"created_at\", \"updated_at\", \"id\", \"name\", \"permissions\"",
@@ -2996,6 +2999,8 @@ export interface TicketRow {
   category: T.TicketCategory | null;
   priority: T.TicketPriority | null;
   summary: string | null;
+  derivedHasStale: boolean | null;
+  derivedHasFailed: boolean | null;
   provenanceInReview: boolean | null;
   status: 'new' | 'triage' | 'assigned' | 'resolved';
   statusEnteredAt: T.TemporalDateTime | null;
@@ -3035,6 +3040,8 @@ export interface TicketFilter {
   category?: StringFilter<T.TicketCategory> & NullFilter;
   priority?: StringFilter<T.TicketPriority> & NullFilter;
   summary?: StringFilter<string> & NullFilter;
+  derivedHasStale?: BoolFilter & NullFilter;
+  derivedHasFailed?: BoolFilter & NullFilter;
   provenanceInReview?: BoolFilter & NullFilter;
   status?: StringFilter<'new' | 'triage' | 'assigned' | 'resolved'>;
   statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -3048,7 +3055,7 @@ export interface TicketFilter {
 }
 
 /** The members findOne and findMany order rows of Ticket by. */
-export type TicketOrderField = "id" | "subject" | "body" | "orderId" | "category" | "priority" | "summary" | "provenanceInReview" | "status" | "statusEnteredAt" | "_version";
+export type TicketOrderField = "id" | "subject" | "body" | "orderId" | "category" | "priority" | "summary" | "derivedHasStale" | "derivedHasFailed" | "provenanceInReview" | "status" | "statusEnteredAt" | "_version";
 
 /** The members findPage orders rows of Ticket by (D60, amended); ties break by id. */
 export type TicketSortField = "id" | "subject" | "body" | "orderId" | "summary" | "status" | "statusEnteredAt";
@@ -3132,22 +3139,22 @@ export interface TicketUses {
     /** Accepts proposed fields as they are, as the caller. Needs the review's permission. */
     accept: {
       params: {
-        fields: Array<'body' | 'category' | 'customer' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
+        fields: Array<'body' | 'category' | 'customer' | 'derivedHasFailed' | 'derivedHasStale' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
       };
       result: {
-        accepted: Array<'body' | 'category' | 'customer' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
+        accepted: Array<'body' | 'category' | 'customer' | 'derivedHasFailed' | 'derivedHasStale' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
         inReview: boolean;
       };
     };
     /** Rejects proposed fields: clears each, or sets it to the patch's value, through update(), as the caller's own write, so Derived does not propose it again. Needs the review's permission. */
     reject: {
       params: {
-        fields: Array<'body' | 'category' | 'customer' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
+        fields: Array<'body' | 'category' | 'customer' | 'derivedHasFailed' | 'derivedHasStale' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
         patch?: unknown;
       };
       result: {
         inReview: boolean;
-        rejected: Array<'body' | 'category' | 'customer' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
+        rejected: Array<'body' | 'category' | 'customer' | 'derivedHasFailed' | 'derivedHasStale' | 'id' | 'orderId' | 'priority' | 'provenanceInReview' | 'status' | 'statusEnteredAt' | 'subject' | 'summary'>;
       };
     };
   }, T.IdentityUUID>;
@@ -3196,18 +3203,20 @@ export const ticketTable: TableDefinition = {
     { name: "category", column: "category", field: "category", qualified: "ticket.category", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "priority", column: "priority", field: "priority", qualified: "ticket.priority", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "summary", column: "summary", field: "summary", qualified: "ticket.summary", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "derivedHasStale", column: "derived_has_stale", field: "derivedHasStale", qualified: "ticket.derived_has_stale", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "derivedHasFailed", column: "derived_has_failed", field: "derivedHasFailed", qualified: "ticket.derived_has_failed", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "provenanceInReview", column: "provenance_in_review", field: "provenanceInReview", qualified: "ticket.provenance_in_review", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "status", column: "status", field: "status", qualified: "ticket.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "ticket.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "_version", column: "_version", field: "_version", qualified: "ticket._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
-    qualifiedColumns: "\"ticket\".\"id\", \"ticket\".\"customer_id\", \"ticket\".\"subject\", \"ticket\".\"body\", \"ticket\".\"order_id\", \"ticket\".\"category\", \"ticket\".\"priority\", \"ticket\".\"summary\", \"ticket\".\"provenance_in_review\", \"ticket\".\"status\", \"ticket\".\"status_entered_at\", \"ticket\".\"_version\"",
+    columns: "\"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"ticket\".\"id\", \"ticket\".\"customer_id\", \"ticket\".\"subject\", \"ticket\".\"body\", \"ticket\".\"order_id\", \"ticket\".\"category\", \"ticket\".\"priority\", \"ticket\".\"summary\", \"ticket\".\"derived_has_stale\", \"ticket\".\"derived_has_failed\", \"ticket\".\"provenance_in_review\", \"ticket\".\"status\", \"ticket\".\"status_entered_at\", \"ticket\".\"_version\"",
     selectColumn: "\"ticket\".\"%s\"",
-    getOne: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id = $1",
+    getOne: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id = $1",
     getOneFields: "SELECT %s FROM ticket WHERE id = $1",
-    getMany: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -3225,18 +3234,18 @@ export const ticketTable: TableDefinition = {
     insert: "INSERT INTO ticket (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO ticket (%s) VALUES %s RETURNING %s",
     update: "UPDATE ticket SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
+    returning: " RETURNING \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\"",
     updateMany: "UPDATE ticket SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO ticket (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },
   relations: [
     { field: "customer", column: "customerId", target: "user", probe: "ticket.customer_id IN (SELECT \"user\".id FROM \"user\"%s)" },
@@ -3430,7 +3439,10 @@ export interface UserApiKeyRow {
   userId: T.IdentityUUID;
   name: string;
   tokenHash: T.CryptoSHA256;
+  tokenHint: string | null;
   permissions: string[] | null;
+  allowedOrigins: string[] | null;
+  allowedAddresses: string[] | null;
   createdAt: T.TemporalDateTime;
   expiresAt: T.TemporalDateTime;
   lastUsedAt: T.TemporalDateTime | null;
@@ -3443,7 +3455,10 @@ export interface UserApiKeyCreate {
   userId: T.IdentityUUID;
   name: string;
   tokenHash: T.CryptoSHA256;
+  tokenHint?: string | null;
   permissions?: string[] | null;
+  allowedOrigins?: string[] | null;
+  allowedAddresses?: string[] | null;
   expiresAt: T.TemporalDateTime;
   lastUsedAt?: T.TemporalDateTime | null;
   revokedAt?: T.TemporalDateTime | null;
@@ -3454,7 +3469,10 @@ export interface UserApiKeyUpdate {
   userId?: T.IdentityUUID;
   name?: string;
   tokenHash?: T.CryptoSHA256;
+  tokenHint?: string | null;
   permissions?: string[] | null;
+  allowedOrigins?: string[] | null;
+  allowedAddresses?: string[] | null;
   expiresAt?: T.TemporalDateTime;
   lastUsedAt?: T.TemporalDateTime | null;
   revokedAt?: T.TemporalDateTime | null;
@@ -3466,6 +3484,10 @@ export interface UserApiKeyFilter {
   userId?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
   tokenHash?: StringFilter<T.CryptoSHA256>;
+  tokenHint?: StringFilter<string> & NullFilter;
+  permissions?: ListFilter<string> & NullFilter;
+  allowedOrigins?: ListFilter<string> & NullFilter;
+  allowedAddresses?: ListFilter<string> & NullFilter;
   createdAt?: DateTimeFilter<T.TemporalDateTime>;
   expiresAt?: DateTimeFilter<T.TemporalDateTime>;
   lastUsedAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
@@ -3479,10 +3501,10 @@ export interface UserApiKeyFilter {
 }
 
 /** The members findOne and findMany order rows of UserApiKey by. */
-export type UserApiKeyOrderField = "id" | "name" | "tokenHash" | "permissions" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
+export type UserApiKeyOrderField = "id" | "name" | "tokenHash" | "tokenHint" | "permissions" | "allowedOrigins" | "allowedAddresses" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
 
 /** The members findPage orders rows of UserApiKey by (D60, amended); ties break by id. */
-export type UserApiKeySortField = "id" | "name" | "tokenHash" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
+export type UserApiKeySortField = "id" | "name" | "tokenHash" | "tokenHint" | "createdAt" | "expiresAt" | "lastUsedAt" | "revokedAt";
 
 /** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
 export type UserApiKeyUniqueKey = readonly ["id"] | readonly ["tokenHash"];
@@ -3521,19 +3543,22 @@ export const userApiKeyTable: TableDefinition = {
     { name: "userId", column: "user_id", field: "user", qualified: "user_api_key.user_id", uuid: true, required: true, relation: "User", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "name", column: "\"name\"", field: "name", qualified: "user_api_key.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "tokenHash", column: "token_hash", field: "tokenHash", qualified: "user_api_key.token_hash", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "permissions", column: "permissions", field: "permissions", qualified: "user_api_key.permissions", list: true },
+    { name: "tokenHint", column: "token_hint", field: "tokenHint", qualified: "user_api_key.token_hint", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "permissions", column: "permissions", field: "permissions", qualified: "user_api_key.permissions", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "allowedOrigins", column: "allowed_origins", field: "allowedOrigins", qualified: "user_api_key.allowed_origins", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "allowedAddresses", column: "allowed_addresses", field: "allowedAddresses", qualified: "user_api_key.allowed_addresses", list: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "createdAt", column: "created_at", field: "createdAt", qualified: "user_api_key.created_at", timestamp: true, required: true, audit: "createdAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "expiresAt", column: "expires_at", field: "expiresAt", qualified: "user_api_key.expires_at", timestamp: true, required: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "lastUsedAt", column: "last_used_at", field: "lastUsedAt", qualified: "user_api_key.last_used_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "revokedAt", column: "revoked_at", field: "revokedAt", qualified: "user_api_key.revoked_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
   ],
   statements: {
-    columns: "\"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
-    qualifiedColumns: "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"permissions\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
+    columns: "\"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+    qualifiedColumns: "\"user_api_key\".\"id\", \"user_api_key\".\"user_id\", \"user_api_key\".\"name\", \"user_api_key\".\"token_hash\", \"user_api_key\".\"token_hint\", \"user_api_key\".\"permissions\", \"user_api_key\".\"allowed_origins\", \"user_api_key\".\"allowed_addresses\", \"user_api_key\".\"created_at\", \"user_api_key\".\"expires_at\", \"user_api_key\".\"last_used_at\", \"user_api_key\".\"revoked_at\"",
     selectColumn: "\"user_api_key\".\"%s\"",
-    getOne: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
+    getOne: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id = $1",
     getOneFields: "SELECT %s FROM user_api_key WHERE id = $1",
-    getMany: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -3551,19 +3576,19 @@ export const userApiKeyTable: TableDefinition = {
     insert: "INSERT INTO user_api_key (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO user_api_key (%s) VALUES %s RETURNING %s",
     update: "UPDATE user_api_key SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
+    returning: " RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\"",
     updateMany: "UPDATE user_api_key SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO user_api_key (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM user_api_key WHERE id = $1",
     deleteMany: "DELETE FROM user_api_key%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = user_api_key.id", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)" },
-    "tokenHash": { conflict: "(token_hash)", keep: "token_hash = user_api_key.token_hash", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"permissions\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = user_api_key.id", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (id) IN (%s)" },
+    "tokenHash": { conflict: "(token_hash)", keep: "token_hash = user_api_key.token_hash", rows: "SELECT \"id\", \"user_id\", \"name\", \"token_hash\", \"token_hint\", \"permissions\", \"allowed_origins\", \"allowed_addresses\", \"created_at\", \"expires_at\", \"last_used_at\", \"revoked_at\" FROM user_api_key WHERE (token_hash) IN (%s)" },
   },
   relations: [
     { field: "user", column: "userId", target: "user", probe: "user_api_key.user_id IN (SELECT \"user\".id FROM \"user\"%s)" },
@@ -3868,6 +3893,7 @@ export type ShopDbTx = OrmTx<ShopDbRepositories>;
 
 /** Where the behaviors' core finds each table whose fields are behaviors (D103): its table, key, version, the column a soft-deletable table's live rows hold NULL, and own columns, each behavior's owned columns and operations, and the type as the core runs it. */
 export const shopDbRules: RulesLayout = {
+  "database": "shop-db",
   "types": {
     "Checkout": {
       "type": "Checkout",
@@ -5224,7 +5250,7 @@ export const shopDbRules: RulesLayout = {
         {
           "field": "priceCents",
           "column": "price_cents",
-          "type": "Generic.Int64"
+          "type": "Finance.Money"
         },
         {
           "field": "reorderAt",
@@ -5474,7 +5500,7 @@ export const shopDbRules: RulesLayout = {
           },
           {
             "name": "priceCents",
-            "type": "Generic.Int64"
+            "type": "Finance.Money"
           },
           {
             "name": "reorderAt",
@@ -5501,7 +5527,7 @@ export const shopDbRules: RulesLayout = {
         {
           "field": "amountCents",
           "column": "amount_cents",
-          "type": "Generic.Int64"
+          "type": "Finance.Money"
         },
         {
           "field": "reason",
@@ -6359,7 +6385,7 @@ export const shopDbRules: RulesLayout = {
           },
           {
             "name": "amountCents",
-            "type": "Generic.Int64"
+            "type": "Finance.Money"
           },
           {
             "name": "reason",
@@ -6423,7 +6449,20 @@ export const shopDbRules: RulesLayout = {
           "id": "Derived",
           "behavior": "Derived",
           "member": "derived",
-          "fields": [],
+          "fields": [
+            {
+              "name": "hasStale",
+              "field": "derivedHasStale",
+              "column": "derived_has_stale",
+              "type": "boolean"
+            },
+            {
+              "name": "hasFailed",
+              "field": "derivedHasFailed",
+              "column": "derived_has_failed",
+              "type": "boolean"
+            }
+          ],
           "operations": [
             {
               "name": "staleDerivations",
@@ -6910,6 +6949,7 @@ export const shopDbRules: RulesLayout = {
 
 /** The tables of shop-db and the clauses their statements are written with. */
 export const shopDbOrm: OrmDefinition = {
+  database: "shop-db",
   clauses: {
     eq: "%s = $%d",
     ne: "%s IS DISTINCT FROM $%d",
@@ -6920,6 +6960,9 @@ export const shopDbOrm: OrmDefinition = {
     ilike: "%s ILIKE $%d",
     in: "%s IN (%s)",
     noneOf: "(%s IN (%s)) IS NOT TRUE",
+    listContains: "%s @> $%d",
+    listOverlaps: "%s && $%d",
+    listEq: "%s = $%d",
     isNull: "%s IS NULL",
     isNotNull: "%s IS NOT NULL",
     search: "%s ILIKE $%d ESCAPE '\\'",

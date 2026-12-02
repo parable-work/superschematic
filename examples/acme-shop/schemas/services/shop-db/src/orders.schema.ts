@@ -1,4 +1,4 @@
-import { Contact, Generic, Identity, Temporal } from "superscalar";
+import { Contact, Finance, Generic, Identity, Temporal } from "superscalar";
 import { Default, Nullable, Validate, jsonField } from "@superschematic/schema";
 import { AutoGenerate, HasMany, Relation, enqueueOnChange, index, key, queue, searchField, unique } from "@superschematic/db";
 
@@ -77,7 +77,7 @@ export abstract class Order extends Auditable {
   // the column with neither a SQL default nor a backfill, so a database
   // holding orders from before it is purged rather than migrated
   // (README.md).
-  totalCents: Generic.Int64;
+  totalCents: Finance.Money;
 
   lines: HasMany<OrderLine>;
 }
@@ -93,7 +93,7 @@ export abstract class OrderLine {
 
   quantity: Generic.Int64;
 
-  unitPriceCents: Generic.Int64;
+  unitPriceCents: Finance.Money;
 }
 
 // A shopper's review of a product. Shoppers search reviews by their text,

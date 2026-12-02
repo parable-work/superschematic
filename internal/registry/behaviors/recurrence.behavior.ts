@@ -183,7 +183,7 @@ interface CompleteResult {
   /** Its nominal wall date-time, its key. */
   key: string;
   /** The wall date-time it falls due at. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it opens, in epoch milliseconds. */
@@ -234,7 +234,7 @@ interface SkipResult {
   /** Its nominal wall date-time, its key. */
   key: string;
   /** The wall date-time it falls due at. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it opens, in epoch milliseconds. */
@@ -285,7 +285,7 @@ interface MoveOneResult {
   /** Its nominal wall date-time, its key. */
   key: string;
   /** The wall date-time it falls due at. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it opens, in epoch milliseconds. */
@@ -340,7 +340,7 @@ interface ListOccurrencesResult {
     /** Its nominal wall date-time, its key. */
     key: string;
     /** The wall date-time it falls due at. */
-    due: string;
+    due: Temporal.LocalDateTime;
     /** When it falls due, in epoch milliseconds. */
     dueAt: Integer;
     /** When it opens, in epoch milliseconds. */
@@ -385,7 +385,7 @@ interface RecurrenceOpenedEvent {
   /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
   key: string;
   /** The wall date-time it falls due at, after the adjustment. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it is missed if not done, in epoch milliseconds. */
@@ -396,7 +396,7 @@ interface RecurrenceRemindedEvent {
   /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
   key: string;
   /** The wall date-time it falls due at, after the adjustment. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it is missed if not done, in epoch milliseconds. */
@@ -407,7 +407,7 @@ interface RecurrenceDueEvent {
   /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
   key: string;
   /** The wall date-time it falls due at, after the adjustment. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it is missed if not done, in epoch milliseconds. */
@@ -418,7 +418,7 @@ interface RecurrenceMissedEvent {
   /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
   key: string;
   /** The wall date-time it falls due at, after the adjustment. */
-  due: string;
+  due: Temporal.LocalDateTime;
   /** When it falls due, in epoch milliseconds. */
   dueAt: Integer;
   /** When it is missed if not done, in epoch milliseconds. */

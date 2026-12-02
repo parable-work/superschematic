@@ -144,6 +144,74 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// requiredStringDecode records required builtin string fields that
+// UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
+// just like an explicit empty string. Validate reports "required" alone
+// while the field still holds "", so a field set to a non-empty value
+// after decoding is checked as set.
+type requiredStringDecode map[string]bool
+
+// decodeRequiredStrings scans the JSON object data for each field in names,
+// matching keys exactly or else without regard to case (as encoding/json
+// does), and returns the fields that were absent or null, or nil when
+// every field was present with a non-null value.
+func decodeRequiredStrings(data []byte, names ...string) *requiredStringDecode {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	present := make([]bool, len(names))
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		key, _ := token.(string)
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return nil
+		}
+		if at := matchRequiredString(key, names); at >= 0 {
+			present[at] = !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+		}
+	}
+	var missing requiredStringDecode
+	for at, name := range names {
+		if !present[at] {
+			if missing == nil {
+				missing = requiredStringDecode{}
+			}
+			missing[name] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &missing
+}
+
+// matchRequiredString returns the index of the name key matches, exact first
+// and then without regard to case, or -1.
+func matchRequiredString(key string, names []string) int {
+	for at, name := range names {
+		if key == name {
+			return at
+		}
+	}
+	for at, name := range names {
+		if strings.EqualFold(key, name) {
+			return at
+		}
+	}
+	return -1
+}
+
+// missing reports whether field name was absent or null at decode and
+// still holds the empty string.
+func (d *requiredStringDecode) missing(name, current string) bool {
+	return d != nil && current == "" && (*d)[name]
+}
+
 func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	var result map[string]any
 	if err := yaml.Unmarshal(data, &result); err != nil {
@@ -477,6 +545,33 @@ func validateCryptoSHA256Value(value CryptoSHA256, required bool) (bool, []Valid
 	}
 	if matched, err := regexp.MatchString("^[0-9a-f]{64}$", string(value)); err != nil || !matched {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
+	}
+	if len(ruleErrs) > 0 {
+		return false, ruleErrs
+	}
+	return valid, coreErrs
+}
+
+// validateFinanceMoneyValue validates one Finance.Money value and reports a
+// failure once. A missing required value is "required". A value that breaks
+// the scalar's own length, pattern or range is reported by that rule's name,
+// as every other validator names it, and the scalar core's verdict (the
+// scalar's Validate) stands only for a value those rules accept.
+func validateFinanceMoneyValue(value FinanceMoney, required bool) (bool, []ValidationError) {
+	check := value.Validate
+	if required {
+		check = value.ValidateRequired
+	}
+	valid, coreErrs := check()
+	if !valid && len(coreErrs) > 0 && coreErrs[0].Validator == "required" {
+		return false, coreErrs
+	}
+	var ruleErrs []ValidationError
+	if float64(value) < 0 {
+		ruleErrs = append(ruleErrs, ValidationError{Validator: "min", Message: "must be at least 0"})
+	}
+	if float64(value) > 9007199254740991 {
+		ruleErrs = append(ruleErrs, ValidationError{Validator: "max", Message: "must be at most 9007199254740991"})
 	}
 	if len(ruleErrs) > 0 {
 		return false, ruleErrs
@@ -910,6 +1005,11 @@ type Checkout struct {
 	Number string `json:"number,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Checkout with secret fields cleared.
@@ -1105,6 +1205,11 @@ func (t *Checkout) Validate() ValidationErrors {
 		}
 	}
 
+	// Validate status (required string)
+	if t.requiredStrings.missing("status", t.Status) {
+		errors.AddFieldError("status", "required", "required field")
+	}
+
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -1159,6 +1264,10 @@ func (t *Checkout) UnmarshalJSON(data []byte) error {
 			t.HoldsTotal = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "status")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -1349,6 +1458,11 @@ type CheckoutAddress struct {
 	Postcode string `json:"postcode"`
 
 	Country string `json:"country"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutAddress with secret fields cleared.
@@ -1391,7 +1505,9 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 		errors.SetFieldErrors("recipient", fieldErrs)
 	}
 
-	{
+	if t.requiredStrings.missing("line1", t.Line1) {
+		errors.AddFieldError("line1", "required", "required field")
+	} else {
 		value := t.Line1
 
 		if utf8.RuneCountInString(string(value)) > 100 {
@@ -1413,7 +1529,9 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("city", t.City) {
+		errors.AddFieldError("city", "required", "required field")
+	} else {
 		value := t.City
 
 		if utf8.RuneCountInString(string(value)) > 60 {
@@ -1426,7 +1544,9 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("postcode", t.Postcode) {
+		errors.AddFieldError("postcode", "required", "required field")
+	} else {
 		value := t.Postcode
 
 		if utf8.RuneCountInString(string(value)) > 12 {
@@ -1435,7 +1555,9 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("country", t.Country) {
+		errors.AddFieldError("country", "required", "required field")
+	} else {
 		value := t.Country
 
 		if matched, err := regexp.MatchString("^[A-Z]{2}$", string(value)); err != nil || !matched {
@@ -1464,6 +1586,10 @@ func (t *CheckoutAddress) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "line1", "city", "postcode", "country")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -1652,6 +1778,11 @@ type CheckoutChange struct {
 	Before *GenericJSON `json:"before,omitempty"`
 
 	After *GenericJSON `json:"after,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutChange with secret fields cleared.
@@ -1692,6 +1823,11 @@ func (t *CheckoutChange) Validate() ValidationErrors {
 		errors.SetFieldErrors("rowKey", fieldErrs)
 	}
 
+	// Validate write (required string)
+	if t.requiredStrings.missing("write", t.Write) {
+		errors.AddFieldError("write", "required", "required field")
+	}
+
 	// Validate at (required)
 
 	if valid, fieldErrs := validateGenericInt64Value(t.At, true); !valid {
@@ -1729,6 +1865,10 @@ func (t *CheckoutChange) UnmarshalJSON(data []byte) error {
 			t.After = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "write")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -1917,6 +2057,11 @@ type CheckoutDeadline struct {
 	At GenericInt64 `json:"at"`
 
 	Payload *GenericJSON `json:"payload,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutDeadline with secret fields cleared.
@@ -1957,6 +2102,16 @@ func (t *CheckoutDeadline) Validate() ValidationErrors {
 		errors.SetFieldErrors("rowKey", fieldErrs)
 	}
 
+	// Validate useId (required string)
+	if t.requiredStrings.missing("useId", t.UseId) {
+		errors.AddFieldError("useId", "required", "required field")
+	}
+
+	// Validate name (required string)
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
+	}
+
 	// Validate at (required)
 
 	if valid, fieldErrs := validateGenericInt64Value(t.At, true); !valid {
@@ -1990,6 +2145,10 @@ func (t *CheckoutDeadline) UnmarshalJSON(data []byte) error {
 			t.Payload = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "useId", "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -2194,6 +2353,11 @@ type CheckoutHoldsItems struct {
 	Currency string `json:"currency,omitempty"`
 
 	TakenAt *GenericInt64 `json:"takenAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutHoldsItems with secret fields cleared.
@@ -2251,6 +2415,11 @@ func (t *CheckoutHoldsItems) Validate() ValidationErrors {
 
 	if fieldErrs := t.Checkout.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("checkout", fieldErrs)
+	}
+
+	// Validate key (required string)
+	if t.requiredStrings.missing("key", t.Key) {
+		errors.AddFieldError("key", "required", "required field")
 	}
 
 	// Validate item (optional)
@@ -2327,6 +2496,10 @@ func (t *CheckoutHoldsItems) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "key")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -2769,6 +2942,11 @@ type CheckoutNumberCounts struct {
 	Counting string `json:"counting,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutNumberCounts with secret fields cleared.
@@ -2801,6 +2979,11 @@ func (*CheckoutNumberCounts) JSONFieldNames() []string {
 func (t *CheckoutNumberCounts) Validate() ValidationErrors {
 	errors := NewValidationErrors()
 
+	// Validate scope (required string)
+	if t.requiredStrings.missing("scope", t.Scope) {
+		errors.AddFieldError("scope", "required", "required field")
+	}
+
 	// Validate last (optional)
 
 	// Validate optional pointer field
@@ -2830,6 +3013,10 @@ func (t *CheckoutNumberCounts) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "scope")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -3030,6 +3217,11 @@ type CheckoutPaymentsActions struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	DoneAt *GenericInt64 `json:"doneAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutPaymentsActions with secret fields cleared.
@@ -3083,6 +3275,11 @@ func (t *CheckoutPaymentsActions) Validate() ValidationErrors {
 
 	if fieldErrs := t.Checkout.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("checkout", fieldErrs)
+	}
+
+	// Validate action (required string)
+	if t.requiredStrings.missing("action", t.Action) {
+		errors.AddFieldError("action", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -3141,6 +3338,10 @@ func (t *CheckoutPaymentsActions) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "action")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -3353,6 +3554,11 @@ type CheckoutPaymentsAttempts struct {
 	OpenedAt *GenericInt64 `json:"openedAt,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutPaymentsAttempts with secret fields cleared.
@@ -3418,6 +3624,11 @@ func (t *CheckoutPaymentsAttempts) Validate() ValidationErrors {
 
 	if fieldErrs := t.Checkout.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("checkout", fieldErrs)
+	}
+
+	// Validate attempt (required string)
+	if t.requiredStrings.missing("attempt", t.Attempt) {
+		errors.AddFieldError("attempt", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -3503,6 +3714,10 @@ func (t *CheckoutPaymentsAttempts) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "attempt")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -3711,6 +3926,11 @@ type CheckoutPaymentsEvents struct {
 	RecordedAt *GenericInt64 `json:"recordedAt,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutPaymentsEvents with secret fields cleared.
@@ -3764,6 +3984,11 @@ func (*CheckoutPaymentsEvents) JSONFieldNames() []string {
 // Validate validates all fields in CheckoutPaymentsEvents
 func (t *CheckoutPaymentsEvents) Validate() ValidationErrors {
 	errors := NewValidationErrors()
+
+	// Validate event (required string)
+	if t.requiredStrings.missing("event", t.Event) {
+		errors.AddFieldError("event", "required", "required field")
+	}
 
 	// Validate amount (optional)
 
@@ -3819,6 +4044,10 @@ func (t *CheckoutPaymentsEvents) UnmarshalJSON(data []byte) error {
 			t.Metadata = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "event")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -4023,6 +4252,11 @@ type CheckoutPaymentsIssues struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutPaymentsIssues with secret fields cleared.
@@ -4080,6 +4314,11 @@ func (t *CheckoutPaymentsIssues) Validate() ValidationErrors {
 
 	if fieldErrs := t.Checkout.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("checkout", fieldErrs)
+	}
+
+	// Validate refund (required string)
+	if t.requiredStrings.missing("refund", t.Refund) {
+		errors.AddFieldError("refund", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -4156,6 +4395,10 @@ func (t *CheckoutPaymentsIssues) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "refund")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -4364,6 +4607,11 @@ type CheckoutPaymentsRefunds struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutPaymentsRefunds with secret fields cleared.
@@ -4425,6 +4673,11 @@ func (t *CheckoutPaymentsRefunds) Validate() ValidationErrors {
 
 	if fieldErrs := t.Checkout.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("checkout", fieldErrs)
+	}
+
+	// Validate refund (required string)
+	if t.requiredStrings.missing("refund", t.Refund) {
+		errors.AddFieldError("refund", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -4492,6 +4745,10 @@ func (t *CheckoutPaymentsRefunds) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "refund")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -4686,6 +4943,11 @@ type CheckoutTimersDeadlines struct {
 	FiredAt *TemporalDateTime `json:"firedAt,omitempty"`
 
 	Outcome string `json:"outcome,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CheckoutTimersDeadlines with secret fields cleared.
@@ -4735,6 +4997,11 @@ func (t *CheckoutTimersDeadlines) Validate() ValidationErrors {
 		errors.AddNestedError("checkout", fieldErrs)
 	}
 
+	// Validate name (required string)
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
+	}
+
 	// Validate baseAt (optional)
 
 	// Validate optional pointer field
@@ -4782,6 +5049,10 @@ func (t *CheckoutTimersDeadlines) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -4968,6 +5239,11 @@ type CollectionPoint struct {
 	Name string `json:"name"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CollectionPoint with secret fields cleared.
@@ -5007,7 +5283,9 @@ func (t *CollectionPoint) Validate() ValidationErrors {
 		}
 	}
 
-	{
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
+	} else {
 		value := t.Name
 
 		if utf8.RuneCountInString(string(value)) > 200 {
@@ -5036,6 +5314,10 @@ func (t *CollectionPoint) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -5240,6 +5522,11 @@ type CollectionPointCalendarBookings struct {
 	At *TemporalDateTime `json:"at,omitempty"`
 
 	Retired *bool `json:"retired,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CollectionPointCalendarBookings with secret fields cleared.
@@ -5297,6 +5584,11 @@ func (t *CollectionPointCalendarBookings) Validate() ValidationErrors {
 
 	if fieldErrs := t.CollectionPoint.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("collectionPoint", fieldErrs)
+	}
+
+	// Validate record (required string)
+	if t.requiredStrings.missing("record", t.Record) {
+		errors.AddFieldError("record", "required", "required field")
 	}
 
 	// Validate item (optional)
@@ -5364,6 +5656,10 @@ func (t *CollectionPointCalendarBookings) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "record")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -5556,6 +5852,11 @@ type CollectionPointCalendarClosures struct {
 	By string `json:"by,omitempty"`
 
 	At *TemporalDateTime `json:"at,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CollectionPointCalendarClosures with secret fields cleared.
@@ -5601,6 +5902,11 @@ func (t *CollectionPointCalendarClosures) Validate() ValidationErrors {
 
 	if fieldErrs := t.CollectionPoint.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("collectionPoint", fieldErrs)
+	}
+
+	// Validate closure (required string)
+	if t.requiredStrings.missing("closure", t.Closure) {
+		errors.AddFieldError("closure", "required", "required field")
 	}
 
 	// Validate startMs (optional)
@@ -5650,6 +5956,10 @@ func (t *CollectionPointCalendarClosures) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "closure")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -5834,6 +6144,11 @@ type CollectionPointCalendarSettings struct {
 	Name string `json:"name"`
 
 	Value *GenericJSON `json:"value,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of CollectionPointCalendarSettings with secret fields cleared.
@@ -5873,6 +6188,11 @@ func (t *CollectionPointCalendarSettings) Validate() ValidationErrors {
 		errors.AddNestedError("collectionPoint", fieldErrs)
 	}
 
+	// Validate name (required string)
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
+	}
+
 	return errors
 }
 
@@ -5900,6 +6220,10 @@ func (t *CollectionPointCalendarSettings) UnmarshalJSON(data []byte) error {
 			t.Value = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -6087,7 +6411,7 @@ type Inventory struct {
 
 	Sku string `json:"sku"`
 
-	PriceCents GenericInt64 `json:"priceCents"`
+	PriceCents FinanceMoney `json:"priceCents"`
 
 	ReorderAt *GenericInt64 `json:"reorderAt,omitempty"`
 
@@ -6096,6 +6420,11 @@ type Inventory struct {
 	StockHeld *GenericInt64 `json:"stockHeld,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Inventory with secret fields cleared.
@@ -6143,7 +6472,9 @@ func (t *Inventory) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("sku", t.Sku) {
+		errors.AddFieldError("sku", "required", "required field")
+	} else {
 		value := t.Sku
 
 		if utf8.RuneCountInString(string(value)) > 64 {
@@ -6154,7 +6485,7 @@ func (t *Inventory) Validate() ValidationErrors {
 
 	// Validate priceCents (required)
 
-	if valid, fieldErrs := validateGenericInt64Value(t.PriceCents, true); !valid {
+	if valid, fieldErrs := validateFinanceMoneyValue(t.PriceCents, true); !valid {
 		errors.SetFieldErrors("priceCents", fieldErrs)
 	}
 
@@ -6205,6 +6536,10 @@ func (t *Inventory) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "sku")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -6407,6 +6742,11 @@ type InventoryStockHolds struct {
 	At *TemporalDateTime `json:"at,omitempty"`
 
 	Retired *bool `json:"retired,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of InventoryStockHolds with secret fields cleared.
@@ -6462,6 +6802,11 @@ func (t *InventoryStockHolds) Validate() ValidationErrors {
 
 	if fieldErrs := t.Inventory.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("inventory", fieldErrs)
+	}
+
+	// Validate record (required string)
+	if t.requiredStrings.missing("record", t.Record) {
+		errors.AddFieldError("record", "required", "required field")
 	}
 
 	// Validate item (optional)
@@ -6520,6 +6865,10 @@ func (t *InventoryStockHolds) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "record")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -6724,6 +7073,11 @@ type InventoryStockMovements struct {
 	Actor string `json:"actor,omitempty"`
 
 	At *TemporalDateTime `json:"at,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of InventoryStockMovements with secret fields cleared.
@@ -6783,6 +7137,11 @@ func (t *InventoryStockMovements) Validate() ValidationErrors {
 		errors.AddNestedError("inventory", fieldErrs)
 	}
 
+	// Validate seq (required string)
+	if t.requiredStrings.missing("seq", t.Seq) {
+		errors.AddFieldError("seq", "required", "required field")
+	}
+
 	// Validate delta (optional)
 
 	// Validate optional pointer field
@@ -6839,6 +7198,10 @@ func (t *InventoryStockMovements) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "seq")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -7037,6 +7400,11 @@ type OAuthClient struct {
 	FreshUntil *TemporalDateTime `json:"freshUntil,omitempty"`
 
 	LastUsedAt *TemporalDateTime `json:"lastUsedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of OAuthClient with secret fields cleared.
@@ -7095,13 +7463,25 @@ func (t *OAuthClient) Validate() ValidationErrors {
 		}
 	}
 
-	{
+	if t.requiredStrings.missing("clientId", t.ClientId) {
+		errors.AddFieldError("clientId", "required", "required field")
+	} else {
 		value := t.ClientId
 
 		if utf8.RuneCountInString(string(value)) < 1 {
 			errors.AddFieldError("clientId", "minLength", "must be at least 1 characters")
 		}
 
+	}
+
+	// Validate kind (required string)
+	if t.requiredStrings.missing("kind", t.Kind) {
+		errors.AddFieldError("kind", "required", "required field")
+	}
+
+	// Validate name (required string)
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
 	}
 
 	// Validate refreshedAt (optional)
@@ -7160,6 +7540,10 @@ func (t *OAuthClient) UnmarshalJSON(data []byte) error {
 	if err := rejectNullListElements("OAuthClient", data, listFieldsOfOAuthClient); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "clientId", "kind", "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -7366,6 +7750,11 @@ type OAuthCode struct {
 	ExpiresAt TemporalDateTime `json:"expiresAt"`
 
 	UsedAt *TemporalDateTime `json:"usedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of OAuthCode with secret fields cleared.
@@ -7452,6 +7841,26 @@ func (t *OAuthCode) Validate() ValidationErrors {
 		}
 	}
 
+	// Validate redirectUri (required string)
+	if t.requiredStrings.missing("redirectUri", t.RedirectUri) {
+		errors.AddFieldError("redirectUri", "required", "required field")
+	}
+
+	// Validate codeChallenge (required string)
+	if t.requiredStrings.missing("codeChallenge", t.CodeChallenge) {
+		errors.AddFieldError("codeChallenge", "required", "required field")
+	}
+
+	// Validate resource (required string)
+	if t.requiredStrings.missing("resource", t.Resource) {
+		errors.AddFieldError("resource", "required", "required field")
+	}
+
+	// Validate nonce (required string)
+	if t.requiredStrings.missing("nonce", t.Nonce) {
+		errors.AddFieldError("nonce", "required", "required field")
+	}
+
 	// Validate codeHash (optional)
 
 	// Validate optional pointer field
@@ -7496,6 +7905,10 @@ func (t *OAuthCode) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "redirectUri", "codeChallenge", "resource", "nonce")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -7692,6 +8105,11 @@ type OAuthGrant struct {
 	LastUsedAt *TemporalDateTime `json:"lastUsedAt,omitempty"`
 
 	RevokedAt *TemporalDateTime `json:"revokedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of OAuthGrant with secret fields cleared.
@@ -7766,6 +8184,11 @@ func (t *OAuthGrant) Validate() ValidationErrors {
 		errors.AddNestedError("client", fieldErrs)
 	}
 
+	// Validate resource (required string)
+	if t.requiredStrings.missing("resource", t.Resource) {
+		errors.AddFieldError("resource", "required", "required field")
+	}
+
 	// Validate expiresAt (required)
 
 	if valid, fieldErrs := t.ExpiresAt.ValidateRequired(); !valid {
@@ -7819,6 +8242,10 @@ func (t *OAuthGrant) UnmarshalJSON(data []byte) error {
 	if err := rejectNullListElements("OAuthGrant", data, listFieldsOfOAuthGrant); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "resource")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -8013,6 +8440,11 @@ type OAuthToken struct {
 	UsedAt *TemporalDateTime `json:"usedAt,omitempty"`
 
 	RevokedAt *TemporalDateTime `json:"revokedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of OAuthToken with secret fields cleared.
@@ -8071,6 +8503,11 @@ func (t *OAuthToken) Validate() ValidationErrors {
 		errors.AddNestedError("grant", fieldErrs)
 	}
 
+	// Validate kind (required string)
+	if t.requiredStrings.missing("kind", t.Kind) {
+		errors.AddFieldError("kind", "required", "required field")
+	}
+
 	// Validate tokenHash (required)
 
 	if valid, fieldErrs := validateCryptoSHA256Value(t.TokenHash, true); !valid {
@@ -8121,6 +8558,10 @@ func (t *OAuthToken) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "kind")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -8321,7 +8762,7 @@ type Order struct {
 
 	CheckoutId *IdentityUUID `json:"checkoutId,omitempty"`
 
-	TotalCents GenericInt64 `json:"totalCents"`
+	TotalCents FinanceMoney `json:"totalCents"`
 
 	Lines []OrderLine `json:"lines"`
 }
@@ -8474,7 +8915,7 @@ func (t *Order) Validate() ValidationErrors {
 
 	// Validate totalCents (required)
 
-	if valid, fieldErrs := validateGenericInt64Value(t.TotalCents, true); !valid {
+	if valid, fieldErrs := validateFinanceMoneyValue(t.TotalCents, true); !valid {
 		errors.SetFieldErrors("totalCents", fieldErrs)
 	}
 
@@ -8711,7 +9152,7 @@ type OrderLine struct {
 
 	Quantity GenericInt64 `json:"quantity"`
 
-	UnitPriceCents GenericInt64 `json:"unitPriceCents"`
+	UnitPriceCents FinanceMoney `json:"unitPriceCents"`
 }
 
 // MaskSecrets returns a copy of OrderLine with secret fields cleared.
@@ -8781,7 +9222,7 @@ func (t *OrderLine) Validate() ValidationErrors {
 
 	// Validate unitPriceCents (required)
 
-	if valid, fieldErrs := validateGenericInt64Value(t.UnitPriceCents, true); !valid {
+	if valid, fieldErrs := validateFinanceMoneyValue(t.UnitPriceCents, true); !valid {
 		errors.SetFieldErrors("unitPriceCents", fieldErrs)
 	}
 
@@ -9230,7 +9671,7 @@ type Product struct {
 
 	Name IdentityName `json:"name"`
 
-	PriceCents GenericInt64 `json:"priceCents"`
+	PriceCents FinanceMoney `json:"priceCents"`
 
 	InStock bool `json:"inStock"`
 
@@ -9330,7 +9771,7 @@ func (t *Product) Validate() ValidationErrors {
 
 	// Validate priceCents (required)
 
-	if valid, fieldErrs := validateGenericInt64Value(t.PriceCents, true); !valid {
+	if valid, fieldErrs := validateFinanceMoneyValue(t.PriceCents, true); !valid {
 		errors.SetFieldErrors("priceCents", fieldErrs)
 	}
 
@@ -9554,7 +9995,7 @@ type Refund struct {
 
 	Checkout Checkout `json:"checkout"`
 
-	AmountCents GenericInt64 `json:"amountCents"`
+	AmountCents FinanceMoney `json:"amountCents"`
 
 	Reason string `json:"reason"`
 
@@ -9585,6 +10026,11 @@ type Refund struct {
 	Number string `json:"number,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Refund with secret fields cleared.
@@ -9665,11 +10111,13 @@ func (t *Refund) Validate() ValidationErrors {
 
 	// Validate amountCents (required)
 
-	if valid, fieldErrs := validateGenericInt64Value(t.AmountCents, true); !valid {
+	if valid, fieldErrs := validateFinanceMoneyValue(t.AmountCents, true); !valid {
 		errors.SetFieldErrors("amountCents", fieldErrs)
 	}
 
-	{
+	if t.requiredStrings.missing("reason", t.Reason) {
+		errors.AddFieldError("reason", "required", "required field")
+	} else {
 		value := t.Reason
 
 		if utf8.RuneCountInString(string(value)) > 500 {
@@ -9741,6 +10189,11 @@ func (t *Refund) Validate() ValidationErrors {
 		}
 	}
 
+	// Validate status (required string)
+	if t.requiredStrings.missing("status", t.Status) {
+		errors.AddFieldError("status", "required", "required field")
+	}
+
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -9779,6 +10232,10 @@ func (t *Refund) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "reason", "status")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -9987,6 +10444,11 @@ type RefundApprovalsSignOffs struct {
 	At *TemporalDateTime `json:"at,omitempty"`
 
 	ConsumedAt *TemporalDateTime `json:"consumedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundApprovalsSignOffs with secret fields cleared.
@@ -10050,6 +10512,11 @@ func (t *RefundApprovalsSignOffs) Validate() ValidationErrors {
 		errors.AddNestedError("refund", fieldErrs)
 	}
 
+	// Validate number (required string)
+	if t.requiredStrings.missing("number", t.Number) {
+		errors.AddFieldError("number", "required", "required field")
+	}
+
 	// Validate signedInAt (optional)
 
 	// Validate optional pointer field
@@ -10108,6 +10575,10 @@ func (t *RefundApprovalsSignOffs) UnmarshalJSON(data []byte) error {
 			t.Values = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "number")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -10294,6 +10765,11 @@ type RefundNumberCounts struct {
 	Counting string `json:"counting,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundNumberCounts with secret fields cleared.
@@ -10326,6 +10802,11 @@ func (*RefundNumberCounts) JSONFieldNames() []string {
 func (t *RefundNumberCounts) Validate() ValidationErrors {
 	errors := NewValidationErrors()
 
+	// Validate scope (required string)
+	if t.requiredStrings.missing("scope", t.Scope) {
+		errors.AddFieldError("scope", "required", "required field")
+	}
+
 	// Validate last (optional)
 
 	// Validate optional pointer field
@@ -10355,6 +10836,10 @@ func (t *RefundNumberCounts) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "scope")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -10555,6 +11040,11 @@ type RefundPaymentsActions struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	DoneAt *GenericInt64 `json:"doneAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundPaymentsActions with secret fields cleared.
@@ -10608,6 +11098,11 @@ func (t *RefundPaymentsActions) Validate() ValidationErrors {
 
 	if fieldErrs := t.RefundRow.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("refundRow", fieldErrs)
+	}
+
+	// Validate action (required string)
+	if t.requiredStrings.missing("action", t.Action) {
+		errors.AddFieldError("action", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -10666,6 +11161,10 @@ func (t *RefundPaymentsActions) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "action")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -10878,6 +11377,11 @@ type RefundPaymentsAttempts struct {
 	OpenedAt *GenericInt64 `json:"openedAt,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundPaymentsAttempts with secret fields cleared.
@@ -10943,6 +11447,11 @@ func (t *RefundPaymentsAttempts) Validate() ValidationErrors {
 
 	if fieldErrs := t.Refund.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("refund", fieldErrs)
+	}
+
+	// Validate attempt (required string)
+	if t.requiredStrings.missing("attempt", t.Attempt) {
+		errors.AddFieldError("attempt", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -11028,6 +11537,10 @@ func (t *RefundPaymentsAttempts) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "attempt")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -11236,6 +11749,11 @@ type RefundPaymentsEvents struct {
 	RecordedAt *GenericInt64 `json:"recordedAt,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundPaymentsEvents with secret fields cleared.
@@ -11289,6 +11807,11 @@ func (*RefundPaymentsEvents) JSONFieldNames() []string {
 // Validate validates all fields in RefundPaymentsEvents
 func (t *RefundPaymentsEvents) Validate() ValidationErrors {
 	errors := NewValidationErrors()
+
+	// Validate event (required string)
+	if t.requiredStrings.missing("event", t.Event) {
+		errors.AddFieldError("event", "required", "required field")
+	}
 
 	// Validate amount (optional)
 
@@ -11344,6 +11867,10 @@ func (t *RefundPaymentsEvents) UnmarshalJSON(data []byte) error {
 			t.Metadata = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "event")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -11548,6 +12075,11 @@ type RefundPaymentsIssues struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundPaymentsIssues with secret fields cleared.
@@ -11605,6 +12137,11 @@ func (t *RefundPaymentsIssues) Validate() ValidationErrors {
 
 	if fieldErrs := t.RefundRow.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("refundRow", fieldErrs)
+	}
+
+	// Validate refund (required string)
+	if t.requiredStrings.missing("refund", t.Refund) {
+		errors.AddFieldError("refund", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -11681,6 +12218,10 @@ func (t *RefundPaymentsIssues) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "refund")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -11889,6 +12430,11 @@ type RefundPaymentsRefunds struct {
 	At *GenericInt64 `json:"at,omitempty"`
 
 	UpdatedAt *GenericInt64 `json:"updatedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of RefundPaymentsRefunds with secret fields cleared.
@@ -11950,6 +12496,11 @@ func (t *RefundPaymentsRefunds) Validate() ValidationErrors {
 
 	if fieldErrs := t.RefundRow.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("refundRow", fieldErrs)
+	}
+
+	// Validate refund (required string)
+	if t.requiredStrings.missing("refund", t.Refund) {
+		errors.AddFieldError("refund", "required", "required field")
 	}
 
 	// Validate seq (optional)
@@ -12017,6 +12568,10 @@ func (t *RefundPaymentsRefunds) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "refund")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -12563,6 +13118,11 @@ type Review struct {
 	DeletedAt *TemporalDateTime `json:"deletedAt,omitempty"`
 
 	DeletedBy *IdentityUUID `json:"deletedBy,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Review with secret fields cleared.
@@ -12656,13 +13216,20 @@ func (t *Review) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("title", t.Title) {
+		errors.AddFieldError("title", "required", "required field")
+	} else {
 		value := t.Title
 
 		if utf8.RuneCountInString(string(value)) > 120 {
 			errors.AddFieldError("title", "maxLength", "must be at most 120 characters")
 		}
 
+	}
+
+	// Validate body (required string)
+	if t.requiredStrings.missing("body", t.Body) {
+		errors.AddFieldError("body", "required", "required field")
 	}
 
 	// Validate deletedAt (optional)
@@ -12703,6 +13270,10 @@ func (t *Review) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "title", "body")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -13479,6 +14050,11 @@ type ShippingAddress struct {
 	Country string `json:"country"`
 
 	Phone *ContactPhoneNumber `json:"phone,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of ShippingAddress with secret fields cleared.
@@ -13523,7 +14099,9 @@ func (t *ShippingAddress) Validate() ValidationErrors {
 		errors.SetFieldErrors("recipient", fieldErrs)
 	}
 
-	{
+	if t.requiredStrings.missing("line1", t.Line1) {
+		errors.AddFieldError("line1", "required", "required field")
+	} else {
 		value := t.Line1
 
 		if utf8.RuneCountInString(string(value)) > 100 {
@@ -13545,7 +14123,9 @@ func (t *ShippingAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("city", t.City) {
+		errors.AddFieldError("city", "required", "required field")
+	} else {
 		value := t.City
 
 		if utf8.RuneCountInString(string(value)) > 60 {
@@ -13558,7 +14138,9 @@ func (t *ShippingAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("postcode", t.Postcode) {
+		errors.AddFieldError("postcode", "required", "required field")
+	} else {
 		value := t.Postcode
 
 		if utf8.RuneCountInString(string(value)) > 12 {
@@ -13567,7 +14149,9 @@ func (t *ShippingAddress) Validate() ValidationErrors {
 
 	}
 
-	{
+	if t.requiredStrings.missing("country", t.Country) {
+		errors.AddFieldError("country", "required", "required field")
+	} else {
 		value := t.Country
 
 		if matched, err := regexp.MatchString("^[A-Z]{2}$", string(value)); err != nil || !matched {
@@ -13605,6 +14189,10 @@ func (t *ShippingAddress) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "line1", "city", "postcode", "country")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -14070,6 +14658,10 @@ type Ticket struct {
 
 	Summary string `json:"summary,omitempty"`
 
+	DerivedHasStale *bool `json:"derivedHasStale,omitempty"`
+
+	DerivedHasFailed *bool `json:"derivedHasFailed,omitempty"`
+
 	ProvenanceInReview *bool `json:"provenanceInReview,omitempty"`
 
 	Status string `json:"status"`
@@ -14077,6 +14669,11 @@ type Ticket struct {
 	StatusEnteredAt *TemporalDateTime `json:"statusEnteredAt,omitempty"`
 
 	Version int64 `json:"_version"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Ticket with secret fields cleared.
@@ -14106,6 +14703,10 @@ func (t *Ticket) MaskSecrets() *Ticket {
 
 	masked.Summary = t.Summary
 
+	masked.DerivedHasStale = t.DerivedHasStale
+
+	masked.DerivedHasFailed = t.DerivedHasFailed
+
 	masked.ProvenanceInReview = t.ProvenanceInReview
 
 	masked.Status = t.Status
@@ -14121,7 +14722,7 @@ func (t *Ticket) MaskSecrets() *Ticket {
 // route refuses an input body with any other top-level key, as every
 // generated server does.
 func (*Ticket) JSONFieldNames() []string {
-	return []string{"id", "customer", "subject", "body", "orderId", "category", "priority", "summary", "provenanceInReview", "status", "statusEnteredAt", "_version"}
+	return []string{"id", "customer", "subject", "body", "orderId", "category", "priority", "summary", "derivedHasStale", "derivedHasFailed", "provenanceInReview", "status", "statusEnteredAt", "_version"}
 }
 
 // Validate validates all fields in Ticket
@@ -14143,7 +14744,9 @@ func (t *Ticket) Validate() ValidationErrors {
 		errors.AddNestedError("customer", fieldErrs)
 	}
 
-	{
+	if t.requiredStrings.missing("subject", t.Subject) {
+		errors.AddFieldError("subject", "required", "required field")
+	} else {
 		value := t.Subject
 
 		if utf8.RuneCountInString(string(value)) > 200 {
@@ -14197,6 +14800,11 @@ func (t *Ticket) Validate() ValidationErrors {
 
 	}
 
+	// Validate status (required string)
+	if t.requiredStrings.missing("status", t.Status) {
+		errors.AddFieldError("status", "required", "required field")
+	}
+
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -14226,6 +14834,10 @@ func (t *Ticket) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "subject", "status")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -14414,6 +15026,11 @@ type TicketChange struct {
 	Before *GenericJSON `json:"before,omitempty"`
 
 	After *GenericJSON `json:"after,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of TicketChange with secret fields cleared.
@@ -14454,6 +15071,11 @@ func (t *TicketChange) Validate() ValidationErrors {
 		errors.SetFieldErrors("rowKey", fieldErrs)
 	}
 
+	// Validate write (required string)
+	if t.requiredStrings.missing("write", t.Write) {
+		errors.AddFieldError("write", "required", "required field")
+	}
+
 	// Validate at (required)
 
 	if valid, fieldErrs := validateGenericInt64Value(t.At, true); !valid {
@@ -14491,6 +15113,10 @@ func (t *TicketChange) UnmarshalJSON(data []byte) error {
 			t.After = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "write")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -14695,6 +15321,11 @@ type TicketDerivedDerivations struct {
 	Failure *GenericJSON `json:"failure,omitempty"`
 
 	Forced *bool `json:"forced,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of TicketDerivedDerivations with secret fields cleared.
@@ -14752,6 +15383,11 @@ func (t *TicketDerivedDerivations) Validate() ValidationErrors {
 
 	if fieldErrs := t.Ticket.Validate(); fieldErrs.HasErrors() {
 		errors.AddNestedError("ticket", fieldErrs)
+	}
+
+	// Validate field (required string)
+	if t.requiredStrings.missing("field", t.Field) {
+		errors.AddFieldError("field", "required", "required field")
 	}
 
 	// Validate sourceHash (optional)
@@ -14835,6 +15471,10 @@ func (t *TicketDerivedDerivations) UnmarshalJSON(data []byte) error {
 			t.Failure = &null
 		}
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "field")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -15033,6 +15673,11 @@ type TicketProvenanceRecords struct {
 	ReviewedBy string `json:"reviewedBy,omitempty"`
 
 	ReviewedAt *TemporalDateTime `json:"reviewedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of TicketProvenanceRecords with secret fields cleared.
@@ -15086,6 +15731,11 @@ func (t *TicketProvenanceRecords) Validate() ValidationErrors {
 		errors.AddNestedError("ticket", fieldErrs)
 	}
 
+	// Validate field (required string)
+	if t.requiredStrings.missing("field", t.Field) {
+		errors.AddFieldError("field", "required", "required field")
+	}
+
 	// Validate writtenAt (optional)
 
 	// Validate optional pointer field
@@ -15133,6 +15783,10 @@ func (t *TicketProvenanceRecords) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "field")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -15596,7 +16250,13 @@ type UserApiKey struct {
 
 	TokenHash CryptoSHA256 `json:"tokenHash"`
 
+	TokenHint string `json:"tokenHint,omitempty"`
+
 	Permissions []string `json:"permissions,omitzero"`
+
+	AllowedOrigins []string `json:"allowedOrigins,omitzero"`
+
+	AllowedAddresses []string `json:"allowedAddresses,omitzero"`
 
 	CreatedAt TemporalDateTime `json:"createdAt"`
 
@@ -15605,6 +16265,11 @@ type UserApiKey struct {
 	LastUsedAt *TemporalDateTime `json:"lastUsedAt,omitempty"`
 
 	RevokedAt *TemporalDateTime `json:"revokedAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of UserApiKey with secret fields cleared.
@@ -15626,10 +16291,26 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 
 	masked.TokenHash = t.TokenHash
 
+	masked.TokenHint = t.TokenHint
+
 	if t.Permissions != nil {
 		masked.Permissions = make([]string, len(t.Permissions))
 
 		copy(masked.Permissions, t.Permissions)
+
+	}
+
+	if t.AllowedOrigins != nil {
+		masked.AllowedOrigins = make([]string, len(t.AllowedOrigins))
+
+		copy(masked.AllowedOrigins, t.AllowedOrigins)
+
+	}
+
+	if t.AllowedAddresses != nil {
+		masked.AllowedAddresses = make([]string, len(t.AllowedAddresses))
+
+		copy(masked.AllowedAddresses, t.AllowedAddresses)
 
 	}
 
@@ -15648,7 +16329,7 @@ func (t *UserApiKey) MaskSecrets() *UserApiKey {
 // route refuses an input body with any other top-level key, as every
 // generated server does.
 func (*UserApiKey) JSONFieldNames() []string {
-	return []string{"id", "user", "name", "tokenHash", "permissions", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
+	return []string{"id", "user", "name", "tokenHash", "tokenHint", "permissions", "allowedOrigins", "allowedAddresses", "createdAt", "expiresAt", "lastUsedAt", "revokedAt"}
 }
 
 // Validate validates all fields in UserApiKey
@@ -15670,7 +16351,9 @@ func (t *UserApiKey) Validate() ValidationErrors {
 		errors.AddNestedError("user", fieldErrs)
 	}
 
-	{
+	if t.requiredStrings.missing("name", t.Name) {
+		errors.AddFieldError("name", "required", "required field")
+	} else {
 		value := t.Name
 
 		if utf8.RuneCountInString(string(value)) > 100 {
@@ -15729,6 +16412,8 @@ func (t *UserApiKey) MarshalJSON() ([]byte, error) {
 // refuses a null element in them.
 var listFieldsOfUserApiKey = []jsonListField{
 	{name: "permissions", depth: 1},
+	{name: "allowedOrigins", depth: 1},
+	{name: "allowedAddresses", depth: 1},
 }
 
 // UnmarshalJSON unmarshals UserApiKey from JSON with validation
@@ -15742,6 +16427,10 @@ func (t *UserApiKey) UnmarshalJSON(data []byte) error {
 	if err := rejectNullListElements("UserApiKey", data, listFieldsOfUserApiKey); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "name")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -15932,6 +16621,11 @@ type UserCredential struct {
 	DisabledAt *TemporalDateTime `json:"disabledAt,omitempty"`
 
 	PendingAt *TemporalDateTime `json:"pendingAt,omitempty"`
+
+	// requiredStrings records required builtin string fields that UnmarshalJSON
+	// saw as absent or null; Validate reports them while the field still holds "".
+	// It is nil for a value that was not decoded or had every required string present.
+	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of UserCredential with secret fields cleared.
@@ -15987,6 +16681,11 @@ func (t *UserCredential) Validate() ValidationErrors {
 		errors.AddNestedError("user", fieldErrs)
 	}
 
+	// Validate passwordHash (required string)
+	if t.requiredStrings.missing("passwordHash", t.PasswordHash) {
+		errors.AddFieldError("passwordHash", "required", "required field")
+	}
+
 	// Validate passwordChangedAt (required)
 
 	if valid, fieldErrs := t.PasswordChangedAt.ValidateRequired(); !valid {
@@ -16031,6 +16730,10 @@ func (t *UserCredential) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Record required builtin string fields left absent or null in JSON, which
+	// encoding/json leaves as "" like an explicit empty string.
+	t.requiredStrings = decodeRequiredStrings(data, "passwordHash")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil

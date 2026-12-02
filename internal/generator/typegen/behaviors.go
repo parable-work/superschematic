@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 )
 
 // HasBehaviors reports whether the module writes behaviors.go: a type of
@@ -31,6 +32,9 @@ func behaviorGoType(shape behaviortypes.Shape, required bool) string {
 // behaviorGoValueType is the Go type of one value of a shape: an element
 // or a map value that takes null is a pointer.
 func behaviorGoValueType(shape behaviortypes.Shape) string {
+	if shape.Scalar != "" {
+		return codegen.BuildScalarTokens(shape.Scalar).Symbol
+	}
 	switch shape.Kind {
 	case behaviortypes.KindString:
 		return "string"

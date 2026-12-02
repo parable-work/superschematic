@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Default, Nullable, Secret, Validate, display } from "@superschematic/schema";
 import { envVars } from "@superschematic/schema-config";
 import {
@@ -48,7 +48,7 @@ export abstract class CheckoutLineView {
   // pending, held, committed, released or returned (its Holds item).
   state: string;
   @display({ currency: "GBP" })
-  unitPriceCents: Nullable<Generic.Int64>;
+  unitPriceCents: Nullable<Finance.Money>;
 }
 
 // A checkout as its shopper, or staff, sees it.
@@ -62,8 +62,8 @@ export abstract class CheckoutView {
   pickupAt: Nullable<Temporal.DateTime>;
   // What it owes, in pence, once its lines are held, in its currency.
   @display({ currency: { field: "currency" } })
-  dueCents: Generic.Int64;
-  currency: Nullable<string>;
+  dueCents: Finance.Money;
+  currency: Nullable<Finance.Currency>;
   // unpaid, pending, authorized, paid, partiallyRefunded or refunded
   // (Payments.state).
   payment: string;
@@ -85,13 +85,13 @@ export abstract class CheckoutPayment {
   intentId: string;
   clientSecret: string;
   @display({ currency: { field: "currency" } })
-  amountCents: Generic.Int64;
-  currency: string;
+  amountCents: Finance.Money;
+  currency: Finance.Currency;
 }
 
 export abstract class RequestRefundInput {
   @display({ currency: "GBP" })
-  amountCents: Validate<Generic.Int64, { min: 1 }>;
+  amountCents: Validate<Finance.Money, { min: 1 }>;
   reason: Validate<string, { minLength: 1; maxLength: 500 }>;
 }
 
@@ -102,7 +102,7 @@ export abstract class RefundView {
   // requested, approved, issued, rejected or failed.
   status: string;
   @display({ currency: "GBP" })
-  amountCents: Generic.Int64;
+  amountCents: Finance.Money;
   reason: string;
 }
 
@@ -113,8 +113,8 @@ export abstract class RefundView {
 export abstract class AcmepayObject {
   id: Validate<string, { maxLength: 255 }>;
   object: string;
-  amount: Generic.Int64;
-  currency: Validate<string, { maxLength: 3 }>;
+  amount: Finance.Money;
+  currency: Finance.Currency;
   status: string;
   paymentIntent: Nullable<string>;
   reference: Nullable<string>;

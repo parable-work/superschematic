@@ -32,7 +32,14 @@ CREATE TABLE checkout (
   status_entered_at TIMESTAMPTZ,
   number_seq BIGINT,
   number TEXT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_checkout_payments_due CHECK (payments_due >= -9007199254740991 AND payments_due <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_authorized CHECK (payments_authorized >= -9007199254740991 AND payments_authorized <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_captured CHECK (payments_captured >= -9007199254740991 AND payments_captured <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_refunded CHECK (payments_refunded >= -9007199254740991 AND payments_refunded <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_outstanding CHECK (payments_outstanding >= -9007199254740991 AND payments_outstanding <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_overpaid CHECK (payments_overpaid >= -9007199254740991 AND payments_overpaid <= 9007199254740991),
+  CONSTRAINT ck_checkout_number_seq CHECK (number_seq >= -9007199254740991 AND number_seq <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout IS 'A shopper''s checkout. shop-cart keeps it in cart while the shopper fills
@@ -60,7 +67,13 @@ CREATE TABLE checkout_holds_items (
   state TEXT,
   unit_price BIGINT,
   currency TEXT,
-  taken_at BIGINT
+  taken_at BIGINT,
+  CONSTRAINT ck_checkout_holds_items_item CHECK (item >= -9007199254740991 AND item <= 9007199254740991),
+  CONSTRAINT ck_checkout_holds_items_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
+  CONSTRAINT ck_checkout_holds_items_start_ms CHECK (start_ms >= -9007199254740991 AND start_ms <= 9007199254740991),
+  CONSTRAINT ck_checkout_holds_items_end_ms CHECK (end_ms >= -9007199254740991 AND end_ms <= 9007199254740991),
+  CONSTRAINT ck_checkout_holds_items_unit_price CHECK (unit_price >= -9007199254740991 AND unit_price <= 9007199254740991),
+  CONSTRAINT ck_checkout_holds_items_taken_at CHECK (taken_at >= -9007199254740991 AND taken_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_holds_items IS 'On a table, each item the claim has taken, keyed by its hold and index: the supply it names, what it asks, its state and the unit price the supply held it at, and the Workflow entry it was taken at. An item its fields ask that it has not taken is no row; the items field shows it pending.';
@@ -69,7 +82,8 @@ CREATE TABLE checkout_number_counts (
   scope TEXT NOT NULL PRIMARY KEY,
   last BIGINT,
   counting TEXT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_checkout_number_counts_last CHECK (last >= -9007199254740991 AND last <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_number_counts IS 'On a table, one row per count, kept for the table as a whole: the last number it gave and the config it counted under. A delete of a row leaves it where it was, so a delete leaves a gap; a row whose config is not the use''s counts from 1 again.';
@@ -86,7 +100,11 @@ CREATE TABLE checkout_payments_actions (
   amount BIGINT,
   currency TEXT,
   at BIGINT,
-  done_at BIGINT
+  done_at BIGINT,
+  CONSTRAINT ck_checkout_payments_actions_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_actions_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_actions_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_actions_done_at CHECK (done_at >= -9007199254740991 AND done_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_payments_actions IS 'On a table, each thing the provider''s adapter is to do for the row (create, capture, void, refund), keyed by its id, waiting until an event for it is recorded.';
@@ -109,7 +127,14 @@ CREATE TABLE checkout_payments_attempts (
   last4 TEXT,
   return_url TEXT,
   opened_at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_checkout_payments_attempts_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_due CHECK (due >= -9007199254740991 AND due <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_authorized CHECK (authorized >= -9007199254740991 AND authorized <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_captured CHECK (captured >= -9007199254740991 AND captured <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_opened_at CHECK (opened_at >= -9007199254740991 AND opened_at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_attempts_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_payments_attempts IS 'On a table, each payment attempt the row opened, keyed by its id: its provider and the provider''s reference, its amount, currency and what was due when it opened, its status, what is authorized and captured of it, a card''s brand and last four digits, and when it opened and last moved.';
@@ -129,7 +154,10 @@ CREATE TABLE checkout_payments_events (
   applied BOOLEAN,
   metadata JSONB,
   recorded_at BIGINT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_checkout_payments_events_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_events_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_events_recorded_at CHECK (recorded_at >= -9007199254740991 AND recorded_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_payments_events IS 'On a table, every provider event recorded, kept for the table as a whole and keyed by its provider and event id, so an event applies once per table and provider: the row it was recorded on, its normalised fields alone, and whether it moved anything. A delete of the row leaves it, so a redelivery is still a repeat.';
@@ -148,7 +176,13 @@ CREATE TABLE checkout_payments_issues (
   refunded BIGINT,
   entered_at BIGINT,
   at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_checkout_payments_issues_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_issues_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_issues_refunded CHECK (refunded >= -9007199254740991 AND refunded <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_issues_entered_at CHECK (entered_at >= -9007199254740991 AND entered_at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_issues_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_issues_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_payments_issues IS 'On a refund row (refundOf), each refund it asked of the row it refunds, keyed by the refund''s id: its key, amount and currency, its status as the provider settled it, and the Workflow entry it was asked at.';
@@ -169,7 +203,12 @@ CREATE TABLE checkout_payments_refunds (
   origin_schema TEXT,
   origin_id TEXT,
   at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_checkout_payments_refunds_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_refunds_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_refunds_refunded CHECK (refunded >= -9007199254740991 AND refunded <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_refunds_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_checkout_payments_refunds_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_payments_refunds IS 'On a table, each refund asked of the row, keyed by its id: the attempt it draws on, its amount and reason, its status and what was refunded, and the refund row that asked it, if one did.';
@@ -213,7 +252,11 @@ CREATE TABLE collection_point_calendar_bookings (
   unit_price BIGINT,
   currency TEXT,
   at TIMESTAMPTZ,
-  retired BOOLEAN
+  retired BOOLEAN,
+  CONSTRAINT ck_collection_point_calendar_bookings_item CHECK (item >= -9007199254740991 AND item <= 9007199254740991),
+  CONSTRAINT ck_collection_point_calendar_bookings_start_ms CHECK (start_ms >= -9007199254740991 AND start_ms <= 9007199254740991),
+  CONSTRAINT ck_collection_point_calendar_bookings_end_ms CHECK (end_ms >= -9007199254740991 AND end_ms <= 9007199254740991),
+  CONSTRAINT ck_collection_point_calendar_bookings_unit_price CHECK (unit_price >= -9007199254740991 AND unit_price <= 9007199254740991)
 );
 
 COMMENT ON TABLE collection_point_calendar_bookings IS 'On a table, the supply''s record of each claim item that holds or held time of the row, keyed by the claim''s type and key, the hold and the item''s index: the interval it asked, its state, which a call moves only forward, so a call made again changes nothing, and when it last moved. A deleted claim''s records retire under a key of their own, its committed time still booked, so a claim created again with its key holds afresh.';
@@ -226,7 +269,9 @@ CREATE TABLE collection_point_calendar_closures (
   end_ms BIGINT,
   reason TEXT,
   by TEXT,
-  at TIMESTAMPTZ
+  at TIMESTAMPTZ,
+  CONSTRAINT ck_collection_point_calendar_closures_start_ms CHECK (start_ms >= -9007199254740991 AND start_ms <= 9007199254740991),
+  CONSTRAINT ck_collection_point_calendar_closures_end_ms CHECK (end_ms >= -9007199254740991 AND end_ms <= 9007199254740991)
 );
 
 COMMENT ON TABLE collection_point_calendar_closures IS 'On a table, the row''s closures, keyed by their name, closure-1 onward: when each starts and ends, why, who made it and when.';
@@ -248,7 +293,11 @@ CREATE TABLE inventory (
   stock_on_hand BIGINT,
   stock_held BIGINT,
   _version BIGINT DEFAULT 1 NOT NULL,
-  CONSTRAINT ck_inventory_sku CHECK (length(sku) <= 64)
+  CONSTRAINT ck_inventory_sku CHECK (length(sku) <= 64),
+  CONSTRAINT ck_inventory_price_cents CHECK (price_cents >= 0 AND price_cents <= 9007199254740991),
+  CONSTRAINT ck_inventory_reorder_at CHECK (reorder_at >= -9007199254740991 AND reorder_at <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_on_hand CHECK (stock_on_hand >= -9007199254740991 AND stock_on_hand <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_held CHECK (stock_held >= -9007199254740991 AND stock_held <= 9007199254740991)
 );
 
 COMMENT ON TABLE inventory IS 'The units the warehouse holds of a product: one row per product, whose
@@ -270,7 +319,10 @@ CREATE TABLE inventory_stock_holds (
   unit_price BIGINT,
   currency TEXT,
   at TIMESTAMPTZ,
-  retired BOOLEAN
+  retired BOOLEAN,
+  CONSTRAINT ck_inventory_stock_holds_item CHECK (item >= -9007199254740991 AND item <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_holds_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_holds_unit_price CHECK (unit_price >= -9007199254740991 AND unit_price <= 9007199254740991)
 );
 
 COMMENT ON TABLE inventory_stock_holds IS 'On a table, the supply''s record of each claim item it holds or held, keyed by the claim''s type and key, the hold and the item''s index: what the item asked, its state, which a call moves only forward, so a call made again changes nothing, and the price it was held at. A deleted claim''s records retire under a key of their own: what it held is released, what it committed stays sold, and a claim created again with its key holds afresh.';
@@ -289,7 +341,10 @@ CREATE TABLE inventory_stock_movements (
   hold TEXT,
   item BIGINT,
   actor TEXT,
-  at TIMESTAMPTZ
+  at TIMESTAMPTZ,
+  CONSTRAINT ck_inventory_stock_movements_delta CHECK (delta >= -9007199254740991 AND delta <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_movements_on_hand CHECK (on_hand >= -9007199254740991 AND on_hand <= 9007199254740991),
+  CONSTRAINT ck_inventory_stock_movements_item CHECK (item >= -9007199254740991 AND item <= 9007199254740991)
 );
 
 COMMENT ON TABLE inventory_stock_movements IS 'On a table, every change of what is on hand, append-only, keyed by its sequence from 1: its kind, its delta, what was on hand after it, its reason and reference, the claim and item it was for, who made it and when. onHand always equals the sum of the deltas.';
@@ -326,7 +381,8 @@ CREATE TABLE oauth_code (
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
-  UNIQUE (code_hash)
+  UNIQUE (code_hash),
+  CONSTRAINT ck_oauth_code_code_hash CHECK (length(code_hash) >= 64 AND length(code_hash) <= 64 AND code_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_code IS 'An OAuth authorization request: pending while its user consents, then the code its client redeems once.';
@@ -354,7 +410,8 @@ CREATE TABLE oauth_token (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_oauth_token_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE oauth_token IS 'An OAuth access or refresh token: the grant that issued it, the SHA-256 of its text, and when it ends.';
@@ -372,7 +429,8 @@ CREATE TABLE "order" (
   total_cents BIGINT NOT NULL,
   UNIQUE (checkout_id),
   CONSTRAINT ck_order_status CHECK (status IN ('placed', 'fulfilled', 'shipped', 'cancelled')),
-  CONSTRAINT ck_order_cancel_reason CHECK (length(cancel_reason) <= 500)
+  CONSTRAINT ck_order_cancel_reason CHECK (length(cancel_reason) <= 500),
+  CONSTRAINT ck_order_total_cents CHECK (total_cents >= 0 AND total_cents <= 9007199254740991)
 );
 
 COMMENT ON TABLE "order" IS 'A shopper''s order. Staff look orders up by customer, newest first. An
@@ -385,7 +443,9 @@ CREATE TABLE order_line (
   order_id UUID NOT NULL,
   product_id UUID NOT NULL,
   quantity BIGINT NOT NULL,
-  unit_price_cents BIGINT NOT NULL
+  unit_price_cents BIGINT NOT NULL,
+  CONSTRAINT ck_order_line_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
+  CONSTRAINT ck_order_line_unit_price_cents CHECK (unit_price_cents >= 0 AND unit_price_cents <= 9007199254740991)
 );
 
 COMMENT ON TABLE order_line IS 'One product on an order, at the price the shopper paid.';
@@ -400,6 +460,9 @@ CREATE TABLE product (
   in_stock BOOLEAN DEFAULT true NOT NULL,
   image_object TEXT,
   UNIQUE (sku),
+  CONSTRAINT ck_product_sku CHECK (length(sku) >= 1 AND length(sku) <= 255 AND sku ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$'),
+  CONSTRAINT ck_product_name CHECK (length("name") >= 2 AND length("name") <= 80),
+  CONSTRAINT ck_product_price_cents CHECK (price_cents >= 0 AND price_cents <= 9007199254740991),
   CONSTRAINT ck_product_image_object CHECK (length(image_object) <= 1024)
 );
 
@@ -429,7 +492,15 @@ CREATE TABLE refund (
   number_seq BIGINT,
   number TEXT,
   _version BIGINT DEFAULT 1 NOT NULL,
-  CONSTRAINT ck_refund_reason CHECK (length(reason) <= 500)
+  CONSTRAINT ck_refund_amount_cents CHECK (amount_cents >= 0 AND amount_cents <= 9007199254740991),
+  CONSTRAINT ck_refund_reason CHECK (length(reason) <= 500),
+  CONSTRAINT ck_refund_payments_due CHECK (payments_due >= -9007199254740991 AND payments_due <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_authorized CHECK (payments_authorized >= -9007199254740991 AND payments_authorized <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_captured CHECK (payments_captured >= -9007199254740991 AND payments_captured <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_refunded CHECK (payments_refunded >= -9007199254740991 AND payments_refunded <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_outstanding CHECK (payments_outstanding >= -9007199254740991 AND payments_outstanding <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_overpaid CHECK (payments_overpaid >= -9007199254740991 AND payments_overpaid <= 9007199254740991),
+  CONSTRAINT ck_refund_number_seq CHECK (number_seq >= -9007199254740991 AND number_seq <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund IS 'A refund of a placed checkout, which two staff who hold refunds.approve
@@ -463,7 +534,8 @@ CREATE TABLE refund_number_counts (
   scope TEXT NOT NULL PRIMARY KEY,
   last BIGINT,
   counting TEXT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_refund_number_counts_last CHECK (last >= -9007199254740991 AND last <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_number_counts IS 'On a table, one row per count, kept for the table as a whole: the last number it gave and the config it counted under. A delete of a row leaves it where it was, so a delete leaves a gap; a row whose config is not the use''s counts from 1 again.';
@@ -480,7 +552,11 @@ CREATE TABLE refund_payments_actions (
   amount BIGINT,
   currency TEXT,
   at BIGINT,
-  done_at BIGINT
+  done_at BIGINT,
+  CONSTRAINT ck_refund_payments_actions_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_actions_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_actions_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_actions_done_at CHECK (done_at >= -9007199254740991 AND done_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_payments_actions IS 'On a table, each thing the provider''s adapter is to do for the row (create, capture, void, refund), keyed by its id, waiting until an event for it is recorded.';
@@ -503,7 +579,14 @@ CREATE TABLE refund_payments_attempts (
   last4 TEXT,
   return_url TEXT,
   opened_at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_refund_payments_attempts_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_due CHECK (due >= -9007199254740991 AND due <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_authorized CHECK (authorized >= -9007199254740991 AND authorized <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_captured CHECK (captured >= -9007199254740991 AND captured <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_opened_at CHECK (opened_at >= -9007199254740991 AND opened_at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_attempts_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_payments_attempts IS 'On a table, each payment attempt the row opened, keyed by its id: its provider and the provider''s reference, its amount, currency and what was due when it opened, its status, what is authorized and captured of it, a card''s brand and last four digits, and when it opened and last moved.';
@@ -523,7 +606,10 @@ CREATE TABLE refund_payments_events (
   applied BOOLEAN,
   metadata JSONB,
   recorded_at BIGINT,
-  _version BIGINT DEFAULT 1 NOT NULL
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_refund_payments_events_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_events_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_events_recorded_at CHECK (recorded_at >= -9007199254740991 AND recorded_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_payments_events IS 'On a table, every provider event recorded, kept for the table as a whole and keyed by its provider and event id, so an event applies once per table and provider: the row it was recorded on, its normalised fields alone, and whether it moved anything. A delete of the row leaves it, so a redelivery is still a repeat.';
@@ -542,7 +628,13 @@ CREATE TABLE refund_payments_issues (
   refunded BIGINT,
   entered_at BIGINT,
   at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_refund_payments_issues_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_issues_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_issues_refunded CHECK (refunded >= -9007199254740991 AND refunded <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_issues_entered_at CHECK (entered_at >= -9007199254740991 AND entered_at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_issues_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_issues_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_payments_issues IS 'On a refund row (refundOf), each refund it asked of the row it refunds, keyed by the refund''s id: its key, amount and currency, its status as the provider settled it, and the Workflow entry it was asked at.';
@@ -563,7 +655,12 @@ CREATE TABLE refund_payments_refunds (
   origin_schema TEXT,
   origin_id TEXT,
   at BIGINT,
-  updated_at BIGINT
+  updated_at BIGINT,
+  CONSTRAINT ck_refund_payments_refunds_seq CHECK (seq >= -9007199254740991 AND seq <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_refunds_amount CHECK (amount >= -9007199254740991 AND amount <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_refunds_refunded CHECK (refunded >= -9007199254740991 AND refunded <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_refunds_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991),
+  CONSTRAINT ck_refund_payments_refunds_updated_at CHECK (updated_at >= -9007199254740991 AND updated_at <= 9007199254740991)
 );
 
 COMMENT ON TABLE refund_payments_refunds IS 'On a table, each refund asked of the row, keyed by its id: the attempt it draws on, its amount and reason, its status and what was refunded, and the refund row that asked it, if one did.';
@@ -577,7 +674,8 @@ CREATE TABLE restock_request (
   quantity BIGINT NOT NULL,
   open_product_id UUID,
   ordered_at TIMESTAMPTZ,
-  CONSTRAINT ck_restock_request_status CHECK (status IN ('open', 'ordered'))
+  CONSTRAINT ck_restock_request_status CHECK (status IN ('open', 'ordered')),
+  CONSTRAINT ck_restock_request_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991)
 );
 
 COMMENT ON TABLE restock_request IS 'A request to the supplier for more of a product: shop-stock''s worker
@@ -617,7 +715,8 @@ CREATE TABLE role (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" CITEXT NOT NULL,
   permissions TEXT[] DEFAULT '{}' NOT NULL,
-  UNIQUE ("name")
+  UNIQUE ("name"),
+  CONSTRAINT ck_role_name CHECK (length("name") >= 1 AND length("name") <= 255 AND "name" ~ '^[a-z0-9]+(?:[-_][a-z0-9]+)*$')
 );
 
 COMMENT ON TABLE role IS 'A named set of permissions a user is granted: shoppers hold orders.read
@@ -635,7 +734,8 @@ CREATE TABLE "session" (
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   last_seen_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
-  UNIQUE (token_hash)
+  UNIQUE (token_hash),
+  CONSTRAINT ck_session_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE "session" IS 'A signed-in session: the user it signs in, the SHA-256 of its token, and when it ends.';
@@ -649,6 +749,8 @@ CREATE TABLE ticket (
   category TEXT,
   priority TEXT,
   summary TEXT,
+  derived_has_stale BOOLEAN,
+  derived_has_failed BOOLEAN,
   provenance_in_review BOOLEAN,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
@@ -687,7 +789,11 @@ CREATE TABLE ticket_derived_derivations (
   overridden_at TIMESTAMPTZ,
   attempts BIGINT,
   failure JSONB,
-  forced BOOLEAN
+  forced BOOLEAN,
+  CONSTRAINT ck_ticket_derived_derivations_source_hash CHECK (length(source_hash) >= 64 AND length(source_hash) <= 64 AND source_hash ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT ck_ticket_derived_derivations_settled_hash CHECK (length(settled_hash) >= 64 AND length(settled_hash) <= 64 AND settled_hash ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT ck_ticket_derived_derivations_confidence CHECK (confidence >= 0 AND confidence <= 1),
+  CONSTRAINT ck_ticket_derived_derivations_attempts CHECK (attempts >= -9007199254740991 AND attempts <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_derived_derivations IS 'On a table, one row per derived field of the row, keyed by the field''s name: the hash its value is derived under, the hash of its last settled value with its model, confidence, settler and time, the override a write gave it, its failed attempts and last failure, and whether rederive forced it. Every write of the row keeps them in line; a delete of the row deletes them.';
@@ -703,7 +809,8 @@ CREATE TABLE ticket_provenance_records (
   confidence DOUBLE PRECISION,
   review TEXT,
   reviewed_by TEXT,
-  reviewed_at TIMESTAMPTZ
+  reviewed_at TIMESTAMPTZ,
+  CONSTRAINT ck_ticket_provenance_records_confidence CHECK (confidence >= 0 AND confidence <= 1)
 );
 
 COMMENT ON TABLE ticket_provenance_records IS 'On a table, one row per recorded field of the row, keyed by the field''s name: the last write''s source, who made it and for whom, when, the confidence its attribution gave, and its review. Every write of the row keeps them in line; a delete of the row deletes them.';
@@ -714,7 +821,9 @@ CREATE TABLE "user" (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   email CITEXT NOT NULL,
   "name" VARCHAR(80) NOT NULL,
-  UNIQUE (email)
+  UNIQUE (email),
+  CONSTRAINT ck_user_email CHECK (length(email) <= 255),
+  CONSTRAINT ck_user_name CHECK (length("name") >= 2 AND length("name") <= 80)
 );
 
 COMMENT ON TABLE "user" IS 'A person who can sign in to the shop, with their email and a password.
@@ -728,13 +837,17 @@ CREATE TABLE user_api_key (
   user_id UUID NOT NULL,
   "name" TEXT NOT NULL,
   token_hash VARCHAR(64) NOT NULL,
+  token_hint TEXT,
   permissions TEXT[],
+  allowed_origins TEXT[],
+  allowed_addresses TEXT[],
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   expires_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   last_used_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
   UNIQUE (token_hash),
-  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100)
+  CONSTRAINT ck_user_api_key_name CHECK (length("name") >= 1 AND length("name") <= 100),
+  CONSTRAINT ck_user_api_key_token_hash CHECK (length(token_hash) >= 64 AND length(token_hash) <= 64 AND token_hash ~ '^[0-9a-f]{64}$')
 );
 
 COMMENT ON TABLE user_api_key IS 'An API key: the user it calls as, its name, the SHA-256 of its token, and when it ends.';
@@ -774,7 +887,8 @@ CREATE TABLE checkout_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_checkout_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_change_queue IS 'The writes of Checkout''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -793,7 +907,8 @@ CREATE TABLE checkout_deadline_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_checkout_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE checkout_deadline_queue IS 'The deadlines Checkout''s behaviors arm, one message per row, use and deadline, due when it falls due (D103).';
@@ -829,7 +944,9 @@ CREATE TABLE stock_low_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_stock_low_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
+  CONSTRAINT ck_stock_low_queue_threshold CHECK (threshold >= -9007199254740991 AND threshold <= 9007199254740991)
 );
 
 COMMENT ON TABLE stock_low_queue IS 'Enqueued by shop-stock when a sale leaves a product low, its Inventory''s
@@ -856,7 +973,8 @@ CREATE TABLE ticket_change_queue (
   claim_token UUID,
   last_error TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT ck_ticket_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
 );
 
 COMMENT ON TABLE ticket_change_queue IS 'The writes of Ticket''s rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).';
@@ -1147,6 +1265,10 @@ CREATE INDEX idx_review_search_trgm ON review USING GIN (search_text gin_trgm_op
 
 CREATE INDEX idx_session_user ON "session" USING BTREE (user_id);
 
+CREATE INDEX idx_ticket_derived_has_stale ON ticket USING BTREE (derived_has_stale);
+
+CREATE INDEX idx_ticket_derived_has_failed ON ticket USING BTREE (derived_has_failed);
+
 CREATE UNIQUE INDEX idx_ticket_derived_derivations_ticket_field ON ticket_derived_derivations USING BTREE (ticket_id, field);
 
 CREATE UNIQUE INDEX idx_ticket_provenance_records_ticket_field ON ticket_provenance_records USING BTREE (ticket_id, field);
@@ -1370,18 +1492,18 @@ DECLARE
 BEGIN
   -- Writes a message of TicketChange for each write of a row of ticket
   -- its behaviors hear, whoever makes it (D103).
-  IF TG_OP = 'UPDATE' AND NOT (OLD."customer_id" IS DISTINCT FROM NEW."customer_id" OR OLD."subject" IS DISTINCT FROM NEW."subject" OR OLD."body" IS DISTINCT FROM NEW."body" OR OLD."order_id" IS DISTINCT FROM NEW."order_id" OR OLD."category" IS DISTINCT FROM NEW."category" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."summary" IS DISTINCT FROM NEW."summary" OR OLD."provenance_in_review" IS DISTINCT FROM NEW."provenance_in_review" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP = 'UPDATE' AND NOT (OLD."customer_id" IS DISTINCT FROM NEW."customer_id" OR OLD."subject" IS DISTINCT FROM NEW."subject" OR OLD."body" IS DISTINCT FROM NEW."body" OR OLD."order_id" IS DISTINCT FROM NEW."order_id" OR OLD."category" IS DISTINCT FROM NEW."category" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."summary" IS DISTINCT FROM NEW."summary" OR OLD."derived_has_stale" IS DISTINCT FROM NEW."derived_has_stale" OR OLD."derived_has_failed" IS DISTINCT FROM NEW."derived_has_failed" OR OLD."provenance_in_review" IS DISTINCT FROM NEW."provenance_in_review" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('customer_id', NEW."customer_id", 'subject', NEW."subject", 'body', NEW."body", 'order_id', NEW."order_id", 'category', NEW."category", 'priority', NEW."priority", 'summary', NEW."summary", 'provenance_in_review', NEW."provenance_in_review", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('customer_id', NEW."customer_id", 'subject', NEW."subject", 'body', NEW."body", 'order_id', NEW."order_id", 'category', NEW."category", 'priority', NEW."priority", 'summary', NEW."summary", 'derived_has_stale', NEW."derived_has_stale", 'derived_has_failed', NEW."derived_has_failed", 'provenance_in_review', NEW."provenance_in_review", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSIF TG_OP = 'UPDATE' THEN
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('customer_id', OLD."customer_id", 'subject', OLD."subject", 'body', OLD."body", 'order_id', OLD."order_id", 'category', OLD."category", 'priority', OLD."priority", 'summary', OLD."summary", 'provenance_in_review', OLD."provenance_in_review", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('customer_id', NEW."customer_id", 'subject', NEW."subject", 'body', NEW."body", 'order_id', NEW."order_id", 'category', NEW."category", 'priority', NEW."priority", 'summary', NEW."summary", 'provenance_in_review', NEW."provenance_in_review", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('customer_id', OLD."customer_id", 'subject', OLD."subject", 'body', OLD."body", 'order_id', OLD."order_id", 'category', OLD."category", 'priority', OLD."priority", 'summary', OLD."summary", 'derived_has_stale', OLD."derived_has_stale", 'derived_has_failed', OLD."derived_has_failed", 'provenance_in_review', OLD."provenance_in_review", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('customer_id', NEW."customer_id", 'subject', NEW."subject", 'body', NEW."body", 'order_id', NEW."order_id", 'category', NEW."category", 'priority', NEW."priority", 'summary', NEW."summary", 'derived_has_stale', NEW."derived_has_stale", 'derived_has_failed', NEW."derived_has_failed", 'provenance_in_review', NEW."provenance_in_review", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "ticket_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('customer_id', OLD."customer_id", 'subject', OLD."subject", 'body', OLD."body", 'order_id', OLD."order_id", 'category', OLD."category", 'priority', OLD."priority", 'summary', OLD."summary", 'provenance_in_review', OLD."provenance_in_review", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('customer_id', OLD."customer_id", 'subject', OLD."subject", 'body', OLD."body", 'order_id', OLD."order_id", 'category', OLD."category", 'priority', OLD."priority", 'summary', OLD."summary", 'derived_has_stale', OLD."derived_has_stale", 'derived_has_failed', OLD."derived_has_failed", 'provenance_in_review', OLD."provenance_in_review", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;

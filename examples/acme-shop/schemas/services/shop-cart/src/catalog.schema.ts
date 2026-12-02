@@ -1,4 +1,4 @@
-import { Generic, Identity } from "superscalar";
+import { Finance, Identity } from "superscalar";
 import { Nullable, Validate } from "@superschematic/schema";
 import {
   FilterBy,
@@ -21,7 +21,7 @@ export abstract class CatalogProduct {
   id: Identity.UUID;
   sku: Identity.Slug;
   name: Identity.Name;
-  priceCents: Generic.Int64;
+  priceCents: Finance.Money;
   inStock: boolean;
 }
 
@@ -30,7 +30,7 @@ export abstract class CatalogProduct {
 @source(Product)
 export abstract class UpdateCatalogProductInput {
   name: Nullable<Identity.Name>;
-  priceCents: Nullable<Validate<Generic.Int64, { min: 0 }>>;
+  priceCents: Nullable<Finance.Money>;
   inStock: Nullable<boolean>;
 }
 

@@ -491,3 +491,50 @@ func tidyGeneratedModule(t *testing.T, dir string) {
 	}
 	t.Fatalf("go mod tidy in the generated module: %v\n%s", err, out)
 }
+
+func TestRecurrenceDueUsesLocalDateTimeScalar(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-recurrence-db"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load fixture-recurrence-db: %v", err)
+	}
+	output, err := Generate(schema, Options{
+		SchemaName:  "fixture-recurrence-db",
+		ModulePath:  "example.com/schemas/orm/fixture-recurrence-db",
+		TypesModule: "example.com/schemas/types/go/fixture-recurrence-db",
+		Registry:    reg,
+		Clock:       codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	filing := repositoryOf(t, output, "Filing")
+	if len(filing.Uses) != 1 || filing.Uses[0].Behavior != "Recurrence" {
+		t.Fatalf("Filing uses = %+v, want Recurrence", filing.Uses)
+	}
+	structs := map[string]GoStruct{}
+	for _, s := range filing.Uses[0].Structs {
+		structs[s.Name] = s
+	}
+	for _, structName := range []string{
+		"FilingRecurrenceCompleteResult",
+		"FilingRecurrenceSkipResult",
+		"FilingRecurrenceMoveOneResult",
+		"FilingRecurrenceListOccurrencesResultItemsItem",
+	} {
+		s, ok := structs[structName]
+		if !ok {
+			t.Fatalf("missing struct %s", structName)
+		}
+		var dueType string
+		for _, m := range s.Members {
+			if m.JSON == "due" {
+				dueType = m.Type
+				break
+			}
+		}
+		if dueType != "types.TemporalLocalDateTime" {
+			t.Errorf("%s.Due type = %q, want types.TemporalLocalDateTime", structName, dueType)
+		}
+	}
+}

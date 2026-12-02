@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Validate } from "@superschematic/schema";
 import { Authenticated, HttpMethod, SearchQuery, SortBy, paginated, requirePermission, rest } from "@superschematic/api";
 
@@ -23,7 +23,7 @@ export abstract class WriteMyReviewInput {
 // The order a reorder placed, at the products' prices now.
 export abstract class ReorderView {
   orderId: Identity.UUID;
-  totalCents: Generic.Int64;
+  totalCents: Finance.Money;
   lineCount: Generic.Int64;
 }
 

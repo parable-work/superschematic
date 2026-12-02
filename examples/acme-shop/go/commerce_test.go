@@ -250,14 +250,14 @@ func (s *commerceShop) apiSDK(t *testing.T, token string) *apisdk.ShopApiSDK {
 func (s *commerceShop) stock(t *testing.T, sku string, price, units, reorderAt int64) db.IdentityUUID {
 	t.Helper()
 	ctx := context.Background()
-	product, err := s.database.GetProductRepository().CreateOne(ctx, &db.Product{Sku: db.IdentitySlug(sku), Name: "Anvil", PriceCents: db.GenericInt64(price), InStock: true})
+	product, err := s.database.GetProductRepository().CreateOne(ctx, &db.Product{Sku: db.IdentitySlug(sku), Name: "Anvil", PriceCents: db.FinanceMoney(price), InStock: true})
 	if err != nil {
 		t.Fatalf("add product %s: %v", sku, err)
 	}
 	keeper := asStaff(ctx, "ada", "stock.write")
 	level := db.GenericInt64(reorderAt)
 	err = s.database.Transaction(keeper, func(tx orm.TxInterface) error {
-		if _, err := tx.GetInventoryRepository().CreateOne(keeper, &orm.InventoryCreate{Id: *product.Id, Sku: sku, PriceCents: db.GenericInt64(price), ReorderAt: &level}); err != nil {
+		if _, err := tx.GetInventoryRepository().CreateOne(keeper, &orm.InventoryCreate{Id: *product.Id, Sku: sku, PriceCents: db.FinanceMoney(price), ReorderAt: &level}); err != nil {
 			return err
 		}
 		_, err := tx.GetInventoryRepository().Stock().CountStock(keeper, *product.Id, orm.InventoryStockCountStockParams{OnHand: units, Reason: "counted"})
@@ -372,7 +372,7 @@ func aCheckoutHoldsPaysPlacesAndRefunds(t *testing.T, open commerceDatabase) {
 	if err != nil {
 		t.Fatalf("StartCheckout: %v", err)
 	}
-	if started.Status != types.CheckoutStatus_Held || started.DueCents != 9000 || started.Currency != "GBP" || len(started.Lines) != 1 || started.Lines[0].State != "held" ||
+	if started.Status != types.CheckoutStatus_Held || started.DueCents != 9000 || started.Currency == nil || *started.Currency != "GBP" || len(started.Lines) != 1 || started.Lines[0].State != "held" ||
 		started.Lines[0].UnitPriceCents == nil || *started.Lines[0].UnitPriceCents != 4500 || started.PickupAt == nil || !strings.HasPrefix(started.Number, "ORD-") {
 		t.Fatalf("StartCheckout answered %+v", started)
 	}

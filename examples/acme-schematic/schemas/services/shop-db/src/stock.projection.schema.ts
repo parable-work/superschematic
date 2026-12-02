@@ -1,4 +1,4 @@
-import { Identity } from "superscalar";
+import { Finance, Identity } from "superscalar";
 import { column, join, projection } from "@superschematic/db";
 
 import { Product, StockLevel } from "./shop.schema";
@@ -26,7 +26,7 @@ export abstract class ShopStock {
   quantity: number;
 
   @column("product.priceCents")
-  priceCents: number;
+  priceCents: Finance.Money;
 
   @column("product.inStock")
   inStock: boolean;

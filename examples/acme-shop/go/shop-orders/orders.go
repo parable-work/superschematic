@@ -48,7 +48,7 @@ func (o *Orders) PlaceOrder(ctx context.Context, input *types.PlaceOrderInput) (
 		// Each line's product, at its price now. The order stores its
 		// total, the sum of its lines, which do not change after.
 		products := make([]*db.Product, 0, len(input.Lines))
-		var total db.GenericInt64
+		var total db.FinanceMoney
 		for _, item := range input.Lines {
 			product, err := tx.GetProductRepository().GetOne(ctx, item.ProductId, nil)
 			if errors.Is(err, orm.ErrNotFound) {
@@ -58,7 +58,7 @@ func (o *Orders) PlaceOrder(ctx context.Context, input *types.PlaceOrderInput) (
 				return err
 			}
 			products = append(products, product)
-			total += db.GenericInt64(item.Quantity) * product.PriceCents
+			total += db.FinanceMoney(item.Quantity) * product.PriceCents
 		}
 		order, err := tx.GetOrderRepository().CreateOne(ctx, &db.Order{
 			Customer:        db.User{Id: &customer},

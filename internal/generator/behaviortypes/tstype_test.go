@@ -55,3 +55,34 @@ func TestTSRendererReadonly(t *testing.T) {
 		}
 	}
 }
+
+func TestTSRendererScalarType(t *testing.T) {
+	var schema any
+	if err := json.Unmarshal([]byte(`{
+		"type": "object",
+		"required": ["due"],
+		"properties": {
+			"due": {"type": "string", "maxLength": 40, "x-superschematic-scalar": "Temporal.LocalDateTime"},
+			"maybe": {"type": ["string", "null"], "x-superschematic-scalar": "Temporal.LocalDateTime"},
+			"unmapped": {"type": "string", "x-superschematic-scalar": "Custom.Unknown"}
+		}
+	}`), &schema); err != nil {
+		t.Fatal(err)
+	}
+	r := TSRenderer{
+		ScalarType: func(canonical string) string {
+			if canonical == "Temporal.LocalDateTime" {
+				return "T.TemporalLocalDateTime"
+			}
+			return ""
+		},
+	}
+	want := `{
+  due: T.TemporalLocalDateTime;
+  maybe?: T.TemporalLocalDateTime | null;
+  unmapped?: string;
+}`
+	if got := r.Render(schema, ""); got != want {
+		t.Errorf("ScalarType:\n%s\nwant:\n%s", got, want)
+	}
+}

@@ -105,6 +105,9 @@ type Shape struct {
 	Kind Kind `json:"kind"`
 	// Nullable is whether null is a value beside the kind's.
 	Nullable bool `json:"nullable,omitempty"`
+	// Scalar names the superscalar scalar when the schema carries
+	// x-superschematic-scalar and the schema declares it.
+	Scalar string `json:"scalar,omitempty"`
 	// Values are the values a KindString takes, when the schema lists
 	// them (an enum the narrowing writes in place, which no alias names).
 	Values []string `json:"values,omitempty"`
@@ -258,6 +261,7 @@ func (t Type) names() []string {
 type typeBuilder struct {
 	t       *Type
 	aliases map[string]Alias
+	scalars map[string]*ir.ScalarDef
 	// operations types an operation's parameters and result (Operations):
 	// an alias that is no enum of strings is the struct of its object, or
 	// its schema's shape, and one no alias declares (<Base>Patch) any JSON,
@@ -269,7 +273,7 @@ type typeBuilder struct {
 func buildType(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) (Type, error) {
 	t := Type{Name: td.Name, BehaviorsName: BehaviorsName(td.Name)}
 	target := Target{Schema: schema.Name, Base: td.Name, Document: schema, Instance: td}
-	b := typeBuilder{t: &t, aliases: map[string]Alias{}}
+	b := typeBuilder{t: &t, aliases: map[string]Alias{}, scalars: schema.Scalars}
 	for _, ref := range td.TypeBehaviors() {
 		declaration, ok := reg.Behavior(ref.Name)
 		if !ok {
@@ -437,6 +441,12 @@ func (b *typeBuilder) shape(schema any, name, where string) (Shape, error) {
 		}
 	default:
 		return Shape{Kind: KindJSON}, nil
+	}
+	if scalar, ok := s[ScalarKey].(string); ok && scalar != "" && b.scalars[scalar] != nil {
+		switch out.Kind {
+		case KindString, KindInteger, KindNumber, KindBoolean:
+			out.Scalar = scalar
+		}
 	}
 	out.Nullable = nullable
 	return out, nil
@@ -611,6 +621,25 @@ func UsesKind(types []Type, kind Kind) bool {
 		}
 	}
 	return false
+}
+
+// UsedScalars returns the sorted unique canonical scalar names referenced
+// by any struct member shape in types, at any depth.
+func UsedScalars(types []Type) []string {
+	var out []string
+	for _, t := range types {
+		for _, s := range t.Structs {
+			for _, member := range s.Members {
+				for shape := &member.Shape; shape != nil; shape = shape.Elem {
+					if shape.Scalar != "" && !slices.Contains(out, shape.Scalar) {
+						out = append(out, shape.Scalar)
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Comment is a member's doc comment on one line: its description, and the

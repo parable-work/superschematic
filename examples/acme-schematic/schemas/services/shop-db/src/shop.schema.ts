@@ -1,4 +1,4 @@
-import { Contact, Identity, Temporal } from "superscalar";
+import { Contact, Finance, Identity, Temporal } from "superscalar";
 import { Default, Nullable } from "@superschematic/schema";
 import { AutoGenerate, Relation, key, unique, User as UserTrait, versioned } from "@superschematic/db";
 
@@ -51,7 +51,7 @@ export abstract class Product extends Auditable {
   sku: Identity.Slug;
 
   name: Identity.Name;
-  priceCents: number;
+  priceCents: Finance.Money;
   inStock: Default<boolean, true>;
 
   // The option values of each variant the product comes in, one inner list

@@ -314,7 +314,7 @@ impl PaymentsConfig {
                 target,
                 "amount.field",
                 field,
-                &crate::stock::INTEGER_TYPES,
+                &crate::stock::MONEY_TYPES,
                 "an integer",
             )?,
             AmountSource::Holds => match (position(holds::NAME), Some(target.index())) {
@@ -1290,4 +1290,48 @@ pub fn summary_fields() -> [&'static str; 8] {
 /// A row this one names, by its type and key.
 pub(crate) fn row_ref(view: &View<'_, PaymentsConfig>) -> RowRef {
     RowRef::of(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superschematic_rules::{FieldSpec, TypeSpec, UseSpec};
+
+    #[test]
+    fn amount_field_accepts_finance_money_and_currency_field() {
+        let config = json!({
+            "amount": {"field": "amountCents"},
+            "currency": {"field": "currency"},
+            "record": {"permission": "payments.record"},
+        });
+        let spec = TypeSpec::new("Refund")
+            .with(UseSpec::on_type(NAME, config.clone()))
+            .with_field(FieldSpec::new("amountCents", "Finance.Money"))
+            .with_field(FieldSpec::new("currency", "Finance.Currency"));
+        let parsed = PaymentsConfig::parse(&config, &ConfigTarget::new(&spec, 0)).expect(
+            "Payments accepts Finance.Money amount.field and Finance.Currency currency.field",
+        );
+        assert_eq!(parsed.amount, AmountSource::Field("amountCents".to_owned()));
+        assert_eq!(
+            parsed.currency,
+            Some(CurrencySource::Field("currency".to_owned()))
+        );
+    }
+
+    #[test]
+    fn amount_field_rejects_string() {
+        let config = json!({
+            "amount": {"field": "title"},
+            "currency": "GBP",
+            "record": {"permission": "payments.record"},
+        });
+        let spec = TypeSpec::new("Order")
+            .with(UseSpec::on_type(NAME, config.clone()))
+            .with_field(FieldSpec::new("title", "string"));
+        let err = PaymentsConfig::parse(&config, &ConfigTarget::new(&spec, 0)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "amount.field \"title\" is not an integer field of Order"
+        );
+    }
 }

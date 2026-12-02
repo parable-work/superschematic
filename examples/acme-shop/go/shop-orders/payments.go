@@ -133,7 +133,7 @@ func (w *PaymentWebhooks) PaymentEvents(ctx context.Context, in *types.AcmepayEv
 	event := acmepay.Event{ID: in.Id, Type: in.Type, Created: int64(in.Created)}
 	object := in.Data.Object
 	event.Data.Object = acmepay.Object{
-		ID: object.Id, Object: object.Object, Amount: int64(object.Amount), Currency: object.Currency, Status: object.Status,
+		ID: object.Id, Object: object.Object, Amount: int64(object.Amount), Currency: string(object.Currency), Status: object.Status,
 		PaymentIntent: object.PaymentIntent, Reference: object.Reference, Attempt: object.Attempt, Refund: object.Refund,
 	}
 	logger := w.Logger.With(zap.String("event", in.Id), zap.String("type", in.Type))

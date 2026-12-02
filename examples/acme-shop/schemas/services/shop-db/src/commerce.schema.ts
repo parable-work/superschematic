@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate, display, jsonField } from "@superschematic/schema";
 import {
   Approvals,
@@ -48,7 +48,7 @@ export abstract class Inventory
   // What one unit sells for, in pence. A checkout keeps the price its line
   // was held at.
   @display({ currency: "GBP" })
-  priceCents: Generic.Int64;
+  priceCents: Finance.Money;
   // The level at which the product is low; none, never low.
   reorderAt: Nullable<Generic.Int64>;
 }
@@ -194,7 +194,7 @@ export abstract class Refund
   checkout: Relation<Checkout, { onDelete: "RESTRICT" }>;
   // How much goes back, in pence: Payments' currency, GBP.
   @display({ currency: "GBP" })
-  amountCents: Generic.Int64;
+  amountCents: Finance.Money;
   reason: Validate<string, { maxLength: 500 }>;
   // Who asked for it, the shopper or a member of staff, whom the
   // repositories stamp: Approvals' gate counts no sign-off of theirs.

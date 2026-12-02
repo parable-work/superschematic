@@ -315,6 +315,27 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 	}
 }
 
+var webhookInputShapeAcmepayEvent = bodyargs.InputShape{
+	Root: "AcmepayEvent",
+	Types: map[string]bodyargs.ObjectShape{
+		"AcmepayEvent": {
+			Fields: []string{"id", "type", "created", "data"},
+			Nested: map[string]bodyargs.FieldShape{
+				"data": {Ref: "AcmepayEventData"},
+			},
+		},
+		"AcmepayEventData": {
+			Fields: []string{"object"},
+			Nested: map[string]bodyargs.FieldShape{
+				"object": {Ref: "AcmepayObject"},
+			},
+		},
+		"AcmepayObject": {
+			Fields: []string{"id", "object", "amount", "currency", "status", "paymentIntent", "reference", "attempt", "refund"},
+		},
+	},
+}
+
 // =============================================================================
 // Handler factory functions
 // =============================================================================
@@ -759,11 +780,12 @@ func createOrderCancelOrderHandler(impl OrderImplementation) gohttp.HandlerFunc 
 func createPaymentWebhooksPaymentEventsHandler(impl PaymentWebhooksImplementation) gohttp.HandlerFunc {
 	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
 		// Parse and validate input: a body, JSON and an object, whose keys
-		// the input type does not declare are dropped (D87), then the type's
-		// decoding and rules, each refused with the 400 every generated
-		// server sends.
+		// the input type and its open nested types do not declare are dropped
+		// (D87), while closed nested types (@strictJSON or @denyUnknownFields)
+		// refuse them, then the type's decoding and rules, each refused with
+		// the 400 every generated server sends.
 		var input types.AcmepayEvent
-		rawInput, refusal := bodyargs.ReadInputDroppingUnknown(r.Body, input.JSONFieldNames())
+		rawInput, refusal := bodyargs.ReadInputDroppingUnknownShape(r.Body, webhookInputShapeAcmepayEvent)
 		if refusal != nil {
 			RespondInputRefusal(w, r, refusal)
 			return

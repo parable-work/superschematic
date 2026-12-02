@@ -111,8 +111,11 @@ pub const OVER_MAX: &str = "over_max";
 /// `below_held`: an adjustment or a count below what claims hold.
 pub const BELOW_HELD: &str = "below_held";
 
-/// The IR types an own field that holds a count or a price may be.
+/// The IR types an own field that holds a count may be.
 pub const INTEGER_TYPES: [&str; 3] = ["Generic.Int64", "Generic.Int32", "integer"];
+
+/// The IR types an own field that holds a price or payment amount may be.
+pub const MONEY_TYPES: [&str; 4] = ["Finance.Money", "Generic.Int64", "Generic.Int32", "integer"];
 
 /// The IR types an own field that holds a currency may be.
 pub const CURRENCY_TYPES: [&str; 2] = ["Finance.Currency", "string"];
@@ -173,7 +176,7 @@ impl StockConfig {
         let price = match raw.get("price") {
             Some(price) => {
                 let field = field_of(price).unwrap_or_default();
-                own_field(target, "price.field", &field, &INTEGER_TYPES, "an integer")?;
+                own_field(target, "price.field", &field, &MONEY_TYPES, "an integer")?;
                 let currency = match price.get("currency") {
                     Some(Value::String(code)) => {
                         if let Some(refusal) = currency::refusal("price.currency", code) {
@@ -997,5 +1000,48 @@ impl Behavior for Stock {
         let here = RowRef::from_json(query.params.get("supply")?)?;
         let records = supply::table_of(tables, HOLDS);
         check_hold(config, &here, row, records, query.params).map(|answer| answer.to_json())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superschematic_rules::{FieldSpec, TypeSpec, UseSpec};
+
+    #[test]
+    fn price_field_accepts_finance_money_and_currency_field() {
+        let config = json!({
+            "permission": "stock.adjust",
+            "price": {"field": "priceCents", "currency": {"field": "currency"}},
+        });
+        let spec = TypeSpec::new("Inventory")
+            .with(UseSpec::on_type(NAME, config.clone()))
+            .with_field(FieldSpec::new("priceCents", "Finance.Money"))
+            .with_field(FieldSpec::new("currency", "Finance.Currency"));
+        let parsed = StockConfig::parse(&config, &ConfigTarget::new(&spec, 0))
+            .expect("Stock accepts Finance.Money price.field and Finance.Currency currency.field");
+        assert_eq!(
+            parsed.price,
+            Some(StockPrice {
+                field: "priceCents".to_owned(),
+                currency: CurrencySource::Field("currency".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn price_field_rejects_string() {
+        let config = json!({
+            "permission": "stock.adjust",
+            "price": {"field": "title", "currency": "GBP"},
+        });
+        let spec = TypeSpec::new("Inventory")
+            .with(UseSpec::on_type(NAME, config.clone()))
+            .with_field(FieldSpec::new("title", "string"));
+        let err = StockConfig::parse(&config, &ConfigTarget::new(&spec, 0)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "price.field \"title\" is not an integer field of Inventory"
+        );
     }
 }

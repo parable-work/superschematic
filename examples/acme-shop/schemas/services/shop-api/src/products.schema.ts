@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate } from "@superschematic/schema";
 import { Authenticated, FilterBy, HttpMethod, QueryParam, rateLimit, requirePermission, rest, source } from "@superschematic/api";
 import { Product } from "@acme/shop-db";
@@ -10,7 +10,7 @@ export abstract class ProductView {
   id: Identity.UUID;
   sku: Identity.Slug;
   name: Identity.Name;
-  priceCents: Generic.Int64;
+  priceCents: Finance.Money;
   inStock: boolean;
   imageObject: Nullable<string>;
 }
@@ -18,7 +18,7 @@ export abstract class ProductView {
 export abstract class CreateProductInput {
   sku: Identity.Slug;
   name: Identity.Name;
-  priceCents: Validate<Generic.Int64, { min: 0 }>;
+  priceCents: Finance.Money;
 }
 
 // The image a browser is about to upload for a product.

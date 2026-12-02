@@ -115,3 +115,52 @@ func TestRepositoryMembersAreTheRuntimes(t *testing.T) {
 		t.Fatalf("read %d members of TableRepository from orm.ts; the pattern no longer reads the class", found)
 	}
 }
+
+func TestRecurrenceDueUsesLocalDateTimeScalar(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema := ir.NewSchema("filings-db", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"typescript": "string", "sql": "UUID"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"typescript": "JSDate", "sql": "TIMESTAMPTZ"}}
+	schema.Scalars["Temporal.LocalDateTime"] = &ir.ScalarDef{Name: "Temporal.LocalDateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"typescript": "string", "sql": "TIMESTAMP"}}
+	schema.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageObject, TypeMappings: map[string]string{"typescript": "unknown", "sql": "JSONB"}}
+	schema.Scalars["Generic.Int64"] = &ir.ScalarDef{Name: "Generic.Int64", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"typescript": "number", "sql": "BIGINT"}}
+	schema.Types["Filing"] = &ir.TypeDef{
+		Name: "Filing",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{{
+			Name:       "Recurrence",
+			Implements: true,
+			Config:     json.RawMessage(`{"anchors":["calendar"]}`),
+		}},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+			{Name: "title", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	if _, err := behaviorfields.Expand(schema, reg); err != nil {
+		t.Fatal(err)
+	}
+	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	output, err := Generate(schema, Options{SchemaName: "filings-db", Registry: reg, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var filing *ORMTable
+	for i := range output.ORM.Tables {
+		if output.ORM.Tables[i].Type == "Filing" {
+			filing = &output.ORM.Tables[i]
+			break
+		}
+	}
+	if filing == nil || len(filing.Uses) != 1 {
+		t.Fatalf("Filing uses = %+v", filing)
+	}
+	for _, op := range filing.Uses[0].Operations {
+		switch op.Name {
+		case "complete", "skip", "moveOne", "listOccurrences":
+			if !strings.Contains(op.Result, "due: T.TemporalLocalDateTime;") {
+				t.Errorf("%s result does not type due as T.TemporalLocalDateTime:\n%s", op.Name, op.Result)
+			}
+		}
+	}
+}

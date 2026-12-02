@@ -1457,13 +1457,21 @@ async fn the_new_order_page_finds_a_product_by_its_name() {
             .expect("the picker's shard");
         let input = each_between(&new.body, r#"<input type="search" name="_find.lines[0].productId""#, "<button").first().copied().expect("the box");
         let signals: Vec<&str> = input.split("&quot;Signal&quot;,&quot;id&quot;:&quot;").skip(1).filter_map(|rest| rest.split("&quot;").next()).collect();
-        assert_eq!(signals.len(), 2, "{shop}: {input}");
+        assert_eq!(signals.len(), 4, "{shop}: {input}");
         let record = |fields: serde_json::Value| serde_json::json!({"t": "Record", "v": fields});
         let control = record(serde_json::json!({
             "name": line, "id": "place-order-input-lines-0-product-id", "required": true, "invalid": false, "value": "", "post": true,
         }));
-        let pick = record(serde_json::json!({"text": "", "options": {"t": "Vec", "bits": 64, "v": []}, "more": false, "refused": {"t": "Option", "v": null}}));
-        let body = serde_json::json!({"args": [control, pick], "signals": {signals[0]: true, signals[1]: "anv"}});
+        let pick = record(serde_json::json!({
+            "text": "",
+            "options": {"t": "Vec", "bits": 64, "v": []},
+            "more": false,
+            "cursor": {"t": "Option", "v": null},
+            "next": {"t": "Option", "v": null},
+            "back": {"t": "Vec", "bits": 64, "v": []},
+            "refused": {"t": "Option", "v": null},
+        }));
+        let body = serde_json::json!({"args": [control, pick], "signals": {signals[0]: true, signals[3]: "anv"}});
         let request = http::Request::builder()
             .method("POST")
             .uri("/_superschematic/shop-orders/_pick/product-view")

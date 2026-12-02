@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate } from "@superschematic/schema";
 import {
   Authenticated,
@@ -19,7 +19,7 @@ export abstract class CartLine {
   quantity: Generic.Int64;
   // pending until the checkout starts, then held (its Holds item).
   state: string;
-  unitPriceCents: Nullable<Generic.Int64>;
+  unitPriceCents: Nullable<Finance.Money>;
 }
 
 // A shopper's cart: shop-db's Checkout, in cart until shop-orders starts

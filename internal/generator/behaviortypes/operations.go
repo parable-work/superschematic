@@ -77,7 +77,7 @@ func Operations(schema *ir.Schema, reg *registry.Registry) ([]TableOperations, e
 			continue
 		}
 		t := Type{Name: name}
-		b := typeBuilder{t: &t, aliases: map[string]Alias{}, operations: true}
+		b := typeBuilder{t: &t, aliases: map[string]Alias{}, scalars: schema.Scalars, operations: true}
 		ops := TableOperations{Type: name}
 		for _, use := range table.Uses {
 			if len(use.Operations) == 0 {

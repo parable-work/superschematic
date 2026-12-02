@@ -1,4 +1,4 @@
-import { Generic, Identity, Temporal } from "superscalar";
+import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate, display, docs } from "@superschematic/schema";
 import {
   Authenticated,
@@ -32,7 +32,7 @@ export abstract class ProductView {
   name: Identity.Name;
   // What one sells for, in pence, which a page shows as money.
   @display({ currency: "GBP" })
-  priceCents: Generic.Int64;
+  priceCents: Finance.Money;
   inStock: boolean;
 }
 
@@ -42,7 +42,7 @@ export abstract class OrderLineView {
   id: Identity.UUID;
   quantity: Generic.Int64;
   @display({ currency: "GBP" })
-  unitPriceCents: Generic.Int64;
+  unitPriceCents: Finance.Money;
 
   // The product this line is for: the key of OrderLine.product, which
   // refers to ProductView, the view of its table (D61, amended).
@@ -68,7 +68,7 @@ export abstract class OrderView {
   // order when it is placed, so a page of orders sorts by it. The shop
   // sells in pounds, so a page shows it, and each line's price, as money.
   @display({ currency: "GBP" })
-  totalCents: Generic.Int64;
+  totalCents: Finance.Money;
 }
 
 // One line of an order a shopper places: a product and how many.

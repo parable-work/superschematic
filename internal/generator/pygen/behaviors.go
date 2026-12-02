@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 )
 
 // pydanticReserved are names a model's field cannot take without shadowing
@@ -32,6 +33,20 @@ func (o *ModuleOutput) BehaviorNames() []string {
 		}
 	}
 	return names
+}
+
+// BehaviorsScalars returns the sorted scalar symbols imported from .scalars
+// by behaviors.py, when any behavior field shape carries a scalar.
+func (o *ModuleOutput) BehaviorsScalars() []string {
+	canonical := behaviortypes.UsedScalars(o.Behaviors)
+	if len(canonical) == 0 {
+		return nil
+	}
+	out := make([]string, len(canonical))
+	for i, name := range canonical {
+		out[i] = codegen.BuildScalarTokens(name).Symbol
+	}
+	return out
 }
 
 // BehaviorsUseLiteral reports whether a behavior's field is a string of
@@ -103,6 +118,9 @@ func pythonBehaviorType(shape behaviortypes.Shape, required bool) string {
 // pythonBehaviorValueType is the annotation of one value of a shape: a
 // string of listed values is a Literal of them.
 func pythonBehaviorValueType(shape behaviortypes.Shape) string {
+	if shape.Scalar != "" {
+		return codegen.BuildScalarTokens(shape.Scalar).Symbol
+	}
 	switch shape.Kind {
 	case behaviortypes.KindString:
 		if len(shape.Values) == 0 {

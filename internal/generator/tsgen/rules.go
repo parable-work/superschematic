@@ -213,7 +213,7 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 					continue
 				}
 				if shape, ok := narrowed.Fields[field.Name]; ok {
-					if rendered := renderNarrowed(shape.Schema, aliases, "  "); rendered != "unknown" {
+					if rendered := renderNarrowed(shape.Schema, aliases, schema.Scalars, "  "); rendered != "unknown" {
 						out.types[name][field.Field] = rendered
 					}
 				}
@@ -222,13 +222,13 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 			// token) is a member of the table's <Type>Preconditions, by its
 			// id, as the core's command keys it.
 			if narrowed.Preconditions != nil {
-				out.preconditions[name] = append(out.preconditions[name], ORMPrecondition{ID: use.ID, Behavior: use.Behavior, Type: renderNarrowed(narrowed.Preconditions, aliases, "  ")})
+				out.preconditions[name] = append(out.preconditions[name], ORMPrecondition{ID: use.ID, Behavior: use.Behavior, Type: renderNarrowed(narrowed.Preconditions, aliases, schema.Scalars, "  ")})
 			}
 			// A use whose behavior takes create parameters (Recurrence's
 			// recurrence) is a member of the table's <Type>CreateBehaviors, by its
 			// member, which the repository maps to its id (#729).
 			if narrowed.CreateParams != nil {
-				out.createBehaviors[name] = append(out.createBehaviors[name], ORMCreateBehavior{ID: use.ID, Member: member, Behavior: use.Behavior, Type: renderNarrowed(narrowed.CreateParams, aliases, "  ")})
+				out.createBehaviors[name] = append(out.createBehaviors[name], ORMCreateBehavior{ID: use.ID, Member: member, Behavior: use.Behavior, Type: renderNarrowed(narrowed.CreateParams, aliases, schema.Scalars, "  ")})
 			}
 			ormUse := ORMUse{ID: use.ID, Member: member, Behavior: use.Behavior, View: use.View}
 			for _, op := range use.Operations {
@@ -241,8 +241,8 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 				operation := ORMOperation{
 					Name:   op.Name,
 					Doc:    doc,
-					Params: renderNarrowed(narrowed.Params[op.Name], aliases, "      "),
-					Result: renderNarrowed(narrowed.Results[op.Name], aliases, "      "),
+					Params: renderNarrowed(narrowed.Params[op.Name], aliases, schema.Scalars, "      "),
+					Result: renderNarrowed(narrowed.Results[op.Name], aliases, schema.Scalars, "      "),
 				}
 				// An operation of the table as a whole takes no key (D104).
 				if op.Table {
@@ -267,12 +267,20 @@ var behaviorFieldBuiltins = []string{"string", "number", "boolean"}
 // renderNarrowed writes a narrowed JSON Schema as a TypeScript type at an
 // indent, each type the narrowing names written in place and each
 // description left out: unknown for a schema orm.ts cannot write without a
-// type it does not declare (a JSON object of no named members).
-func renderNarrowed(schema any, aliases map[string]any, indent string) string {
+// type it does not declare (a JSON object of no named members). Scalars the
+// schema declares render as T.<ScalarAlias>.
+func renderNarrowed(schema any, aliases map[string]any, scalars map[string]*ir.ScalarDef, indent string) string {
 	if schema == nil {
 		return "unknown"
 	}
-	r := behaviortypes.TSRenderer{}
+	r := behaviortypes.TSRenderer{
+		ScalarType: func(canonical string) string {
+			if scalars[canonical] == nil {
+				return ""
+			}
+			return "T." + codegen.BuildScalarTokens(canonical).Symbol
+		},
+	}
 	rendered := r.Render(inlineSchema(schema, aliases), indent)
 	if r.UsesJSONObject {
 		return "unknown"

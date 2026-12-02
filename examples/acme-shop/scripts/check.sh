@@ -258,7 +258,7 @@ columns() {
   awk -v table="$2" '
     $1 == "CREATE" && $2 == "TABLE" { name = $3; gsub(/"/, "", name); inside = (name == table); next }
     inside && /^\);/ { inside = 0 }
-    inside && $1 !~ /^(PRIMARY|FOREIGN|UNIQUE)$/ { column = $1; gsub(/[",]/, "", column); print column }
+    inside && $1 !~ /^(PRIMARY|FOREIGN|UNIQUE|CONSTRAINT)$/ { column = $1; gsub(/[",]/, "", column); print column }
   ' "$1" | sort
 }
 for table in user role session user_credential user_role_grant; do

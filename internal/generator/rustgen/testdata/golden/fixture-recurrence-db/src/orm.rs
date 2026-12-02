@@ -349,7 +349,7 @@ pub struct FilingRecurrenceCompleteResult {
     #[serde(default, rename = "completedByPrincipal", skip_serializing_if = "Option::is_none")]
     pub completed_by_principal: Option<String>,
     /// The wall date-time it falls due at.
-    pub due: String,
+    pub due: TemporalLocalDateTime,
     /// When it falls due, in epoch milliseconds.
     #[serde(rename = "dueAt")]
     pub due_at: i64,
@@ -423,7 +423,7 @@ pub struct FilingRecurrenceSkipResult {
     #[serde(default, rename = "completedByPrincipal", skip_serializing_if = "Option::is_none")]
     pub completed_by_principal: Option<String>,
     /// The wall date-time it falls due at.
-    pub due: String,
+    pub due: TemporalLocalDateTime,
     /// When it falls due, in epoch milliseconds.
     #[serde(rename = "dueAt")]
     pub due_at: i64,
@@ -496,7 +496,7 @@ pub struct FilingRecurrenceMoveOneResult {
     #[serde(default, rename = "completedByPrincipal", skip_serializing_if = "Option::is_none")]
     pub completed_by_principal: Option<String>,
     /// The wall date-time it falls due at.
-    pub due: String,
+    pub due: TemporalLocalDateTime,
     /// When it falls due, in epoch milliseconds.
     #[serde(rename = "dueAt")]
     pub due_at: i64,
@@ -584,7 +584,7 @@ pub struct FilingRecurrenceListOccurrencesResultItemsItem {
     #[serde(default, rename = "completedByPrincipal", skip_serializing_if = "Option::is_none")]
     pub completed_by_principal: Option<String>,
     /// The wall date-time it falls due at.
-    pub due: String,
+    pub due: TemporalLocalDateTime,
     /// When it falls due, in epoch milliseconds.
     #[serde(rename = "dueAt")]
     pub due_at: i64,

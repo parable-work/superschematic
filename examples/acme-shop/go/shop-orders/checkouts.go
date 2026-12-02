@@ -136,8 +136,8 @@ func (c *Checkouts) PayCheckout(ctx context.Context, id types.IdentityUUID) (*ty
 		AttemptId:    opened.Attempt,
 		IntentId:     intent.ID,
 		ClientSecret: intent.ClientSecret,
-		AmountCents:  types.GenericInt64(opened.Amount),
-		Currency:     opened.Currency,
+		AmountCents:  types.FinanceMoney(opened.Amount),
+		Currency:     types.FinanceCurrency(opened.Currency),
 	}, nil
 }
 
@@ -191,7 +191,7 @@ func (c *Checkouts) RequestRefund(ctx context.Context, id types.IdentityUUID, in
 	}
 	refund, err := c.DB.GetRefundRepository().CreateOne(ctx, &orm.RefundCreate{
 		Checkout:    db.Checkout{Id: &id},
-		AmountCents: db.GenericInt64(input.AmountCents),
+		AmountCents: db.FinanceMoney(input.AmountCents),
 		Reason:      input.Reason,
 	})
 	if err != nil {
@@ -202,7 +202,7 @@ func (c *Checkouts) RequestRefund(ctx context.Context, id types.IdentityUUID, in
 }
 
 func refundView(r *db.Refund) types.RefundView {
-	view := types.RefundView{Number: r.Number, Status: r.Status, AmountCents: types.GenericInt64(r.AmountCents), Reason: r.Reason}
+	view := types.RefundView{Number: r.Number, Status: r.Status, AmountCents: types.FinanceMoney(r.AmountCents), Reason: r.Reason}
 	if r.Id != nil {
 		view.Id = *r.Id
 	}
@@ -259,9 +259,12 @@ func (c *Checkouts) view(ctx context.Context, checkout *db.Checkout) (*types.Che
 		Status:   types.CheckoutStatus(checkout.Status),
 		Lines:    make([]types.CheckoutLineView, 0, len(lines)),
 		PickupAt: checkout.PickupAt,
-		DueCents: types.GenericInt64(count(checkout.PaymentsDue)),
-		Currency: checkout.PaymentsCurrency,
+		DueCents: types.FinanceMoney(count(checkout.PaymentsDue)),
 		Payment:  checkout.PaymentsState,
+	}
+	if checkout.PaymentsCurrency != "" {
+		currency := types.FinanceCurrency(checkout.PaymentsCurrency)
+		view.Currency = &currency
 	}
 	for _, item := range lines {
 		product, err := db.ParseIdentityUUID(item.Id)
@@ -273,7 +276,7 @@ func (c *Checkouts) view(ctx context.Context, checkout *db.Checkout) (*types.Che
 			line.Quantity = types.GenericInt64(*item.Quantity)
 		}
 		if item.UnitPrice != nil {
-			price := types.GenericInt64(*item.UnitPrice)
+			price := types.FinanceMoney(*item.UnitPrice)
 			line.UnitPriceCents = &price
 		}
 		view.Lines = append(view.Lines, line)
@@ -347,7 +350,7 @@ func placeOrder(ctx context.Context, database orm.DatabaseInterface, stock *stoc
 			Customer:        checkout.Customer,
 			PlacedAt:        db.TemporalDateTime(now),
 			ShippingAddress: address,
-			TotalCents:      db.GenericInt64(count(checkout.PaymentsDue)),
+			TotalCents:      db.FinanceMoney(count(checkout.PaymentsDue)),
 			CheckoutId:      &checkoutID,
 		})
 		if err != nil {
@@ -358,7 +361,7 @@ func placeOrder(ctx context.Context, database orm.DatabaseInterface, stock *stoc
 				Order:          db.Order{Id: order.Id},
 				Product:        db.Product{Id: &l.product},
 				Quantity:       db.GenericInt64(l.quantity),
-				UnitPriceCents: db.GenericInt64(l.price),
+				UnitPriceCents: db.FinanceMoney(l.price),
 			})
 			if err != nil {
 				return err

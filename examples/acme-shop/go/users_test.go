@@ -405,6 +405,20 @@ func (s *memoryStore) RevokeAPIKey(context.Context, string, string, time.Time) e
 	return identity.ErrNoAPIKeys
 }
 
+func (s *memoryStore) RotateAPIKey(context.Context, string, string, string, string, time.Time) (identity.APIKey, error) {
+	return identity.APIKey{}, identity.ErrNoAPIKeys
+}
+
+func (s *memoryStore) HasOAuth() bool { return false }
+
+func (s *memoryStore) FindOAuthToken(context.Context, string) (identity.OAuthTokenRecord, error) {
+	return identity.OAuthTokenRecord{}, identity.ErrNotFound
+}
+
+func (s *memoryStore) TouchOAuthGrant(context.Context, string, time.Time, time.Time) error {
+	return identity.ErrNoOAuth
+}
+
 func (s *memoryStore) HasRoles() bool { return true }
 
 func (s *memoryStore) UserRoles(_ context.Context, userID string) ([]identity.Role, error) {
@@ -496,6 +510,24 @@ func (s *memoryStore) RevokeRole(_ context.Context, userID, roleID string) error
 	}
 	s.grants[userID] = slices.DeleteFunc(s.grants[userID], func(r string) bool { return r == roleID })
 	return nil
+}
+
+func (s *memoryStore) HasRoleProposals() bool { return false }
+
+func (s *memoryStore) CreateRoleProposal(context.Context, identity.NewRoleProposal) (identity.RoleProposal, error) {
+	return identity.RoleProposal{}, identity.ErrNoRoleProposals
+}
+
+func (s *memoryStore) ListRoleProposals(context.Context, string) ([]identity.RoleProposal, error) {
+	return nil, identity.ErrNoRoleProposals
+}
+
+func (s *memoryStore) ApproveRoleProposal(context.Context, string, string, time.Time) (identity.RoleProposal, error) {
+	return identity.RoleProposal{}, identity.ErrNoRoleProposals
+}
+
+func (s *memoryStore) DenyRoleProposal(context.Context, string, string, time.Time) (identity.RoleProposal, error) {
+	return identity.RoleProposal{}, identity.ErrNoRoleProposals
 }
 
 // Bootstrap creates a role, a user who holds it and the grant at once, and

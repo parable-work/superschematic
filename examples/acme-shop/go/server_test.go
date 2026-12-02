@@ -129,7 +129,7 @@ func TestTheSDKCallsTheGeneratedServer(t *testing.T) {
 		t.Fatalf("GetProduct of a missing product: %v", err)
 	}
 
-	// The SDK checks the input before it sends it: priceCents has { min: 0 }.
+	// The SDK checks the input before it sends it: priceCents is Finance.Money (non-negative).
 	_, err = client.ProductNamespace.CreateProduct(ctx, types.CreateProductInput{Sku: "tea", Name: "Tea", PriceCents: -1})
 	var invalid *sdk.ValidationError
 	if !errors.As(err, &invalid) {

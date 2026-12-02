@@ -1,4 +1,4 @@
-import { Contact, Generic, Identity, Temporal } from "superscalar";
+import { Contact, Finance, Identity, Temporal } from "superscalar";
 import { Default, Nullable, Validate } from "@superschematic/schema";
 import { AutoGenerate, User as UserTrait, UserRole, key, searchField, unique } from "@superschematic/db";
 
@@ -50,7 +50,7 @@ export abstract class Product extends Auditable {
   @searchField
   name: Identity.Name;
 
-  priceCents: Generic.Int64;
+  priceCents: Finance.Money;
 
   inStock: Default<boolean, true>;
 

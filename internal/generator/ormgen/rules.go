@@ -838,7 +838,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			alias.Doc = strings.ReplaceAll(alias.Doc, behaviortypes.An(base)+"'s", named)
 			aliases[i] = alias
 		}
-		b := newGoTypeBuilder(aliases)
+		b := newGoTypeBuilder(aliases, schema.Scalars)
 		ru := RepositoryUse{
 			ID:        use.ID,
 			Behavior:  use.Behavior,
@@ -944,14 +944,15 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 // the path to it.
 type goTypeBuilder struct {
 	aliases map[string]behaviortypes.Alias
+	scalars map[string]*ir.ScalarDef
 	order   []string
 	enums   []GoEnum
 	structs []GoStruct
 	named   map[string]bool
 }
 
-func newGoTypeBuilder(aliases []behaviortypes.Alias) *goTypeBuilder {
-	b := &goTypeBuilder{aliases: map[string]behaviortypes.Alias{}, named: map[string]bool{}}
+func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.ScalarDef) *goTypeBuilder {
+	b := &goTypeBuilder{aliases: map[string]behaviortypes.Alias{}, scalars: scalars, named: map[string]bool{}}
 	for _, alias := range aliases {
 		b.aliases[alias.Name] = alias
 		b.order = append(b.order, alias.Name)
@@ -1014,6 +1015,12 @@ func (b *goTypeBuilder) typeOf(schema any, name, doc string) (goType string, isS
 			return "*" + t
 		}
 		return t
+	}
+	if scalar, ok := s[behaviortypes.ScalarKey].(string); ok && scalar != "" && b.scalars[scalar] != nil {
+		switch kinds[0] {
+		case "string", "integer", "number", "boolean":
+			return pointer("types." + codegen.BuildScalarTokens(scalar).Symbol), false, nil
+		}
 	}
 	switch kinds[0] {
 	case "string":

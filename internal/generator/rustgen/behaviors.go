@@ -5,8 +5,15 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 )
+
+// BehaviorsUseScalars reports whether behaviors.rs holds a field typed by a
+// schema scalar, and so imports crate::scalars::*.
+func (o *ModuleOutput) BehaviorsUseScalars() bool {
+	return len(behaviortypes.UsedScalars(o.Behaviors)) > 0
+}
 
 // checkBehaviorNames refuses two members of a behaviors struct that one
 // snake_case field name would take, as MemberName's PascalCase names
@@ -86,6 +93,9 @@ func rustShapeType(shape behaviortypes.Shape, required bool, json string) string
 
 // rustShapeValueType is the Rust type of one value of a shape.
 func rustShapeValueType(shape behaviortypes.Shape, json string) string {
+	if shape.Scalar != "" {
+		return codegen.BuildScalarTokens(shape.Scalar).Symbol
+	}
 	switch shape.Kind {
 	case behaviortypes.KindString:
 		return "String"

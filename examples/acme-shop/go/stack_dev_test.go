@@ -349,7 +349,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartCheckout: %v", err)
 	}
-	if started.Status != orderstypes.CheckoutStatus_Held || started.DueCents != 900 || started.Currency != "GBP" {
+	if started.Status != orderstypes.CheckoutStatus_Held || started.DueCents != 900 || started.Currency == nil || *started.Currency != "GBP" {
 		t.Fatalf("StartCheckout returned %+v", started)
 	}
 	if level, err := anyone.StockNamespace.GetStock(ctx, product.Id.String()); err != nil || level.Held != 2 || level.Available != 1 {
@@ -599,13 +599,13 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	}
 	price := 1_000_000 + n%1_000_000
 	oolong, err := products.ProductNamespace.CreateProduct(ctx, apitypes.CreateProductInput{
-		Sku: apitypes.IdentitySlug(fmt.Sprintf("oolong-tea-%d", n)), Name: "Oolong tea", PriceCents: apitypes.GenericInt64(price),
+		Sku: apitypes.IdentitySlug(fmt.Sprintf("oolong-tea-%d", n)), Name: "Oolong tea", PriceCents: apitypes.FinanceMoney(price),
 	})
 	if err != nil {
 		t.Fatalf("CreateProduct of the oolong: %v", err)
 	}
 	dark, err := products.ProductNamespace.CreateProduct(ctx, apitypes.CreateProductInput{
-		Sku: apitypes.IdentitySlug(fmt.Sprintf("dark-tea-%d", n)), Name: "Dark tea", PriceCents: apitypes.GenericInt64(price + 1),
+		Sku: apitypes.IdentitySlug(fmt.Sprintf("dark-tea-%d", n)), Name: "Dark tea", PriceCents: apitypes.FinanceMoney(price + 1),
 	})
 	if err != nil {
 		t.Fatalf("CreateProduct of the dark tea: %v", err)
@@ -949,10 +949,10 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	// pages of one (D60, amended), and searched by name, the search a
 	// product picker finds them by. A cursor of the pages by name is
 	// refused by a page by price: the router binds each cursor to its sort.
-	pricesOf := func(sort string) []orderstypes.GenericInt64 {
+	pricesOf := func(sort string) []orderstypes.FinanceMoney {
 		t.Helper()
 		query := &ordersns.ProductCatalogListProductsQueryParams{Ids: ours.Ids, Sort: &sort}
-		var prices []orderstypes.GenericInt64
+		var prices []orderstypes.FinanceMoney
 		for listed, err := range catalog.ProductCatalogNamespace.ListProductsAll(ctx, query, orderspages.PageRequest{Limit: 1}) {
 			if err != nil {
 				t.Fatalf("ListProductsAll by %s: %v", sort, err)
@@ -961,10 +961,10 @@ func TestStackDevRunsTheShop(t *testing.T) {
 		}
 		return prices
 	}
-	if got := pricesOf("priceCents"); !slices.Equal(got, []orderstypes.GenericInt64{350, 450}) {
+	if got := pricesOf("priceCents"); !slices.Equal(got, []orderstypes.FinanceMoney{350, 450}) {
 		t.Fatalf("the products by price = %v, want 350 then 450", got)
 	}
-	if got := pricesOf("-priceCents"); !slices.Equal(got, []orderstypes.GenericInt64{450, 350}) {
+	if got := pricesOf("-priceCents"); !slices.Equal(got, []orderstypes.FinanceMoney{450, 350}) {
 		t.Fatalf("the products by price, the dearest first = %v, want 450 then 350", got)
 	}
 	black := "BLACK"
@@ -1115,9 +1115,9 @@ func TestStackDevRunsTheShop(t *testing.T) {
 		t.Fatalf("staff's orders by total, the largest first = %+v, want every one of %d in that order", largest, len(everyone))
 	}
 	for _, order := range largest {
-		var lines orderstypes.GenericInt64
+		var lines orderstypes.FinanceMoney
 		for _, line := range order.Lines {
-			lines += line.Quantity * line.UnitPriceCents
+			lines += orderstypes.FinanceMoney(line.Quantity) * line.UnitPriceCents
 		}
 		if order.TotalCents != lines {
 			t.Fatalf("order %s's total is %d, and its lines sum to %d", order.Id, order.TotalCents, lines)

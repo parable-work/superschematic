@@ -1,4 +1,4 @@
-import { Identity } from "superscalar";
+import { Finance, Identity } from "superscalar";
 import {
   Authenticated,
   FilterBy,
@@ -18,7 +18,7 @@ export abstract class ProductView {
   id: Identity.UUID;
   sku: Identity.Slug;
   name: Identity.Name;
-  priceCents: number;
+  priceCents: Finance.Money;
   inStock: boolean;
   variants: string[][];
 }
@@ -26,7 +26,7 @@ export abstract class ProductView {
 export abstract class CreateProductInput {
   sku: Identity.Slug;
   name: Identity.Name;
-  priceCents: number;
+  priceCents: Finance.Money;
   // One inner list of option values per variant.
   variants: string[][];
 }

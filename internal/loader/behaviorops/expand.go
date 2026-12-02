@@ -700,6 +700,13 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 	if len(kinds) > 1 {
 		return b.json(), nullable
 	}
+	if scalar, ok := s[behaviortypes.ScalarKey].(string); ok && scalar != "" {
+		switch kinds[0] {
+		case "string", "integer", "number", "boolean":
+			b.useScalar(scalar)
+			return ir.TypeRef{Name: scalar}, nullable
+		}
+	}
 	switch kinds[0] {
 	case "string":
 		return ir.TypeRef{Name: "string"}, nullable
@@ -789,6 +796,9 @@ func (b *builder) enum(name, comment string, values []string) {
 func validations(fd *ir.FieldDef, node any) {
 	s, ok := node.(map[string]any)
 	if !ok || fd.TypeRef.IsArray || fd.TypeRef.IsMap {
+		return
+	}
+	if scalar, _ := s[behaviortypes.ScalarKey].(string); scalar != "" {
 		return
 	}
 	switch fd.TypeRef.Name {

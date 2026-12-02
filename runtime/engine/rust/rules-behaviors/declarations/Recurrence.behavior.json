@@ -518,7 +518,9 @@
           },
           "due": {
             "description": "The wall date-time it falls due at.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -653,7 +655,9 @@
           },
           "due": {
             "description": "The wall date-time it falls due at.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -790,7 +794,9 @@
           },
           "due": {
             "description": "The wall date-time it falls due at.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -939,7 +945,9 @@
                 },
                 "due": {
                   "description": "The wall date-time it falls due at.",
-                  "type": "string"
+                  "maxLength": 40,
+                  "type": "string",
+                  "x-superschematic-scalar": "Temporal.LocalDateTime"
                 },
                 "dueAt": {
                   "description": "When it falls due, in epoch milliseconds.",
@@ -1033,7 +1041,9 @@
         "properties": {
           "due": {
             "description": "The wall date-time it falls due at, after the adjustment.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -1065,7 +1075,9 @@
         "properties": {
           "due": {
             "description": "The wall date-time it falls due at, after the adjustment.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -1097,7 +1109,9 @@
         "properties": {
           "due": {
             "description": "The wall date-time it falls due at, after the adjustment.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",
@@ -1129,7 +1143,9 @@
         "properties": {
           "due": {
             "description": "The wall date-time it falls due at, after the adjustment.",
-            "type": "string"
+            "maxLength": 40,
+            "type": "string",
+            "x-superschematic-scalar": "Temporal.LocalDateTime"
           },
           "dueAt": {
             "description": "When it falls due, in epoch milliseconds.",

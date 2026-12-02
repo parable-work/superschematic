@@ -16,6 +16,10 @@ import (
 // generators: the parity vector resolves it first.
 const RefKey = "$ts"
 
+// ScalarKey is the JSON Schema keyword that names a superscalar scalar on a
+// behavior's schema (tsreader's behavior_schema.go).
+const ScalarKey = "x-superschematic-scalar"
+
 // JSONObjectType is the client's type of a JSON object whose members the
 // schema does not name.
 const JSONObjectType = "JSONObject"
@@ -28,10 +32,13 @@ var TSIdentifier = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 // Readonly marks every property, index signature and array it writes
 // readonly, as an authoring package's config types are: a readonly array
 // is not assignable to a mutable one, so a type that holds such a config
-// must be readonly too.
+// must be readonly too. ScalarType, when set, maps a node's
+// x-superschematic-scalar canonical name to a TypeScript type expression;
+// returning "" falls back to the schema's JSON type.
 type TSRenderer struct {
 	UsesJSONObject bool
 	Readonly       bool
+	ScalarType     func(canonical string) string
 }
 
 // modifier is the readonly modifier a property or an index signature
@@ -122,19 +129,40 @@ func (r *TSRenderer) renderObjectSchema(s map[string]any, indent string) string 
 			return "unknown"
 		}
 	}
+	scalarType := ""
+	if r.ScalarType != nil {
+		if scalar, ok := s[ScalarKey].(string); ok && scalar != "" {
+			scalarType = r.ScalarType(scalar)
+		}
+	}
 	parts := make([]string, 0, len(types))
 	for _, t := range types {
 		switch t {
-		case "string", "boolean", "null":
+		case "string", "boolean":
+			if scalarType != "" {
+				parts = append(parts, scalarType)
+			} else {
+				parts = append(parts, t)
+			}
+		case "null":
 			parts = append(parts, t)
 		case "integer", "number":
-			parts = append(parts, "number")
+			if scalarType != "" {
+				parts = append(parts, scalarType)
+			} else {
+				parts = append(parts, "number")
+			}
 		case "array":
 			parts = append(parts, r.arrayOf(r.Render(itemsOf(s), indent)))
 		case "object":
 			parts = append(parts, r.object(s, indent))
 		default:
 			parts = append(parts, "unknown")
+		}
+	}
+	if scalarType != "" {
+		if nullable, _ := s["nullable"].(bool); nullable {
+			parts = append(parts, "null")
 		}
 	}
 	return TSUnion(parts)
@@ -266,7 +294,7 @@ func (r *TSRenderer) inlineObject(properties map[string]any, names []string, req
 		if DescriptionOf(properties[name]) != "" {
 			return "", false
 		}
-		probe := TSRenderer{Readonly: r.Readonly}
+		probe := TSRenderer{Readonly: r.Readonly, ScalarType: r.ScalarType}
 		rendered := probe.Render(properties[name], "")
 		if strings.Contains(rendered, "\n") {
 			return "", false
