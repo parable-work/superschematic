@@ -32,8 +32,10 @@ type AccountRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *AccountCreate) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*AccountCreate) ([]*types.Account, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate) (*types.Account, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *AccountUpdate) (*types.Account, error)
 	UpdateMany(ctx context.Context, filter *AccountFilter, update *AccountUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *AccountFilter) (int, error)
 	Pool() AccountPoolOperations
 	Budget() AccountBudgetOperations
@@ -255,11 +257,19 @@ func (r *NoOpAccountRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpAccountRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *AccountUpdate) (*types.Account, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpAccountRepository) UpdateMany(_ context.Context, _ *AccountFilter, _ *AccountUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpAccountRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpAccountRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

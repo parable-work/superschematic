@@ -215,6 +215,7 @@ fn the_declaration_is_the_files() {
             .veto("not_configured")
             .veto("backing_off")
             .veto("throttled")
+            .require("Workflow")
     );
     assert_eq!(LIMITS_TYPES, ["Generic.JSON"]);
 }
@@ -537,11 +538,11 @@ fn the_config_is_held_to_the_type() {
         ))
     )
     .is_ok());
-    // A type with no Workflow is refused in flow.rs's words.
+    // A type with no Workflow is refused by the core's requires check.
     let bare = TypeSpec::new("Job").with(UseSpec::on_type("Retries", base(json!({}))));
     assert_eq!(
         rule(&core, &bare, "Retries"),
-        "it reads the status of Workflow, which the type does not list"
+        "type Job: behavior Retries requires behavior Workflow, which the type does not list"
     );
 }
 

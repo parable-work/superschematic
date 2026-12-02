@@ -2332,6 +2332,18 @@ func (r *BookingRepository) CreateMany(ctx context.Context, inputs []*BookingCre
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *BookingRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *BookingUpdate) (*types.Booking, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Booking row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *BookingRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *BookingUpdate) (*types.Booking, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *BookingRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *BookingUpdate, expectedVersion *int64) (*types.Booking, error) {
 	if update == nil {
 		update = &BookingUpdate{}
 	}
@@ -2345,7 +2357,7 @@ func (r *BookingRepository) UpdateOne(ctx context.Context, id types.IdentityUUID
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Booking", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Booking", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Booking", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2422,8 +2434,20 @@ func (r *BookingRepository) UpdateMany(ctx context.Context, filter *BookingFilte
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *BookingRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Booking row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *BookingRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *BookingRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Booking", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Booking", id)
 		}

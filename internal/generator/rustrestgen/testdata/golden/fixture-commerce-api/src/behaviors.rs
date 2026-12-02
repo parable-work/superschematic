@@ -340,6 +340,12 @@ pub const RULES_LAYOUT: &str = r#"{
               "field": "stockHeld",
               "column": "stock_held",
               "type": "Generic.Int64"
+            },
+            {
+              "name": "low",
+              "field": "stockLow",
+              "column": "stock_low",
+              "type": "boolean"
             }
           ],
           "operations": [

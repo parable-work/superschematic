@@ -277,7 +277,7 @@ func (t ChangeTrigger) FunctionSQL() string {
 	b.WriteString(insert("NEW", ir.EnqueueOnUpdate, t.pgImage("OLD"), t.pgImage("NEW")))
 	b.WriteString("  ELSE\n")
 	b.WriteString(insert("OLD", ir.EnqueueOnDelete, t.pgImage("OLD"), "NULL"))
-	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
 	return b.String()
 }
 

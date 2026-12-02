@@ -8,6 +8,18 @@ import (
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 	rules "{{ $.Naming.RulesGoModule }}"
 )
+{{- if .HasBehaviorPermissions }}
+
+// behaviorPermissions are the permissions named by this API's catalog and
+// behavior configs. When a custom permission matcher is active on the
+// request context, principalCaller expands the caller's permissions against
+// this list so the behaviors' core sees the custom matcher's decisions.
+var behaviorPermissions = []string{
+{{- range .BehaviorPermissions }}
+	{{ printf "%q" . }},
+{{- end }}
+}
+{{- end }}
 
 // principalCaller is the request's end user as the behaviors' core takes
 // a caller, holding permissions (D156, D158, D200), as the TypeScript and
@@ -16,6 +28,11 @@ import (
 // run it is; and how the auth step verified it for the call, when its
 // session signed in, which an Approvals requirement's proof reads.
 func principalCaller(ctx context.Context, permissions []string) rules.Caller {
+{{- if .HasBehaviorPermissions }}
+	if matcher := runtimesession.GetMatcher(ctx); matcher != nil {
+		permissions = runtimesession.ExpandPermissions(runtimesession.GetRoles(ctx), permissions, behaviorPermissions, matcher)
+	}
+{{- end }}
 	caller := rules.Caller{Subject: runtimesession.GetPrincipalID(ctx), Permissions: permissions}
 	principal := runtimesession.GetCaller(ctx)
 	if kind := string(principal.Kind); kind != "" && kind != "user" {

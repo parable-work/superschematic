@@ -2238,6 +2238,18 @@ func (r *NoteRepository) CreateMany(ctx context.Context, inputs []*NoteCreate) (
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate) (*types.Note, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Note row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *NoteRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *NoteUpdate) (*types.Note, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *NoteRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate, expectedVersion *int64) (*types.Note, error) {
 	if update == nil {
 		update = &NoteUpdate{}
 	}
@@ -2251,7 +2263,7 @@ func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Note", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Note", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Note", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2337,11 +2349,23 @@ func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, upd
 // deleted. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *NoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion soft deletes a single Note row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *NoteRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *NoteRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	if !HasUserID(ctx) {
 		return ErrNoUserInContext
 	}
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		opts.SoftDelete = map[string]any{"deleted_at": time.Now()}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Note", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Note", id)

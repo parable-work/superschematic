@@ -1,4 +1,4 @@
-import type { Principal } from './auth.js';
+import type { PermissionMatcher, Principal } from './auth.js';
 import type { ParamSpec } from './params.js';
 import type { ServiceCaller } from './serviceauth.js';
 import type { OperationIdempotency } from './idempotency.js';
@@ -577,4 +577,8 @@ export interface RequestContext {
    * router has no service authenticator.
    */
   serviceCaller: ServiceCaller | null;
+  /** Custom permission matcher configured on the router, when any. */
+  readonly permissionMatcher?: PermissionMatcher;
+  /** Catalog of permissions named by the API's operations and behaviors, when any. */
+  readonly behaviorPermissions?: readonly string[];
 }

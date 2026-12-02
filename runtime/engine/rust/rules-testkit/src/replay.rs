@@ -434,9 +434,6 @@ const LINKS_REFUSAL: &str = "the engine's refusal names its Links; a table's lin
 const LINKS_OWN: &str =
     "Links' own validation, which a relation's foreign key holds on a table (D103)";
 
-/// Why a define the engine's requires check refuses is not compared.
-const REQUIRES_REFUSAL: &str = "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)";
-
 /// Why an events.read whose log the core's cannot map is not compared.
 const EVENTS_UNMAPPED: &str = "a read of the engine's event log that holds what a table's writes do not: a Links operation, which a table writes as an update of its relation's column, or a move a rule made, which a change command writes as an update of the row's owned fields (D103)";
 
@@ -462,7 +459,7 @@ const VALUES_REASON: &str = "its engine keeps large values in a value store, whi
 
 /// Why a list that filters on a field a behavior computes at a read is not
 /// compared.
-const COMPUTED_FILTER: &str = "a list filtered on a field a behavior computes at a read (Stock.low), which a table holds no column of: a table's list filters its columns (D103's step 4)";
+const COMPUTED_FILTER: &str = "a list filtered on a field a behavior computes at a read, which a table holds no column of: a table's list filters its columns (D103's step 4)";
 
 /// Why a step whose refusal's reason names the engine's namespace is not
 /// compared.
@@ -1770,9 +1767,6 @@ impl<'r> Run<'r> {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if message.contains(" requires behavior ") {
-                return Done::Skipped(REQUIRES_REFUSAL.to_owned());
-            }
             if message.contains("no implementation registered") {
                 return Done::Skipped(NO_IMPLEMENTATION.to_owned());
             }

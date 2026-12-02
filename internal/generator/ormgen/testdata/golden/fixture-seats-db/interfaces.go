@@ -32,8 +32,10 @@ type ProblemRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *ProblemCreate) (*types.Problem, error)
 	CreateMany(ctx context.Context, inputs []*ProblemCreate) ([]*types.Problem, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ProblemUpdate) (*types.Problem, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *ProblemUpdate) (*types.Problem, error)
 	UpdateMany(ctx context.Context, filter *ProblemFilter, update *ProblemUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *ProblemFilter) (int, error)
 	Seats() ProblemSeatsOperations
 	Status() ProblemStatusOperations
@@ -60,8 +62,10 @@ type SandboxRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *SandboxCreate) (*types.Sandbox, error)
 	CreateMany(ctx context.Context, inputs []*SandboxCreate) ([]*types.Sandbox, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *SandboxUpdate) (*types.Sandbox, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *SandboxUpdate) (*types.Sandbox, error)
 	UpdateMany(ctx context.Context, filter *SandboxFilter, update *SandboxUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *SandboxFilter) (int, error)
 	Status() SandboxStatusOperations
 	Observed() SandboxObservedOperations
@@ -278,11 +282,19 @@ func (r *NoOpProblemRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpProblemRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *ProblemUpdate) (*types.Problem, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpProblemRepository) UpdateMany(_ context.Context, _ *ProblemFilter, _ *ProblemUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpProblemRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpProblemRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -392,11 +404,19 @@ func (r *NoOpSandboxRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpSandboxRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *SandboxUpdate) (*types.Sandbox, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpSandboxRepository) UpdateMany(_ context.Context, _ *SandboxFilter, _ *SandboxUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpSandboxRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpSandboxRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

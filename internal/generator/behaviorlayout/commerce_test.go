@@ -32,7 +32,7 @@ func TestLayoutOfStockAndHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `[{"name":"onHand","field":"stockOnHand","column":"stock_on_hand","type":"Generic.Int64"},{"name":"held","field":"stockHeld","column":"stock_held","type":"Generic.Int64"}]`; string(owned) != want {
+	if want := `[{"name":"onHand","field":"stockOnHand","column":"stock_on_hand","type":"Generic.Int64"},{"name":"held","field":"stockHeld","column":"stock_held","type":"Generic.Int64"},{"name":"low","field":"stockLow","column":"stock_low","type":"boolean"}]`; string(owned) != want {
 		t.Errorf("Stock's fields = %s, want %s", owned, want)
 	}
 	var tables []string

@@ -1,4 +1,4 @@
-import { unwrapPrincipal, type Authenticator, type Principal } from '../auth.js';
+import { unwrapPrincipal, type Authenticator, type PermissionMatcher, type Principal } from '../auth.js';
 import type { RequestContext } from '../operation.js';
 import { requestHost } from './crossorigin.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
@@ -88,11 +88,16 @@ export function identityRouterOptions<
     readonly authenticate?: Authenticator;
     readonly identity?: IdentityService;
     readonly wrapAuthenticate?: (inner: Authenticator) => Authenticator;
+    readonly permissionMatcher?: PermissionMatcher;
   },
 >(
   options: O,
   who = 'buildRouter'
-): Omit<O, 'authenticate' | 'wrapAuthenticate'> & { readonly identity: IdentityService; readonly authenticate: Authenticator } {
+): Omit<O, 'authenticate' | 'wrapAuthenticate'> & {
+  readonly identity: IdentityService;
+  readonly authenticate: Authenticator;
+  readonly permissionMatcher?: PermissionMatcher;
+} {
   const identity = options?.identity;
   if (identity === undefined || identity === null || typeof identity.authenticate !== 'function') {
     throw new TypeError(`${who}: options.identity is required: the API's authDb has a User table, so the identity service authenticates every route (D50)`);
@@ -106,5 +111,11 @@ export function identityRouterOptions<
   const inner = identityAuthenticator(identity);
   const authenticate = options.wrapAuthenticate ? options.wrapAuthenticate(inner) : inner;
   const { authenticate: _auth, wrapAuthenticate: _wrap, ...rest } = options;
-  return { ...rest, identity, authenticate };
+  const permissionMatcher = options.permissionMatcher ?? identity.permissionMatcher;
+  return {
+    ...rest,
+    identity,
+    authenticate,
+    ...(permissionMatcher !== undefined ? { permissionMatcher } : {}),
+  };
 }

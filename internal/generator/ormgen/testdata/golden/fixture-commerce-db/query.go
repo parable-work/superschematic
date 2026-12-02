@@ -644,6 +644,7 @@ type InventoryFields struct {
 	ReorderAt   bool
 	StockOnHand bool
 	StockHeld   bool
+	StockLow    bool
 	Version     bool
 }
 
@@ -669,6 +670,9 @@ func (f InventoryFields) ToStringSlice() []string {
 	if f.StockHeld {
 		fields = append(fields, "stock_held")
 	}
+	if f.StockLow {
+		fields = append(fields, "stock_low")
+	}
 	if f.Version {
 		fields = append(fields, "_version")
 	}
@@ -692,6 +696,7 @@ func (InventoryFields) All() InventoryFields {
 		ReorderAt:   true,
 		StockOnHand: true,
 		StockHeld:   true,
+		StockLow:    true,
 		Version:     true,
 	}
 }
@@ -712,6 +717,7 @@ func (InventoryFields) WithoutAudit() InventoryFields {
 		ReorderAt:   true,
 		StockOnHand: true,
 		StockHeld:   true,
+		StockLow:    true,
 		Version:     true,
 	}
 }
@@ -726,6 +732,7 @@ const (
 	InventoryOrderByReorderAt   InventoryOrderByField = "reorder_at"
 	InventoryOrderByStockOnHand InventoryOrderByField = "stock_on_hand"
 	InventoryOrderByStockHeld   InventoryOrderByField = "stock_held"
+	InventoryOrderByStockLow    InventoryOrderByField = "stock_low"
 	InventoryOrderByVersion     InventoryOrderByField = "_version"
 )
 
@@ -1419,6 +1426,7 @@ type InventoryFilter struct {
 	ReorderAt   *Int64Filter
 	StockOnHand *Int64Filter
 	StockHeld   *Int64Filter
+	StockLow    *BoolFilter
 	Version     *Int64Filter
 	// Checkouts keeps the rows that some Checkout row the filter
 	// finds points at by its wrap (D108, D180): one condition, the key
@@ -1850,6 +1858,43 @@ func (f *InventoryFilter) conditions(args *[]interface{}, paramOffset int) []str
 				conditions = append(conditions, `inventory.stock_held IS NULL`)
 			} else {
 				conditions = append(conditions, `inventory.stock_held IS NOT NULL`)
+			}
+		}
+	}
+	if f.StockLow != nil {
+		if f.StockLow.Eq != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`inventory.stock_low = $%d`, paramNum))
+			*args = append(*args, *f.StockLow.Eq)
+		}
+		if f.StockLow.Ne != nil {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf(`inventory.stock_low IS DISTINCT FROM $%d`, paramNum))
+			*args = append(*args, *f.StockLow.Ne)
+		}
+		if len(f.StockLow.In) > 0 {
+			placeholders := make([]string, len(f.StockLow.In))
+			for i, value := range f.StockLow.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`inventory.stock_low IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.StockLow.NotIn) > 0 {
+			placeholders := make([]string, len(f.StockLow.NotIn))
+			for i, value := range f.StockLow.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, value)
+			}
+			conditions = append(conditions, fmt.Sprintf(`(inventory.stock_low IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		if f.StockLow.IsNull != nil {
+			if *f.StockLow.IsNull {
+				conditions = append(conditions, `inventory.stock_low IS NULL`)
+			} else {
+				conditions = append(conditions, `inventory.stock_low IS NOT NULL`)
 			}
 		}
 	}

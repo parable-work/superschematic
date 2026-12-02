@@ -684,6 +684,9 @@ func viewOf(read map[string]json.RawMessage, typeName, useID string) (map[string
 // of the row wraps ErrNotFound as well as the refusal, as the repository's
 // own statements return ErrNotFound.
 func behaviorNotFound(err error, typeName string, id any) error {
+	if errors.Is(err, rules.ErrVersionConflict) {
+		return fmt.Errorf("%s: %w", typeName, ErrVersionConflict)
+	}
 	if rules.IsNotFound(err) {
 		return fmt.Errorf("%w: %s %v: %w", ErrNotFound, typeName, id, err)
 	}

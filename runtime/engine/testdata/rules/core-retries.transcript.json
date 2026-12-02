@@ -26406,6 +26406,82 @@
         },
         {
           "kind": "check",
+          "step": 9,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Job",
+            "uses": [
+              {
+                "behavior": "Retries",
+                "config": {
+                  "classes": {
+                    "timeout": {
+                      "attempts": 3
+                    },
+                    "invalid": {
+                      "attempts": 2
+                    },
+                    "rejected": "terminal"
+                  },
+                  "totalAttempts": 4,
+                  "exhaustedState": "failed"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "output",
+                "type": "string"
+              },
+              {
+                "name": "report",
+                "type": "Generic.JSON"
+              },
+              {
+                "name": "caps",
+                "type": "Generic.JSON"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600008,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Job: behavior Retries requires behavior Workflow, which the type does not list",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Retries",
+                    "index": 0,
+                    "behavior": "Retries",
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Job: behavior Retries requires behavior Workflow, which the type does not list"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
           "step": 10,
           "call": "schemas.define",
           "database": "{{dir:1}}/engine.db",
@@ -26603,11 +26679,6 @@
           "step": 1,
           "call": "open",
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
-        },
-        {
-          "step": 9,
-          "call": "schemas.define",
-          "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
         }
       ]
     },

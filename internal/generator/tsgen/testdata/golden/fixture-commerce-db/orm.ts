@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -256,6 +256,7 @@ export interface InventoryRow {
   reorderAt: T.GenericInt64 | null;
   stockOnHand: T.GenericInt64 | null;
   stockHeld: T.GenericInt64 | null;
+  stockLow: boolean | null;
   _version: number;
 }
 
@@ -282,6 +283,7 @@ export interface InventoryFilter {
   reorderAt?: NumberFilter<T.GenericInt64> & NullFilter;
   stockOnHand?: NumberFilter<T.GenericInt64> & NullFilter;
   stockHeld?: NumberFilter<T.GenericInt64> & NullFilter;
+  stockLow?: BoolFilter & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows a Checkout row's wrap points at, or none does. */
   referencedByCheckoutWrap?: ReferencedByFilter;
@@ -292,7 +294,7 @@ export interface InventoryFilter {
 }
 
 /** The members findOne and findMany order rows of Inventory by. */
-export type InventoryOrderField = "id" | "title" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld" | "_version";
+export type InventoryOrderField = "id" | "title" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld" | "stockLow" | "_version";
 
 /** The members findPage orders rows of Inventory by (D60, amended); ties break by id. */
 export type InventorySortField = "id" | "title" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld";
@@ -464,15 +466,16 @@ export const inventoryTable: TableDefinition = {
     { name: "reorderAt", column: "reorder_at", field: "reorderAt", qualified: "inventory.reorder_at", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "stockOnHand", column: "stock_on_hand", field: "stockOnHand", qualified: "inventory.stock_on_hand", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "stockHeld", column: "stock_held", field: "stockHeld", qualified: "inventory.stock_held", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "stockLow", column: "stock_low", field: "stockLow", qualified: "inventory.stock_low", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "_version", column: "_version", field: "_version", qualified: "inventory._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\"",
-    qualifiedColumns: "\"inventory\".\"id\", \"inventory\".\"title\", \"inventory\".\"price_cents\", \"inventory\".\"reorder_at\", \"inventory\".\"stock_on_hand\", \"inventory\".\"stock_held\", \"inventory\".\"_version\"",
+    columns: "\"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\"",
+    qualifiedColumns: "\"inventory\".\"id\", \"inventory\".\"title\", \"inventory\".\"price_cents\", \"inventory\".\"reorder_at\", \"inventory\".\"stock_on_hand\", \"inventory\".\"stock_held\", \"inventory\".\"stock_low\", \"inventory\".\"_version\"",
     selectColumn: "\"inventory\".\"%s\"",
-    getOne: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE id = $1",
+    getOne: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE id = $1",
     getOneFields: "SELECT %s FROM inventory WHERE id = $1",
-    getMany: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -490,18 +493,18 @@ export const inventoryTable: TableDefinition = {
     insert: "INSERT INTO inventory (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO inventory (%s) VALUES %s RETURNING %s",
     update: "UPDATE inventory SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\"",
+    returning: " RETURNING \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\"",
     updateMany: "UPDATE inventory SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM inventory WHERE id = $1",
     deleteMany: "DELETE FROM inventory%s",
   },
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE (id) IN (%s)" },
   },
   referencedBy: [
     { filter: "referencedByCheckoutWrap", probe: "SELECT 1 FROM checkout WHERE checkout.wrap_id = inventory.id" },
@@ -839,6 +842,12 @@ export const fixtureCommerceDbRules: RulesLayout = {
               "field": "stockHeld",
               "column": "stock_held",
               "type": "Generic.Int64"
+            },
+            {
+              "name": "low",
+              "field": "stockLow",
+              "column": "stock_low",
+              "type": "boolean"
             }
           ],
           "operations": [

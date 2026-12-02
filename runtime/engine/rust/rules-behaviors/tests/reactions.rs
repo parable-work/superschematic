@@ -393,7 +393,9 @@ fn undescribed(schema: &Value) -> Value {
 fn the_declaration_is_the_files() {
     assert_eq!(
         Reactions.declaration(),
-        Declaration::new("Reactions").hears_changes()
+        Declaration::new("Reactions")
+            .hears_changes()
+            .require("Workflow")
     );
 }
 
@@ -1317,7 +1319,7 @@ fn the_config_is_held_to_the_type() {
     ));
     assert_eq!(
         rule(&bare),
-        "rule 1: when.enters reads the status of Workflow, which the type does not list"
+        "type Task: behavior Reactions requires behavior Workflow, which the type does not list"
     );
     let several = task(one(json!({"changes": {"field": "priority"}}), done.clone()))
         .with(UseSpec::on_field("phase", "Workflow", task_flow()));

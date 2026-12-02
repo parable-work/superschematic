@@ -147,6 +147,7 @@ fn the_declaration_is_the_files() {
             .veto("not_counted")
             .veto("not_signed")
             .veto("stale")
+            .require("Workflow")
     );
 }
 
@@ -456,7 +457,7 @@ fn its_gates_are_the_workflows_states_and_its_fields_the_types_own() {
         .with_field(FieldSpec::new("createdBy", "string"));
     assert_eq!(
         rule(&core(), &alone, "Approvals"),
-        "it reads the status of Workflow, which the type does not list"
+        "type Doc: behavior Approvals requires behavior Workflow, which the type does not list"
     );
     let two = |config: Value| {
         doc(config).with(UseSpec::on_field(

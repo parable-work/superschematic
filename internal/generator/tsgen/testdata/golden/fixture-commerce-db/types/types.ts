@@ -79,6 +79,8 @@ export interface Inventory {
   stockOnHand?: GenericInt64 | null;
   /** The units claims hold and have neither committed nor released. */
   stockHeld?: GenericInt64 | null;
+  /** Whether available is at or below the config's lowAt; false without one. A list filters on it, so where Stock.low is true lists what to reorder. */
+  stockLow?: boolean | null;
   _version: number;
 }
 

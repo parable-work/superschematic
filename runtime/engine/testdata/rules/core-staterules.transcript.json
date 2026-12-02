@@ -6194,6 +6194,96 @@
               }
             }
           }
+        },
+        {
+          "kind": "check",
+          "step": 9,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Invoice",
+            "uses": [
+              {
+                "behavior": "StateRules",
+                "config": {
+                  "states": {
+                    "sent": {
+                      "required": [
+                        "customer",
+                        "amount",
+                        "lines"
+                      ],
+                      "frozen": [
+                        "customer",
+                        "amount",
+                        "lines"
+                      ]
+                    },
+                    "paid": {
+                      "frozen": "all"
+                    },
+                    "void": {
+                      "frozen": "all"
+                    }
+                  },
+                  "permission": "invoices.amend"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "customer",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "Generic.Int64"
+              },
+              {
+                "name": "lines",
+                "type": "string"
+              },
+              {
+                "name": "notes",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600008,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Invoice: behavior StateRules requires behavior Workflow, which the type does not list",
+              "details": {
+                "issues": [
+                  {
+                    "use": "StateRules",
+                    "index": 0,
+                    "behavior": "StateRules",
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Invoice: behavior StateRules requires behavior Workflow, which the type does not list"
+                  }
+                ]
+              }
+            }
+          }
         }
       ],
       "skipped": [
@@ -6201,11 +6291,6 @@
           "step": 1,
           "call": "open",
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
-        },
-        {
-          "step": 9,
-          "call": "schemas.define",
-          "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
         }
       ]
     },

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "e274ac76af58399a3a6e3220a49d47430feea926981baada0394c0f7287fe894",
-  "hash": "3359fb432a8b49dba7977c42ea8dd710f3f3d2e3fbdd648172bf0d8da828bbb1",
+  "from": "2b8a363a4fa2fd5058247f50ae9c5ea51018ad9cbf2556bd8f3b66aaf790436f",
+  "hash": "80f01b7666fa93602b15187c19f429a31ed41cb916f30d85e474879672f45de6",
   "service": "shop-db",
   "steps": [
     {
@@ -9,13 +9,13 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
       ],
       "subject": "function/order_enqueue_order_shipped",
       "transactional": true
     }
   ],
-  "to": "fa8d9c5eda5955c9a5390b55485197b56ccfc6762e40f3309e2b75c54a82baac",
+  "to": "72da98863ae2d2f7d011c0377764359126173a1f524dd392f9cbba4f02a85a85",
   "toModel": null,
   "version": 1
 }

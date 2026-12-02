@@ -149,6 +149,7 @@ fn the_declaration_is_the_files() {
             .field("reconciledAt")
             .arms_deadlines()
             .operation("observe", true)
+            .require("Workflow")
     );
     let file: Value = serde_json::from_str(reconcile::DECLARATION).expect("it parses");
     assert_eq!(file["value"], "observed");
@@ -336,11 +337,11 @@ fn the_config_rules_hold_unreachable_to_the_workflow_along_transitions() {
         ruled(no_return, watch()),
         "\"pending\" cannot be reached from unreachable \"lost\": an observation moves a row from it to any state"
     );
-    // With no Workflow on the type, its Workflows are none.
+    // With no Workflow on the type, Reconcile's requires check refuses it.
     let alone = TypeSpec::new("Sandbox").with(UseSpec::on_field("observed", "Reconcile", watch()));
     assert_eq!(
         rule(&core(), &alone, "Reconcile"),
-        "type Sandbox: field observed: behavior Reconcile config: status \"status\" is not a Workflow of the type (its Workflows: none)"
+        "type Sandbox: behavior Reconcile requires behavior Workflow, which the type does not list"
     );
     // Neither unreachable nor staleAfterMs is taken.
     assert!(define(

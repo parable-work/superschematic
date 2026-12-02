@@ -543,8 +543,13 @@ type API struct {
 	// database, so its Config takes the database too (D103); and Tables
 	// when it serves table operations, which are served from the tables
 	// of its database through the same ORM (D106).
-	Config       bool
-	Public       bool
+	Config bool
+	Public bool
+	// CustomAuth is true when the server builds and passes the
+	// implementation's AuthMiddleware(deps) to Config.AuthMiddleware: a
+	// public non-identity API, or a non-public non-user-model API whose
+	// behavior routes require an end-user caller.
+	CustomAuth   bool
 	Encrypted    bool
 	ServiceAuth  bool
 	Identity     bool
@@ -1004,6 +1009,7 @@ func Plan(in Input) (*Server, error) {
 			// holds the user model (D50): its Deps reach the tables through
 			// the ORM.
 			apis[i].Public = o.IsPublic
+			apis[i].CustomAuth = o.ScaffoldsAuthMiddleware()
 			apis[i].Encrypted = o.HasEncryptedEndpoints
 			apis[i].ServiceAuth = o.HasServiceCallers
 			apis[i].Identity = o.Auth.Identity

@@ -1516,6 +1516,18 @@ func (r *TagRepository) CreateMany(ctx context.Context, inputs []*TagCreate) ([]
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *TagRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *TagUpdate) (*types.Tag, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Tag row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *TagRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TagUpdate) (*types.Tag, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *TagRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *TagUpdate, expectedVersion *int64) (*types.Tag, error) {
 	if update == nil {
 		update = &TagUpdate{}
 	}
@@ -1529,7 +1541,7 @@ func (r *TagRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, up
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Tag", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Tag", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Tag", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -1579,8 +1591,20 @@ func (r *TagRepository) UpdateMany(ctx context.Context, filter *TagFilter, updat
 // core (D103), in a transaction. It returns ErrNotFound when no live row
 // holds id, and any other refusal of the core's as the *rules.Refusal it is.
 func (r *TagRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Tag row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *TagRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *TagRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Tag", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Tag", id)
 		}

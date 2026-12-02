@@ -2084,6 +2084,18 @@ func (r *SessionRepository) CreateMany(ctx context.Context, inputs []*SessionCre
 // no live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *SessionRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *SessionUpdate) (*types.Session, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Session row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *SessionRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *SessionUpdate) (*types.Session, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *SessionRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *SessionUpdate, expectedVersion *int64) (*types.Session, error) {
 	if update == nil {
 		update = &SessionUpdate{}
 	}
@@ -2097,7 +2109,7 @@ func (r *SessionRepository) UpdateOne(ctx context.Context, id types.IdentityUUID
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Session", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx)}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Session", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Session", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2159,8 +2171,20 @@ func (r *SessionRepository) UpdateMany(ctx context.Context, filter *SessionFilte
 // no live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *SessionRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Session row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *SessionRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *SessionRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}
+		opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Session", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Session", id)
 		}

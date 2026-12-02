@@ -183,17 +183,44 @@ func TestTheCoreReadsATablesRows(t *testing.T) {
 		_, err = read(`{"kind":"rows","type":"Account","tables":[{"useId":"Lease","table":"holds"}],"limit":500}`)
 		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: Account has no use Lease in the behaviors' layout"})
 
-		// Under a lock, a store whose locks are fenced has no check of it
-		// yet.
+		// Under a lock, SQLite checks the page in the unit and retries when a
+		// concurrent write inserts a new matching row before the apply.
 		core = script(t, `{"lock":["Account/pool"]}`, `{"read":[`+every+`]}`, changed(""))
 		err = inTx(t, db, changeHost(core, layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
 			_, err := rules.Execute(context.Background(), host, "Account", pick(), nil)
 			return err
 		})
+		if err != nil {
+			t.Errorf("a read of a table's rows under a lock: %v", err)
+		}
 		if db.Dialect == rules.DialectSQLite {
-			wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)"})
-		} else if err != nil {
-			t.Errorf("a read of a table's rows under a lock on Postgres: %v", err)
+			const account5 = "00000000-0000-0000-0000-000000000005"
+			retryCore := script(t,
+				`{"lock":["Account/pool"]}`, `{"read":[`+every+`]}`, changed(""),
+				`{"lock":["Account/pool"]}`, `{"read":[`+every+`]}`, changed(""),
+			)
+			var res *rules.Result
+			err = inTx(t, db, changeHost(retryCore, layout), func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO "account" (id, owner, vendor, rank) VALUES (%s, %s, 'anthropic', 5)`, db.P(1), db.P(2)), account5, ownerA)
+					return err
+				}
+				return wrapped
+			}, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Account", pick(), nil)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("a read of a table's rows under a lock retrying on SQLite: %v", err)
+			}
+			if res.Attempts != 2 {
+				t.Errorf("attempts = %d, want 2", res.Attempts)
+			}
 		}
 	})
 }

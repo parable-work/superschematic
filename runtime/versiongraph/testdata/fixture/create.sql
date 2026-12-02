@@ -1122,7 +1122,7 @@ BEGIN
   INSERT INTO recipe_committed_queue (root, ref, "commit", "sequence") VALUES (NEW.root_id, NEW.ref_id, NEW.id, NEW."sequence");
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_recipe_commit_enqueue_recipe_committed
   AFTER INSERT ON recipe_commit
@@ -1137,7 +1137,7 @@ BEGIN
   INSERT INTO recipe_published_queue (root, "commit", "sequence") VALUES (NEW.root_id, NEW.commit_id, (SELECT "sequence" FROM recipe_commit WHERE id = NEW.commit_id));
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_recipe_release_enqueue_recipe_published
   AFTER INSERT OR UPDATE ON recipe_release

@@ -10116,6 +10116,57 @@
         },
         {
           "kind": "check",
+          "step": 8,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Dependencies",
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600007,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Dependencies requires behavior Workflow, which the type does not list",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Dependencies",
+                    "index": 0,
+                    "behavior": "Dependencies",
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Task: behavior Dependencies requires behavior Workflow, which the type does not list"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
           "step": 9,
           "call": "schemas.define",
           "database": "{{dir:1}}/engine.db",
@@ -10513,11 +10564,6 @@
           "step": 1,
           "call": "open",
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
-        },
-        {
-          "step": 8,
-          "call": "schemas.define",
-          "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
         }
       ]
     },

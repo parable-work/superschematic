@@ -1185,8 +1185,8 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
       if (spending.claim !== undefined) return { ran: false, why: 'claim lost' };
       continue;
     }
-    const { changes, reads } = settled;
-    const statements = [...fencesOf(host, reads), ...(await statementsOf(host, type, run, changes, options, spend))];
+    const { changes, reads, captures } = settled;
+    const statements = [...fencesOf(host, reads, captures), ...(await statementsOf(host, type, run, changes, options, spend))];
     if (await host.store.apply(statements)) {
       wakeQueues(host, changes);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
@@ -1413,13 +1413,13 @@ export async function prepareCreate(host: RulesHost, type: string, own: Readonly
   if (refused) throw new RulesRefusal(refused);
   const command = commandOf(host, caller, { kind: 'create', id: options.id ?? null, own, params: options.params ?? {} });
   refuseOwnedWrites(table, command);
-  const { changes, reads } = await settle(host, table.spec, command);
+  const { changes, reads, captures } = await settle(host, table.spec, command);
   const [write, ...more] = changes.rows ?? [];
   const alone = write !== undefined && write.kind === 'create' && write.type === type && more.length === 0;
   if (!alone || (changes.subRows ?? []).length > 0 || (changes.sharedRows ?? []).length > 0 || (changes.events ?? []).length > 0 || (changes.deadlines ?? []).length > 0) {
     throw internal(`an upsert of ${type} inserts the row a create of the core gives it, and that create writes more than the row; create the row with a create of its own`);
   }
-  if (fencesOf(host, reads).length > 0) {
+  if (fencesOf(host, reads, captures).length > 0) {
     throw internal(`an upsert of ${type} binds what a create of the core gives the row, and that create reads under a lock this store holds only in a unit of its own; create the row with a create of its own`);
   }
   return write.owned ?? {};
@@ -1572,8 +1572,35 @@ export async function readRows(
   after: string | undefined,
   limit: number
 ): Promise<CoreLinkedRows> {
+  return (await readRowsWithRaw(host, type, equal, tables, after, limit)).page;
+}
+
+/** Raw cells of one sub-table row as the store read them, kept for fenced checks on SQLite and D1 (D103). */
+interface RawSubRow {
+  readonly key: unknown;
+  readonly fields: readonly unknown[];
+}
+
+/** Raw sub-table rows captured alongside an answer, for fenced checks on beside-writing behaviors. */
+type RawSubRowsCapture =
+  | { readonly kind: 'subRows'; readonly rows: readonly RawSubRow[] }
+  | { readonly kind: 'page'; readonly tables: ReadonlyMap<string, readonly RawSubRow[]> };
+
+function rawSubRowKey(rowKey: string, useId: string, table: string): string {
+  return `${rowKey}\u0000${useId}\u0000${table}`;
+}
+
+async function readRowsWithRaw(
+  host: RulesHost,
+  type: string,
+  equal: Readonly<Record<string, unknown>> | undefined,
+  tables: readonly CoreTableRef[] | undefined,
+  after: string | undefined,
+  limit: number
+): Promise<{ readonly page: CoreLinkedRows; readonly rawSubRows: ReadonlyMap<string, readonly RawSubRow[]> }> {
+  const emptyRaw = new Map<string, readonly RawSubRow[]>();
   const table = host.layout.types[type];
-  if (table === undefined) return { rows: [], more: false };
+  if (table === undefined) return { page: { rows: [], more: false }, rawSubRows: emptyRaw };
   if (!Number.isSafeInteger(limit) || limit < 0) throw internal(`a read of ${type}'s rows asks for ${JSON.stringify(limit)} rows`);
   const dialect = host.store.dialect;
   const subs = (tables ?? []).map(ref => ({ ref, sub: subTableOf(table, ref.useId, ref.table) }));
@@ -1586,7 +1613,9 @@ export async function readRows(
       conditions.push(`${quote(column.column)} IS NULL`);
       continue;
     }
-    if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) return { rows: [], more: false };
+    if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) {
+      return { page: { rows: [], more: false }, rawSubRows: emptyRaw };
+    }
     values.push(toColumn(value, column, table, dialect));
     conditions.push(`${quote(column.column)} = ${placeholder(dialect, values.length)}`);
   }
@@ -1599,11 +1628,15 @@ export async function readRows(
   const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)}${where} ORDER BY ${quote(table.key.column)} LIMIT ${limit + 1}`;
   const found = await host.store.query(text, values);
   const page = found.slice(0, limit).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) }));
-  if (subs.length === 0) return { rows: page, more: found.length > limit };
+  if (subs.length === 0) return { page: { rows: page, more: found.length > limit }, rawSubRows: emptyRaw };
   // Each named sub-table's rows of the page's rows, by the row's wire key.
   const byRow = new Map<string, Record<string, Record<string, CoreSubRow[]>>>(page.map(({ key }) => [key, {}]));
+  const rawSubRows = new Map<string, RawSubRow[]>();
   for (const { ref, sub } of subs) {
-    for (const held of byRow.values()) (held[ref.useId] ??= {})[ref.table] = [];
+    for (const [key, held] of byRow) {
+      (held[ref.useId] ??= {})[ref.table] = [];
+      rawSubRows.set(rawSubRowKey(key, ref.useId, ref.table), []);
+    }
     if (page.length === 0) continue;
     const keys = page.map(({ key }) => keyValue(table, key));
     const list = [`${quote(sub.row)} AS r`, `${quote(sub.key.column)} AS k`, ...sub.fields.map((field, i) => `${quote(field.column)} AS c${i}`)].join(', ');
@@ -1619,17 +1652,22 @@ export async function readRows(
       rows.push(...(await host.store.query(`SELECT ${list} FROM ${quote(sub.table)} WHERE ${quote(sub.row)} IN (${among}) ORDER BY ${order}`, some)));
     }
     for (const row of rows) {
-      const held = byRow.get(wireKeyOf(table, row.r));
+      const rowKey = wireKeyOf(table, row.r);
+      const held = byRow.get(rowKey);
       if (held === undefined) continue;
       const read: Record<string, unknown> = {};
+      const cells: unknown[] = [];
       sub.fields.forEach((field, i) => {
-        const value = fromColumn(row[`c${i}`], field, table, dialect);
+        const cell = row[`c${i}`];
+        cells.push(cell);
+        const value = fromColumn(cell, field, table, dialect);
         if (value !== undefined) read[field.name] = value;
       });
       held[ref.useId]![ref.table]!.push({ key: String(row.k), values: read });
+      rawSubRows.get(rawSubRowKey(rowKey, ref.useId, ref.table))!.push({ key: row.k, fields: cells });
     }
   }
-  return { rows: page.map(({ key, row }) => ({ key, row, tables: byRow.get(key)! })), more: found.length > limit };
+  return { page: { rows: page.map(({ key, row }) => ({ key, row, tables: byRow.get(key)! })), more: found.length > limit }, rawSubRows };
 }
 
 /** The rows of a table whose column holds a value, a linked read's and a holding read's page: the value bound as the column binds it, at most limit of them after the key after, and whether more follow. */
@@ -1771,37 +1809,27 @@ function refuseOwnedWrites(table: RulesTable, command: CoreCommand): void {
  * each lock asked for. Resolves to the change set and the answers the core
  * decided on; throws the core's refusal.
  */
-async function settle(host: RulesHost, spec: CoreTypeSpec, command: CoreCommand): Promise<{ changes: CoreChangeSet; reads: readonly CoreAnswered[] }> {
+async function settle(
+  host: RulesHost,
+  spec: CoreTypeSpec,
+  command: CoreCommand
+): Promise<{ changes: CoreChangeSet; reads: readonly CoreAnswered[]; captures: ReadonlyMap<CoreAnswered, RawSubRowsCapture> }> {
   const reads: CoreAnswered[] = [];
+  const captures = new Map<CoreAnswered, RawSubRowsCapture>();
   const locks: string[] = [];
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const step = host.core.run(spec, command, { reads, locks });
     if ('done' in step) {
       const outcome = step.done;
       if ('refused' in outcome) throw new RulesRefusal(outcome.refused);
-      if ('changed' in outcome) return { changes: outcome.changed, reads };
+      if ('changed' in outcome) return { changes: outcome.changed, reads, captures };
       throw internal(`the core's outcome is of a kind the adapter does not take: ${JSON.stringify(outcome)}`);
     }
     if ('read' in step) {
       for (const request of step.read) {
-        if (request.kind === 'subRows' && locks.length > 0 && host.store.locks === 'fenced' && writesBeside(host, request.type, request.useId)) {
-          // fencesOf holds a sub-table's rows to their row's version, which
-          // a use that writes beside its rows does not move.
-          throw internal(`a read under a lock of sub-table rows of ${request.type}'s use ${request.useId}, whose behavior writes beside its rows, has no check on SQLite or D1 yet (D103)`);
-        }
-        if (request.kind === 'linked' && locks.length > 0 && host.store.locks === 'fenced') {
-          // Nor of the rows that link to a row.
-          throw internal('a read of the rows that link to a row under a lock has no check on SQLite or D1 yet (D103)');
-        }
-        if (request.kind === 'holding' && locks.length > 0 && host.store.locks === 'fenced') {
-          // Nor of the rows whose owned field holds a value.
-          throw internal('a read of the rows whose owned field holds a value under a lock has no check on SQLite or D1 yet (D104)');
-        }
-        if (request.kind === 'rows' && locks.length > 0 && host.store.locks === 'fenced') {
-          // Nor of a table's rows.
-          throw internal("a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)");
-        }
-        const answered: CoreAnswered = { request, answer: await answerOf(host, request), held: locks.length };
+        const { answer, capture } = await answerOf(host, request);
+        const answered: CoreAnswered = { request, answer, held: locks.length };
+        if (capture !== undefined) captures.set(answered, capture);
         const same = JSON.stringify(request);
         const at = reads.findIndex(known => JSON.stringify(known.request) === same);
         if (at >= 0) reads[at] = answered;
@@ -1894,43 +1922,49 @@ function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what:
 }
 
 /** The answer to one of the core's reads, through the store; a kind of read the adapter does not take refuses the command as internal. */
-async function answerOf(host: RulesHost, request: CoreReadRequest): Promise<CoreAnswer> {
+async function answerOf(host: RulesHost, request: CoreReadRequest): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
   switch (request.kind) {
     case 'row':
-      return { row: host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key) };
+      return { answer: { row: host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key) } };
     case 'hasRows': {
       const table = host.layout.types[request.type];
-      if (table === undefined) return { hasRows: false };
+      if (table === undefined) return { answer: { hasRows: false } };
       const rows = await host.store.query(`SELECT 1 AS one FROM ${quote(table.table)}${table.live ? ` WHERE ${quote(table.live.column)} IS NULL` : ''} LIMIT 1`, []);
-      return { hasRows: rows.length > 0 };
+      return { answer: { hasRows: rows.length > 0 } };
     }
     case 'spec':
-      return { spec: host.layout.types[request.type]?.spec ?? null };
-    case 'subRows':
-      return { subRows: await readSubRows(host, request.type, request.key, request.useId, request.table) };
+      return { answer: { spec: host.layout.types[request.type]?.spec ?? null } };
+    case 'subRows': {
+      const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table);
+      return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
+    }
     case 'linked':
-      return { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit) };
+      return { answer: { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit) } };
     case 'holding':
-      return { linked: await readHolding(host, request.type, request.useId, request.field, request.value, request.after, request.limit) };
-    case 'rows':
-      return { linked: await readRows(host, request.type, request.equal, request.tables, request.after, request.limit) };
+      return { answer: { linked: await readHolding(host, request.type, request.useId, request.field, request.value, request.after, request.limit) } };
+    case 'rows': {
+      const { page, rawSubRows } = await readRowsWithRaw(host, request.type, request.equal, request.tables, request.after, request.limit);
+      return { answer: { linked: page }, capture: rawSubRows.size > 0 ? { kind: 'page', tables: rawSubRows } : undefined };
+    }
     case 'sharedRow':
-      return { sharedRow: await readSharedRow(host, request.type, request.useId, request.table, request.key) };
+      return { answer: { sharedRow: await readSharedRow(host, request.type, request.useId, request.table, request.key) } };
     case 'composing':
       // The layout's types that compose the behavior, in name order: an
       // operation of the namespace runs over them (D77's primitive 3). The
       // layout is one database's and the table's API authorizes, so none is
       // left out (D103).
       return {
-        specs: Object.keys(host.layout.types)
-          .sort()
-          .map(name => host.layout.types[name]!.spec)
-          .filter(spec => (spec.uses ?? []).some(use => use.behavior === request.behavior)),
+        answer: {
+          specs: Object.keys(host.layout.types)
+            .sort()
+            .map(name => host.layout.types[name]!.spec)
+            .filter(spec => (spec.uses ?? []).some(use => use.behavior === request.behavior)),
+        },
       };
     case 'permissions':
       // The permissions each subject holds now (D200), from the layout's
       // identity tables.
-      return { permissions: await readPermissions(host.store, host.layout.permissions, request.subjects, request.agents ?? []) };
+      return { answer: { permissions: await readPermissions(host.store, host.layout.permissions, request.subjects, request.agents ?? []) } };
     default:
       throw internal(`the adapter answers no read of this kind: ${JSON.stringify(request)}`);
   }
@@ -2032,20 +2066,30 @@ function subTableOf(table: RulesTable, useId: string, name: string): RulesSubTab
  * an owned field is and a NULL column absent.
  */
 export async function readSubRows(host: RulesHost, type: string, key: string, useId: string, name: string): Promise<CoreSubRow[]> {
+  return (await readSubRowsWithRaw(host, type, key, useId, name)).rows;
+}
+
+async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, useId: string, name: string): Promise<{ readonly rows: CoreSubRow[]; readonly raw: readonly RawSubRow[] }> {
   const table = tableOf(host.layout, type);
   const sub = subTableOf(table, useId, name);
   const dialect = host.store.dialect;
   const list = [`${quote(sub.key.column)} AS k`, ...sub.fields.map((field, i) => `${quote(field.column)} AS c${i}`)].join(', ');
   const order = dialect === 'postgres' ? `${quote(sub.key.column)} COLLATE "C"` : quote(sub.key.column);
   const rows = await host.store.query(`SELECT ${list} FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)} ORDER BY ${order}`, [keyValue(table, key)]);
-  return rows.map(row => {
+  const raw: RawSubRow[] = [];
+  const out = rows.map(row => {
     const values: Record<string, unknown> = {};
+    const cells: unknown[] = [];
     sub.fields.forEach((field, i) => {
-      const value = fromColumn(row[`c${i}`], field, table, dialect);
+      const cell = row[`c${i}`];
+      cells.push(cell);
+      const value = fromColumn(cell, field, table, dialect);
       if (value !== undefined) values[field.name] = value;
     });
+    raw.push({ key: row.k, fields: cells });
     return { key: String(row.k), values };
   });
+  return { rows: out, raw };
 }
 
 /** A deadline armed on a row: its use, its name, the time it falls due at and its payload. */
@@ -2124,18 +2168,23 @@ export async function readQueuedEvents(host: RulesHost, type: string): Promise<Q
  * The checks that hold a store whose locks are 'fenced' to the reads a
  * command made under a lock, each a condition the unit checks before its
  * writes: a row read is still at the version read, a row read absent is
- * still absent, and a table read to have rows still has them, or still
- * none, each of a soft-deletable table's live rows. A read of a type the
- * layout lacks, of a spec, or of the types that compose a behavior, answers
- * from the layout and needs none, as a read of permissions, of no table,
- * would. Answers made before the latest lock are asked for again, so a command
- * that takes a lock decides on reads made under it alone.
+ * still absent, a table read to have rows still has them or still none,
+ * each multi-row page read (linked, holding, rows) still holds the exact
+ * page read with each returned row at its version and no phantom inserts
+ * before its end, and each sub-table read of a behavior that writes beside
+ * its rows still holds the exact sub-rows and values read. A read of a
+ * type the layout lacks, of a spec, or of the types that compose a
+ * behavior, answers from the layout and needs none, as a read of
+ * permissions, of no table, would. Answers made before the latest lock are
+ * asked for again, so a command that takes a lock decides on reads made
+ * under it alone.
  */
-function fencesOf(host: RulesHost, reads: readonly CoreAnswered[]): RulesStatement[] {
+function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: ReadonlyMap<CoreAnswered, RawSubRowsCapture>): RulesStatement[] {
   if (host.store.locks !== 'fenced') return [];
   const dialect = host.store.dialect;
   const fences: RulesStatement[] = [];
-  for (const { request, answer, held } of reads) {
+  for (const entry of reads) {
+    const { request, answer, held } = entry;
     if ((held ?? 0) === 0 || request.kind === 'spec' || request.kind === 'composing' || request.kind === 'permissions') continue;
     const table = host.layout.types[request.type];
     if (table === undefined) continue;
@@ -2149,14 +2198,169 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[]): RulesStateme
     } else if (request.kind === 'hasRows' && 'hasRows' in answer) {
       const any = `SELECT 1 FROM ${quote(table.table)}${table.live ? ` WHERE ${quote(table.live.column)} IS NULL` : ''}`;
       fences.push({ text: `${answer.hasRows ? '' : 'NOT '}EXISTS (${any})`, values: [], check: true });
-    } else if (request.kind === 'subRows') {
-      // A sub-table's rows change only with a write of their row, which
-      // moves its version, so the check of the row's own read under the
-      // lock holds them too (Stock's records, Calendar's bookings, D103's
-      // step 4).
-      const rowHeld = reads.some(read => (read.held ?? 0) > 0 && read.request.kind === 'row' && read.request.type === request.type && read.request.key === request.key);
-      if (!rowHeld) throw internal(`a read under a lock of sub-table rows of ${request.type} ${request.key} is held to its row's version, and the run read no row of it under the lock (D103)`);
+    } else if (request.kind === 'subRows' && 'subRows' in answer) {
+      if (writesBeside(host, request.type, request.useId)) {
+        const sub = subTableOf(table, request.useId, request.table);
+        const capture = captures?.get(entry);
+        const rawRows = capture?.kind === 'subRows' ? capture.rows : rawSubRowsFromAnswer(table, sub, dialect, answer.subRows);
+        fences.push(...subRowFences(dialect, table, sub, request.key, rawRows));
+      } else {
+        // A sub-table's rows change only with a write of their row, which
+        // moves its version, so the check of the row's own read under the
+        // lock holds them too (Stock's records, Calendar's bookings, D103's
+        // step 4).
+        const rowHeld = reads.some(read => (read.held ?? 0) > 0 && read.request.kind === 'row' && read.request.type === request.type && read.request.key === request.key);
+        if (!rowHeld) throw internal(`a read under a lock of sub-table rows of ${request.type} ${request.key} is held to its row's version, and the run read no row of it under the lock (D103)`);
+      }
+    } else if (request.kind === 'linked' && 'linked' in answer) {
+      const column = table.own.find(c => c.field === request.field);
+      if (column === undefined) throw internal(`${request.type} has no own field ${request.field} in the behaviors' layout`);
+      const baseValues: unknown[] = [toColumn(request.key, column, table, dialect)];
+      const baseConditions: string[] = [`${quote(column.column)} = ${placeholder(dialect, 1)}`];
+      if (table.live) baseConditions.push(`${quote(table.live.column)} IS NULL`);
+      if (request.after !== undefined) {
+        baseValues.push(keyValue(table, request.after));
+        baseConditions.push(`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length)}`);
+      }
+      fences.push(...pageFences(dialect, table, baseConditions, baseValues, answer.linked));
+    } else if (request.kind === 'holding' && 'linked' in answer) {
+      const use = table.uses.find(u => u.id === request.useId);
+      if (use === undefined) throw internal(`${request.type} has no use ${request.useId} in the behaviors' layout`);
+      const column = use.fields.find(f => f.name === request.field);
+      if (column === undefined) throw internal(`${request.type}'s use ${request.useId} (${use.behavior}) has no field ${request.field} in the behaviors' layout`);
+      const baseValues: unknown[] = [toColumn(request.value, column, table, dialect)];
+      const baseConditions: string[] = [`${quote(column.column)} = ${placeholder(dialect, 1)}`];
+      if (table.live) baseConditions.push(`${quote(table.live.column)} IS NULL`);
+      if (request.after !== undefined) {
+        baseValues.push(keyValue(table, request.after));
+        baseConditions.push(`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length)}`);
+      }
+      fences.push(...pageFences(dialect, table, baseConditions, baseValues, answer.linked));
+    } else if (request.kind === 'rows' && 'linked' in answer) {
+      const baseValues: unknown[] = [];
+      const baseConditions: string[] = [];
+      let impossible = false;
+      for (const [field, value] of Object.entries(request.equal ?? {})) {
+        const column = table.own.find(c => c.field === field);
+        if (column === undefined) throw internal(`${request.type} has no own field ${field} in the behaviors' layout`);
+        if (value === null || value === undefined) {
+          baseConditions.push(`${quote(column.column)} IS NULL`);
+          continue;
+        }
+        if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) {
+          impossible = true;
+          break;
+        }
+        baseValues.push(toColumn(value, column, table, dialect));
+        baseConditions.push(`${quote(column.column)} = ${placeholder(dialect, baseValues.length)}`);
+      }
+      if (impossible) continue;
+      if (table.live) baseConditions.push(`${quote(table.live.column)} IS NULL`);
+      if (request.after !== undefined) {
+        baseValues.push(keyValue(table, request.after));
+        baseConditions.push(`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length)}`);
+      }
+      fences.push(...pageFences(dialect, table, baseConditions, baseValues, answer.linked));
+      const capture = captures?.get(entry);
+      for (const ref of request.tables ?? []) {
+        if (!writesBeside(host, request.type, ref.useId) && table.version !== '') continue;
+        const sub = subTableOf(table, ref.useId, ref.table);
+        for (const keyed of answer.linked.rows) {
+          const rawRows =
+            capture?.kind === 'page'
+              ? (capture.tables.get(rawSubRowKey(keyed.key, ref.useId, ref.table)) ?? [])
+              : rawSubRowsFromAnswer(table, sub, dialect, keyed.tables?.[ref.useId]?.[ref.table] ?? []);
+          fences.push(...subRowFences(dialect, table, sub, keyed.key, rawRows));
+        }
+      }
     }
+  }
+  return fences;
+}
+
+/** Fallback raw sub-row encoding from a decoded sub-table answer when no raw capture was recorded. */
+function rawSubRowsFromAnswer(table: RulesTable, sub: RulesSubTable, dialect: RulesDialect, rows: readonly CoreSubRow[]): RawSubRow[] {
+  return rows.map(row => {
+    const values = row.values ?? {};
+    return {
+      key: row.key,
+      fields: sub.fields.map(field => (field.name in values ? toColumn(values[field.name], field, table, dialect) : null)),
+    };
+  });
+}
+
+/** Fence checks for one page of a linked, holding or rows read under a lock (D103). */
+function pageFences(dialect: RulesDialect, table: RulesTable, baseConditions: readonly string[], baseValues: readonly unknown[], page: CoreLinkedRows): RulesStatement[] {
+  const where = (extra: readonly string[]): string => {
+    const all = [...baseConditions, ...extra];
+    return all.length > 0 ? ` WHERE ${all.join(' AND ')}` : '';
+  };
+  const fences: RulesStatement[] = [];
+  for (const { key, row } of page.rows) {
+    const values = [...baseValues, keyValue(table, key)];
+    const extra = [`${quote(table.key.column)} = ${placeholder(dialect, values.length)}`];
+    if (table.version !== '') {
+      values.push(row.version);
+      extra.push(`${quote(table.version)} = ${placeholder(dialect, values.length)}`);
+    }
+    fences.push({ text: `EXISTS (SELECT 1 FROM ${quote(table.table)}${where(extra)})`, values, check: true });
+  }
+  if (page.rows.length === 0) {
+    fences.push({
+      text: `${page.more ? '' : 'NOT '}EXISTS (SELECT 1 FROM ${quote(table.table)}${where([])})`,
+      values: [...baseValues],
+      check: true,
+    });
+    return fences;
+  }
+  if (page.more) {
+    const lastKey = keyValue(table, page.rows[page.rows.length - 1]!.key);
+    fences.push({
+      text: `(SELECT COUNT(*) FROM ${quote(table.table)}${where([`${quote(table.key.column)} <= ${placeholder(dialect, baseValues.length + 1)}`])}) = ${placeholder(dialect, baseValues.length + 2)}`,
+      values: [...baseValues, lastKey, page.rows.length],
+      check: true,
+    });
+    fences.push({
+      text: `EXISTS (SELECT 1 FROM ${quote(table.table)}${where([`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length + 1)}`])})`,
+      values: [...baseValues, lastKey],
+      check: true,
+    });
+    return fences;
+  }
+  fences.push({
+    text: `(SELECT COUNT(*) FROM ${quote(table.table)}${where([])}) = ${placeholder(dialect, baseValues.length + 1)}`,
+    values: [...baseValues, page.rows.length],
+    check: true,
+  });
+  return fences;
+}
+
+/** Fence checks for one row's sub-table rows of a beside-writing behavior under a lock (D103). */
+function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTable, rowKey: string, rawRows: readonly RawSubRow[]): RulesStatement[] {
+  const boundRow = keyValue(table, rowKey);
+  if (rawRows.length === 0) {
+    return [{ text: `NOT EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)})`, values: [boundRow], check: true }];
+  }
+  const fences: RulesStatement[] = [
+    {
+      text: `(SELECT COUNT(*) FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}) = ${placeholder(dialect, 2)}`,
+      values: [boundRow, rawRows.length],
+      check: true,
+    },
+  ];
+  for (const raw of rawRows) {
+    const values: unknown[] = [boundRow, raw.key];
+    const conds: string[] = [`${quote(sub.row)} = ${placeholder(dialect, 1)}`, `${quote(sub.key.column)} = ${placeholder(dialect, 2)}`];
+    sub.fields.forEach((field, i) => {
+      const cell = raw.fields[i];
+      if (cell === null || cell === undefined) {
+        conds.push(`${quote(field.column)} IS NULL`);
+      } else {
+        values.push(cell);
+        conds.push(`${quote(field.column)} = ${placeholder(dialect, values.length)}`);
+      }
+    });
+    fences.push({ text: `EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${conds.join(' AND ')})`, values, check: true });
   }
   return fences;
 }
@@ -2794,6 +2998,7 @@ export function lazyCore(load: () => RulesCore): RulesCore {
     run: (spec, command, answers) => loaded().run(spec, command, answers),
     check: specs => loaded().check?.(specs) ?? specs.map(() => null),
     declare: declarations => loaded().declare?.(declarations) ?? [],
+    declarations: () => loaded().declarations?.() ?? [],
   };
 }
 

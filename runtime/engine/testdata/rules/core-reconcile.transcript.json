@@ -5742,16 +5742,16 @@
               "code": "invalid_schema",
               "status": 422,
               "class": "SchemaDocumentError",
-              "message": "type Sandbox: field observed: behavior Reconcile config: status \"status\" is not a Workflow of the type (its Workflows: none)",
+              "message": "type Sandbox: behavior Reconcile requires behavior Workflow, which the type does not list",
               "details": {
                 "issues": [
                   {
                     "use": "observed",
                     "index": 0,
                     "behavior": "Reconcile",
-                    "kind": "rule",
-                    "path": "/config",
-                    "message": "type Sandbox: field observed: behavior Reconcile config: status \"status\" is not a Workflow of the type (its Workflows: none)"
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Sandbox: behavior Reconcile requires behavior Workflow, which the type does not list"
                   }
                 ]
               }

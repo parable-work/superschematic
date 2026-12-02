@@ -304,6 +304,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['tickets.moderate'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -330,6 +336,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-comments-api (D103)');
   }
@@ -360,7 +367,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsDeleteMessage,
       rateLimitPerMinute: rateLimits.commentsDeleteMessage,
@@ -384,7 +391,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsEdit,
       rateLimitPerMinute: rateLimits.commentsEdit,
@@ -407,7 +414,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsFollowResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsFollow,
       rateLimitPerMinute: rateLimits.commentsFollow,
@@ -430,7 +437,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsGetMessage,
       rateLimitPerMinute: rateLimits.commentsGetMessage,
@@ -454,7 +461,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsListEditsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsListEdits,
       rateLimitPerMinute: rateLimits.commentsListEdits,
@@ -478,7 +485,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsListMessagesResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsListMessages,
       rateLimitPerMinute: rateLimits.commentsListMessages,
@@ -502,7 +509,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsListPinnedResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsListPinned,
       rateLimitPerMinute: rateLimits.commentsListPinned,
@@ -526,7 +533,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsListReactionsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsListReactions,
       rateLimitPerMinute: rateLimits.commentsListReactions,
@@ -550,7 +557,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsMarkReadResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsMarkRead,
       rateLimitPerMinute: rateLimits.commentsMarkRead,
@@ -573,7 +580,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsPin,
       rateLimitPerMinute: rateLimits.commentsPin,
@@ -597,7 +604,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsPost,
       rateLimitPerMinute: rateLimits.commentsPost,
@@ -620,7 +627,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsPurgeResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsPurge,
       rateLimitPerMinute: rateLimits.commentsPurge,
@@ -643,7 +650,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsReact,
       rateLimitPerMinute: rateLimits.commentsReact,
@@ -666,7 +673,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsReopen,
       rateLimitPerMinute: rateLimits.commentsReopen,
@@ -689,7 +696,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsResolve,
       rateLimitPerMinute: rateLimits.commentsResolve,
@@ -712,7 +719,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsUnpin,
       rateLimitPerMinute: rateLimits.commentsUnpin,
@@ -735,7 +742,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketCommentsCommentMessage>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.commentsUnreact,
       rateLimitPerMinute: rateLimits.commentsUnreact,
@@ -749,7 +756,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-comments-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

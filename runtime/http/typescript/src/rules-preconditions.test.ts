@@ -299,16 +299,38 @@ for (const dialect of dialects) {
     });
 
     if (dialect.name === 'bun:sqlite') {
-      test('a holding read under a lock is refused as internal on SQLite, which has no check of it for the batch', async () => {
+      test('a holding read under a lock is fenced in the unit on SQLite and retries when a concurrent write adds a matching row', async () => {
         const locking: RulesCore = {
           run(spec, command, answers = {}) {
             if ((answers.locks ?? []).length === 0) return { lock: ['Job/all'] };
             return fence.run(spec, command, answers);
           },
         };
-        await expect(
-          db.transaction(store => runOperation({ core: locking, layout, store, now: () => now }, 'Job', 'j1', 'Fence', 'held', { limit: 10 }, wren))
-        ).rejects.toMatchObject({ code: 'internal', message: 'rules: a read of the rows whose owned field holds a value under a lock has no check on SQLite or D1 yet (D104)' });
+        const page = (await db.transaction(store => runOperation({ core: locking, layout, store, now: () => now }, 'Job', 'j1', 'Fence', 'held', { limit: 10 }, wren))) as {
+          rows: { key: string }[];
+          more: boolean;
+        };
+        expect(page.rows.map(row => row.key)).toEqual(['j1', 'j3']);
+        expect(page.more).toBe(false);
+
+        let applies = 0;
+        const inserting = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO job (id, title, fence_holder, fence_token, _version) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, 1)`, ['j5', 'j5', 'wren', 1]);
+            return store.apply(statements);
+          },
+        });
+        const applied = await db.transaction(store =>
+          execute({ core: locking, layout, store: inserting(store), now: () => now }, 'Job', {
+            caller: wren,
+            now,
+            action: { kind: 'operation', key: 'j1', useId: 'Fence', operation: 'held', params: { limit: 10 } },
+          })
+        );
+        expect(applied.attempts).toBe(2);
+        expect((applied.result as { rows: { key: string }[] }).rows.map(row => row.key)).toEqual(['j1', 'j3', 'j5']);
+        await db.exec(`DELETE FROM job WHERE id = ${p(1)}`, ['j5']);
       });
     }
   });

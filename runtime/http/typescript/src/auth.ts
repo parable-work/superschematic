@@ -184,6 +184,39 @@ export function hasAnyPermission(held: readonly string[], required: readonly str
   return false;
 }
 
+/**
+ * Resolves a caller's effective permission list against `catalog` using a
+ * custom `matcher` so the behaviors' core (whose default matcher uses
+ * dotted-path coverage) sees the same decisions as the project's matcher.
+ * Every catalog permission accepted by `matcher` is included, and any raw
+ * permission that would falsely cover a rejected catalog permission is
+ * omitted while preserving uncataloged permissions.
+ */
+export function expandPermissions(held: readonly string[], catalog: readonly string[], matcher?: PermissionMatcher): readonly string[] {
+  if (!matcher || matcher === hasAnyPermission || catalog.length === 0) {
+    return [...new Set(held)];
+  }
+  const matched: string[] = [];
+  const denied: string[] = [];
+  for (const perm of catalog) {
+    if (matcher(held, [perm])) {
+      matched.push(perm);
+    } else {
+      denied.push(perm);
+    }
+  }
+  const out = new Set<string>();
+  for (const have of held) {
+    if (!denied.some(d => covers(have, d))) {
+      out.add(have);
+    }
+  }
+  for (const perm of matched) {
+    out.add(perm);
+  }
+  return [...out];
+}
+
 /** Applies an operation's auth requirements to the established principal, throwing 401 or 403. */
 export function authorize(principal: Principal | null, auth: OperationAuth, matches: PermissionMatcher = hasAnyPermission): void {
   if (auth.public || !auth.required) return;

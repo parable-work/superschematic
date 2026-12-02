@@ -32,8 +32,10 @@ type BookingRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *BookingCreate) (*types.Booking, error)
 	CreateMany(ctx context.Context, inputs []*BookingCreate) ([]*types.Booking, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *BookingUpdate) (*types.Booking, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *BookingUpdate) (*types.Booking, error)
 	UpdateMany(ctx context.Context, filter *BookingFilter, update *BookingUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *BookingFilter) (int, error)
 	Holds() BookingHoldsOperations
 	Status() BookingStatusOperations
@@ -60,8 +62,10 @@ type DeskRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *DeskCreate) (*types.Desk, error)
 	CreateMany(ctx context.Context, inputs []*DeskCreate) ([]*types.Desk, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *DeskUpdate) (*types.Desk, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *DeskUpdate) (*types.Desk, error)
 	UpdateMany(ctx context.Context, filter *DeskFilter, update *DeskUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *DeskFilter) (int, error)
 	Calendar() DeskCalendarOperations
 }
@@ -276,11 +280,19 @@ func (r *NoOpBookingRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpBookingRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *BookingUpdate) (*types.Booking, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpBookingRepository) UpdateMany(_ context.Context, _ *BookingFilter, _ *BookingUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpBookingRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpBookingRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -380,11 +392,19 @@ func (r *NoOpDeskRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, 
 	return nil, ErrNotFound
 }
 
+func (r *NoOpDeskRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *DeskUpdate) (*types.Desk, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpDeskRepository) UpdateMany(_ context.Context, _ *DeskFilter, _ *DeskUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpDeskRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpDeskRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

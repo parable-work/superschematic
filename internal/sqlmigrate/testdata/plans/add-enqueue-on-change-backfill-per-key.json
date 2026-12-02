@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "39809b1509f8bbddf48d6417f04f024c7875959a8b4482951904bac1604c6fc9",
-  "hash": "2878e02dd1e3aadc9cb1dc022a9f11efb6ddabd2f5a26bcc68d6fdd621f4765d",
+  "hash": "6fe109b07d313cce929142f287db9fb3a17df0d7e5b5a599d2e7e4ec18349f6e",
   "service": "shop-db",
   "steps": [
     {
@@ -9,7 +9,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_enqueue_customer_ordered() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of CustomerOrdered after a write to order (D80).\n  INSERT INTO customer_ordered_queue (customer_id, note) VALUES (NEW.customer_id, NEW.note)\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION order_enqueue_customer_ordered() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of CustomerOrdered after a write to order (D80).\n  INSERT INTO customer_ordered_queue (customer_id, note) VALUES (NEW.customer_id, NEW.note)\n    ON CONFLICT (customer_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
       ],
       "subject": "function/order_enqueue_customer_ordered",
       "transactional": true
@@ -34,7 +34,7 @@
       "transactional": true
     }
   ],
-  "to": "ca9b415b23c27c4386f22d32d38038a537dc7b1c79ac2b43c3dd8fd237ed7534",
+  "to": "a697acd5ce575dfe98adf65dc9aa14db0e077b7125ab1e224f5cd8197130f9b6",
   "toModel": null,
   "version": 1
 }

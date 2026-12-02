@@ -42,6 +42,11 @@ type Config struct {
 	// Optional: defaults to "http://localhost:8080" if empty.
 	OpenAPIBaseURL string
 
+	// AuthMiddleware authenticates the caller of every protected route.
+	// Optional: nil leaves protected routes unauthenticated for callers that
+	// mount RegisterRoutes behind an outer authentication middleware.
+	AuthMiddleware func(gohttp.Handler) gohttp.Handler
+
 	// ServiceAuthenticator establishes the service calling a request from its
 	// Service-Authorization credential (D37), usually a serviceauth.Verifier.
 	// Every route runs it; a route with a service clause admits by the caller
@@ -129,7 +134,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		r.Use(cfg.MinClientVersions.Middleware)
 		runtimerouting.Register(r, publicAPIRoutes(cfg))
 		runtimerouting.Register(r, serviceAPIRoutes(cfg))
-		runtimerouting.Register(r, protectedAPIRoutes(cfg))
+		if cfg.AuthMiddleware != nil {
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), cfg.AuthMiddleware)
+		} else {
+			runtimerouting.Register(r, protectedAPIRoutes(cfg))
+		}
 	})
 
 	return nil
@@ -142,6 +151,15 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 		{Method: gohttp.MethodGet, Path: "/api/docs", Handler: createRapiDocHandler()},
 	}
 	return routes
+}
+
+// optionalAuthMiddleware returns mw when non-nil, or a pass-through
+// middleware when nil.
+func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.Handler) gohttp.Handler {
+	if mw != nil {
+		return mw
+	}
+	return func(next gohttp.Handler) gohttp.Handler { return next }
 }
 
 func publicAPIRoutes(cfg Config) []runtimerouting.Route {
@@ -184,7 +202,9 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 			Handler: createLedgerListReservationsHandler(cfg.Implementations.Ledger),
 			Middlewares: []runtimerouting.Middleware{
 				serviceauth.Authenticate(cfg.ServiceAuthenticator),
-				serviceauth.AllowOr([]string{"fixture-service-caller-api"}),
+				serviceauth.AllowOr([]string{"fixture-service-caller-api"},
+					optionalAuthMiddleware(cfg.AuthMiddleware),
+				),
 			},
 		},
 		// Any server with an edge to this API, and no end user.
@@ -205,6 +225,7 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 			Middlewares: []runtimerouting.Middleware{
 				serviceauth.Authenticate(cfg.ServiceAuthenticator),
 				serviceauth.Require("fixture-service-caller-api"),
+				optionalAuthMiddleware(cfg.AuthMiddleware),
 				runtimesession.RequirePermissions("stock.reserve"),
 			},
 		},
@@ -216,6 +237,7 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 			Middlewares: []runtimerouting.Middleware{
 				serviceauth.Authenticate(cfg.ServiceAuthenticator),
 				serviceauth.AllowOr([]string{"fixture-service-caller-api"},
+					optionalAuthMiddleware(cfg.AuthMiddleware),
 					runtimesession.RequirePermissions("stock.write"),
 				),
 			},
@@ -237,7 +259,9 @@ func serviceAPIRoutes(cfg Config) []runtimerouting.Route {
 			Handler: createSyncSyncMyStockHandler(cfg.Implementations.Sync),
 			Middlewares: []runtimerouting.Middleware{
 				serviceauth.Authenticate(cfg.ServiceAuthenticator),
-				serviceauth.AllowOr(nil),
+				serviceauth.AllowOr(nil,
+					optionalAuthMiddleware(cfg.AuthMiddleware),
+				),
 			},
 		},
 	}

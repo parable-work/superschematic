@@ -227,6 +227,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['desk.manage'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -253,6 +259,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-calendar-api (D103)');
   }
@@ -282,7 +289,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<BookingHoldsListHoldsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.holdsListHolds,
       rateLimitPerMinute: rateLimits.holdsListHolds,
@@ -304,7 +311,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<BookingHoldsRetakeHoldsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.holdsRetakeHolds,
       rateLimitPerMinute: rateLimits.holdsRetakeHolds,
@@ -328,7 +335,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<BookingStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -351,7 +358,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarFindAvailabilityResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarFindAvailability,
       rateLimitPerMinute: rateLimits.calendarFindAvailability,
@@ -375,7 +382,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarAddClosureResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarAddClosure,
       rateLimitPerMinute: rateLimits.calendarAddClosure,
@@ -399,7 +406,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarCheckHoldResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarCheckHold,
       rateLimitPerMinute: rateLimits.calendarCheckHold,
@@ -422,7 +429,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarCommitForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarCommitFor,
       rateLimitPerMinute: rateLimits.calendarCommitFor,
@@ -445,7 +452,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarHoldForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarHoldFor,
       rateLimitPerMinute: rateLimits.calendarHoldFor,
@@ -469,7 +476,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarListBookingsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarListBookings,
       rateLimitPerMinute: rateLimits.calendarListBookings,
@@ -492,7 +499,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarReleaseForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarReleaseFor,
       rateLimitPerMinute: rateLimits.calendarReleaseFor,
@@ -515,7 +522,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarRemoveClosureResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarRemoveClosure,
       rateLimitPerMinute: rateLimits.calendarRemoveClosure,
@@ -539,7 +546,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarSetOpeningHoursResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.calendarSetOpeningHours,
       rateLimitPerMinute: rateLimits.calendarSetOpeningHours,
@@ -553,7 +560,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-calendar-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

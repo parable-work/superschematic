@@ -52,11 +52,32 @@ func RequireAuth(next http.Handler) http.Handler {
 // permissions of a route.
 type Matcher func(roles []Role, required []string) bool
 
+// WithMatcher returns a middleware that attaches matcher to each request's
+// context so RequirePermissions and behavior callers evaluate permissions
+// with it. A nil matcher is a no-op.
+func WithMatcher(matcher Matcher) func(http.Handler) http.Handler {
+	if matcher == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(ContextWithMatcher(r.Context(), matcher)))
+		})
+	}
+}
+
 // RequirePermissions is a middleware that requires the principal's roles to
-// cover any of permissions under the package's hierarchical rule
-// (AnyRoleCoversAny). 401 when unauthenticated, 403 when not covered.
+// cover any of permissions under the request context's custom Matcher when
+// set, or the package's hierarchical rule (AnyRoleCoversAny) otherwise.
+// 401 when unauthenticated, 403 when not covered.
 func RequirePermissions(permissions ...string) func(http.Handler) http.Handler {
-	return RequirePermissionsWith(AnyRoleCoversAny, permissions...)
+	return Guard(HasPrincipalID, func(ctx context.Context) bool {
+		matcher := GetMatcher(ctx)
+		if matcher == nil {
+			matcher = AnyRoleCoversAny
+		}
+		return matcher(GetRoles(ctx), permissions)
+	})
 }
 
 // RequirePermissionsWith is RequirePermissions with the caller's matcher in

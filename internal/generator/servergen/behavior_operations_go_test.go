@@ -150,12 +150,11 @@ func TestGoServerOfBehaviorOperations(t *testing.T) {
 	}
 }
 
-// TestGoServerOfBehaviorOperationsNeedsACaller: the Go server of an API
-// neither public nor over a user model authenticates no caller, so one
-// whose behavior operation's route requires a caller is refused, naming
-// the route, the table, the field and the behavior (D103); one whose
-// behavior operations' set is @publicRoute, or only services call, is
-// planned.
+// TestGoServerOfBehaviorOperationsNeedsACaller: a non-public, non-user-model
+// Go API whose behavior operations require a caller now wires the
+// implementation's AuthMiddleware into Config.AuthMiddleware instead of
+// refusing the plan (D103); one whose behavior operations' set is
+// @publicRoute, or only services call, plans without AuthMiddleware.
 func TestGoServerOfBehaviorOperationsNeedsACaller(t *testing.T) {
 	repoRoot := testpaths.TempDir(t)
 	paths := naming.LocalPaths{
@@ -166,20 +165,60 @@ func TestGoServerOfBehaviorOperationsNeedsACaller(t *testing.T) {
 	in := goBehaviorInput(repoRoot, paths)
 	o := in.APIs[0].Output
 	o.IsPublic, o.UpstreamSchema = false, ""
-	_, err := servergen.Plan(in)
-	const want = "stack workflow-stack: server workflow serves fixture-workflow-api, whose route POST /api/order/{id}/status/transition runs Order's status, a Workflow (D103), for the caller its @behaviorOperations set requires, and the Go server authenticates no caller"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Plan = %v, want an error containing %q", err, want)
+	s, err := servergen.Plan(in)
+	if err != nil {
+		t.Fatalf("Plan of non-public behavior API with protected route = %v, want success", err)
+	}
+	if err := servergen.Write(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	main, err := os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"fixtureWorkflowApiAuth, err := fixtureworkflowapiimpl.AuthMiddleware(fixtureWorkflowApiDeps)",
+		"AuthMiddleware:",
+	} {
+		if !strings.Contains(string(main), want) {
+			t.Errorf("non-public protected behavior main.go missing %q:\n%s", want, main)
+		}
+	}
+	if strings.Contains(string(main), "fixtureWorkflowApiRouter.Use(fixtureWorkflowApiAuth)") {
+		t.Errorf("non-public protected behavior main.go must not wrap the whole router:\n%s", main)
 	}
 
 	o.Endpoints[0].RequiresAuth, o.Endpoints[0].PublicRoute = false, true
-	if _, err := servergen.Plan(in); err != nil {
-		t.Errorf("Plan of a @publicRoute set's behavior operation = %v", err)
+	s, err = servergen.Plan(in)
+	if err != nil {
+		t.Fatalf("Plan of a @publicRoute set's behavior operation = %v", err)
 	}
+	if err := servergen.Write(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	main, err = os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(main), "AuthMiddleware") {
+		t.Errorf("@publicRoute behavior API unexpectedly wired AuthMiddleware:\n%s", main)
+	}
+
 	o.Endpoints[0].PublicRoute, o.Endpoints[0].ServiceCallers = false, &ir.ServiceCallers{Mode: ir.ServiceCallersRequire}
 	o.HasServiceCallers = true
-	if _, err := servergen.Plan(in); err != nil {
-		t.Errorf("Plan of a behavior operation only services call = %v", err)
+	s, err = servergen.Plan(in)
+	if err != nil {
+		t.Fatalf("Plan of a behavior operation only services call = %v", err)
+	}
+	if err := servergen.Write(s, in.Dir); err != nil {
+		t.Fatal(err)
+	}
+	main, err = os.ReadFile(filepath.Join(in.Dir, servergen.MainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(main), "AuthMiddleware") {
+		t.Errorf("@requireService-only behavior API unexpectedly wired AuthMiddleware:\n%s", main)
 	}
 }
 

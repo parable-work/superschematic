@@ -410,6 +410,15 @@ export const triageOperations = {
 } as const satisfies Partial<Record<OperationName, TriageOperation>>;
 {{- end }}
 
+{{- if .HasBehaviorPermissions }}
+
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = {{ .BehaviorPermissionsLiteral }};
+{{- end }}
+
 {{ if .Identity -}}
 export interface RouterOptions<E extends Env = Env> extends Omit<RouterRuntimeOptions, 'authenticate'>, OpenAPIOptions {
   /**
@@ -637,7 +646,11 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 {{ if .Identity -}}
 {{ $runtime = "runtime" -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+{{- if .HasBehaviorPermissions }}
+  const runtime = { ...identityRouterOptions(options), behaviorPermissions };
+{{- else }}
   const runtime = identityRouterOptions(options);
+{{- end }}
 {{- if .Identity.Routes }}
   // Identity routes always require an identity user principal, even when
   // options.wrapAuthenticate adds grants, teams, or provider caller keys
@@ -646,8 +659,16 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
 {{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+{{- if .HasBehaviorPermissions }}
+{{- $runtime = "runtime" }}
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
+{{- end }}
 {{- else -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E> = {}): Hono<E> {
+{{- if .HasBehaviorPermissions }}
+{{- $runtime = "runtime" }}
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
+{{- end }}
 {{- end }}
 {{- if .RouterNeedsORM }}
   if (!options.orm) {

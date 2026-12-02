@@ -90,6 +90,7 @@ func SubTableIndexes(name, table string) []SubTableIndex {
 // (D103).
 var ownedFieldIndexes = map[string][]string{
 	"Derived": {"hasStale", "hasFailed"},
+	"Stock":   {"low"},
 }
 
 // OwnedFieldIndexes are the declared owned fields of the behavior name

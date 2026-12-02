@@ -105,6 +105,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['tickets.timers', 'tickets.write'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -131,6 +137,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-timers-api (D103)');
   }
@@ -162,7 +169,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -185,7 +192,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketTimersFireTimerResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.timersFireTimer,
       rateLimitPerMinute: rateLimits.timersFireTimer,
@@ -208,7 +215,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketTimersResetTimerResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.timersResetTimer,
       rateLimitPerMinute: rateLimits.timersResetTimer,
@@ -231,7 +238,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketTimersSnoozeTimerResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.timersSnoozeTimer,
       rateLimitPerMinute: rateLimits.timersSnoozeTimer,
@@ -245,7 +252,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-timers-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

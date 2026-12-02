@@ -227,6 +227,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['stock.adjust'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -253,6 +259,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-commerce-api (D103)');
   }
@@ -282,7 +289,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<CheckoutHoldsListHoldsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.holdsListHolds,
       rateLimitPerMinute: rateLimits.holdsListHolds,
@@ -304,7 +311,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<CheckoutHoldsRetakeHoldsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.holdsRetakeHolds,
       rateLimitPerMinute: rateLimits.holdsRetakeHolds,
@@ -328,7 +335,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<CheckoutStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -351,7 +358,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockAdjustStockResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockAdjustStock,
       rateLimitPerMinute: rateLimits.stockAdjustStock,
@@ -375,7 +382,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockCheckHoldResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockCheckHold,
       rateLimitPerMinute: rateLimits.stockCheckHold,
@@ -398,7 +405,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockCommitForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockCommitFor,
       rateLimitPerMinute: rateLimits.stockCommitFor,
@@ -421,7 +428,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockCountStockResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockCountStock,
       rateLimitPerMinute: rateLimits.stockCountStock,
@@ -444,7 +451,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockHoldForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockHoldFor,
       rateLimitPerMinute: rateLimits.stockHoldFor,
@@ -468,7 +475,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockListStockMovementsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockListStockMovements,
       rateLimitPerMinute: rateLimits.stockListStockMovements,
@@ -492,7 +499,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockReceiveStockResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockReceiveStock,
       rateLimitPerMinute: rateLimits.stockReceiveStock,
@@ -515,7 +522,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockReleaseForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockReleaseFor,
       rateLimitPerMinute: rateLimits.stockReleaseFor,
@@ -538,7 +545,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<InventoryStockReturnForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.stockReturnFor,
       rateLimitPerMinute: rateLimits.stockReturnFor,
@@ -552,7 +559,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-commerce-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

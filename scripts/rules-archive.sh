@@ -15,10 +15,17 @@
 # package's build ID, as scripts/versiongraph-archive.sh does.
 #
 # Usage:
-#   scripts/rules-archive.sh          # build and stage, print the -L flag
-#   scripts/rules-archive.sh --print  # print the -L flag only
+#   scripts/rules-archive.sh            # build and stage, print the -L flag
+#   scripts/rules-archive.sh --prebuilt # download it prebuilt and stage it
+#   scripts/rules-archive.sh --print    # print the -L flag only
 #   scripts/rules-archive.sh --crate <rules crate> --out <dir>
-#                                     # stage a project's core (D103's step 5)
+#                                       # stage a project's core (D103's step 5)
+#
+# --prebuilt builds nothing and needs no Rust (D82): it downloads the
+# archive the prebuilt-deps workflow built from these sources with
+# RUST_VERSION, checks it against the manifest prebuilt.pin pins, and
+# stages it and its stamp as a build does (scripts/prebuilt_deps.py).
+# Without cargo on PATH, a run with no argument does the same.
 #
 # Put the -L flag in CGO_LDFLAGS beside scripts/superscalar-dep.sh --print
 # and scripts/versiongraph-archive.sh --print. Inside this checkout the binding finds the staged archive without
@@ -41,10 +48,14 @@ DEST="$(archive_lib_dir "$GO_DIR")"
 # when CGO_LDFLAGS names <out> before the binding's own directory. Its lock
 # is the crate's own, and no stamp is written: a new -L path relinks.
 PROJECT=""
+prebuilt=0
 case "${1:-}" in
   --print)
     echo "-L$DEST"
     exit 0
+    ;;
+  --prebuilt)
+    prebuilt=1
     ;;
   --crate)
     if [ "$#" -ne 4 ] || [ "$3" != "--out" ]; then
@@ -63,8 +74,17 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+if [ -z "$PROJECT" ] && [ "$prebuilt" = "0" ] && ! command -v cargo >/dev/null 2>&1; then
+  echo "rules-archive: cargo is not on PATH, so the archive comes prebuilt (D82)" >&2
+  prebuilt=1
+fi
+if [ "$prebuilt" = "1" ]; then
+  python3 "$ROOT/scripts/prebuilt_deps.py" fetch rules --only rules-go
+  echo "-L$DEST"
+  exit 0
+fi
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "rules-archive: cargo is not on PATH, and the rules archive has no prebuilt copy yet (D82): install the toolchain tools.env names" >&2
+  echo "rules-archive: cargo is not on PATH; building a project's rules crate (--crate) requires the toolchain tools.env names" >&2
   exit 1
 fi
 

@@ -49,9 +49,14 @@ func ReadSubRows(ctx context.Context, host Host, typeName, key, useID, table str
 // readSubRows is the rows of a sub-table of a use on the row of table by
 // key, ordered by the key's code points.
 func readSubRows(ctx context.Context, store Store, table *Table, key, useID, name string) ([]SubRow, error) {
+	rows, _, err := readSubRowsRaw(ctx, store, table, key, useID, name)
+	return rows, err
+}
+
+func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, name string) ([]SubRow, []rawSubRow, error) {
 	_, sub, err := subTableOf(table, useID, name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dialect := store.Dialect()
 	selected := []string{quote(sub.Key.Column.Column)}
@@ -66,33 +71,37 @@ func readSubRows(ctx context.Context, store Store, table *Table, key, useID, nam
 	}
 	bound, err := keyValue(table, key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s ORDER BY %s", strings.Join(selected, ", "), quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), order), bound)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]SubRow, 0, len(rows))
+	raw := make([]rawSubRow, 0, len(rows))
 	for _, values := range rows {
 		if len(values) != len(selected) {
-			return nil, Internal("a read of %s selected %d columns and the store gave %d", sub.Table, len(selected), len(values))
+			return nil, nil, Internal("a read of %s selected %d columns and the store gave %d", sub.Table, len(selected), len(values))
 		}
 		if values[0] == nil {
-			return nil, Internal("a row of %s has no key", sub.Table)
+			return nil, nil, Internal("a row of %s has no key", sub.Table)
 		}
 		row := SubRow{Key: textOf(values[0]), Values: map[string]json.RawMessage{}}
+		fields := make([]any, len(sub.Fields))
 		for i, field := range sub.Fields {
+			fields[i] = values[i+1]
 			value, present, err := fromColumn(values[i+1], field.Column, table)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if present {
 				row.Values[field.Name] = value
 			}
 		}
 		out = append(out, row)
+		raw = append(raw, rawSubRow{key: values[0], fields: fields})
 	}
-	return out, nil
+	return out, raw, nil
 }
 
 // subRowStatement is the statement of one sub-table row write: an insert

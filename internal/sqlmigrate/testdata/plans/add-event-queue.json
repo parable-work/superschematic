@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
-  "hash": "b32accd4bf94cd1c46ddef6af85e6252916623e1441b72621f4b2b872a580588",
+  "hash": "b25ad61fadc5b4741d048ee88dab93e73c19c06241878fd97b7294113f3b8eab",
   "service": "shop-db",
   "steps": [
     {
@@ -243,7 +243,7 @@
       "op": "createFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION \"product_changes\"() RETURNS trigger AS $$\nDECLARE\n  written timestamptz := clock_timestamp();\nBEGIN\n  -- Writes a message of ProductChange for each write of a row of product\n  -- its behaviors hear, whoever makes it (D103).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.\"title\" IS DISTINCT FROM NEW.\"title\" OR OLD.\"price\" IS DISTINCT FROM NEW.\"price\") THEN\n    RETURN NULL;\n  END IF;\n  IF TG_OP = 'INSERT' THEN\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (NEW.\"id\", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('title', NEW.\"title\", 'price', NEW.\"price\"), written, written);\n  ELSIF TG_OP = 'UPDATE' THEN\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (NEW.\"id\", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD.\"title\", 'price', OLD.\"price\"), jsonb_build_object('title', NEW.\"title\", 'price', NEW.\"price\"), written, written);\n  ELSE\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (OLD.\"id\", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD.\"title\", 'price', OLD.\"price\"), NULL, written, written);\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION \"product_changes\"() RETURNS trigger AS $$\nDECLARE\n  written timestamptz := clock_timestamp();\nBEGIN\n  -- Writes a message of ProductChange for each write of a row of product\n  -- its behaviors hear, whoever makes it (D103).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.\"title\" IS DISTINCT FROM NEW.\"title\" OR OLD.\"price\" IS DISTINCT FROM NEW.\"price\") THEN\n    RETURN NULL;\n  END IF;\n  IF TG_OP = 'INSERT' THEN\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (NEW.\"id\", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('title', NEW.\"title\", 'price', NEW.\"price\"), written, written);\n  ELSIF TG_OP = 'UPDATE' THEN\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (NEW.\"id\", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD.\"title\", 'price', OLD.\"price\"), jsonb_build_object('title', NEW.\"title\", 'price', NEW.\"price\"), written, written);\n  ELSE\n    INSERT INTO \"product_change_queue\" (\"row_key\", \"write\", \"at\", \"before\", \"after\", \"due_at\", \"created_at\")\n    VALUES (OLD.\"id\", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('title', OLD.\"title\", 'price', OLD.\"price\"), NULL, written, written);\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
       ],
       "subject": "function/product_changes",
       "transactional": true
@@ -269,7 +269,7 @@
       "transactional": true
     }
   ],
-  "to": "3b8d95e9e8a2bea0b457724b1ed4bb0aadaeb5b47f1cafe9cc90b241dd94a261",
+  "to": "0fba43f523dc4415cd913661ae31c0ac2221541a8224ab71139b0ac6f1948cd5",
   "toModel": null,
   "version": 1
 }

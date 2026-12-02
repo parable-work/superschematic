@@ -41,16 +41,17 @@ const (
 // *apperror.AppError problems (and validation errors for a refused input),
 // which WriteError renders.
 type Service struct {
-	store   Store
-	cfg     Config
-	now     func() time.Time
-	random  io.Reader
-	matcher session.Matcher
-	prefix  string
-	routes  []Route
-	cop     *http.CrossOriginProtection
-	params  Argon2Params
-	dummy   string
+	store         Store
+	cfg           Config
+	now           func() time.Time
+	random        io.Reader
+	matcher       session.Matcher
+	customMatcher bool
+	prefix        string
+	routes        []Route
+	cop           *http.CrossOriginProtection
+	params        Argon2Params
+	dummy         string
 
 	registration Registration
 	roleReview   *RoleReview
@@ -99,7 +100,27 @@ func WithRandom(r io.Reader) Option {
 // administration routes admit callers by (session.AnyRoleCoversAny),
 // for a project whose server routes run another.
 func WithMatcher(m session.Matcher) Option {
-	return func(s *Service) { s.matcher = m }
+	return func(s *Service) {
+		if m != nil {
+			s.matcher = m
+			s.customMatcher = true
+		}
+	}
+}
+
+// Matcher returns the permission matcher configured on the service
+// (session.AnyRoleCoversAny by default).
+func (s *Service) Matcher() session.Matcher {
+	return s.matcher
+}
+
+// CustomMatcher returns the custom permission matcher configured through
+// WithMatcher, or nil when the service uses the default dotted-path matcher.
+func (s *Service) CustomMatcher() session.Matcher {
+	if !s.customMatcher {
+		return nil
+	}
+	return s.matcher
 }
 
 // WithPermissionPrefix sets identity_permission_prefix, the prefix of the

@@ -68,7 +68,11 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		if !ok {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
+		ctx := WithPrincipal(r.Context(), p)
+		if s.customMatcher {
+			ctx = session.ContextWithMatcher(ctx, s.matcher)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -92,7 +96,11 @@ func (s *Service) RequirePermissions(permissions ...string) func(http.Handler) h
 				WriteError(w, r, forbidden("Insufficient permissions", nil))
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
+			ctx := WithPrincipal(r.Context(), p)
+			if s.customMatcher {
+				ctx = session.ContextWithMatcher(ctx, s.matcher)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

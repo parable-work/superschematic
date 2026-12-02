@@ -31,8 +31,10 @@ type NoteRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *NoteCreate) (*types.Note, error)
 	CreateMany(ctx context.Context, inputs []*NoteCreate) ([]*types.Note, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate) (*types.Note, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *NoteUpdate) (*types.Note, error)
 	UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *NoteFilter) (int, error)
 	Revisions() NoteRevisionsOperations
 }
@@ -58,8 +60,10 @@ type PolicyRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *PolicyCreate) (*types.Policy, error)
 	CreateMany(ctx context.Context, inputs []*PolicyCreate) ([]*types.Policy, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *PolicyUpdate) (*types.Policy, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *PolicyUpdate) (*types.Policy, error)
 	UpdateMany(ctx context.Context, filter *PolicyFilter, update *PolicyUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *PolicyFilter) (int, error)
 	Revisions() PolicyRevisionsOperations
 }
@@ -274,11 +278,19 @@ func (r *NoOpNoteRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, 
 	return nil, ErrNotFound
 }
 
+func (r *NoOpNoteRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *NoteUpdate) (*types.Note, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpNoteRepository) UpdateMany(_ context.Context, _ *NoteFilter, _ *NoteUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpNoteRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpNoteRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -384,11 +396,19 @@ func (r *NoOpPolicyRepository) UpdateOne(_ context.Context, _ types.IdentityUUID
 	return nil, ErrNotFound
 }
 
+func (r *NoOpPolicyRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *PolicyUpdate) (*types.Policy, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpPolicyRepository) UpdateMany(_ context.Context, _ *PolicyFilter, _ *PolicyUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpPolicyRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpPolicyRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

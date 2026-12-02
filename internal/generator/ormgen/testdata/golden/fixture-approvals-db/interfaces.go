@@ -34,8 +34,10 @@ type NoteRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *NoteCreate, on NoteUniqueKey, update *NoteUpdate, opts *UpsertOptions) (UpsertResult[*types.Note], error)
 	UpsertMany(ctx context.Context, inputs []*NoteCreate, on NoteUniqueKey, update NoteFields, opts *UpsertOptions) ([]UpsertResult[*types.Note], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *NoteUpdate) (*types.Note, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *NoteUpdate) (*types.Note, error)
 	UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *NoteFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
 	Status() NoteStatusOperations
@@ -62,8 +64,10 @@ type TaskRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *TaskCreate) (*types.Task, error)
 	CreateMany(ctx context.Context, inputs []*TaskCreate) ([]*types.Task, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TaskUpdate) (*types.Task, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TaskUpdate) (*types.Task, error)
 	UpdateMany(ctx context.Context, filter *TaskFilter, update *TaskUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TaskFilter) (int, error)
 	Approvals() TaskApprovalsOperations
 	Status() TaskStatusOperations
@@ -295,11 +299,19 @@ func (r *NoOpNoteRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, 
 	return nil, ErrNotFound
 }
 
+func (r *NoOpNoteRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *NoteUpdate) (*types.Note, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpNoteRepository) UpdateMany(_ context.Context, _ *NoteFilter, _ *NoteUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpNoteRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpNoteRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -384,11 +396,19 @@ func (r *NoOpTaskRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, 
 	return nil, ErrNotFound
 }
 
+func (r *NoOpTaskRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TaskUpdate) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpTaskRepository) UpdateMany(_ context.Context, _ *TaskFilter, _ *TaskUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpTaskRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTaskRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

@@ -240,4 +240,42 @@ describe('a route that runs a behavior operation', () => {
     expect(body).toMatchObject({ status: 500, code: 'internal_error' });
     expect(JSON.stringify(body)).not.toContain('secret state');
   });
+
+  test('expands caller permissions through a custom permissionMatcher on mounted routes', async () => {
+    const app = new Hono();
+    const seen: unknown[] = [];
+    const rootWins = (held: readonly string[], required: readonly string[]) =>
+      held.includes('root') || required.every(req => held.includes(req));
+    const protectedSpec: OperationSpec = {
+      ...spec,
+      auth: { public: false, required: true, permissions: ['orders.ship'] },
+    };
+    mountOperation(
+      app,
+      protectedSpec,
+      async ctx => {
+        seen.push(behaviorCaller(ctx));
+        return { ok: true };
+      },
+      {
+        authenticate: async () => ({ subject: 'u1', permissions: ['root'] }),
+        permissionMatcher: rootWins,
+        behaviorPermissions: ['orders.ship', 'orders.cancel'],
+      }
+    );
+    const res = await app.request('/api/order/7/status/transition', { method: 'POST', body: '{}' });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([{ subject: 'u1', permissions: ['root', 'orders.ship', 'orders.cancel'] }]);
+  });
+
+  test('drops a broad prefix when a restrictive custom permissionMatcher rejects a catalog permission', () => {
+    const exactOnly = (held: readonly string[], required: readonly string[]) => required.some(req => held.includes(req));
+    const caller = behaviorCaller({
+      principal: { subject: 'u2', permissions: ['orders', 'custom.dynamic'] },
+      serviceCaller: null,
+      permissionMatcher: exactOnly,
+      behaviorPermissions: ['orders.ship'],
+    } as unknown as RequestContext);
+    expect(caller).toEqual({ subject: 'u2', permissions: ['custom.dynamic'] });
+  });
 });

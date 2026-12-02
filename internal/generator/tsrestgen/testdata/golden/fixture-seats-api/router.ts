@@ -137,6 +137,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['problems.assign', 'problems.override', 'problems.own', 'problems.release', 'problems.work', 'sandboxes.observe', 'sandboxes.stop'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -163,6 +169,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-seats-api (D103)');
   }
@@ -194,7 +201,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSeatsLeaveSeatResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.seatsLeaveSeat,
       rateLimitPerMinute: rateLimits.seatsLeaveSeat,
@@ -218,7 +225,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSeatsListSeatsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.seatsListSeats,
       rateLimitPerMinute: rateLimits.seatsListSeats,
@@ -242,7 +249,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSeatsTakeSeatResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.seatsTakeSeat,
       rateLimitPerMinute: rateLimits.seatsTakeSeat,
@@ -266,7 +273,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.problemStatusTransition,
       rateLimitPerMinute: rateLimits.problemStatusTransition,
@@ -289,7 +296,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<SandboxObservedObserveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.observedObserve,
       rateLimitPerMinute: rateLimits.observedObserve,
@@ -313,7 +320,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<SandboxStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.sandboxStatusTransition,
       rateLimitPerMinute: rateLimits.sandboxStatusTransition,
@@ -327,7 +334,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-seats-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

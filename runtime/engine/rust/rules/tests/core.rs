@@ -5657,3 +5657,135 @@ fn an_operation_of_the_namespace_reads_and_writes_across_the_types_that_compose_
     let refusal = refused(core.drive(&order, &on_row, &mut memory));
     assert_eq!(refusal.code, Code::NotFound);
 }
+
+// ---- delete after_change writes and declaration requires ----
+
+#[test]
+fn delete_refuses_writes_recorded_on_the_deleted_row_during_after_change() {
+    #[derive(Clone, Debug)]
+    enum Mode {
+        Set,
+        SubRow,
+        Deadline,
+        EmitOnly,
+    }
+    struct DeleteWriter;
+    impl Behavior for DeleteWriter {
+        type Config = Mode;
+        fn declaration(&self) -> Declaration {
+            Declaration::new("DeleteWriter")
+                .field("flag")
+                .sub_table(TableDecl::new("items", "k", ["k", "v"]))
+                .arms_deadlines()
+                .event("removed")
+        }
+        fn parse_config(
+            &self,
+            raw: &Value,
+            _target: &ConfigTarget<'_>,
+        ) -> Result<Mode, ConfigError> {
+            match raw.get("mode").and_then(Value::as_str) {
+                Some("set") => Ok(Mode::Set),
+                Some("subRow") => Ok(Mode::SubRow),
+                Some("deadline") => Ok(Mode::Deadline),
+                Some("emit") => Ok(Mode::EmitOnly),
+                _ => Err("mode must be set, subRow, deadline, or emit".into()),
+            }
+        }
+        fn after_change(&self, cx: &Cx<'_, Mode>, change: &Change<'_>) -> Hook<()> {
+            if !matches!(change, Change::Delete) {
+                return Ok(());
+            }
+            match cx.config() {
+                Mode::Set => cx.set("flag", true),
+                Mode::SubRow => cx.insert_row("items", "k1", object(json!({"v": "x"}))),
+                Mode::Deadline => cx.arm("cleanup", NOW + 1000, json!({})),
+                Mode::EmitOnly => cx.emit("removed", json!({"id": cx.key()})),
+            }
+        }
+    }
+
+    let core = superschematic_rules::Core::new().with(DeleteWriter);
+    let delete = command(alice(), Action::Delete { key: "o1".into() });
+    let memory = || Memory::default().with("Order", "o1", row(json!({}), json!({}), 2));
+
+    for (mode, want) in [
+        ("set", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (set(flag))"),
+        ("subRow", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (a write of sub-table items)"),
+        ("deadline", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (arm(cleanup))"),
+    ] {
+        let spec = TypeSpec::new("Order")
+            .with(UseSpec::on_type("DeleteWriter", json!({"mode": mode})));
+        let refusal = refused(core.drive(&spec, &delete, &mut memory()));
+        assert_eq!(refusal.code, Code::BehaviorError);
+        assert_eq!(refusal.status, 500);
+        assert_eq!(refusal.message, want);
+    }
+
+    // Emitting an event on the deleted row during after_change remains allowed.
+    let spec =
+        TypeSpec::new("Order").with(UseSpec::on_type("DeleteWriter", json!({"mode": "emit"})));
+    let changes = changed(core.drive(&spec, &delete, &mut memory()));
+    assert_eq!(changes.rows.len(), 1);
+    assert_eq!(changes.events.len(), 1);
+    assert_eq!(changes.events[0].kind, "removed");
+}
+
+#[test]
+fn requires_enforces_companion_behaviors_when_binding_a_type() {
+    struct Companion;
+    impl Behavior for Companion {
+        type Config = ();
+        fn declaration(&self) -> Declaration {
+            Declaration::new("Companion")
+                .require("Counter")
+                .require("Freeze")
+                .require("Counter")
+        }
+        fn parse_config(
+            &self,
+            _raw: &Value,
+            _target: &ConfigTarget<'_>,
+        ) -> Result<(), ConfigError> {
+            Ok(())
+        }
+    }
+
+    // Deduplicated in Declaration and serialized when non-empty.
+    let decl = Companion.declaration();
+    assert_eq!(decl.requires, ["Counter", "Freeze"]);
+    assert_eq!(
+        serde_json::to_value(&decl).unwrap()["requires"],
+        json!(["Counter", "Freeze"])
+    );
+
+    let core = core().with(Companion);
+    let define = command(alice(), Action::Define);
+
+    // Missing both required companion behaviors is refused as invalid_schema.
+    let missing_both = TypeSpec::new("Order").with(UseSpec::on_type("Companion", json!({})));
+    let refusal = refused(
+        core.run(&missing_both, &define, &Answers::new())
+            .outcome()
+            .cloned()
+            .unwrap(),
+    );
+    assert_eq!(refusal.code, Code::InvalidSchema);
+    assert_eq!(
+        refusal.details.as_deref().map(|d| d["issues"].clone()),
+        Some(json!([
+            {"use": "Companion", "index": 0, "behavior": "Companion", "kind": "use", "path": "", "message": "type Order: behavior Companion requires behavior Counter, which the type does not list"},
+            {"use": "Companion", "index": 0, "behavior": "Companion", "kind": "use", "path": "", "message": "type Order: behavior Companion requires behavior Freeze, which the type does not list"}
+        ]))
+    );
+
+    // Field-anchored companion satisfies requires by behavior name.
+    let satisfied = TypeSpec::new("Order")
+        .with(UseSpec::on_field("likes", "Counter", json!({"max": 5})))
+        .with(UseSpec::on_type("Freeze", json!({})))
+        .with(UseSpec::on_type("Companion", json!({})));
+    assert_eq!(
+        core.run(&satisfied, &define, &Answers::new()),
+        Step::Done(Outcome::Changed(Box::default()))
+    );
+}

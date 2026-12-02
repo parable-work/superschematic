@@ -126,6 +126,7 @@ fn the_declaration_is_the_files() {
                 .veto("missing_fields")
                 .veto("frozen_fields")
                 .veto("required_fields")
+                .require("Workflow")
         )
     );
     let file: Value = serde_json::from_str(staterules::DECLARATION).unwrap();
@@ -305,7 +306,7 @@ fn the_workflow_it_reads_is_implied_named_or_refused() {
         .with_field(FieldSpec::new("plan", "string"));
     assert_eq!(
         rule(&core(), &alone, "StateRules"),
-        "it reads the status of Workflow, which the type does not list"
+        "type Plan: behavior StateRules requires behavior Workflow, which the type does not list"
     );
     let two = |rules: Value| {
         plan(rules).with(UseSpec::on_field(

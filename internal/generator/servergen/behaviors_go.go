@@ -9,18 +9,13 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 )
 
-// checkBehaviorCallers refuses the Go server of o, an API that serves a
-// table's behavior operations (D103), when one of them needs an end user
-// (its set's @auth or @requirePermission) and the server authenticates none:
-// o is neither public nor over a user model, so its Config takes no auth
-// middleware (apigen.APIOutput.AuthWired), and its protected routes run
-// with no caller on the request. An authored route of such an API runs the
-// project's implementation, which may check the caller itself; a behavior
-// operation's handler is generated, so the core would run it for any
-// caller, and a route permission would refuse every caller. A server the
-// project writes may mount RegisterRoutes behind a middleware of its own.
+// checkBehaviorCallers verifies that a Go server serving behavior operations
+// (D103) authenticates end-user callers for any protected behavior route.
+// Public APIs and user-model APIs wire auth via AuthWired; non-public,
+// non-user-model APIs with protected behavior routes accept and wire the
+// implementation's AuthMiddleware through Config.AuthMiddleware.
 func checkBehaviorCallers(in Input, o *apigen.APIOutput) error {
-	if o.AuthWired() {
+	if o.AuthWired() || o.HasOptionalAuthMiddleware() {
 		return nil
 	}
 	for _, ep := range o.HandlerEndpoints() {
@@ -28,7 +23,7 @@ func checkBehaviorCallers(in Input, o *apigen.APIOutput) error {
 		if bo == nil || !ep.RequiresAuth {
 			continue
 		}
-		return fmt.Errorf("stack %s: server %s serves %s, whose route %s %s runs %s's %s, %s (D103), for the caller its @behaviorOperations set requires, and the Go server authenticates no caller: %s is not public and its authDb has no User table, so its Config takes no auth middleware, and the generated handler would run for anyone; make %s public, whose implementation's AuthMiddleware authenticates the caller, or set its authDb to a database with a User table (D50), or mount RegisterRoutes in a server of your own behind a middleware that puts the caller on the request", in.Stack, in.Server, o.SchemaName, ep.Method, ep.Path, bo.Type, bo.Use, behaviortypes.An(bo.Behavior), o.SchemaName, o.SchemaName)
+		return fmt.Errorf("stack %s: server %s serves %s, whose route %s %s runs %s's %s, %s (D103), for the caller its @behaviorOperations set requires, and the Go server authenticates no caller", in.Stack, in.Server, o.SchemaName, ep.Method, ep.Path, bo.Type, bo.Use, behaviortypes.An(bo.Behavior))
 	}
 	return nil
 }

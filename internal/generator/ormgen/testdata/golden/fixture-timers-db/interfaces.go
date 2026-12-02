@@ -32,8 +32,10 @@ type InvoiceRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *InvoiceCreate) (*types.Invoice, error)
 	CreateMany(ctx context.Context, inputs []*InvoiceCreate) ([]*types.Invoice, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *InvoiceUpdate) (*types.Invoice, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *InvoiceUpdate) (*types.Invoice, error)
 	UpdateMany(ctx context.Context, filter *InvoiceFilter, update *InvoiceUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *InvoiceFilter) (int, error)
 	Timers() InvoiceTimersOperations
 	Status() InvoiceStatusOperations
@@ -63,8 +65,10 @@ type TicketRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error)
 	CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate) (*types.Ticket, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TicketUpdate) (*types.Ticket, error)
 	UpdateMany(ctx context.Context, filter *TicketFilter, update *TicketUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TicketFilter) (int, error)
 	Timers() TicketTimersOperations
 	Status() TicketStatusOperations
@@ -293,11 +297,19 @@ func (r *NoOpInvoiceRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpInvoiceRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *InvoiceUpdate) (*types.Invoice, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpInvoiceRepository) UpdateMany(_ context.Context, _ *InvoiceFilter, _ *InvoiceUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpInvoiceRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpInvoiceRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -427,11 +439,19 @@ func (r *NoOpTicketRepository) UpdateOne(_ context.Context, _ types.IdentityUUID
 	return nil, ErrNotFound
 }
 
+func (r *NoOpTicketRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TicketUpdate) (*types.Ticket, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpTicketRepository) UpdateMany(_ context.Context, _ *TicketFilter, _ *TicketUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpTicketRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTicketRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

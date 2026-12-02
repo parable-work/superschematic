@@ -31,8 +31,10 @@ type CompanyRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *CompanyCreate) (*types.Company, error)
 	CreateMany(ctx context.Context, inputs []*CompanyCreate) ([]*types.Company, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CompanyUpdate) (*types.Company, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CompanyUpdate) (*types.Company, error)
 	UpdateMany(ctx context.Context, filter *CompanyFilter, update *CompanyUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *CompanyFilter) (int, error)
 	MergeInto(ctx context.Context, from, into types.IdentityUUID) (*MergeResult, error)
 	Name() CompanyNameOperations
@@ -88,8 +90,10 @@ type TagRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *TagCreate) (*types.Tag, error)
 	CreateMany(ctx context.Context, inputs []*TagCreate) ([]*types.Tag, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TagUpdate) (*types.Tag, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TagUpdate) (*types.Tag, error)
 	UpdateMany(ctx context.Context, filter *TagFilter, update *TagUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TagFilter) (int, error)
 	Label() TagLabelOperations
 }
@@ -314,11 +318,19 @@ func (r *NoOpCompanyRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpCompanyRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CompanyUpdate) (*types.Company, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpCompanyRepository) UpdateMany(_ context.Context, _ *CompanyFilter, _ *CompanyUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpCompanyRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCompanyRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -504,11 +516,19 @@ func (r *NoOpTagRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _
 	return nil, ErrNotFound
 }
 
+func (r *NoOpTagRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TagUpdate) (*types.Tag, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpTagRepository) UpdateMany(_ context.Context, _ *TagFilter, _ *TagUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpTagRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTagRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

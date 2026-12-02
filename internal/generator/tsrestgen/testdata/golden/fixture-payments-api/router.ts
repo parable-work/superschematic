@@ -329,6 +329,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['payments.record', 'payments.refund'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -355,6 +361,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-payments-api (D103)');
   }
@@ -385,7 +392,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsListPaymentActionsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsListPaymentActions,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsListPaymentActions,
@@ -409,7 +416,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsCapturePaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsCapturePayment,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsCapturePayment,
@@ -433,7 +440,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsOpenPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsOpenPayment,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsOpenPayment,
@@ -457,7 +464,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsRecordPaymentEventResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsRecordPaymentEvent,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsRecordPaymentEvent,
@@ -480,7 +487,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsRefundForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsRefundFor,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsRefundFor,
@@ -503,7 +510,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsRefundPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsRefundPayment,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsRefundPayment,
@@ -526,7 +533,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsSettleRefundForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsSettleRefundFor,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsSettleRefundFor,
@@ -549,7 +556,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderPaymentsVoidPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsPaymentsVoidPayment,
       rateLimitPerMinute: rateLimits.orderPaymentsPaymentsVoidPayment,
@@ -573,7 +580,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<OrderStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.orderPaymentsStatusTransition,
       rateLimitPerMinute: rateLimits.orderPaymentsStatusTransition,
@@ -596,7 +603,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsListPaymentActionsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsListPaymentActions,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsListPaymentActions,
@@ -620,7 +627,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsCapturePaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsCapturePayment,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsCapturePayment,
@@ -644,7 +651,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsOpenPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsOpenPayment,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsOpenPayment,
@@ -668,7 +675,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsRecordPaymentEventResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsRecordPaymentEvent,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsRecordPaymentEvent,
@@ -691,7 +698,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsRefundForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsRefundFor,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsRefundFor,
@@ -714,7 +721,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsRefundPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsRefundPayment,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsRefundPayment,
@@ -737,7 +744,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsSettleRefundForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsSettleRefundFor,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsSettleRefundFor,
@@ -760,7 +767,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundPaymentsVoidPaymentResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsPaymentsVoidPayment,
       rateLimitPerMinute: rateLimits.refundPaymentsPaymentsVoidPayment,
@@ -784,7 +791,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<RefundStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.refundPaymentsStatusTransition,
       rateLimitPerMinute: rateLimits.refundPaymentsStatusTransition,
@@ -798,7 +805,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-payments-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

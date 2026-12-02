@@ -121,6 +121,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['filings.manage', 'filings.work'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -147,6 +153,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-recurrence-api (D103)');
   }
@@ -178,7 +185,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<FilingRecurrenceCompleteResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.recurrenceComplete,
       rateLimitPerMinute: rateLimits.recurrenceComplete,
@@ -202,7 +209,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<FilingRecurrenceListOccurrencesResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.recurrenceListOccurrences,
       rateLimitPerMinute: rateLimits.recurrenceListOccurrences,
@@ -225,7 +232,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<FilingRecurrenceMoveOneResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.recurrenceMoveOne,
       rateLimitPerMinute: rateLimits.recurrenceMoveOne,
@@ -249,7 +256,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<FilingRecurrenceSetRecurrenceResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.recurrenceSetRecurrence,
       rateLimitPerMinute: rateLimits.recurrenceSetRecurrence,
@@ -273,7 +280,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<FilingRecurrenceSkipResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.recurrenceSkip,
       rateLimitPerMinute: rateLimits.recurrenceSkip,
@@ -287,7 +294,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-recurrence-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

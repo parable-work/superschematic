@@ -145,3 +145,53 @@ func TestGuardNilAllowedOnlyChecksAuthentication(t *testing.T) {
 		t.Fatalf("authenticated, disallowed = %d, want 403", rec.Code)
 	}
 }
+
+func TestWithMatcherAndExpandPermissions(t *testing.T) {
+	rootRoles := []session.Role{{Permissions: []string{"root"}}}
+	rootWins := func(roles []session.Role, required []string) bool {
+		return session.AnyRoleCovers(roles, "root") || session.AnyRoleCoversAny(roles, required)
+	}
+	exactOnly := func(roles []session.Role, required []string) bool {
+		for _, req := range required {
+			for _, role := range roles {
+				for _, p := range role.Permissions {
+					if p == req {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	// WithMatcher attaches the matcher to the request context for RequirePermissions.
+	rootCtx := session.ContextWithRoles(session.ContextWithPrincipalID(context.Background(), "p1"), rootRoles)
+	wrapped := session.WithMatcher(rootWins)(session.RequirePermissions("orders.ship")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if session.GetMatcher(r.Context()) == nil {
+			t.Error("expected matcher on request context")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(rootCtx)
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("WithMatcher + RequirePermissions = %d, want 204", rec.Code)
+	}
+
+	// Wildcard/superuser matcher expands catalog permissions onto the caller.
+	catalog := []string{"orders.cancel", "orders.ship"}
+	expanded := session.ExpandPermissions(rootRoles, []string{"root"}, catalog, rootWins)
+	want := []string{"root", "orders.cancel", "orders.ship"}
+	if len(expanded) != len(want) || expanded[0] != want[0] || expanded[1] != want[1] || expanded[2] != want[2] {
+		t.Fatalf("ExpandPermissions(rootWins) = %v, want %v", expanded, want)
+	}
+
+	// Restrictive exact-only matcher drops a broad prefix that would falsely
+	// cover a denied catalog permission while preserving uncataloged permissions.
+	prefixRoles := []session.Role{{Permissions: []string{"orders", "custom.dynamic"}}}
+	restricted := session.ExpandPermissions(prefixRoles, []string{"orders", "custom.dynamic"}, catalog, exactOnly)
+	if len(restricted) != 1 || restricted[0] != "custom.dynamic" {
+		t.Fatalf("ExpandPermissions(exactOnly) = %v, want [custom.dynamic]", restricted)
+	}
+}

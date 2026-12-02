@@ -11090,6 +11090,80 @@
               }
             }
           }
+        },
+        {
+          "kind": "check",
+          "step": 8,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Doc",
+            "uses": [
+              {
+                "behavior": "Approvals",
+                "config": {
+                  "gates": {
+                    "approved": {
+                      "count": 2,
+                      "permission": "docs.approve"
+                    },
+                    "published": {
+                      "count": 1,
+                      "permission": "docs.publish",
+                      "from": [
+                        "approved"
+                      ]
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "body",
+                "type": "string"
+              },
+              {
+                "name": "createdBy",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600007,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Doc: behavior Approvals requires behavior Workflow, which the type does not list",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Approvals",
+                    "index": 0,
+                    "behavior": "Approvals",
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Doc: behavior Approvals requires behavior Workflow, which the type does not list"
+                  }
+                ]
+              }
+            }
+          }
         }
       ],
       "skipped": [
@@ -11097,11 +11171,6 @@
           "step": 1,
           "call": "open",
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
-        },
-        {
-          "step": 8,
-          "call": "schemas.define",
-          "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
         }
       ]
     },

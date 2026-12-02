@@ -153,6 +153,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['problems.schedule'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -179,6 +185,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-schedules-api (D103)');
   }
@@ -209,7 +216,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesCancelScheduleResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesCancelSchedule,
       rateLimitPerMinute: rateLimits.schedulesCancelSchedule,
@@ -233,7 +240,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesListSchedulesResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesListSchedules,
       rateLimitPerMinute: rateLimits.schedulesListSchedules,
@@ -256,7 +263,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesPauseScheduleResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesPauseSchedule,
       rateLimitPerMinute: rateLimits.schedulesPauseSchedule,
@@ -280,7 +287,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesReportRunResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesReportRun,
       rateLimitPerMinute: rateLimits.schedulesReportRun,
@@ -303,7 +310,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesResumeScheduleResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesResumeSchedule,
       rateLimitPerMinute: rateLimits.schedulesResumeSchedule,
@@ -327,7 +334,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemSchedulesSetScheduleResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.schedulesSetSchedule,
       rateLimitPerMinute: rateLimits.schedulesSetSchedule,
@@ -351,7 +358,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ProblemStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -365,7 +372,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-schedules-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

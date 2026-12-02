@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "prebuilt_deps.py"
+RULES_ARCHIVE = Path(__file__).resolve().parent / "rules-archive.sh"
+ARCHIVE_LIB = Path(__file__).resolve().parent / "lib" / "archive.sh"
 RULES_BUILD_WASM = Path(__file__).resolve().parent.parent / "runtime/rules/typescript/scripts/build-wasm.mjs"
 PLATFORM = "linux-x64"
 
@@ -44,6 +46,7 @@ BUILT = {
     "third_party/superscalar/bindings/typescript/native/superscalar-napi.linux-x64-gnu.node": "addon\n",
     "runtime/versiongraph/go/lib/linux_amd64/libsuperschematic_versiongraph.a": "version graph archive\n",
     "runtime/versiongraph/rust/target/wasm32-unknown-unknown/release/superschematic_versiongraph.wasm": "\0asm wasm\n",
+    "runtime/rules/go/lib/linux_amd64/libsuperschematic_rules.a": "rules archive\n",
     "runtime/engine/rust/target/wasm32-unknown-unknown/dist/superschematic_rules_wasm.wasm": "\0asm rules wasm\n",
 }
 
@@ -137,9 +140,15 @@ class PrebuiltDepsTest(unittest.TestCase):
         stamp = (self.repo / "runtime/versiongraph/go/archive_stamp_linux_amd64.go").read_text()
         archive = self.repo / "runtime/versiongraph/go/lib/linux_amd64/libsuperschematic_versiongraph.a"
         self.assertIn(f'const archiveSHA256 = "{sha256(archive)}"', stamp)
+        rules_stamp = (self.repo / "runtime/rules/go/archive_stamp_linux_amd64.go").read_text()
+        rules_archive = self.repo / "runtime/rules/go/lib/linux_amd64/libsuperschematic_rules.a"
+        self.assertIn("package rules", rules_stamp)
+        self.assertIn(f'const archiveSHA256 = "{sha256(rules_archive)}"', rules_stamp)
         # A second fetch finds each staged and downloads no tarball.
         again = self.run_script("fetch", "superscalar")
         self.assertIn("staged already", again.stderr)
+        again_rules_go = self.run_script("fetch", "rules", "--only", "rules-go")
+        self.assertIn("staged already", again_rules_go.stderr)
         again_rules = self.run_script("fetch", "rules", "--only", "rules-wasm")
         self.assertIn("staged already", again_rules.stderr)
 
@@ -240,21 +249,92 @@ class PrebuiltDepsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("superscalar-go_linux-arm64.tar.gz is missing", result.stderr)
 
-    def test_rules_pack_without_wasm_skips_empty_dir_and_manifest_reads_wasm_only(self):
+    def test_rules_pack_without_wasm_packs_rules_go_and_manifest_checks_both(self):
         self.run_script("pack", PLATFORM, str(self.releases))
         rules_dir = self.releases / self.tag("rules")
-        self.assertFalse(rules_dir.exists(), "non---wasm pack must not leave an empty rules dir")
-        result = self.run_script("manifest", str(self.releases), "rules", check=False)
+        self.assertTrue((rules_dir / f"rules-go_{PLATFORM}.tar.gz").is_file())
+        self.assertFalse((rules_dir / "rules-wasm.tar.gz").exists())
+        result = self.run_script("manifest", str(self.releases), "rules", "--platforms", PLATFORM, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("rules-wasm.tar.gz is missing", result.stderr)
-        # Packing with --wasm populates only the platform-independent rules
-        # tarball, which manifest accepts across all release platforms.
+        # Packing with --wasm adds the platform-independent wasm tarball, so
+        # manifest lists both rules-go_<platform> and rules-wasm.
         self.run_script("pack", PLATFORM, str(self.releases), "--wasm")
         self.assertTrue((rules_dir / "rules-wasm.tar.gz").is_file())
-        manifest = Path(self.run_script("manifest", str(self.releases), "rules").stdout.strip())
+        manifest = Path(self.run_script("manifest", str(self.releases), "rules", "--platforms", PLATFORM).stdout.strip())
         data = json.loads(manifest.read_text())
         self.assertEqual(data["family"], "rules")
-        self.assertEqual([a["file"] for a in data["artifacts"]], ["rules-wasm.tar.gz"])
+        self.assertEqual(
+            [a["file"] for a in data["artifacts"]],
+            [f"rules-go_{PLATFORM}.tar.gz", "rules-wasm.tar.gz"],
+        )
+
+    def test_rules_archive_stages_prebuilt_with_flag_and_without_cargo(self):
+        (self.repo / "scripts" / "lib").mkdir(parents=True, exist_ok=True)
+        shutil.copy(RULES_ARCHIVE, self.repo / "scripts" / "rules-archive.sh")
+        shutil.copy(ARCHIVE_LIB, self.repo / "scripts" / "lib" / "archive.sh")
+        (self.repo / "scripts" / "rules-archive.sh").chmod(0o755)
+        self.publish()
+        self.run_script("pin", "rules")
+
+        # Build a minimal PATH with bash, python3, and a go shim reporting
+        # linux/amd64, and without cargo.
+        bin_dir = self.tmp / "bin-rules-archive"
+        bin_dir.mkdir()
+        for tool in ("bash", "dirname", "pwd", "mkdir", "cp", "rm", "mktemp", "cmp", "cat", "grep", "cut"):
+            found = shutil.which(tool)
+            if found is not None:
+                (bin_dir / tool).symlink_to(found)
+        (bin_dir / "python3").symlink_to(sys.executable)
+        git = shutil.which("git")
+        if git is not None:
+            (bin_dir / "git").symlink_to(git)
+        go_shim = bin_dir / "go"
+        go_shim.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"env\" ] && [ \"$2\" = \"GOOS\" ]; then echo linux; exit 0; fi\n"
+            "if [ \"$1\" = \"env\" ] && [ \"$2\" = \"GOARCH\" ]; then echo amd64; exit 0; fi\n"
+            "if [ \"$1\" = \"env\" ] && [ \"$2\" = \"GOOS\" ] && [ \"$3\" = \"GOARCH\" ]; then echo linux; echo amd64; exit 0; fi\n"
+            "exit 1\n"
+        )
+        go_shim.chmod(0o755)
+        env = dict(self.env)
+        env["PATH"] = str(bin_dir)
+        self.assertIsNone(shutil.which("cargo", path=env["PATH"]))
+
+        script = str(self.repo / "scripts" / "rules-archive.sh")
+        want_dir = self.repo / "runtime/rules/go/lib/linux_amd64"
+        want_archive = want_dir / "libsuperschematic_rules.a"
+        want_stamp = self.repo / "runtime/rules/go/archive_stamp_linux_amd64.go"
+        want_bytes = BUILT["runtime/rules/go/lib/linux_amd64/libsuperschematic_rules.a"]
+
+        # Without cargo, a plain call falls back to prebuilt rules-go.
+        fallback = subprocess.run([script], cwd=self.repo, env=env, capture_output=True, text=True)
+        if fallback.returncode != 0:
+            self.fail(f"rules-archive.sh fallback failed: {fallback.returncode}\n{fallback.stdout}{fallback.stderr}")
+        self.assertIn("cargo is not on PATH", fallback.stderr)
+        self.assertEqual(fallback.stdout.strip(), f"-L{want_dir}")
+        self.assertEqual(want_archive.read_text(), want_bytes)
+        self.assertIn(f'const archiveSHA256 = "{sha256(want_archive)}"', want_stamp.read_text())
+        self.assertFalse((self.repo / "runtime/rules/typescript/prebuilt/superschematic_rules_wasm.wasm").exists())
+
+        # Explicit --prebuilt works and reuses the already-staged archive.
+        explicit = subprocess.run([script, "--prebuilt"], cwd=self.repo, env=env, capture_output=True, text=True)
+        if explicit.returncode != 0:
+            self.fail(f"rules-archive.sh --prebuilt failed: {explicit.returncode}\n{explicit.stdout}{explicit.stderr}")
+        self.assertIn("staged already", explicit.stderr)
+        self.assertEqual(explicit.stdout.strip(), f"-L{want_dir}")
+
+        # --crate without cargo must fail rather than staging the stock archive.
+        crate_dir = self.tmp / "project-crate"
+        crate_dir.mkdir()
+        out_dir = self.tmp / "project-out"
+        project = subprocess.run(
+            [script, "--crate", str(crate_dir), "--out", str(out_dir)],
+            cwd=self.repo, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(project.returncode, 1)
+        self.assertIn("--crate", project.stderr)
 
     def test_rules_build_wasm_stages_prebuilt_without_cargo(self):
         node = shutil.which("node")

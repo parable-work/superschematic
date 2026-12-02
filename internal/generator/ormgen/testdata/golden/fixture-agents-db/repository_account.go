@@ -2292,6 +2292,18 @@ func (r *AccountRepository) CreateMany(ctx context.Context, inputs []*AccountCre
 // no live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *AccountRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate) (*types.Account, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Account row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *AccountRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *AccountUpdate) (*types.Account, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *AccountRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate, expectedVersion *int64) (*types.Account, error) {
 	if update == nil {
 		update = &AccountUpdate{}
 	}
@@ -2305,7 +2317,7 @@ func (r *AccountRepository) UpdateOne(ctx context.Context, id types.IdentityUUID
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Account", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx)}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Account", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Account", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2368,8 +2380,20 @@ func (r *AccountRepository) UpdateMany(ctx context.Context, filter *AccountFilte
 // no live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *AccountRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Account row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *AccountRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *AccountRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}
+		opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Account", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Account", id)
 		}

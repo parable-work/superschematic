@@ -698,6 +698,11 @@ func (r *InventoryRepository) applyPreparedOwned(row *types.Inventory, owned rul
 			return fmt.Errorf("upsert Inventory: the core's Stock.held %s: %w", value, err)
 		}
 	}
+	if value, ok := owned["Stock"]["low"]; ok {
+		if err := json.Unmarshal(value, &row.StockLow); err != nil {
+			return fmt.Errorf("upsert Inventory: the core's Stock.low %s: %w", value, err)
+		}
+	}
 	return nil
 }
 
@@ -709,6 +714,7 @@ var InventoryAllowedFields = map[string]bool{
 	"reorder_at":    true,
 	"stock_on_hand": true,
 	"stock_held":    true,
+	"stock_low":     true,
 	"_version":      true,
 }
 
@@ -720,6 +726,7 @@ var InventoryQuotedFields = map[string]string{
 	"reorder_at":    `reorder_at`,
 	"stock_on_hand": `stock_on_hand`,
 	"stock_held":    `stock_held`,
+	"stock_low":     `stock_low`,
 	"_version":      `_version`,
 }
 
@@ -730,7 +737,7 @@ var InventorySQL = struct {
 	Columns string
 }{
 	Table:   `inventory`,
-	Columns: `"id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version"`,
+	Columns: `"id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version"`,
 }
 
 // inventorySortColumns are the columns of Inventory's sort fields, by
@@ -828,6 +835,9 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 		if opts.Fields.StockHeld {
 			fieldStrings = append(fieldStrings, "stock_held")
 		}
+		if opts.Fields.StockLow {
+			fieldStrings = append(fieldStrings, "stock_low")
+		}
 		if opts.Fields.Version {
 			fieldStrings = append(fieldStrings, "_version")
 		}
@@ -839,7 +849,7 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 		query = fmt.Sprintf(`SELECT %s FROM inventory WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version" FROM inventory WHERE id = $1`
+		query = `SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version" FROM inventory WHERE id = $1`
 	}
 
 	// Execute query
@@ -857,6 +867,7 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 	var tempReorderAt *types.GenericInt64
 	var tempStockOnHand *types.GenericInt64
 	var tempStockHeld *types.GenericInt64
+	var tempStockLow *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -868,6 +879,7 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 		var selectedReorderAt bool
 		var selectedStockOnHand bool
 		var selectedStockHeld bool
+		var selectedStockLow bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -887,6 +899,9 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			case "stock_held":
 				scanDest[i] = &tempStockHeld
 				selectedStockHeld = true
+			case "stock_low":
+				scanDest[i] = &tempStockLow
+				selectedStockLow = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -911,6 +926,10 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StockHeld = tempStockHeld
 			}
+			if selectedStockLow && tempStockLow != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.StockLow = tempStockLow
+			}
 			if jsonFieldDecodeErr != nil {
 				return nil, jsonFieldDecodeErr
 			}
@@ -932,6 +951,8 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 
 			&tempStockHeld,
 
+			&tempStockLow,
+
 			&result.Version,
 		)
 
@@ -949,6 +970,10 @@ func (r *InventoryRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			if tempStockHeld != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StockHeld = tempStockHeld
+			}
+			if tempStockLow != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.StockLow = tempStockLow
 			}
 		}
 	}
@@ -1007,7 +1032,7 @@ func (r *InventoryRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version" FROM inventory WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version" FROM inventory WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -1032,6 +1057,7 @@ func (r *InventoryRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 		var tempReorderAt *types.GenericInt64
 		var tempStockOnHand *types.GenericInt64
 		var tempStockHeld *types.GenericInt64
+		var tempStockLow *bool
 
 		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -1050,6 +1076,8 @@ func (r *InventoryRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 
 			&tempStockHeld,
 
+			&tempStockLow,
+
 			&entity.Version,
 		)
 		if err != nil {
@@ -1066,6 +1094,9 @@ func (r *InventoryRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 		}
 		if tempStockHeld != nil {
 			entity.StockHeld = tempStockHeld
+		}
+		if tempStockLow != nil {
+			entity.StockLow = tempStockLow
 		}
 
 		// Set relationship IDs from scanned FK values
@@ -1110,6 +1141,9 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 		if opts.Fields.StockHeld {
 			fieldStrings = append(fieldStrings, "stock_held")
 		}
+		if opts.Fields.StockLow {
+			fieldStrings = append(fieldStrings, "stock_low")
+		}
 		if opts.Fields.Version {
 			fieldStrings = append(fieldStrings, "_version")
 		}
@@ -1120,7 +1154,7 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 		selectFields = buildSelectFieldsTyped(fieldStrings, "inventory")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version"`
+		selectFields = `"id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version"`
 		if opts == nil {
 			opts = &InventoryFindOptions{}
 		}
@@ -1151,6 +1185,7 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 	var tempReorderAt *types.GenericInt64
 	var tempStockOnHand *types.GenericInt64
 	var tempStockHeld *types.GenericInt64
+	var tempStockLow *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -1162,6 +1197,7 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 		var selectedReorderAt bool
 		var selectedStockOnHand bool
 		var selectedStockHeld bool
+		var selectedStockLow bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -1181,6 +1217,9 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 			case "stock_held":
 				scanDest[i] = &tempStockHeld
 				selectedStockHeld = true
+			case "stock_low":
+				scanDest[i] = &tempStockLow
+				selectedStockLow = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -1205,6 +1244,10 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StockHeld = tempStockHeld
 			}
+			if selectedStockLow && tempStockLow != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.StockLow = tempStockLow
+			}
 			if jsonFieldDecodeErr != nil {
 				return nil, jsonFieldDecodeErr
 			}
@@ -1227,6 +1270,8 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 
 			&tempStockHeld,
 
+			&tempStockLow,
+
 			&result.Version,
 		)
 
@@ -1244,6 +1289,10 @@ func (r *InventoryRepository) FindOne(ctx context.Context, filter *InventoryFilt
 			if tempStockHeld != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StockHeld = tempStockHeld
+			}
+			if tempStockLow != nil {
+				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+				result.StockLow = tempStockLow
 			}
 		}
 	}
@@ -1364,6 +1413,9 @@ func inventoryFieldStrings(fields InventoryFields) []string {
 	if fields.StockHeld {
 		fieldStrings = append(fieldStrings, "stock_held")
 	}
+	if fields.StockLow {
+		fieldStrings = append(fieldStrings, "stock_low")
+	}
 	if fields.Version {
 		fieldStrings = append(fieldStrings, "_version")
 	}
@@ -1397,6 +1449,7 @@ func (r *InventoryRepository) findRows(ctx context.Context, method, query string
 		var tempReorderAt *types.GenericInt64
 		var tempStockOnHand *types.GenericInt64
 		var tempStockHeld *types.GenericInt64
+		var tempStockLow *bool
 
 		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
 
@@ -1405,6 +1458,7 @@ func (r *InventoryRepository) findRows(ctx context.Context, method, query string
 		var selectedReorderAt bool
 		var selectedStockOnHand bool
 		var selectedStockHeld bool
+		var selectedStockLow bool
 
 		scanDest := make([]any, len(fieldStrings))
 		for i, fieldName := range fieldStrings {
@@ -1424,6 +1478,9 @@ func (r *InventoryRepository) findRows(ctx context.Context, method, query string
 			case "stock_held":
 				scanDest[i] = &tempStockHeld
 				selectedStockHeld = true
+			case "stock_low":
+				scanDest[i] = &tempStockLow
+				selectedStockLow = true
 			case "_version":
 				scanDest[i] = &result.Version
 			default:
@@ -1449,6 +1506,10 @@ func (r *InventoryRepository) findRows(ctx context.Context, method, query string
 		if selectedStockHeld && tempStockHeld != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 			result.StockHeld = tempStockHeld
+		}
+		if selectedStockLow && tempStockLow != nil {
+			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+			result.StockLow = tempStockLow
 		}
 		if jsonFieldDecodeErr != nil {
 			return nil, jsonFieldDecodeErr
@@ -1658,7 +1719,7 @@ var inventoryUniqueKeys = map[InventoryUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	InventoryUniqueById: {`(id)`, `id = inventory.id`, `SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version" FROM inventory WHERE (id) IN (%s)`, ``, []string{`id`}},
+	InventoryUniqueById: {`(id)`, `id = inventory.id`, `SELECT "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version" FROM inventory WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // inventoryKeyOf is the text of row's values of the unique key on, as
@@ -1690,6 +1751,7 @@ func (r *InventoryRepository) scanReturned(row pgx.Row, extra ...any) (*types.In
 	var tempReorderAt *types.GenericInt64
 	var tempStockOnHand *types.GenericInt64
 	var tempStockHeld *types.GenericInt64
+	var tempStockLow *bool
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
 
@@ -1707,6 +1769,8 @@ func (r *InventoryRepository) scanReturned(row pgx.Row, extra ...any) (*types.In
 		&tempStockOnHand,
 
 		&tempStockHeld,
+
+		&tempStockLow,
 
 		&result.Version,
 	}
@@ -1730,6 +1794,10 @@ func (r *InventoryRepository) scanReturned(row pgx.Row, extra ...any) (*types.In
 	if tempStockHeld != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 		result.StockHeld = tempStockHeld
+	}
+	if tempStockLow != nil {
+		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
+		result.StockLow = tempStockLow
 	}
 
 	// Set relationship IDs from scanned FK values
@@ -1830,6 +1898,16 @@ func (r *InventoryRepository) upsertRow(ctx context.Context, input *types.Invent
 			values = append(values, *input.StockHeld)
 		}
 	}
+	// Optional field: stockLow - only add if set
+	{
+		if input.StockLow != nil {
+			fields = append(fields, `stock_low`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+			values = append(values, *input.StockLow)
+		}
+	}
 
 	// Handle relationship foreign key columns
 
@@ -1879,7 +1957,7 @@ func (r *InventoryRepository) upsertRow(ctx context.Context, input *types.Invent
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -2017,6 +2095,16 @@ func (r *InventoryRepository) upsertBatches(ctx context.Context, inputs []*types
 				}
 				row = append(row, cell)
 			}
+			// Optional field: stockLow
+			{
+				cell := batchInsertCell{column: `stock_low`}
+				if input.StockLow != nil {
+					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
+					cell.value = *input.StockLow
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 
 			// Relationship foreign key columns, matching CreateOne
 			rows = append(rows, row)
@@ -2031,7 +2119,7 @@ func (r *InventoryRepository) upsertBatches(ctx context.Context, inputs []*types
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "price_cents", "reorder_at", "stock_on_hand", "stock_held", "stock_low", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,
@@ -2236,6 +2324,18 @@ func (r *InventoryRepository) CreateMany(ctx context.Context, inputs []*Inventor
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *InventoryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *InventoryUpdate) (*types.Inventory, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Inventory row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *InventoryRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *InventoryUpdate) (*types.Inventory, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *InventoryRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *InventoryUpdate, expectedVersion *int64) (*types.Inventory, error) {
 	if update == nil {
 		update = &InventoryUpdate{}
 	}
@@ -2249,7 +2349,7 @@ func (r *InventoryRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Inventory", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Inventory", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Inventory", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2320,8 +2420,20 @@ func (r *InventoryRepository) UpdateMany(ctx context.Context, filter *InventoryF
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *InventoryRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Inventory row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *InventoryRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *InventoryRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Inventory", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Inventory", id)
 		}

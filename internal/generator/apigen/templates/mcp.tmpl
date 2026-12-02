@@ -126,6 +126,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- if and $.AuthWired .Endpoint.RequiresAuth }}
 				cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
+{{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
+				optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
@@ -169,6 +171,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- if and (not .Endpoint.ServiceCallers) $.AuthWired .Endpoint.RequiresAuth }}
 					cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
+{{- else if and (not .Endpoint.ServiceCallers) $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
+					optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
 {{- authSnippet "routeMiddlewaresFirst" .Endpoint }}
 {{- if ne .Endpoint.WebhookHMACProviderTypesExpr "" }}
@@ -193,6 +197,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- if and $.AuthWired .Endpoint.RequiresAuth }}
 					cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
+{{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
+					optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
@@ -207,6 +213,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- if and $.AuthWired .Endpoint.RequiresAuth }}
 						cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
+{{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
+						optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
@@ -273,6 +281,10 @@ func registerMCP(r chi.Router, cfg Config, handler gohttp.Handler) {
 		cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" . }}
 	)
+{{- else if and $m.RequiresAuth .HasOptionalAuthMiddleware }}
+	if cfg.AuthMiddleware != nil {
+		middlewares = append(middlewares, cfg.AuthMiddleware)
+	}
 {{- end }}
 	if cfg.MCP.Timeout > 0 {
 		middlewares = append(middlewares, runtimemiddleware.Timeout(cfg.MCP.Timeout, LoggerFromContext))

@@ -15,6 +15,7 @@ export function maskSecretsInventory(value: Inventory): Inventory {
     reorderAt: value.reorderAt,
     stockOnHand: value.stockOnHand,
     stockHeld: value.stockHeld,
+    stockLow: value.stockLow !== undefined ? value.stockLow : null,
     _version: value._version,
   };
 }

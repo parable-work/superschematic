@@ -482,6 +482,12 @@ export const tableOperations = {
   updateWatchedIssue: { kind: 'update', type: 'Issue', repository: 'issue', key: 'id', view: ['id', 'teamId', 'title'], body: ['title'], by: ['watchers'] },
 } as const satisfies Partial<Record<OperationName, TableOperation>>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['issues.read', 'issues.write', 'labels.write', 'members.write', 'notes.admin', 'teams.write'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -501,6 +507,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the table operations run through (D106).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the table operations of fixture-tracker-api (D106)');
   }
@@ -522,7 +529,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.deleteIssue,
     (ctx, request) => tableDelete(options.orm, tableOperations.deleteIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.deleteIssue,
       rateLimitPerMinute: rateLimits.deleteIssue,
@@ -536,7 +543,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getIssue,
     (ctx, request) => tableRead(options.orm, tableOperations.getIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getIssue,
       rateLimitPerMinute: rateLimits.getIssue,
@@ -550,7 +557,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.updateIssue,
     (ctx, request) => tableUpdate(options.orm, tableOperations.updateIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.updateIssue,
       rateLimitPerMinute: rateLimits.updateIssue,
@@ -567,7 +574,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listComments.page);
       return tableList(options.orm, tableOperations.listComments, ctx, request, page);
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listComments,
       rateLimitPerMinute: rateLimits.listComments,
@@ -581,7 +588,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createComment,
     (ctx, request) => tableCreate(options.orm, tableOperations.createComment, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createComment,
       rateLimitPerMinute: rateLimits.createComment,
@@ -595,7 +602,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.deleteComment,
     (ctx, request) => tableDelete(options.orm, tableOperations.deleteComment, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.deleteComment,
       rateLimitPerMinute: rateLimits.deleteComment,
@@ -609,7 +616,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createNote,
     (ctx, request) => tableCreate(options.orm, tableOperations.createNote, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createNote,
       rateLimitPerMinute: rateLimits.createNote,
@@ -623,7 +630,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createLabel,
     (ctx, request) => tableCreate(options.orm, tableOperations.createLabel, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createLabel,
       rateLimitPerMinute: rateLimits.createLabel,
@@ -637,7 +644,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getLabel,
     (ctx, request) => tableRead(options.orm, tableOperations.getLabel, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getLabel,
       rateLimitPerMinute: rateLimits.getLabel,
@@ -651,7 +658,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.mergeLabel,
     (ctx, request) => tableMerge(options.orm, tableOperations.mergeLabel, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.mergeLabel,
       rateLimitPerMinute: rateLimits.mergeLabel,
@@ -668,7 +675,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listMembers.page);
       return tableList(options.orm, tableOperations.listMembers, ctx, request, page);
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listMembers,
       rateLimitPerMinute: rateLimits.listMembers,
@@ -682,7 +689,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createMember,
     (ctx, request) => tableCreate(options.orm, tableOperations.createMember, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createMember,
       rateLimitPerMinute: rateLimits.createMember,
@@ -703,7 +710,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       // unbinds the cursor, and bindPage binds the next.
       return tableList(options.orm, tableOperations.listNotes, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listNotes,
       rateLimitPerMinute: rateLimits.listNotes,
@@ -717,7 +724,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.deleteNote,
     (ctx, request) => tableDelete(options.orm, tableOperations.deleteNote, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.deleteNote,
       rateLimitPerMinute: rateLimits.deleteNote,
@@ -731,7 +738,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getNote,
     (ctx, request) => tableRead(options.orm, tableOperations.getNote, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getNote,
       rateLimitPerMinute: rateLimits.getNote,
@@ -745,7 +752,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.updateNote,
     (ctx, request) => tableUpdate(options.orm, tableOperations.updateNote, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.updateNote,
       rateLimitPerMinute: rateLimits.updateNote,
@@ -759,7 +766,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getIssueForGuest,
     (ctx, request) => tableRead(options.orm, tableOperations.getIssueForGuest, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getIssueForGuest,
       rateLimitPerMinute: rateLimits.getIssueForGuest,
@@ -776,7 +783,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listTeams.page);
       return tableList(options.orm, tableOperations.listTeams, ctx, request, page);
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listTeams,
       rateLimitPerMinute: rateLimits.listTeams,
@@ -790,7 +797,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createTeam,
     (ctx, request) => tableCreate(options.orm, tableOperations.createTeam, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createTeam,
       rateLimitPerMinute: rateLimits.createTeam,
@@ -804,7 +811,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getTeam,
     (ctx, request) => tableRead(options.orm, tableOperations.getTeam, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getTeam,
       rateLimitPerMinute: rateLimits.getTeam,
@@ -821,7 +828,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
         },
         ctx
       ),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.summarizeTeam,
       rateLimitPerMinute: rateLimits.summarizeTeam,
@@ -842,7 +849,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       // unbinds the cursor, and bindPage binds the next.
       return tableList(options.orm, tableOperations.listIssues, ctx, request, page, filter).then(outcome => bindPage(outcome, page));
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listIssues,
       rateLimitPerMinute: rateLimits.listIssues,
@@ -856,7 +863,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createIssue,
     (ctx, request) => tableCreate(options.orm, tableOperations.createIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createIssue,
       rateLimitPerMinute: rateLimits.createIssue,
@@ -870,7 +877,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.createWatchedIssue,
     (ctx, request) => tableCreate(options.orm, tableOperations.createWatchedIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.createWatchedIssue,
       rateLimitPerMinute: rateLimits.createWatchedIssue,
@@ -887,7 +894,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listWatchedComments.page);
       return tableList(options.orm, tableOperations.listWatchedComments, ctx, request, page);
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listWatchedComments,
       rateLimitPerMinute: rateLimits.listWatchedComments,
@@ -904,7 +911,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       const page = readPage(ctx.query, operationSpecs.listWatchedIssues.page);
       return tableList(options.orm, tableOperations.listWatchedIssues, ctx, request, page);
     },
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.listWatchedIssues,
       rateLimitPerMinute: rateLimits.listWatchedIssues,
@@ -918,7 +925,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.getWatchedIssue,
     (ctx, request) => tableRead(options.orm, tableOperations.getWatchedIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.getWatchedIssue,
       rateLimitPerMinute: rateLimits.getWatchedIssue,
@@ -932,7 +939,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.updateWatchedIssue,
     (ctx, request) => tableUpdate(options.orm, tableOperations.updateWatchedIssue, ctx, request),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.updateWatchedIssue,
       rateLimitPerMinute: rateLimits.updateWatchedIssue,

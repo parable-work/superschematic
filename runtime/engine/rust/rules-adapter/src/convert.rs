@@ -29,9 +29,11 @@ pub(crate) enum Bind {
     Null,
     Text(String),
     Int(i64),
+    Real(f64),
     /// A number as the core wrote it, its text kept.
     Number(Number),
     Bool(bool),
+    Blob(Vec<u8>),
     /// A list of UUIDs, each its hyphenated text: on Postgres a `UUID[]`'s
     /// text, on SQLite the JSON array of the ids it holds (D156, D182).
     Uuids(Vec<String>),
@@ -50,6 +52,20 @@ impl Bind {
         }
     }
 
+    /// A raw cell read from a store as a parameter bound back against the
+    /// same column in a fence check (D103).
+    pub(crate) fn of_cell(cell: &Cell) -> Bind {
+        match cell {
+            Cell::Null => Bind::Null,
+            Cell::Int(n) => Bind::Int(*n),
+            Cell::Real(x) => Bind::Real(*x),
+            Cell::Bool(flag) => Bind::Bool(*flag),
+            Cell::Text(text) => Bind::Text(text.clone()),
+            Cell::Blob(bytes) => Bind::Blob(bytes.clone()),
+            Cell::Json(value) => Bind::of_json(value),
+        }
+    }
+
     /// The value as text, as Postgres reads a parameter sent as text; `None`
     /// for null.
     #[cfg(any(feature = "postgres", test))]
@@ -58,8 +74,10 @@ impl Bind {
             Bind::Null => None,
             Bind::Text(text) => Some(text.clone()),
             Bind::Int(n) => Some(n.to_string()),
+            Bind::Real(x) => Some(x.to_string()),
             Bind::Number(number) => Some(number.to_string()),
             Bind::Bool(flag) => Some(flag.to_string()),
+            Bind::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
             Bind::Uuids(ids) => Some(format!("{{{}}}", ids.join(","))),
         }
     }

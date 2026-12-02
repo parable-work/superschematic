@@ -117,6 +117,12 @@ export interface RouterRuntimeOptions {
    */
   permissionMatcher?: PermissionMatcher;
   /**
+   * Catalog of permissions named by the API's operations and behaviors,
+   * used by behaviorCaller to expand caller permissions when a custom
+   * permissionMatcher is configured.
+   */
+  behaviorPermissions?: readonly string[];
+  /**
    * Maps a failure that is not an HttpProblem (an upstream SDK error, say) to
    * a problem or a finished response. Anything else, or no mapping, is a 500
    * with code internal_error; the failure itself never reaches the wire.
@@ -258,7 +264,12 @@ function remoteAddressOf(bindings: SocketBindingsLike, raw: Request): string | u
  * the body limit, and the webhook verifier and hono/body-limit each hand
  * the route a fresh copy of the request.
  */
-export function requestContextOf<E extends Env>(c: Context<E>, operation: OperationSpec, abort?: AbortSignal): RequestContext {
+export function requestContextOf<E extends Env>(
+  c: Context<E>,
+  operation: OperationSpec,
+  abort?: AbortSignal,
+  runtime?: Pick<RouterRuntimeOptions, 'permissionMatcher' | 'behaviorPermissions'>
+): RequestContext {
   const raw = c.req.raw;
   const url = new URL(raw.url);
   const pathParams: Record<string, string> = {};
@@ -283,6 +294,8 @@ export function requestContextOf<E extends Env>(c: Context<E>, operation: Operat
     query: url.searchParams,
     principal: null,
     serviceCaller: null,
+    ...(runtime?.permissionMatcher ? { permissionMatcher: runtime.permissionMatcher } : {}),
+    ...(runtime?.behaviorPermissions?.length ? { behaviorPermissions: runtime.behaviorPermissions } : {}),
   };
 }
 
@@ -653,7 +666,7 @@ async function runRoute<E extends Env>(
   let built: RequestContext | undefined;
   // Built by the first step that needs it, after the verifier has handed
   // the route its copy of the request.
-  const contextOf = (): RequestContext => (built ??= requestContextOf(c, spec, steps.timeoutSeconds ? deadline.signal : undefined));
+  const contextOf = (): RequestContext => (built ??= requestContextOf(c, spec, steps.timeoutSeconds ? deadline.signal : undefined, options));
   const refusing =
     (step: (ctx: RequestContext) => Promise<void>): MiddlewareHandler =>
     async (_c, next) => {

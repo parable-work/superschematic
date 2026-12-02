@@ -105,6 +105,7 @@ pub const MOVEMENTS: &str = "movements";
 /// The owned columns.
 pub const ON_HAND: &str = "onHand";
 pub const HELD: &str = "held";
+pub const LOW: &str = "low";
 
 /// `over_max`: a hold of more than `maxPerHold`.
 pub const OVER_MAX: &str = "over_max";
@@ -319,8 +320,17 @@ impl Counts {
 
     fn save(&self, cx: &Cx<'_, StockConfig>) -> Hook<()> {
         cx.set(ON_HAND, self.on_hand)?;
-        cx.set(HELD, self.held)
+        cx.set(HELD, self.held)?;
+        cx.set(
+            LOW,
+            is_low(cx.config(), &cx.own(), self.available(cx.config())),
+        )
     }
+}
+
+// is_low reports whether available is at or below the config's lowAt.
+fn is_low(config: &StockConfig, own: &Map<String, Value>, available: i64) -> bool {
+    low_at(config, own).is_some_and(|at| available <= at)
 }
 
 // low_at is the count Stock.low compares available with now; `None`
@@ -965,8 +975,17 @@ impl Behavior for Stock {
         }
     }
 
-    // A row's records and movements go with it.
-    fn after_change(&self, _cx: &Cx<'_, StockConfig>, _change: &Change<'_>) -> Hook<()> {
+    // Keeps Stock.low in sync when an own lowAt field changes on create,
+    // update, or another behavior's operation; never writes on delete.
+    fn after_change(&self, cx: &Cx<'_, StockConfig>, change: &Change<'_>) -> Hook<()> {
+        if matches!(change, Change::Delete) {
+            return Ok(());
+        }
+        let counts = Counts::read(cx);
+        let low = is_low(cx.config(), &cx.own(), counts.available(cx.config()));
+        if cx.get(LOW) != Some(Value::Bool(low)) {
+            cx.set(LOW, low)?;
+        }
         Ok(())
     }
 
@@ -979,8 +998,6 @@ impl Behavior for Stock {
         let counts = Counts::of(row);
         let mut fields = Map::new();
         fields.insert("available".into(), Value::from(counts.available(config)));
-        let low = low_at(config, &row.own).is_some_and(|at| counts.available(config) <= at);
-        fields.insert("low".into(), Value::Bool(low));
         fields
     }
 

@@ -388,6 +388,20 @@ impl<'a> Run<'a> {
                     continue;
                 }
             }
+            let missing = core.unmet_requirements(spec, &registered.declaration);
+            if !missing.is_empty() {
+                for required in missing {
+                    shapes.push(issue(
+                        ConfigIssueKind::Use,
+                        String::new(),
+                        format!(
+                            "type {}: behavior {} requires behavior {required}, which the type does not list",
+                            spec.name, entry.behavior
+                        ),
+                    ));
+                }
+                continue;
+            }
             match parse_use(core, registered, spec, index) {
                 Parsed::Config(config) => bound.push(Bound {
                     spec: entry,
@@ -1888,7 +1902,69 @@ impl<'a> Run<'a> {
         self.guards(self.top, &GuardRequest::Delete)?;
         self.rows.borrow_mut()[self.top.row].write = Write::Delete;
         self.after_change(self.top, &Change::Delete, "delete")?;
+        self.deleted_writes(self.top)?;
         Ok(self.changes(Value::Null))
+    }
+
+    // deleted_writes refuses writes recorded on the deleted row during
+    // delete's after-change hooks (owned fields, sub-table rows, or
+    // deadlines) instead of silently dropping them when building the change
+    // set. Events, signals, shared-table writes, and writes on other rows
+    // remain allowed.
+    fn deleted_writes(&self, frame: Frame<'_>) -> Hook<()> {
+        let own = frame.row_ref();
+        let found: Option<(String, String)> = {
+            let rows = self.rows.borrow();
+            let pending = self.pending.borrow();
+            rows[frame.row]
+                .set
+                .iter()
+                .find_map(|(use_id, fields)| {
+                    fields
+                        .keys()
+                        .next()
+                        .map(|field| (use_id.clone(), format!("set({field})")))
+                })
+                .or_else(|| {
+                    pending
+                        .sub_rows
+                        .iter()
+                        .find(|write| write.row == own)
+                        .map(|write| {
+                            (
+                                write.use_id.clone(),
+                                format!("a write of sub-table {}", write.table),
+                            )
+                        })
+                })
+                .or_else(|| {
+                    pending
+                        .deadlines
+                        .iter()
+                        .find(|change| *change.row() == own)
+                        .map(|change| {
+                            let what = match change {
+                                DeadlineChange::Arm { name, .. } => format!("arm({name})"),
+                                DeadlineChange::Clear { name, .. } => format!("clear({name})"),
+                            };
+                            (change.use_id().to_owned(), what)
+                        })
+                })
+        };
+        match found {
+            Some((use_id, what)) => {
+                let behavior = frame
+                    .spec
+                    .use_of(&use_id)
+                    .map_or(use_id.as_str(), |(_, entry)| entry.behavior.as_str());
+                Err(Refusal::defect(
+                    behavior,
+                    format!("after_change of delete cannot write to the deleted row ({what})"),
+                )
+                .into())
+            }
+            None => Ok(()),
+        }
     }
 
     fn operation(

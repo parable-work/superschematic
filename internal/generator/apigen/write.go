@@ -348,6 +348,7 @@ func templateFuncs(provider AuthProvider, router naming.GoAPIConfig) (template.F
 		"toGoName":                codegen.ToPascalCase,
 		"toKebabCase":             codegen.ToKebabCase,
 		"toPackageName":           toPackageName,
+		"contains":                strings.Contains,
 		"trimPrefix":              strings.TrimPrefix,
 		"splitLines":              splitLines,
 		"commentLines":            commentLines,

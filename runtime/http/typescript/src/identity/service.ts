@@ -523,6 +523,8 @@ export class IdentityService {
   private readonly now: () => Date;
   private readonly random: (size: number) => Uint8Array;
   private readonly matcher: PermissionMatcher;
+  /** The custom permission matcher configured via options.permissionMatcher, if any. */
+  readonly permissionMatcher: PermissionMatcher | undefined;
   private readonly routes: readonly IdentityRoute[];
   private readonly capabilitiesOf: IdentityServiceOptions['capabilities'];
   private readonly params: Argon2Params;
@@ -548,6 +550,7 @@ export class IdentityService {
     this.now = options.now ?? (() => new Date());
     this.random = options.random ?? randomBytes;
     this.matcher = options.permissionMatcher ?? hasAnyPermission;
+    this.permissionMatcher = options.permissionMatcher;
     this.permissionPrefix = options.permissionPrefix ?? DEFAULT_PERMISSION_PREFIX;
     if (!validPermission(this.permissionPrefix)) {
       throw new Error(

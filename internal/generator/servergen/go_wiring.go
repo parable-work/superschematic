@@ -75,12 +75,12 @@ func (a *API) RouteAuthVar() string {
 // AuthWired reports whether RegisterRoutes wires Config.AuthMiddleware on
 // its protected route group rather than applying auth middleware across
 // the whole router (including public routes such as login and OpenAPI).
-func (a *API) AuthWired() bool { return a.Public || a.Identity }
+func (a *API) AuthWired() bool { return a.Public || a.Identity || a.CustomAuth }
 
 // DeclaresRouteAuth reports whether main.go declares the route auth
 // variable for CallerAuthenticator (#744) rather than reassigning an
 // existing AuthMiddleware or Authenticate variable.
-func (a *API) DeclaresRouteAuth() bool { return !a.UsesAuthenticate() && (!a.Public || a.Identity) }
+func (a *API) DeclaresRouteAuth() bool { return !a.UsesAuthenticate() && (!a.CustomAuth || a.Identity) }
 
 // CallerAuthInner is the inner middleware passed to CallerAuthenticator
 // (#744): the existing route auth variable when already declared, the

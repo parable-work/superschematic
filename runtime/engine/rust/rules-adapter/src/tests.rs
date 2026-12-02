@@ -3067,13 +3067,30 @@ fn a_linked_read_selects_a_page_of_the_live_rows_whose_field_holds_the_key_in_ke
         )),
         Refusal::internal("rules: Probe has no own field nope in the behaviors' layout")
     );
-    let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy())).fenced();
+    let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+        .fenced()
+        .responding(r#"SELECT "id" AS k"#, Vec::new());
     assert_eq!(
-        refusal(linked(
+        linked(
             &fenced,
             json!({"type": "Probe", "field": "ownerId", "key": KEY, "lock": true})
-        )),
-        Refusal::internal("rules: a read of the rows that link to a row under a lock has no check on SQLite or D1 yet (D103)")
+        )
+        .expect("fenced linked read"),
+        json!({"rows": [], "more": false})
+    );
+    assert_eq!(
+        fenced.applied(),
+        [[
+            Statement::check(
+                r#"EXISTS (SELECT 1 FROM "order" WHERE "id" = ?1 AND "_version" = ?2)"#.to_owned(),
+                vec![text(KEY_COLUMN), Bind::Int(1)],
+            ),
+            Statement::check(
+                r#"NOT EXISTS (SELECT 1 FROM "probe" WHERE "owner_id" = ?1 AND "deleted_at" IS NULL)"#
+                    .to_owned(),
+                vec![text(KEY_COLUMN)],
+            ),
+        ]]
     );
 }
 
@@ -3171,13 +3188,30 @@ fn a_holding_read_selects_a_page_of_the_live_rows_whose_use_field_holds_the_valu
             "rules: Probe's use Toy (Toy) has no field holder in the behaviors' layout"
         )
     );
-    let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy())).fenced();
+    let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+        .fenced()
+        .responding(r#"SELECT "id" AS k"#, Vec::new());
     assert_eq!(
-        refusal(holding(
+        holding(
             &fenced,
             json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "wren", "lock": true})
-        )),
-        Refusal::internal("rules: a read of the rows whose use's field holds a value under a lock has no check on SQLite or D1 yet (D103)")
+        )
+        .expect("fenced holding read"),
+        json!({"rows": [], "more": false})
+    );
+    assert_eq!(
+        fenced.applied(),
+        [[
+            Statement::check(
+                r#"EXISTS (SELECT 1 FROM "order" WHERE "id" = ?1 AND "_version" = ?2)"#.to_owned(),
+                vec![text(KEY_COLUMN), Bind::Int(1)],
+            ),
+            Statement::check(
+                r#"NOT EXISTS (SELECT 1 FROM "probe" WHERE "toy_seen" = ?1 AND "deleted_at" IS NULL)"#
+                    .to_owned(),
+                vec![text("wren")],
+            ),
+        ]]
     );
 }
 
@@ -3397,14 +3431,23 @@ fn a_read_across_a_table_refuses_what_the_layout_lacks_and_a_read_under_a_lock_a
         assert!(store.queries().is_empty(), "{message}");
         assert!(store.applied().is_empty(), "{message}");
     }
-    // Under a lock, a store that fences its locks has no check of it; one
-    // that holds them reads it.
-    let fenced = MemoryStore::new(Dialect::Sqlite, None).fenced();
+    // Under a lock, a store that fences its locks checks the page in its
+    // unit; one that holds them takes the advisory lock.
+    let fenced = MemoryStore::new(Dialect::Sqlite, None)
+        .fenced()
+        .responding(r#"SELECT "id" AS k"#, Vec::new());
     assert_eq!(
-        refusal(rows(&fenced, json!({"type": "Probe", "lock": true}))),
-        Refusal::internal(
-            "rules: a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)"
-        )
+        rows(&fenced, json!({"type": "Probe", "lock": true}))
+            .expect("fenced rows read")
+            .result,
+        json!({"rows": [], "more": false})
+    );
+    assert_eq!(
+        fenced.applied(),
+        [[Statement::check(
+            r#"NOT EXISTS (SELECT 1 FROM "probe" WHERE "deleted_at" IS NULL)"#.to_owned(),
+            Vec::new(),
+        )]]
     );
     let held = MemoryStore::new(Dialect::Postgres, None).responding(ROWS, Vec::new());
     rows(&held, json!({"type": "Probe", "lock": true})).expect("read");

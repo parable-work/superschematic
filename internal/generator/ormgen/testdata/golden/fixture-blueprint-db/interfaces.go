@@ -31,8 +31,10 @@ type BatchRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *BatchCreate) (*types.Batch, error)
 	CreateMany(ctx context.Context, inputs []*BatchCreate) ([]*types.Batch, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *BatchUpdate) (*types.Batch, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *BatchUpdate) (*types.Batch, error)
 	UpdateMany(ctx context.Context, filter *BatchFilter, update *BatchUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *BatchFilter) (int, error)
 	Status() BatchStatusOperations
 }
@@ -58,8 +60,10 @@ type JobRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *JobCreate, opts ...CreateOptions) (*types.Job, error)
 	CreateMany(ctx context.Context, inputs []*JobCreate) ([]*types.Job, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *JobUpdate) (*types.Job, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *JobUpdate) (*types.Job, error)
 	UpdateMany(ctx context.Context, filter *JobFilter, update *JobUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *JobFilter) (int, error)
 	Dependencies() JobDependenciesOperations
 	Status() JobStatusOperations
@@ -275,11 +279,19 @@ func (r *NoOpBatchRepository) UpdateOne(_ context.Context, _ types.IdentityUUID,
 	return nil, ErrNotFound
 }
 
+func (r *NoOpBatchRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *BatchUpdate) (*types.Batch, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpBatchRepository) UpdateMany(_ context.Context, _ *BatchFilter, _ *BatchUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpBatchRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpBatchRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -360,11 +372,19 @@ func (r *NoOpJobRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _
 	return nil, ErrNotFound
 }
 
+func (r *NoOpJobRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *JobUpdate) (*types.Job, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpJobRepository) UpdateMany(_ context.Context, _ *JobFilter, _ *JobUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpJobRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpJobRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

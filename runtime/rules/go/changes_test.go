@@ -232,17 +232,44 @@ func TestTheCoreReadsTheRowsThatLinkToARow(t *testing.T) {
 		_, err = read(`{"kind":"linked","type":"Task","field":"ownerId","key":"x","limit":500}`)
 		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: Task has no own field ownerId in the behaviors' layout"})
 
-		// Under a lock, a store whose locks are fenced has no check of it
-		// yet.
+		// Under a lock, SQLite checks the page in the unit and retries if a
+		// concurrent write inserts a new matching row before the apply.
 		core = script(t, `{"lock":["Task/x"]}`, `{"read":[`+linked("")+`]}`, changed(""))
 		err = inTx(t, db, changeHost(core, layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
 			_, err := rules.Execute(context.Background(), host, "Task", rules.Command{Caller: alice, Now: 7000, Action: rules.Action{Kind: rules.ActionChange, Key: wire(t, task1), Change: &rules.RowChange{Write: "update", At: 6000}}}, nil)
 			return err
 		})
+		if err != nil {
+			t.Errorf("a linked read under a lock: %v", err)
+		}
 		if db.Dialect == rules.DialectSQLite {
-			wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a read of the rows that link to a row under a lock has no check on SQLite or D1 yet (D103)"})
-		} else if err != nil {
-			t.Errorf("a linked read under a lock on Postgres: %v", err)
+			const task0 = "00000000-0000-0000-0000-000000000000"
+			retryCore := script(t,
+				`{"lock":["Task/x"]}`, `{"read":[`+linked("")+`]}`, changed(""),
+				`{"lock":["Task/x"]}`, `{"read":[`+linked("")+`]}`, changed(""),
+			)
+			var res *rules.Result
+			err = inTx(t, db, changeHost(retryCore, layout), func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO "task" (id, title, project_id, status, status_entered_at) VALUES (%s, 'z', %s, 'open', %s)`, db.P(1), db.P(2), db.P(3)), task0, projectA, at(db, 1000))
+					return err
+				}
+				return wrapped
+			}, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Task", rules.Command{Caller: alice, Now: 7000, Action: rules.Action{Kind: rules.ActionChange, Key: wire(t, task1), Change: &rules.RowChange{Write: "update", At: 6000}}}, nil)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("a linked read under a lock retrying on SQLite: %v", err)
+			}
+			if res.Attempts != 2 {
+				t.Errorf("attempts = %d, want 2", res.Attempts)
+			}
 		}
 	})
 }

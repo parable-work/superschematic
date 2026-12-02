@@ -184,7 +184,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER "trg_lineItem_enqueue_linePosted"
   AFTER INSERT OR UPDATE ON "lineItem"

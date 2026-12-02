@@ -1,4 +1,4 @@
-import type { Assurance, Principal, PrincipalKind } from './auth.js';
+import { expandPermissions, type Assurance, type PermissionMatcher, type Principal, type PrincipalKind } from './auth.js';
 import type { RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
 
@@ -46,19 +46,27 @@ export interface BehaviorCaller {
   readonly assurance?: Assurance;
 }
 
+/** Options for expanding a principal's permissions with a custom matcher. */
+export interface BehaviorCallerOptions {
+  readonly permissionMatcher?: PermissionMatcher;
+  readonly permissions?: readonly string[];
+}
+
 /**
  * The caller a principal is to the behaviors' core (D103, D200): its
- * subject and its permissions, each once; its kind and whom it acts for,
- * each left out for a user; an agent run's Agent, from the agent claim the
- * dispatcher's authenticator sets (D158); and the assurance its
- * authenticator reports.
+ * subject and its permissions, each once (expanded through a custom
+ * permissionMatcher against options.permissions when configured); its kind
+ * and whom it acts for, each left out for a user; an agent run's Agent,
+ * from the agent claim the dispatcher's authenticator sets (D158); and the
+ * assurance its authenticator reports.
  */
-export function principalCaller(principal: Principal): BehaviorCaller {
+export function principalCaller(principal: Principal, options?: BehaviorCallerOptions): BehaviorCaller {
   const agent = principal.kind === 'agent' ? principal.claims?.agent : undefined;
   const actingForKind = principal.actingFor?.kind;
+  const permissions = expandPermissions(principal.permissions, options?.permissions ?? [], options?.permissionMatcher);
   return {
     subject: principal.subject,
-    permissions: [...new Set(principal.permissions)],
+    permissions,
     ...(principal.kind && principal.kind !== 'user' ? { kind: principal.kind } : {}),
     ...(principal.actingFor ? { actingFor: principal.actingFor.subject } : {}),
     ...(principal.actingFor && actingForKind && actingForKind !== 'user' ? { actingForKind } : {}),
@@ -73,9 +81,11 @@ export function principalCaller(principal: Principal): BehaviorCaller {
  * one (D37), by its deployable, holding none; else no one, an empty
  * subject, on a public route or one without a clause.
  */
-export function behaviorCaller(ctx: RequestContext): BehaviorCaller {
+export function behaviorCaller(ctx: RequestContext, options?: BehaviorCallerOptions): BehaviorCaller {
   if (ctx.principal) {
-    return principalCaller(ctx.principal);
+    const permissionMatcher = options?.permissionMatcher ?? ctx.permissionMatcher;
+    const permissions = options?.permissions ?? ctx.behaviorPermissions;
+    return principalCaller(ctx.principal, permissionMatcher && permissions?.length ? { permissionMatcher, permissions } : undefined);
   }
   if (ctx.serviceCaller) {
     return { subject: ctx.serviceCaller.deployable, standsIn: true };

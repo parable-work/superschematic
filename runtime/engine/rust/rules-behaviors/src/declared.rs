@@ -88,29 +88,7 @@ pub(crate) fn declaration_of(file: &Value) -> Declaration {
     if file.get("hearsChanges") == Some(&Value::Bool(true)) {
         declaration = declaration.hears_changes();
     }
-    for operation in listed(&file, "operations") {
-        // An operation of the table as a whole runs as a command without a
-        // row (D104), and one of the namespace as a whole as a command on
-        // no type (D77's primitive 3).
-        let scope = operation.get("scope").and_then(Value::as_str);
-        if let Some(name) = operation.get("name").and_then(Value::as_str) {
-            // An operation writes only when it says so, as the engine reads
-            // the file.
-            let writes = operation.get("writes") == Some(&Value::Bool(true));
-            // A writing operation of a row that says beside writes only its
-            // use's own tables (D77's primitive 1, Comments').
-            let beside = operation.get("beside") == Some(&Value::Bool(true));
-            declaration = if scope == Some("namespace") {
-                declaration.namespace_operation(name, writes)
-            } else if scope == Some("schema") {
-                declaration.table_operation(name, writes)
-            } else if writes && beside {
-                declaration.beside_operation(name)
-            } else {
-                declaration.operation(name, writes)
-            };
-        }
-    }
+    declaration = add_operations(declaration, &file);
     // The signals it declares, each with who sends it (D77's primitive 2);
     // one of another access is passed over, which the registry refuses.
     for signal in listed(&file, "signals") {
@@ -146,6 +124,11 @@ pub(crate) fn declaration_of(file: &Value) -> Declaration {
             declaration = declaration.veto(code);
         }
     }
+    for required in listed(&file, "requires") {
+        if let Some(name) = required.as_str() {
+            declaration = declaration.require(name);
+        }
+    }
     // A create gives the behavior parameters when its file has a
     // createParamsSchema, as the engine reads it.
     if file
@@ -161,6 +144,33 @@ pub(crate) fn declaration_of(file: &Value) -> Declaration {
         .is_some_and(|schema| !schema.is_null())
     {
         declaration = declaration.preconditions();
+    }
+    declaration
+}
+
+fn add_operations(mut declaration: Declaration, file: &Value) -> Declaration {
+    for operation in listed(file, "operations") {
+        // An operation of the table as a whole runs as a command without a
+        // row (D104), and one of the namespace as a whole as a command on
+        // no type (D77's primitive 3).
+        let scope = operation.get("scope").and_then(Value::as_str);
+        if let Some(name) = operation.get("name").and_then(Value::as_str) {
+            // An operation writes only when it says so, as the engine reads
+            // the file.
+            let writes = operation.get("writes") == Some(&Value::Bool(true));
+            // A writing operation of a row that says beside writes only its
+            // use's own tables (D77's primitive 1, Comments').
+            let beside = operation.get("beside") == Some(&Value::Bool(true));
+            declaration = if scope == Some("namespace") {
+                declaration.namespace_operation(name, writes)
+            } else if scope == Some("schema") {
+                declaration.table_operation(name, writes)
+            } else if writes && beside {
+                declaration.beside_operation(name)
+            } else {
+                declaration.operation(name, writes)
+            };
+        }
     }
     declaration
 }
@@ -349,6 +359,18 @@ mod tests {
             declaration(r#"{"name": "Tally", "events": {"kind": "counted"}}"#)
                 .events
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_file_declares_the_behaviors_it_requires() {
+        let declared =
+            declaration(r#"{"name": "Gate", "requires": ["Workflow", "Lease", "Workflow", 42]}"#);
+        assert_eq!(
+            declared,
+            Declaration::new("Gate")
+                .require("Workflow")
+                .require("Lease")
         );
     }
 

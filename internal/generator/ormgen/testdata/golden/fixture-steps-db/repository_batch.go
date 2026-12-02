@@ -1898,6 +1898,18 @@ func (r *BatchRepository) CreateMany(ctx context.Context, inputs []*BatchCreate)
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *BatchRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *BatchUpdate) (*types.Batch, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Batch row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *BatchRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *BatchUpdate) (*types.Batch, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *BatchRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *BatchUpdate, expectedVersion *int64) (*types.Batch, error) {
 	if update == nil {
 		update = &BatchUpdate{}
 	}
@@ -1911,7 +1923,7 @@ func (r *BatchRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Batch", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Batch", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Batch", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -1967,8 +1979,20 @@ func (r *BatchRepository) UpdateMany(ctx context.Context, filter *BatchFilter, u
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *BatchRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Batch row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *BatchRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *BatchRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Batch", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Batch", id)
 		}

@@ -801,9 +801,26 @@ func (a *Answer) UnmarshalJSON(data []byte) error {
 // Answered is one answered request, and how many locks the host held when
 // it made the read.
 type Answered struct {
-	Request ReadRequest `json:"request"`
-	Answer  Answer      `json:"answer"`
-	Held    int         `json:"held"`
+	Request    ReadRequest `json:"request"`
+	Answer     Answer      `json:"answer"`
+	Held       int         `json:"held"`
+	rawSubRows *rawSubRowsCapture
+}
+
+type rawSubRow struct {
+	key    any
+	fields []any
+}
+
+type rawSubRowKey struct {
+	rowKey string
+	useID  string
+	table  string
+}
+
+type rawSubRowsCapture struct {
+	subRows []rawSubRow
+	page    map[rawSubRowKey][]rawSubRow
 }
 
 // Answers is what the host has answered so far for one command: each

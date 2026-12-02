@@ -35,8 +35,10 @@ type ProjectRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *ProjectCreate, on ProjectUniqueKey, update *ProjectUpdate, opts *UpsertOptions) (UpsertResult[*types.Project], error)
 	UpsertMany(ctx context.Context, inputs []*ProjectCreate, on ProjectUniqueKey, update ProjectFields, opts *UpsertOptions) ([]UpsertResult[*types.Project], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ProjectUpdate) (*types.Project, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *ProjectUpdate) (*types.Project, error)
 	UpdateMany(ctx context.Context, filter *ProjectFilter, update *ProjectUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *ProjectFilter) (int, error)
 	Status() ProjectStatusOperations
 	RunChange(ctx context.Context, change types.ProjectChange, claim *rules.Claim) (*rules.ChangeRun, error)
@@ -66,8 +68,10 @@ type TaskRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *TaskCreate, on TaskUniqueKey, update *TaskUpdate, opts *UpsertOptions) (UpsertResult[*types.Task], error)
 	UpsertMany(ctx context.Context, inputs []*TaskCreate, on TaskUniqueKey, update TaskFields, opts *UpsertOptions) ([]UpsertResult[*types.Task], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TaskUpdate) (*types.Task, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TaskUpdate) (*types.Task, error)
 	UpdateMany(ctx context.Context, filter *TaskFilter, update *TaskUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TaskFilter) (int, error)
 	Status() TaskStatusOperations
 	RunChange(ctx context.Context, change types.TaskChange, claim *rules.Claim) (*rules.ChangeRun, error)
@@ -305,11 +309,19 @@ func (r *NoOpProjectRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpProjectRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *ProjectUpdate) (*types.Project, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpProjectRepository) UpdateMany(_ context.Context, _ *ProjectFilter, _ *ProjectUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpProjectRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpProjectRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -412,11 +424,19 @@ func (r *NoOpTaskRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, 
 	return nil, ErrNotFound
 }
 
+func (r *NoOpTaskRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TaskUpdate) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpTaskRepository) UpdateMany(_ context.Context, _ *TaskFilter, _ *TaskUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpTaskRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTaskRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

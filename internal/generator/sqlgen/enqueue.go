@@ -431,7 +431,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 	if slices.Contains(t.On, ir.EnqueueOnDelete) {
 		if !written {
 			b.WriteString(t.pgInsert("OLD", "  "))
-			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
 			return b.String()
 		}
 		b.WriteString("  IF TG_OP = 'DELETE' THEN\n")
@@ -439,7 +439,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 		b.WriteString("    RETURN NULL;\n  END IF;\n")
 	}
 	b.WriteString(t.pgInsert("NEW", "  "))
-	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
 	return b.String()
 }
 

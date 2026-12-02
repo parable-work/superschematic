@@ -92,8 +92,10 @@ type CustomerRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *CustomerCreate, on CustomerUniqueKey, update *CustomerUpdate, opts *UpsertOptions) (UpsertResult[*types.Customer], error)
 	UpsertMany(ctx context.Context, inputs []*CustomerCreate, on CustomerUniqueKey, update CustomerFields, opts *UpsertOptions) ([]UpsertResult[*types.Customer], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CustomerUpdate) (*types.Customer, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CustomerUpdate) (*types.Customer, error)
 	UpdateMany(ctx context.Context, filter *CustomerFilter, update *CustomerUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *CustomerFilter) (int, error)
 	MergeInto(ctx context.Context, from, into types.IdentityUUID) (*MergeResult, error)
 	Status() CustomerStatusOperations
@@ -901,11 +903,19 @@ func (r *NoOpCustomerRepository) UpdateOne(_ context.Context, _ types.IdentityUU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpCustomerRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CustomerUpdate) (*types.Customer, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpCustomerRepository) UpdateMany(_ context.Context, _ *CustomerFilter, _ *CustomerUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpCustomerRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCustomerRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

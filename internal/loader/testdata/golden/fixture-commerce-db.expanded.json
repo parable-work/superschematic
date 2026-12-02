@@ -436,6 +436,26 @@
             "behavior": "Stock",
             "field": "held"
           }
+        },
+        {
+          "name": "stockLow",
+          "description": "Whether available is at or below the config's lowAt; false without one. A list filters on it, so where Stock.low is true lists what to reorder.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "behavior": {
+            "use": "Stock",
+            "behavior": "Stock",
+            "field": "low"
+          }
+        }
+      ],
+      "indexes": [
+        {
+          "keys": [
+            "stockLow"
+          ],
+          "origin": "behavior"
         }
       ],
       "optimistic": true

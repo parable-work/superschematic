@@ -50,7 +50,11 @@ import (
 {{- end }}
 
 	"github.com/go-chi/chi/v5"
-{{- authSnippet "routesImports" . }}
+{{- $routesImports := authSnippet "routesImports" . }}
+{{- $routesImports }}
+{{- if and .HasBehaviorPermissions (not (contains $routesImports "/session\"")) }}
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/clientversion"
 {{- if .RoutesNeedFilters }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/filterparse"
@@ -203,6 +207,19 @@ type Config struct {
 	// AuthMiddleware is the authentication middleware to apply to protected routes.
 	AuthMiddleware func(gohttp.Handler) gohttp.Handler
 {{- authSnippet "routesConfigMiddlewares" . }}
+{{- else if .HasOptionalAuthMiddleware }}
+
+	// AuthMiddleware authenticates the caller of every protected route.
+	// Optional: nil leaves protected routes unauthenticated for callers that
+	// mount RegisterRoutes behind an outer authentication middleware.
+	AuthMiddleware func(gohttp.Handler) gohttp.Handler
+{{- end }}
+{{- if .HasBehaviorPermissions }}
+
+	// PermissionMatcher replaces the default dotted-path permission matcher
+	// for route permission checks and behavior callers. Optional: nil uses
+	// Identity's custom matcher when set, or the default dotted-path matcher.
+	PermissionMatcher runtimesession.Matcher
 {{- end }}
 {{- if .HasServiceCallers }}
 
@@ -479,6 +496,19 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// preflights of the identity config's trusted origins.
 	r.Use(cfg.Identity.CORS())
 {{- end }}
+{{- if .HasBehaviorPermissions }}
+{{- if .Auth.Identity }}
+	if matcher := cfg.PermissionMatcher; matcher != nil {
+		r.Use(runtimesession.WithMatcher(matcher))
+	} else if matcher := cfg.Identity.CustomMatcher(); matcher != nil {
+		r.Use(runtimesession.WithMatcher(matcher))
+	}
+{{- else }}
+	if cfg.PermissionMatcher != nil {
+		r.Use(runtimesession.WithMatcher(cfg.PermissionMatcher))
+	}
+{{- end }}
+{{- end }}
 
 {{- if .IsPublic }}
 {{- authSnippet "routesSetupPre" . }}
@@ -514,6 +544,12 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 			cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" . }}
 		)
+{{- else if .HasOptionalAuthMiddleware }}
+		if cfg.AuthMiddleware != nil {
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), cfg.AuthMiddleware)
+		} else {
+			runtimerouting.Register(r, protectedAPIRoutes(cfg))
+		}
 {{- else }}
 		runtimerouting.Register(r, protectedAPIRoutes(cfg))
 {{- end }}
@@ -536,6 +572,17 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 	}
 	return routes
 }
+{{- if .NeedsOptionalAuthHelper }}
+
+// optionalAuthMiddleware returns mw when non-nil, or a pass-through
+// middleware when nil.
+func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.Handler) gohttp.Handler {
+	if mw != nil {
+		return mw
+	}
+	return func(next gohttp.Handler) gohttp.Handler { return next }
+}
+{{- end }}
 
 {{- /* routeMiddlewares lists a route's middlewares in the order they run: chi's With runs the first entry first. Its data is route $ <endpoint>. The cheap refusals come first (the webhook signature, the rate limit, the body limit, the service step, the permission check), then a rate limit that counts per principal (D131), which needs the caller the permission check admitted, so only a request that passes them reaches the payload decryptor, which in a deployment calls a key service. An @idempotent route then keeps the request's key, around the timeout (D140). The timeout wraps the handler. The auth provider's routeMiddlewaresFirst snippet comes before them all, for a step that must run before any other refusal, and its routeMiddlewaresAfterDecrypt snippet after the decryptor and before the idempotency step and the timeout, for a step that reads the request a handler reads, so a key keeps no answer that step refused. A server with a service clause anywhere runs the service step on every route (D37): it verifies a service credential wherever one is present. A route with a clause then applies it, and runs its end-user step after it (Require) or in place of it for a listed caller (AllowOr); such a route sits outside the protected group, so the step includes the AuthMiddleware the group would have run. */ -}}
 {{- define "routeMiddlewares" }}
@@ -599,6 +646,8 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 				{{- if and .Output.AuthWired .RequiresAuth }}
 				cfg.AuthMiddleware,
 				{{- authSnippet "routesProtectedMiddleware" .Output }}
+				{{- else if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
+				optionalAuthMiddleware(cfg.AuthMiddleware),
 				{{- end }}
 				{{- if .RequiredPerms }}
 				{{- template "routePermissionCheck" . }}
@@ -734,6 +783,27 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 	if cfg.ManualRoutes == nil {
 		return
 	}
+{{- if .HasOptionalAuthMiddleware }}
+{{- with .OptionalUngroupedManualEndpoints }}
+	runtimerouting.Register(r, []runtimerouting.Route{
+		{{- range . }}
+		{{- template "manualRoute" (route $ .) }}
+		{{- end }}
+	})
+{{- end }}
+{{- with .OptionalGroupedManualEndpoints }}
+	protectedManual := []runtimerouting.Route{
+		{{- range . }}
+		{{- template "manualRoute" (route $ .) }}
+		{{- end }}
+	}
+	if cfg.AuthMiddleware != nil {
+		runtimerouting.RegisterGroup(r, protectedManual, cfg.AuthMiddleware)
+	} else {
+		runtimerouting.Register(r, protectedManual)
+	}
+{{- end }}
+{{- else }}
 {{- with .UngroupedManualEndpoints }}
 	runtimerouting.Register(r, []runtimerouting.Route{
 		{{- range . }}
@@ -752,6 +822,7 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 		cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
 	)
+{{- end }}
 {{- end }}
 }
 

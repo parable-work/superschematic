@@ -27,15 +27,15 @@ import (
 // value of a UUID field that is no UUID, which no column of it can hold,
 // matches no row. A field that is no own column of the table, or a use or
 // sub-table the layout does not give it, refuses the command as internal.
-func readRows(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, error) {
+func readRows(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, map[rawSubRowKey][]rawSubRow, error) {
 	if request.Limit < 0 {
-		return nil, Internal("a read of %s's rows asks for %d rows", table.Type, request.Limit)
+		return nil, nil, Internal("a read of %s's rows asks for %d rows", table.Type, request.Limit)
 	}
 	subs := make([]*SubTable, len(request.Tables))
 	for i, ref := range request.Tables {
 		_, sub, err := subTableOf(table, ref.UseID, ref.Table)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		subs[i] = sub
 	}
@@ -59,7 +59,7 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 			}
 		}
 		if column == nil {
-			return nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
+			return nil, nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
 		}
 		raw := request.Equal[name]
 		if isNull(raw) {
@@ -69,15 +69,15 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 		if uuidTypes[column.Type] && !column.List {
 			var text string
 			if json.Unmarshal(raw, &text) != nil {
-				return &LinkedRows{Rows: []KeyedRow{}}, nil
+				return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
 			}
 			if _, ok := uuidValue(text); !ok {
-				return &LinkedRows{Rows: []KeyedRow{}}, nil
+				return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
 			}
 		}
 		value, err := toColumn(raw, *column, table, dialect)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		conditions = append(conditions, quote(column.Column)+" = "+bind(value))
 	}
@@ -87,7 +87,7 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 	if request.After != "" {
 		after, err := keyValue(table, request.After)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		conditions = append(conditions, quote(table.Key.Column)+" > "+bind(after))
 	}
@@ -100,7 +100,7 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s%s ORDER BY %s LIMIT %d",
 		strings.Join(selected, ", "), quote(table.Table), where, quote(table.Key.Column), limit+1), values...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := &LinkedRows{Rows: []KeyedRow{}, More: len(rows) > limit}
 	if out.More {
@@ -108,21 +108,22 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 	}
 	for _, values := range rows {
 		if len(values) == 0 || values[0] == nil {
-			return nil, Internal("a row of %s has no key", table.Table)
+			return nil, nil, Internal("a row of %s has no key", table.Table)
 		}
 		key, err := keyOfColumn(table, values[0])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		row, err := rowOf(table, values[1:], key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out.Rows = append(out.Rows, KeyedRow{Key: key, Row: *row})
 	}
 	if len(subs) == 0 {
-		return out, nil
+		return out, nil, nil
 	}
+	rawSubRows := map[rawSubRowKey][]rawSubRow{}
 	for i := range out.Rows {
 		out.Rows[i].Tables = map[string]map[string][]SubRow{}
 		for _, ref := range request.Tables {
@@ -130,23 +131,24 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 				out.Rows[i].Tables[ref.UseID] = map[string][]SubRow{}
 			}
 			out.Rows[i].Tables[ref.UseID][ref.Table] = []SubRow{}
+			rawSubRows[rawSubRowKey{rowKey: out.Rows[i].Key, useID: ref.UseID, table: ref.Table}] = nil
 		}
 	}
 	if len(out.Rows) == 0 {
-		return out, nil
+		return out, rawSubRows, nil
 	}
 	for i, ref := range request.Tables {
-		if err := readPageSubRows(ctx, store, table, subs[i], ref, out.Rows); err != nil {
-			return nil, err
+		if err := readPageSubRows(ctx, store, table, subs[i], ref, out.Rows, rawSubRows); err != nil {
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, rawSubRows, nil
 }
 
 // readPageSubRows reads the rows of one sub-table of each of a page's rows
 // with one query, each row's in key order by code point, as readSubRows
 // orders one row's, and adds them to each row's Tables under ref.
-func readPageSubRows(ctx context.Context, store Store, table *Table, sub *SubTable, ref TableRef, page []KeyedRow) error {
+func readPageSubRows(ctx context.Context, store Store, table *Table, sub *SubTable, ref TableRef, page []KeyedRow, rawSubRows map[rawSubRowKey][]rawSubRow) error {
 	dialect := store.Dialect()
 	at := make(map[string]int, len(page))
 	keys := make([]any, len(page))
@@ -191,7 +193,9 @@ func readPageSubRows(ctx context.Context, store Store, table *Table, sub *SubTab
 			continue
 		}
 		read := SubRow{Key: textOf(values[1]), Values: map[string]json.RawMessage{}}
+		fields := make([]any, len(sub.Fields))
 		for j, field := range sub.Fields {
+			fields[j] = values[j+2]
 			value, present, err := fromColumn(values[j+2], field.Column, table)
 			if err != nil {
 				return err
@@ -201,6 +205,8 @@ func readPageSubRows(ctx context.Context, store Store, table *Table, sub *SubTab
 			}
 		}
 		page[i].Tables[ref.UseID][ref.Table] = append(page[i].Tables[ref.UseID][ref.Table], read)
+		rk := rawSubRowKey{rowKey: rowKey, useID: ref.UseID, table: ref.Table}
+		rawSubRows[rk] = append(rawSubRows[rk], rawSubRow{key: values[1], fields: fields})
 	}
 	return nil
 }

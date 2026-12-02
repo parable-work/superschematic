@@ -52,7 +52,7 @@ fn replays(name: &str, floor: usize) {
 }
 
 /// The steps of `commerce-stock.json` the replayer maps and compares.
-const STOCK_FLOOR: usize = 60;
+const STOCK_FLOOR: usize = 62;
 
 #[test]
 fn stock_scenarios_replay_on_the_core() {

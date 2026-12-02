@@ -9,6 +9,15 @@ import (
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 )
 
+// behaviorPermissions are the permissions named by this API's catalog and
+// behavior configs. When a custom permission matcher is active on the
+// request context, principalCaller expands the caller's permissions against
+// this list so the behaviors' core sees the custom matcher's decisions.
+var behaviorPermissions = []string{
+	"tasks.admin",
+	"tasks.review",
+}
+
 // principalCaller is the request's end user as the behaviors' core takes
 // a caller, holding permissions (D156, D158, D200), as the TypeScript and
 // Rust servers hand it: its subject; its kind, a party or an agent run,
@@ -16,6 +25,9 @@ import (
 // run it is; and how the auth step verified it for the call, when its
 // session signed in, which an Approvals requirement's proof reads.
 func principalCaller(ctx context.Context, permissions []string) rules.Caller {
+	if matcher := runtimesession.GetMatcher(ctx); matcher != nil {
+		permissions = runtimesession.ExpandPermissions(runtimesession.GetRoles(ctx), permissions, behaviorPermissions, matcher)
+	}
 	caller := rules.Caller{Subject: runtimesession.GetPrincipalID(ctx), Permissions: permissions}
 	principal := runtimesession.GetCaller(ctx)
 	if kind := string(principal.Kind); kind != "" && kind != "user" {

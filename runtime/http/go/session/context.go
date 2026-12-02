@@ -7,6 +7,7 @@ type (
 	principalNameKey struct{}
 	sessionIDKey     struct{}
 	rolesKey         struct{}
+	matcherKey       struct{}
 )
 
 // ContextWithPrincipalID returns a new context with the authenticated
@@ -65,6 +66,21 @@ func ContextWithRoles(ctx context.Context, roles []Role) context.Context {
 func GetRoles(ctx context.Context) []Role {
 	if roles, ok := ctx.Value(rolesKey{}).([]Role); ok {
 		return roles
+	}
+	return nil
+}
+
+// ContextWithMatcher returns a new context carrying a custom permission
+// matcher for route permission checks and behavior callers.
+func ContextWithMatcher(ctx context.Context, matcher Matcher) context.Context {
+	return context.WithValue(ctx, matcherKey{}, matcher)
+}
+
+// GetMatcher returns the custom permission matcher attached to ctx, or nil
+// when the default dotted-path matcher applies.
+func GetMatcher(ctx context.Context) Matcher {
+	if matcher, ok := ctx.Value(matcherKey{}).(Matcher); ok {
+		return matcher
 	}
 	return nil
 }

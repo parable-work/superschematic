@@ -248,7 +248,7 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 	fmt.Fprintf(&b, "  IF NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))
 	image := t.image.pgImage(hearerRow)
 	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true), hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote))
-	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
 	return b.String()
 }
 

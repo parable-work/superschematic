@@ -2884,12 +2884,12 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Checkout/behaviors/0/config: type Checkout: behavior Holds config: Holds moves with the status of Workflow, which the type does not list",
+            "message": "schema: /types/Checkout/behaviors/0: type Checkout: behavior Holds requires behavior Workflow, which the type does not list",
             "details": {
               "issues": [
                 {
-                  "path": "/types/Checkout/behaviors/0/config",
-                  "message": "type Checkout: behavior Holds config: Holds moves with the status of Workflow, which the type does not list"
+                  "path": "/types/Checkout/behaviors/0",
+                  "message": "type Checkout: behavior Holds requires behavior Workflow, which the type does not list"
                 }
               ]
             }

@@ -108,7 +108,7 @@
     {
       "name": "low",
       "description": "Whether available is at or below the config's lowAt; false without one. A list filters on it, so where Stock.low is true lists what to reorder.",
-      "volatile": true
+      "type": "boolean"
     }
   ],
   "tables": [

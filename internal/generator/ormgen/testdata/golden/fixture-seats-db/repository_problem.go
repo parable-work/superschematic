@@ -1835,6 +1835,18 @@ func (r *ProblemRepository) CreateMany(ctx context.Context, inputs []*ProblemCre
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *ProblemRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ProblemUpdate) (*types.Problem, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Problem row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *ProblemRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *ProblemUpdate) (*types.Problem, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *ProblemRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *ProblemUpdate, expectedVersion *int64) (*types.Problem, error) {
 	if update == nil {
 		update = &ProblemUpdate{}
 	}
@@ -1848,7 +1860,7 @@ func (r *ProblemRepository) UpdateOne(ctx context.Context, id types.IdentityUUID
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Problem", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Problem", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Problem", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -1914,8 +1926,20 @@ func (r *ProblemRepository) UpdateMany(ctx context.Context, filter *ProblemFilte
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *ProblemRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Problem row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *ProblemRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *ProblemRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Problem", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Problem", id)
 		}

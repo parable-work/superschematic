@@ -3011,6 +3011,18 @@ func (r *RefundRepository) CreateMany(ctx context.Context, inputs []*RefundCreat
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *RefundRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RefundUpdate) (*types.Refund, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Refund row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *RefundRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *RefundUpdate) (*types.Refund, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *RefundRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *RefundUpdate, expectedVersion *int64) (*types.Refund, error) {
 	if update == nil {
 		update = &RefundUpdate{}
 	}
@@ -3024,7 +3036,7 @@ func (r *RefundRepository) UpdateOne(ctx context.Context, id types.IdentityUUID,
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Refund", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Refund", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Refund", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -3091,8 +3103,20 @@ func (r *RefundRepository) UpdateMany(ctx context.Context, filter *RefundFilter,
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *RefundRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Refund row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *RefundRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *RefundRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Refund", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Refund", id)
 		}

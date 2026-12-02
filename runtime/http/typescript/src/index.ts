@@ -175,7 +175,7 @@ export type {
   RequestFilter,
   TextFilter,
 } from './filter.js';
-export { authorize, covers, hasAnyPermission, requestAuthenticator } from './auth.js';
+export { authorize, covers, expandPermissions, hasAnyPermission, requestAuthenticator } from './auth.js';
 export type { ActingFor, Assurance, Authenticator, GrantReach, PermissionMatcher, Principal, PrincipalKind } from './auth.js';
 export { authorizeService, ed25519PublicJwkFromPem, serviceAuthenticator } from './serviceauth.js';
 export type {
@@ -200,7 +200,7 @@ export type {
   TokenFileSourceOptions,
 } from './credentials.js';
 export { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, principalCaller } from './behavior-routes.js';
-export type { BehaviorCaller } from './behavior-routes.js';
+export type { BehaviorCaller, BehaviorCallerOptions } from './behavior-routes.js';
 export { tableCreate, tableDelete, tableFilter, tableList, tableMerge, tableRead, tableUpdate } from './table-routes.js';
 export type { TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
 export {

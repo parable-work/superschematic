@@ -32,8 +32,10 @@ type CheckoutRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *CheckoutCreate) (*types.Checkout, error)
 	CreateMany(ctx context.Context, inputs []*CheckoutCreate) ([]*types.Checkout, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CheckoutUpdate) (*types.Checkout, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CheckoutUpdate) (*types.Checkout, error)
 	UpdateMany(ctx context.Context, filter *CheckoutFilter, update *CheckoutUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *CheckoutFilter) (int, error)
 	Holds() CheckoutHoldsOperations
 	Status() CheckoutStatusOperations
@@ -60,8 +62,10 @@ type InventoryRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *InventoryCreate) (*types.Inventory, error)
 	CreateMany(ctx context.Context, inputs []*InventoryCreate) ([]*types.Inventory, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *InventoryUpdate) (*types.Inventory, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *InventoryUpdate) (*types.Inventory, error)
 	UpdateMany(ctx context.Context, filter *InventoryFilter, update *InventoryUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *InventoryFilter) (int, error)
 	Stock() InventoryStockOperations
 }
@@ -276,11 +280,19 @@ func (r *NoOpCheckoutRepository) UpdateOne(_ context.Context, _ types.IdentityUU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpCheckoutRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CheckoutUpdate) (*types.Checkout, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpCheckoutRepository) UpdateMany(_ context.Context, _ *CheckoutFilter, _ *CheckoutUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpCheckoutRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCheckoutRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -380,11 +392,19 @@ func (r *NoOpInventoryRepository) UpdateOne(_ context.Context, _ types.IdentityU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpInventoryRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *InventoryUpdate) (*types.Inventory, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpInventoryRepository) UpdateMany(_ context.Context, _ *InventoryFilter, _ *InventoryUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpInventoryRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpInventoryRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

@@ -360,6 +360,41 @@ func TestTheCoreReadsARowsSubTableRows(t *testing.T) {
 		if err != nil {
 			t.Errorf("a read of a row and its sub-table rows under a lock: %v", err)
 		}
+		// When the behavior writes beside its rows, SQLite fences the sub-table
+		// rows directly without needing a row read and retries when a sub-row
+		// changes without moving the parent version.
+		if db.Dialect == rules.DialectSQLite {
+			besideCore := script(t,
+				`{"lock":["Ticket/x"]}`, `{"read":[`+read+`]}`, changed(""),
+				`{"lock":["Ticket/x"]}`, `{"read":[`+read+`]}`, changed(""),
+			)
+			besideCore.declarations = []rules.Declaration{{
+				Name:       "Timers",
+				Operations: []rules.DeclaredOperation{{Name: "fireTimer", Beside: true}},
+			}}
+			var res *rules.Result
+			err = inTx(t, db, rules.Host{Core: besideCore, Layout: layout}, func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE "ticket_timers_deadlines" SET armed_from = 'moved' WHERE ticket_id = %s AND name = 'Idle'`, db.P(1)), uuidColumn)
+					return err
+				}
+				return wrapped
+			}, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("a beside-writing subRows read under a lock on SQLite: %v", err)
+			}
+			if res.Attempts != 2 {
+				t.Errorf("attempts = %d, want 2", res.Attempts)
+			}
+		}
 	})
 }
 

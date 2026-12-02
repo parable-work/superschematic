@@ -45,6 +45,16 @@ type Config struct {
 	// Optional: defaults to "http://localhost:8080" if empty.
 	OpenAPIBaseURL string
 
+	// AuthMiddleware authenticates the caller of every protected route.
+	// Optional: nil leaves protected routes unauthenticated for callers that
+	// mount RegisterRoutes behind an outer authentication middleware.
+	AuthMiddleware func(gohttp.Handler) gohttp.Handler
+
+	// PermissionMatcher replaces the default dotted-path permission matcher
+	// for route permission checks and behavior callers. Optional: nil uses
+	// Identity's custom matcher when set, or the default dotted-path matcher.
+	PermissionMatcher runtimesession.Matcher
+
 	// MinClientVersions is the oldest version of each client the API
 	// serves (D143): a request under /api whose X-Client-Version names a
 	// listed client at a lower version is answered 426 client_too_old.
@@ -108,6 +118,9 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
 	// connection first.
 	r.Use(runtimemiddleware.KeepAliveHint)
+	if cfg.PermissionMatcher != nil {
+		r.Use(runtimesession.WithMatcher(cfg.PermissionMatcher))
+	}
 
 	// Request completion log: one authoritative line per request with identity,
 	// outcome, and performance fields. Sets http.route span attribute and records
@@ -122,7 +135,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		// step (D143); with no minimum this adds no step.
 		r.Use(cfg.MinClientVersions.Middleware)
 		runtimerouting.Register(r, publicAPIRoutes(cfg))
-		runtimerouting.Register(r, protectedAPIRoutes(cfg))
+		if cfg.AuthMiddleware != nil {
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), cfg.AuthMiddleware)
+		} else {
+			runtimerouting.Register(r, protectedAPIRoutes(cfg))
+		}
 	})
 
 	return nil

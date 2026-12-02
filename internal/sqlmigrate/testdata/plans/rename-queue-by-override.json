@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "402597d43bc3a26c69a99e8ad326f591b09420a33112a2e58976914ed31f83fa",
-  "hash": "fe5ec617b4f586d94034f2cbe436732bfcbc305c9fd5d43d96f588ceb29dfa8c",
+  "from": "4674135d5ab7afaa7885d0a0b4e53f5154fc3c63c418c719fd2aa9ddf3b3cf1a",
+  "hash": "1a83536c6c4bfd60c8b7f9c47c89dd6b80f953d1519a8a85d6f92df5d927704f",
   "service": "shop-db",
   "steps": [
     {
@@ -115,13 +115,13 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION \"order_enqueue_orderShipments\"() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO \"orderShipments\" (\"orderId\", note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (\"orderId\") WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+        "CREATE OR REPLACE FUNCTION \"order_enqueue_orderShipments\"() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO \"orderShipments\" (\"orderId\", note) VALUES (NEW.id, NEW.note)\n    ON CONFLICT (\"orderId\") WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
       ],
       "subject": "function/order_enqueue_orderShipments",
       "transactional": true
     }
   ],
-  "to": "0867a71927f3ba0af93d4438ceec6860fd238cf76b412e611c01c6d4f295be9a",
+  "to": "c63e12c2d6fefef497f9a0632d18dfdfe55635d69601b805a4d79ed1c877b04d",
   "toModel": null,
   "version": 1
 }

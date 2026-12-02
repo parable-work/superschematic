@@ -62,8 +62,9 @@ func TestChangeTriggers(t *testing.T) {
 	// order the change queue's claim keeps one row's line in.
 	if pg := task.FunctionSQL(); !strings.Contains(pg, "DECLARE\n  written timestamptz := clock_timestamp();\n") ||
 		!strings.Contains(pg, `"before", "after", "due_at", "created_at")`) || !strings.Contains(pg, "floor(extract(epoch FROM written) * 1000)::bigint") ||
-		!strings.Contains(pg, "-- Writes a message of TaskChange for each write of a row of task\n") {
-		t.Errorf("Postgres's function does not create its message at one read of the clock:\n%s", pg)
+		!strings.Contains(pg, "-- Writes a message of TaskChange for each write of a row of task\n") ||
+		!strings.HasSuffix(pg, "$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT") {
+		t.Errorf("Postgres's function does not create its message at one read of the clock with SECURITY DEFINER search_path:\n%s", pg)
 	}
 }
 

@@ -377,11 +377,11 @@ func (r Repository) CreateInput() string {
 }
 
 // HasIfVersion reports whether the repository has UpdateOneIfVersion and
-// DeleteOneIfVersion: a table with a _version column whose fields are not
-// behaviors. The version of a table whose fields are behaviors is the
-// fence every write through the core holds (D103).
+// DeleteOneIfVersion: any table with a _version column, including tables
+// that compose behaviors (whose fenced writes route through rules.Execute
+// with ExpectedVersion).
 func (r Repository) HasIfVersion() bool {
-	return r.HasVersion && !r.HasBehaviors
+	return r.HasVersion
 }
 
 // declaredDefault is a field's @default as the schema writes it, or "".

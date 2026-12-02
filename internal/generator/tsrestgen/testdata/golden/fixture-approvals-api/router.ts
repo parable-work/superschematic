@@ -121,6 +121,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['tasks.admin', 'tasks.review'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -147,6 +153,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-approvals-api (D103)');
   }
@@ -178,7 +185,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TaskApprovalsListSignOffsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.approvalsListSignOffs,
       rateLimitPerMinute: rateLimits.approvalsListSignOffs,
@@ -202,7 +209,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TaskApprovalsSignOffResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.approvalsSignOff,
       rateLimitPerMinute: rateLimits.approvalsSignOff,
@@ -225,7 +232,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TaskApprovalsWithdrawSignOffResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.approvalsWithdrawSignOff,
       rateLimitPerMinute: rateLimits.approvalsWithdrawSignOff,
@@ -249,7 +256,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TaskStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -267,7 +274,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
         },
         ctx
       ),
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.reassignTask,
       rateLimitPerMinute: rateLimits.reassignTask,
@@ -281,7 +288,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-approvals-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

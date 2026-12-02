@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "161f56bc5a083c183fc176ea321220d96c703ea78371d1f8ca2ed00402abe80d",
-  "hash": "d2ab6f1d3620f8120acf8897bbd845bceb84788404ac4d1ef5413d50537dd2ba",
+  "from": "8e525fa327f292da84082586364d948f8a09df02fa5602d8a37d793928fb6ce9",
+  "hash": "c7e3f0bfb30d5feeff7cfabf0d6923d5271fa83e6a401d6c36de8d53af5cd437",
   "service": "shop-db",
   "steps": [
     {
@@ -18,14 +18,14 @@
       "phase": "expand",
       "statements": [
         "LOCK TABLE \"order\" IN SHARE ROW EXCLUSIVE MODE",
-        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
+        "CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT",
         "INSERT INTO order_shipped_queue (order_id, note)\nSELECT src.id, src.note\nFROM \"order\" AS src\nWHERE src.note IS NOT NULL\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = now()"
       ],
       "subject": "function/order_enqueue_order_shipped",
       "transactional": true
     }
   ],
-  "to": "e274ac76af58399a3a6e3220a49d47430feea926981baada0394c0f7287fe894",
+  "to": "2b8a363a4fa2fd5058247f50ae9c5ea51018ad9cbf2556bd8f3b66aaf790436f",
   "toModel": null,
   "version": 1
 }

@@ -38344,6 +38344,69 @@
         },
         {
           "kind": "check",
+          "step": 12,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "open"
+                      },
+                      "then": {
+                        "transition": "held"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1767225600011,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions requires behavior Workflow, which the type does not list",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 0,
+                    "behavior": "Reactions",
+                    "kind": "use",
+                    "path": "",
+                    "message": "type Task: behavior Reactions requires behavior Workflow, which the type does not list"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
           "step": 13,
           "call": "schemas.define",
           "database": "{{dir:1}}/engine.db",
@@ -38758,11 +38821,6 @@
           "step": 10,
           "call": "schemas.define",
           "reason": "the engine's refusal names its Links; a table's link is a relation, which the core names so (D103)"
-        },
-        {
-          "step": 12,
-          "call": "schemas.define",
-          "reason": "the engine's check that a type lists each behavior another requires; the core holds each rule that reads a Workflow to the type's (D103)"
         }
       ]
     },

@@ -406,6 +406,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['accounts.limits', 'accounts.observe', 'jobs.override'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -432,6 +438,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-agents-api (D103)');
   }
@@ -463,7 +470,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetCheckReserveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetCheckReserve,
       rateLimitPerMinute: rateLimits.budgetCheckReserve,
@@ -487,7 +494,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetObserveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetObserve,
       rateLimitPerMinute: rateLimits.budgetObserve,
@@ -510,7 +517,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetRecordUsageResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetRecordUsage,
       rateLimitPerMinute: rateLimits.budgetRecordUsage,
@@ -533,7 +540,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetRecordUsageForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetRecordUsageFor,
       rateLimitPerMinute: rateLimits.budgetRecordUsageFor,
@@ -557,7 +564,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetReserveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetReserve,
       rateLimitPerMinute: rateLimits.budgetReserve,
@@ -580,7 +587,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetReserveForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetReserveFor,
       rateLimitPerMinute: rateLimits.budgetReserveFor,
@@ -603,7 +610,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetSetLimitResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetSetLimit,
       rateLimitPerMinute: rateLimits.budgetSetLimit,
@@ -627,7 +634,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetSettleResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetSettle,
       rateLimitPerMinute: rateLimits.budgetSettle,
@@ -650,7 +657,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountBudgetSettleForResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.budgetSettleFor,
       rateLimitPerMinute: rateLimits.budgetSettleFor,
@@ -674,7 +681,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<AccountStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.accountStatusTransition,
       rateLimitPerMinute: rateLimits.accountStatusTransition,
@@ -697,7 +704,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<JobLeaseExpireHolderResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseExpireHolder,
       rateLimitPerMinute: rateLimits.leaseExpireHolder,
@@ -724,7 +731,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<GenericJSON>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseAcknowledge,
       rateLimitPerMinute: rateLimits.leaseAcknowledge,
@@ -751,7 +758,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobLeaseAcquireResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseAcquire,
       rateLimitPerMinute: rateLimits.leaseAcquire,
@@ -778,7 +785,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobLeaseDirectResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseDirect,
       rateLimitPerMinute: rateLimits.leaseDirect,
@@ -805,7 +812,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobLeaseExpireResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseExpire,
       rateLimitPerMinute: rateLimits.leaseExpire,
@@ -832,7 +839,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobLeaseHeartbeatResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseHeartbeat,
       rateLimitPerMinute: rateLimits.leaseHeartbeat,
@@ -859,7 +866,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<GenericJSON>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseRelease,
       rateLimitPerMinute: rateLimits.leaseRelease,
@@ -886,7 +893,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobLeaseResetExpiriesResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.leaseResetExpiries,
       rateLimitPerMinute: rateLimits.leaseResetExpiries,
@@ -913,7 +920,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobRetriesRecordAttemptResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.retriesRecordAttempt,
       rateLimitPerMinute: rateLimits.retriesRecordAttempt,
@@ -940,7 +947,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }
         )
       ) as Promise<JobStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.jobStatusTransition,
       rateLimitPerMinute: rateLimits.jobStatusTransition,
@@ -962,7 +969,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<SessionPresenceBeatResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.presenceBeat,
       rateLimitPerMinute: rateLimits.presenceBeat,
@@ -984,7 +991,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<SessionPresenceMissResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.presenceMiss,
       rateLimitPerMinute: rateLimits.presenceMiss,
@@ -1008,7 +1015,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<SessionStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.sessionStatusTransition,
       rateLimitPerMinute: rateLimits.sessionStatusTransition,
@@ -1022,7 +1029,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-agents-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

@@ -1,7 +1,7 @@
 // Stock's class (D103): the build derives stock.behavior.json from it
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
-import { computed, declaresBehavior, subTable, volatile, type Integer, type JsonSchema, type Supply } from "@superschematic/db";
+import { computed, declaresBehavior, subTable, type Integer, type JsonSchema, type Supply } from "@superschematic/db";
 
 /** A string that is not empty. */
 type Named = JsonSchema<string, { minLength: 1 }>;
@@ -394,7 +394,7 @@ export abstract class Stock<C extends StockConfig> implements /** Units a claim 
    * Whether available is at or below the config's lowAt; false without one. A
    * list filters on it, so where Stock.low is true lists what to reorder.
    */
-  @volatile low: unknown;
+  low: boolean;
 
   /**
    * Adds units that arrived to what is on hand, with a reason and an optional

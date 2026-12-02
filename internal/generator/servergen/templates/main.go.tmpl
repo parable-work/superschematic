@@ -99,7 +99,7 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("identity of {{ .Service }}: %w", err)
 	}
-{{- else if .Public }}
+{{- else if .CustomAuth }}
 	{{ .Var }}Auth, err := {{ .Impl }}.AuthMiddleware({{ .Var }}Deps)
 	if err != nil {
 		return fmt.Errorf("auth middleware of {{ .Service }}: %w", err)
@@ -127,8 +127,8 @@ func run(logger *zap.Logger) error {
 {{- end }}
 {{- if .UsesAuthenticate }}
 	// The auth step of its routes (D180, D192): the API package's
-	// Authenticator, around {{ if .Identity }}the identity runtime's middleware{{ else if .Public }}its AuthMiddleware{{ else }}no auth step of its own{{ end }}.
-	{{ .AuthenticateVar }} := {{ .Package }}.Authenticator({{ .Var }}Deps, {{ .Database.Var }}, {{ .WiringVar }}, {{ if .Identity }}{{ .Var }}Identity.Middleware{{ else if .Public }}{{ .Var }}Auth{{ else }}nil{{ end }})
+	// Authenticator, around {{ if .Identity }}the identity runtime's middleware{{ else if .CustomAuth }}its AuthMiddleware{{ else }}no auth step of its own{{ end }}.
+	{{ .AuthenticateVar }} := {{ .Package }}.Authenticator({{ .Var }}Deps, {{ .Database.Var }}, {{ .WiringVar }}, {{ if .Identity }}{{ .Var }}Identity.Middleware{{ else if .CustomAuth }}{{ .Var }}Auth{{ else }}nil{{ end }})
 {{- end }}
 {{- if .CallerKeys }}
 	// A provider that calls the app with its key, its slot's CALLER_KEY,
@@ -165,7 +165,7 @@ func run(logger *zap.Logger) error {
 		// The inbound path its triage operations run through (#746).
 		Inbound: {{ .Var }}Deps.Inbound,
 {{- end }}
-{{- if and .Public (not .Identity) }}
+{{- if and .CustomAuth (not .Identity) }}
 		AuthMiddleware: {{ if .UsesAuthenticate }}{{ .AuthenticateVar }}{{ else }}{{ .Var }}Auth{{ end }},
 {{- end }}
 {{- if .Identity }}

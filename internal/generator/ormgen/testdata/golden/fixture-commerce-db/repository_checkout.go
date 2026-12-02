@@ -2336,6 +2336,18 @@ func (r *CheckoutRepository) CreateMany(ctx context.Context, inputs []*CheckoutC
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *CheckoutRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *CheckoutUpdate) (*types.Checkout, error) {
+	return r.behaviorUpdateOne(ctx, id, update, nil)
+}
+
+// UpdateOneIfVersion updates a single Checkout row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *CheckoutRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CheckoutUpdate) (*types.Checkout, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion)
+}
+
+func (r *CheckoutRepository) behaviorUpdateOne(ctx context.Context, id types.IdentityUUID, update *CheckoutUpdate, expectedVersion *int64) (*types.Checkout, error) {
 	if update == nil {
 		update = &CheckoutUpdate{}
 	}
@@ -2349,7 +2361,7 @@ func (r *CheckoutRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		if len(patch) == 0 && len(columns) == 0 {
 			return nil, fmt.Errorf("no fields to update")
 		}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), "Checkout", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), "Checkout", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
 			return nil, behaviorNotFound(err, "Checkout", id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -2425,8 +2437,20 @@ func (r *CheckoutRepository) UpdateMany(ctx context.Context, filter *CheckoutFil
 // live row holds id, and any other refusal of the core's as the
 // *rules.Refusal it is.
 func (r *CheckoutRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion permanently deletes a single Checkout row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *CheckoutRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *CheckoutRepository) behaviorDeleteOne(ctx context.Context, id types.IdentityUUID, expectedVersion *int64) error {
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{}
+		opts := &rules.ExecuteOptions{ExpectedVersion: expectedVersion}
 		if err := rules.RunDelete(ctx, rulesHost(tx), "Checkout", id.String(), behaviorCaller(ctx), opts); err != nil {
 			return struct{}{}, behaviorNotFound(err, "Checkout", id)
 		}

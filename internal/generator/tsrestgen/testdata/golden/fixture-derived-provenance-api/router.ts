@@ -249,6 +249,12 @@ export const operationSpecs = {
   },
 } as const satisfies Record<OperationName, OperationSpec>;
 
+/**
+ * The permissions named by this API's catalog, passed to behaviorCaller so a
+ * custom permissionMatcher applies inside behavior rules as well as HTTP auth.
+ */
+const behaviorPermissions = ['articles.derive', 'tickets.derive', 'tickets.review'] as const;
+
 export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions, OpenAPIOptions {
   /** Per-operation JSON body caps in bytes; overrides the schema's @bodyLimit and bodyLimitBytes. */
   bodyLimits?: Partial<Record<OperationName, number>>;
@@ -275,6 +281,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * Throws without options.orm, the repositories the behavior operations run through (D103).
  */
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
+  const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
   if (!options.orm) {
     throw new Error('RouterOptions.orm is required: it runs the behavior operations of fixture-derived-provenance-api (D103)');
   }
@@ -305,7 +312,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ArticleDerivedFailedDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.articleSummariesDerivedFailedDerivations,
       rateLimitPerMinute: rateLimits.articleSummariesDerivedFailedDerivations,
@@ -327,7 +334,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ArticleDerivedSettleDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.articleSummariesDerivedSettleDerivations,
       rateLimitPerMinute: rateLimits.articleSummariesDerivedSettleDerivations,
@@ -350,7 +357,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ArticleDerivedStaleDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.articleSummariesDerivedStaleDerivations,
       rateLimitPerMinute: rateLimits.articleSummariesDerivedStaleDerivations,
@@ -373,7 +380,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ArticleDerivedApplyDerivedResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.articleSummariesDerivedApplyDerived,
       rateLimitPerMinute: rateLimits.articleSummariesDerivedApplyDerived,
@@ -397,7 +404,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<ArticleDerivedRederiveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.articleSummariesDerivedRederive,
       rateLimitPerMinute: rateLimits.articleSummariesDerivedRederive,
@@ -420,7 +427,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketDerivedFailedDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.ticketTriageDerivedFailedDerivations,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedFailedDerivations,
@@ -442,7 +449,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketDerivedSettleDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.ticketTriageDerivedSettleDerivations,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedSettleDerivations,
@@ -465,7 +472,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketDerivedStaleDerivationsResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.ticketTriageDerivedStaleDerivations,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedStaleDerivations,
@@ -488,7 +495,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketDerivedApplyDerivedResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.ticketTriageDerivedApplyDerived,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedApplyDerived,
@@ -512,7 +519,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketDerivedRederiveResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.ticketTriageDerivedRederive,
       rateLimitPerMinute: rateLimits.ticketTriageDerivedRederive,
@@ -535,7 +542,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketProvenanceAcceptResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.provenanceAccept,
       rateLimitPerMinute: rateLimits.provenanceAccept,
@@ -559,7 +566,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketProvenanceRejectResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.provenanceReject,
       rateLimitPerMinute: rateLimits.provenanceReject,
@@ -583,7 +590,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<TicketStatusTransitionResult>,
-    options,
+    runtime,
     {
       bodyLimitBytes: bodyLimits.statusTransition,
       rateLimitPerMinute: rateLimits.statusTransition,
@@ -597,7 +604,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs,
     mcpTools,
-    options,
+    runtime,
     { api: 'fixture-derived-provenance-api', version: options.openAPIVersion || DEFAULT_OPENAPI_VERSION, requiresAuth: true },
     options.mcp
   );

@@ -238,12 +238,13 @@ func moving(db *rulestest.DB, id string, moves int) func(tx *rulestest.Tx, store
 // (the last once they run out), recording the answers and the command it
 // was given, and that takes every spec.
 type scripted struct {
-	mu       sync.Mutex
-	steps    []rules.Step
-	at       int
-	answers  []rules.Answers
-	commands []rules.Command
-	checks   int
+	mu           sync.Mutex
+	steps        []rules.Step
+	at           int
+	answers      []rules.Answers
+	commands     []rules.Command
+	checks       int
+	declarations []rules.Declaration
 }
 
 func script(t *testing.T, steps ...string) *scripted {
@@ -279,7 +280,7 @@ func (s *scripted) Run(_ rules.TypeSpec, command rules.Command, answers rules.An
 	return step, nil
 }
 
-func (s *scripted) Declarations() ([]rules.Declaration, error) { return nil, nil }
+func (s *scripted) Declarations() ([]rules.Declaration, error) { return s.declarations, nil }
 
 func (s *scripted) Check(specs []rules.TypeSpec) ([]*rules.Refusal, error) {
 	s.mu.Lock()

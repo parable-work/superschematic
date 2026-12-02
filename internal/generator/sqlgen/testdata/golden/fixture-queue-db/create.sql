@@ -244,7 +244,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_order_line_enqueue_order_changed
   AFTER INSERT OR UPDATE OR DELETE ON order_line

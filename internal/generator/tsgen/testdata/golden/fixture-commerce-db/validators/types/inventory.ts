@@ -6,7 +6,7 @@ import {
   setFieldErrors,
 } from 'superscalar/validation';
 import type { ScalarValidationResult, ValidationResult } from 'superscalar/validation';
-import { expectNumber, expectString } from '../primitives';
+import { expectBoolean, expectNumber, expectString } from '../primitives';
 import { load as loadYaml } from 'js-yaml';
 import { ParseError } from '../errors';
 import type { Inventory } from '../../types';
@@ -66,6 +66,8 @@ export function validateInventory(value: Inventory | null | undefined): Validati
     }
   }
 
+  expectBoolean(errors, "stockLow", value.stockLow);
+
   expectNumber(errors, "_version", value._version);
 
   return Object.keys(errors).length > 0 ? errors : true;
@@ -91,6 +93,7 @@ const InventoryKnownFields = new Set<string>([
   'reorderAt',
   'stockOnHand',
   'stockHeld',
+  'stockLow',
   '_version',
 ]);
 

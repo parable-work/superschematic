@@ -1372,3 +1372,73 @@ BEGIN SELECT RAISE(ABORT, 'order.revision is fenced: expected +1'); END;`)
 		}
 	})
 }
+
+func TestExpectedVersionOptionFencesUpdateAndDelete(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createOrders(t, db, "order")
+		layout := orderLayout("string", false)
+		ctx := context.Background()
+
+		// Create at version 1.
+		if err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.RunCreate(ctx, host, "Order", map[string]any{"title": "Desk"}, alice, &rules.CreateOptions{ID: "o1"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stale expected version returns ErrVersionConflict without writing.
+		stale := int64(9)
+		err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"title": "Stale"}, alice, &rules.ExecuteOptions{ExpectedVersion: &stale})
+		})
+		if !errors.Is(err, rules.ErrVersionConflict) {
+			t.Fatalf("stale update err = %v, want rules.ErrVersionConflict", err)
+		}
+		if got := storedOrder(t, db, "o1"); got == nil || got.Title != "Desk" || got.Version != 1 {
+			t.Fatalf("after stale update, row = %+v, want title=Desk version=1", got)
+		}
+
+		// Matching expected version updates and advances version to 2.
+		v1 := int64(1)
+		if err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"title": "Chair"}, alice, &rules.ExecuteOptions{ExpectedVersion: &v1})
+		}); err != nil {
+			t.Fatalf("matching update err = %v", err)
+		}
+		if got := storedOrder(t, db, "o1"); got == nil || got.Title != "Chair" || got.Version != 2 {
+			t.Fatalf("after matching update, row = %+v, want title=Chair version=2", got)
+		}
+
+		// Concurrent bump between read and apply retries and fails with ErrVersionConflict.
+		v2 := int64(2)
+		err = inTx(t, db, coreHost(layout), moving(db, "o1", 1), func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunUpdate(ctx, host, "Order", "o1", map[string]any{"title": "Raced"}, alice, &rules.ExecuteOptions{ExpectedVersion: &v2})
+		})
+		if !errors.Is(err, rules.ErrVersionConflict) {
+			t.Fatalf("raced update err = %v, want rules.ErrVersionConflict", err)
+		}
+
+		// Stale delete returns ErrVersionConflict; matching delete removes the row.
+		err = inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunDelete(ctx, host, "Order", "o1", alice, &rules.ExecuteOptions{ExpectedVersion: &v1})
+		})
+		if !errors.Is(err, rules.ErrVersionConflict) {
+			t.Fatalf("stale delete err = %v, want rules.ErrVersionConflict", err)
+		}
+		if err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunDelete(ctx, host, "Order", "o1", alice, &rules.ExecuteOptions{ExpectedVersion: &v2})
+		}); err != nil {
+			t.Fatalf("matching delete err = %v", err)
+		}
+
+		// Missing row with ExpectedVersion still returns core's not_found refusal.
+		err = inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			return rules.RunDelete(ctx, host, "Order", "o1", alice, &rules.ExecuteOptions{ExpectedVersion: &v2})
+		})
+		var refusal *rules.Refusal
+		if !errors.As(err, &refusal) || refusal.Code != rules.CodeNotFound {
+			t.Fatalf("missing row delete err = %v, want not_found refusal", err)
+		}
+	})
+}

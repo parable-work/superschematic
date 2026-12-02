@@ -145,6 +145,26 @@ impl Core {
             .find(|known| known.declaration.name == name)
     }
 
+    /// Required companion behaviors declared by `declaration` that `spec` does
+    /// not compose, in declaration order (D103).
+    pub(crate) fn unmet_requirements<'d>(
+        &self,
+        spec: &TypeSpec,
+        declaration: &'d Declaration,
+    ) -> Vec<&'d str> {
+        declaration
+            .requires
+            .iter()
+            .map(String::as_str)
+            .filter(|required| {
+                !spec
+                    .uses
+                    .iter()
+                    .any(|present| present.behavior == *required)
+            })
+            .collect()
+    }
+
     /// Runs a command on a type with the answers the host has so far. The
     /// same inputs give the same step: the host adds what a step asks for
     /// and runs again, until the step is done.

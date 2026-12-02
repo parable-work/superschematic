@@ -31,8 +31,10 @@ type OrderRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *OrderCreate) (*types.Order, error)
 	CreateMany(ctx context.Context, inputs []*OrderCreate) ([]*types.Order, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *OrderUpdate) (*types.Order, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *OrderUpdate) (*types.Order, error)
 	UpdateMany(ctx context.Context, filter *OrderFilter, update *OrderUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *OrderFilter) (int, error)
 	Payments() OrderPaymentsOperations
 	Status() OrderStatusOperations
@@ -59,8 +61,10 @@ type RefundRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *RefundCreate) (*types.Refund, error)
 	CreateMany(ctx context.Context, inputs []*RefundCreate) ([]*types.Refund, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *RefundUpdate) (*types.Refund, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *RefundUpdate) (*types.Refund, error)
 	UpdateMany(ctx context.Context, filter *RefundFilter, update *RefundUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *RefundFilter) (int, error)
 	Payments() RefundPaymentsOperations
 	Status() RefundStatusOperations
@@ -276,11 +280,19 @@ func (r *NoOpOrderRepository) UpdateOne(_ context.Context, _ types.IdentityUUID,
 	return nil, ErrNotFound
 }
 
+func (r *NoOpOrderRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *OrderUpdate) (*types.Order, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpOrderRepository) UpdateMany(_ context.Context, _ *OrderFilter, _ *OrderUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpOrderRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpOrderRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -410,11 +422,19 @@ func (r *NoOpRefundRepository) UpdateOne(_ context.Context, _ types.IdentityUUID
 	return nil, ErrNotFound
 }
 
+func (r *NoOpRefundRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *RefundUpdate) (*types.Refund, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpRefundRepository) UpdateMany(_ context.Context, _ *RefundFilter, _ *RefundUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpRefundRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpRefundRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

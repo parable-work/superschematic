@@ -138,35 +138,38 @@ brief:
    row, and on a hard delete its sub-table rows. A `subRows` read is
    answered from the layout's columns in key order (`COLLATE "C"` on
    Postgres); on SQLite one made while the command holds a lock is held to
-   its row's version, which the check of the row's own read under the lock
-   holds (a sub-table's rows change only with a write of their row, D103's
-   step 4). One whose row the run read under no lock is `internal`, and so
-   is one of a use whose behavior writes beside its rows, or writes through
-   an operation of the namespace, which moves no version. A `linked` read is
+   its row's version for non-beside behaviors (which the check of the row's
+   own read under the lock holds; one whose row the run read under no lock
+   is `internal`), and for a use whose behavior writes beside its rows (or
+   writes through an operation of the namespace) is fenced directly on the
+   sub-table's exact row count and raw column values. A `linked` read is
    answered from the layout's own column of the field, the key column
    first, live rows alone, after a key when given, in key order, `LIMIT
    limit + 1`, `more` set when the extra row comes back; a type the layout
    lacks answers an empty page, a field that is no own field of it is
-   `internal`, and on SQLite one made under a lock is `internal`. A
-   `holding` read (the rows whose use's owned field holds a value, D104:
-   Presence's miss over Lease's `holder`) is answered alike from the
-   layout's column of the use's field, the value bound as a command's value
-   of that column binds; a use or a field the layout lacks is `internal`,
-   and so is one made under a lock on SQLite. A `rows` read (a table's
-   rows, D104: Pool's pick) is answered alike from the table, each own
-   field its `equal` names held to its value (`= ?`, bound as a command's
-   value of the column binds, a UUID in either form as its column's, or
-   `IS NULL` for a null), live rows alone, after a key when given, in key
-   order, `LIMIT limit + 1`; then, for each sub-table its `tables` names,
-   one read of that sub-table's rows of every row of the page (`WHERE row
-   IN (...)`, in key order, `COLLATE "C"` on Postgres), each set on its
-   row by use id and table name, an empty list for a row that has none.
-   Equality over own columns is the only rule the adapter learns: the core
-   checks it again and applies every other. A UUID field's value that is
-   no UUID, which no column of it can hold, matches no row, as the Go and
-   TypeScript adapters answer it. A field that is no own field
-   of the table, and a use or a sub-table the layout lacks, are
-   `internal`, and so is one made under a lock on SQLite. A row a
+   `internal`, and on SQLite one made under a lock is fenced in the unit
+   on each returned row's version and the page's exact row count and
+   continuation. A `holding` read (the rows whose use's owned field holds a
+   value, D104: Presence's miss over Lease's `holder`) is answered alike
+   from the layout's column of the use's field, the value bound as a
+   command's value of that column binds; a use or a field the layout lacks
+   is `internal`, and on SQLite one made under a lock is fenced in the unit
+   like a `linked` read. A `rows` read (a table's rows, D104: Pool's pick)
+   is answered alike from the table, each own field its `equal` names held
+   to its value (`= ?`, bound as a command's value of the column binds, a
+   UUID in either form as its column's, or `IS NULL` for a null), live rows
+   alone, after a key when given, in key order, `LIMIT limit + 1`; then,
+   for each sub-table its `tables` names, one read of that sub-table's rows
+   of every row of the page (`WHERE row IN (...)`, in key order,
+   `COLLATE "C"` on Postgres), each set on its row by use id and table
+   name, an empty list for a row that has none. Equality over own columns
+   is the only rule the adapter learns: the core checks it again and
+   applies every other. A UUID field's value that is no UUID, which no
+   column of it can hold, matches no row, as the Go and TypeScript adapters
+   answer it. A field that is no own field of the table, and a use or a
+   sub-table the layout lacks, are `internal`, and on SQLite one made under
+   a lock is fenced in the unit on the page and on any beside-writing
+   sub-tables requested. A row a
    change command found gone (`RowWrite::Gone`) is applied in the row
    writes' place with two `NOT EXISTS` deletes: its deadline messages
    unless a live row of the key exists, then its sub-table rows unless any

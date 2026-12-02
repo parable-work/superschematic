@@ -68,7 +68,7 @@ impl Statement {
         }
     }
 
-    fn check(text: String, values: Vec<Bind>) -> Self {
+    pub(crate) fn check(text: String, values: Vec<Bind>) -> Self {
         Statement {
             text,
             values,
@@ -441,7 +441,7 @@ async fn attempts<S: Store>(
             }
             (None, _) => None,
         };
-        let (changes, answers) = match settle(host, store, &table.spec, &run).await {
+        let (changes, answers, captures) = match settle(host, store, &table.spec, &run).await {
             Ok(settled) => settled,
             Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
                 let (Some(due), Some(spend)) = (&due, spend) else {
@@ -478,7 +478,7 @@ async fn attempts<S: Store>(
             }
             Err(error) => return Err(busy(error)),
         };
-        let mut statements = fences_of(host.layout, store, &answers)?;
+        let mut statements = fences_of(host, store, &answers, &captures)?;
         statements.extend(
             statements_of(
                 host.layout,
@@ -966,7 +966,7 @@ pub(crate) async fn prepare_create<S: Store>(
     let mut command = command_of(host, caller, action);
     present(&mut command, &options.execute);
     refuse_owned_writes(table, &command.action)?;
-    let (changes, answers) = settle(host, store, &table.spec, &command)
+    let (changes, answers, captures) = settle(host, store, &table.spec, &command)
         .await
         .map_err(|error| busy_or(store, error, type_name, &command, 1))?;
     let alone = changes.sub_rows.is_empty()
@@ -986,7 +986,7 @@ pub(crate) async fn prepare_create<S: Store>(
             .into())
         }
     };
-    if !fences_of(host.layout, store, &answers)?.is_empty() {
+    if !fences_of(host, store, &answers, &captures)?.is_empty() {
         return Err(internal(format!(
             "an upsert of {type_name} binds what a create of the core gives the row, and that create reads under a lock this store holds only in a unit of its own; create the row with a create of its own"
         ))
@@ -1020,7 +1020,9 @@ pub(crate) async fn read_sub_rows_of<S: Store>(
     let Some(of) = host.layout.table(type_name) else {
         return Ok(Vec::new());
     };
-    read_sub_rows(store, of, sub_table_of(of, use_id, table)?, key).await
+    read_sub_rows(store, of, sub_table_of(of, use_id, table)?, key)
+        .await
+        .map(|(rows, _)| rows)
 }
 
 /// The command a wrapper builds: the caller, the host's time and a request
@@ -1161,54 +1163,51 @@ fn refuse_owned_writes(table: &Table, action: &Action) -> Result<(), Error> {
     Err(Refusal::invalid_instance(&table.type_name, issues).into())
 }
 
+/// Raw database cells of one sub-table row, kept for fenced checks on
+/// SQLite and D1 (D103).
+#[derive(Clone, Debug)]
+struct RawSubRow {
+    key: Cell,
+    fields: Vec<Cell>,
+}
+
+/// Raw sub-table rows captured alongside an answer, for fenced checks on
+/// beside-writing behaviors.
+#[derive(Clone, Debug)]
+enum RawSubRowsCapture {
+    SubRows(Vec<RawSubRow>),
+    Page(HashMap<(String, String, String), Vec<RawSubRow>>),
+}
+
 /// Runs the core until its outcome: answers each read through the store,
 /// recording with it how many locks were held when it was made, and takes
-/// each lock asked for. Returns the change set and the answers the core
-/// decided on, or the core's refusal.
+/// each lock asked for. Returns the change set, the answers the core
+/// decided on, and raw sub-table cell captures for fenced checks, or the
+/// core's refusal.
 async fn settle<S: Store>(
     host: &Host<'_>,
     store: &S,
     spec: &TypeSpec,
     command: &Command,
-) -> Result<(ChangeSet, Answers), Error> {
+) -> Result<(ChangeSet, Answers, Vec<(ReadRequest, RawSubRowsCapture)>), Error> {
     let mut answers = Answers::new();
+    let mut captures: Vec<(ReadRequest, RawSubRowsCapture)> = Vec::new();
     for _ in 0..MAX_ROUNDS {
         match host.core.run(spec, command, &answers) {
             Step::Done(Outcome::Refused(refusal)) => return Err(refusal.into()),
-            Step::Done(Outcome::Changed(changes)) => return Ok((*changes, answers)),
+            Step::Done(Outcome::Changed(changes)) => return Ok((*changes, answers, captures)),
             Step::Read(requests) => {
                 for request in requests {
-                    // A store whose locks are fenced checks each read made
-                    // under one in the unit that writes: a sub-table's rows
-                    // through their row's version (fences_of), and it has
-                    // no check of the rows that link to a row or of a
-                    // table's rows yet (D103, left for later).
-                    if store.fenced() && !answers.locks.is_empty() {
-                        match request {
-                            ReadRequest::SubRows { type_name, use_id, .. }
-                                if writes_beside(host, &type_name, &use_id) =>
-                            {
-                                return Err(internal(format!(
-                                    "a read under a lock of sub-table rows of {type_name}'s use {use_id}, whose behavior writes beside its rows, has no check on SQLite or D1 yet (D103)"
-                                ))
-                                .into())
-                            }
-                            ReadRequest::Linked { .. } => return Err(internal(
-                                "a read of the rows that link to a row under a lock has no check on SQLite or D1 yet (D103)",
-                            )
-                            .into()),
-                            ReadRequest::Holding { .. } => return Err(internal(
-                                "a read of the rows whose use's field holds a value under a lock has no check on SQLite or D1 yet (D103)",
-                            )
-                            .into()),
-                            ReadRequest::Rows { .. } => return Err(internal(
-                                "a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)",
-                            )
-                            .into()),
-                            _ => {}
+                    let (answer, capture) = answer_of(host.layout, store, &request).await?;
+                    if let Some(capture) = capture {
+                        if let Some((_, existing)) =
+                            captures.iter_mut().find(|(known, _)| *known == request)
+                        {
+                            *existing = capture;
+                        } else {
+                            captures.push((request.clone(), capture));
                         }
                     }
-                    let answer = answer_of(host.layout, store, &request).await?;
                     answers.answer(request, answer);
                 }
             }
@@ -1236,25 +1235,32 @@ async fn answer_of<S: Store>(
     layout: &Layout,
     store: &S,
     request: &ReadRequest,
-) -> Result<Answer, Error> {
+) -> Result<(Answer, Option<RawSubRowsCapture>), Error> {
     match request {
-        ReadRequest::Row { type_name, key } => Ok(Answer::Row(match layout.table(type_name) {
-            Some(table) => read_row_of(store, table, key).await?,
-            None => None,
-        })),
+        ReadRequest::Row { type_name, key } => Ok((
+            Answer::Row(match layout.table(type_name) {
+                Some(table) => read_row_of(store, table, key).await?,
+                None => None,
+            }),
+            None,
+        )),
         ReadRequest::HasRows { type_name } => {
             let Some(table) = layout.table(type_name) else {
-                return Ok(Answer::HasRows(false));
+                return Ok((Answer::HasRows(false), None));
             };
             let text = format!(
                 "SELECT 1 AS one FROM {}{} LIMIT 1",
                 quote(&table.table),
                 live_where(table)
             );
-            Ok(Answer::HasRows(!store.query(&text, &[]).await?.is_empty()))
+            Ok((
+                Answer::HasRows(!store.query(&text, &[]).await?.is_empty()),
+                None,
+            ))
         }
-        ReadRequest::Spec { type_name } => Ok(Answer::Spec(
-            layout.table(type_name).map(|table| table.spec.clone()),
+        ReadRequest::Spec { type_name } => Ok((
+            Answer::Spec(layout.table(type_name).map(|table| table.spec.clone())),
+            None,
         )),
         ReadRequest::SubRows {
             type_name,
@@ -1263,12 +1269,11 @@ async fn answer_of<S: Store>(
             table: name,
         } => {
             let Some(table) = layout.table(type_name) else {
-                return Ok(Answer::SubRows(Vec::new()));
+                return Ok((Answer::SubRows(Vec::new()), None));
             };
             let sub = sub_table_of(table, use_id, name)?;
-            Ok(Answer::SubRows(
-                read_sub_rows(store, table, sub, key).await?,
-            ))
+            let (rows, raw) = read_sub_rows(store, table, sub, key).await?;
+            Ok((Answer::SubRows(rows), Some(RawSubRowsCapture::SubRows(raw))))
         }
         // Each write of a shared row is held to the version it was read at,
         // so the read needs no check of its own under a lock (D103's step 4).
@@ -1280,8 +1285,9 @@ async fn answer_of<S: Store>(
         } => {
             let table = table_of(layout, type_name)?;
             let shared = shared_table_of(table, use_id, name)?;
-            Ok(Answer::SharedRow(
-                read_shared_row(store, table, shared, key).await?,
+            Ok((
+                Answer::SharedRow(read_shared_row(store, table, shared, key).await?),
+                None,
             ))
         }
         ReadRequest::Linked {
@@ -1292,10 +1298,13 @@ async fn answer_of<S: Store>(
             limit,
         } => {
             let Some(table) = layout.table(type_name) else {
-                return Ok(Answer::Linked(LinkedRows::default()));
+                return Ok((Answer::Linked(LinkedRows::default()), None));
             };
-            Ok(Answer::Linked(
-                read_linked(store, table, field, key, after.as_deref(), *limit).await?,
+            Ok((
+                Answer::Linked(
+                    read_linked(store, table, field, key, after.as_deref(), *limit).await?,
+                ),
+                None,
             ))
         }
         ReadRequest::Holding {
@@ -1307,12 +1316,15 @@ async fn answer_of<S: Store>(
             limit,
         } => {
             let Some(table) = layout.table(type_name) else {
-                return Ok(Answer::Linked(LinkedRows::default()));
+                return Ok((Answer::Linked(LinkedRows::default()), None));
             };
             let column = owned_column_of(table, use_id, field)?;
             let value = to_column(value, column, table)?;
-            Ok(Answer::Linked(
-                read_page(store, table, column, value, after.as_deref(), *limit).await?,
+            Ok((
+                Answer::Linked(
+                    read_page(store, table, column, value, after.as_deref(), *limit).await?,
+                ),
+                None,
             ))
         }
         ReadRequest::Rows {
@@ -1323,40 +1335,51 @@ async fn answer_of<S: Store>(
             limit,
         } => {
             let Some(table) = layout.table(type_name) else {
-                return Ok(Answer::Linked(LinkedRows::default()));
+                return Ok((Answer::Linked(LinkedRows::default()), None));
             };
-            Ok(Answer::Linked(
-                read_rows(store, table, equal, tables, after.as_deref(), *limit).await?,
-            ))
+            let (page, raw_sub_rows) =
+                read_rows(store, table, equal, tables, after.as_deref(), *limit).await?;
+            let capture = if raw_sub_rows.is_empty() {
+                None
+            } else {
+                Some(RawSubRowsCapture::Page(raw_sub_rows))
+            };
+            Ok((Answer::Linked(page), capture))
         }
         // The layout's types that compose the behavior, in name order: an
         // operation of the namespace runs over them (D77's primitive 3).
         // The layout is one database's, and the table's API authorizes, so
         // the adapter leaves none out (D103).
-        ReadRequest::Composing { behavior } => Ok(Answer::Specs(
-            layout
-                .types
-                .values()
-                .filter(|table| {
-                    table
-                        .spec
-                        .uses
-                        .iter()
-                        .any(|entry| entry.behavior == *behavior)
-                })
-                .map(|table| table.spec.clone())
-                .collect(),
+        ReadRequest::Composing { behavior } => Ok((
+            Answer::Specs(
+                layout
+                    .types
+                    .values()
+                    .filter(|table| {
+                        table
+                            .spec
+                            .uses
+                            .iter()
+                            .any(|entry| entry.behavior == *behavior)
+                    })
+                    .map(|table| table.spec.clone())
+                    .collect(),
+            ),
+            None,
         )),
         // The permissions each subject holds now (D200), from the layout's
         // identity tables.
-        ReadRequest::Permissions { subjects, agents } => Ok(Answer::Permissions(
-            crate::permissions::read_permissions(
-                store,
-                layout.permissions.as_ref(),
-                subjects,
-                agents,
-            )
-            .await?,
+        ReadRequest::Permissions { subjects, agents } => Ok((
+            Answer::Permissions(
+                crate::permissions::read_permissions(
+                    store,
+                    layout.permissions.as_ref(),
+                    subjects,
+                    agents,
+                )
+                .await?,
+            ),
+            None,
         )),
         other => Err(internal(format!(
             "the adapter answers no read of this kind: {}",
@@ -1551,6 +1574,8 @@ async fn read_page<S: Store>(
 /// which no column of it can hold, matches no row. A field the table has
 /// no own column for, and a use or a sub-table the layout lacks, are
 /// internal.
+type PageRawSubRows = HashMap<(String, String, String), Vec<RawSubRow>>;
+
 async fn read_rows<S: Store>(
     store: &S,
     table: &Table,
@@ -1558,7 +1583,7 @@ async fn read_rows<S: Store>(
     tables: &[TableRef],
     after: Option<&str>,
     limit: usize,
-) -> Result<LinkedRows, Error> {
+) -> Result<(LinkedRows, PageRawSubRows), Error> {
     let subs = tables
         .iter()
         .map(|named| Ok((named, sub_table_of(table, &named.use_id, &named.table)?)))
@@ -1581,7 +1606,7 @@ async fn read_rows<S: Store>(
                 .as_str()
                 .is_some_and(|text| uuid_value(text).is_some())
         {
-            return Ok(LinkedRows::default());
+            return Ok((LinkedRows::default(), HashMap::new()));
         } else {
             let at = binder.bind(to_column(value, column, table)?);
             conditions.push(format!("{} = {at}", quote(&column.column)));
@@ -1622,10 +1647,11 @@ async fn read_rows<S: Store>(
         let row = row_of(cells, table, &at)?;
         page.rows.push(KeyedRow::new(at, row));
     }
+    let mut raw_sub_rows = HashMap::new();
     for (named, sub) in subs {
-        read_page_sub_rows(store, table, sub, named, &mut page).await?;
+        read_page_sub_rows(store, table, sub, named, &mut page, &mut raw_sub_rows).await?;
     }
-    Ok(page)
+    Ok((page, raw_sub_rows))
 }
 
 /// The rows of one use's sub-table for every row of a page of a read
@@ -1639,6 +1665,7 @@ async fn read_page_sub_rows<S: Store>(
     sub: &SubTable,
     named: &TableRef,
     page: &mut LinkedRows,
+    raw_sub_rows: &mut PageRawSubRows,
 ) -> Result<(), Error> {
     for keyed in &mut page.rows {
         keyed
@@ -1646,6 +1673,10 @@ async fn read_page_sub_rows<S: Store>(
             .entry(named.use_id.clone())
             .or_default()
             .insert(named.table.clone(), Vec::new());
+        raw_sub_rows.insert(
+            (keyed.key.clone(), named.use_id.clone(), named.table.clone()),
+            Vec::new(),
+        );
     }
     if page.rows.is_empty() {
         return Ok(());
@@ -1689,16 +1720,18 @@ async fn read_page_sub_rows<S: Store>(
             Some(other) => other.to_string(),
             None => continue,
         };
-        let mut next =
-            |column: &Column| from_cell(cells.next().unwrap_or(Cell::Null), column, table);
-        let at = match next(&sub.key.column)? {
+        let raw_key = cells.next().unwrap_or(Cell::Null);
+        let at = match from_cell(raw_key.clone(), &sub.key.column, table)? {
             Some(Value::String(at)) => at,
             Some(other) => other.to_string(),
             None => continue,
         };
         let mut values = Map::new();
+        let mut raw_fields = Vec::with_capacity(sub.fields.len());
         for field in &sub.fields {
-            if let Some(value) = next(&field.column)? {
+            let cell = cells.next().unwrap_or(Cell::Null);
+            raw_fields.push(cell.clone());
+            if let Some(value) = from_cell(cell, &field.column, table)? {
                 values.insert(field.name.clone(), value);
             }
         }
@@ -1711,6 +1744,14 @@ async fn read_page_sub_rows<S: Store>(
             .and_then(|tables| tables.get_mut(&named.table))
         {
             rows.push(SubRow { key: at, values });
+        }
+        if let Some(raw_rows) =
+            raw_sub_rows.get_mut(&(of, named.use_id.clone(), named.table.clone()))
+        {
+            raw_rows.push(RawSubRow {
+                key: raw_key,
+                fields: raw_fields,
+            });
         }
     }
     Ok(())
@@ -1725,7 +1766,7 @@ async fn read_sub_rows<S: Store>(
     table: &Table,
     sub: &SubTable,
     key: &str,
-) -> Result<Vec<SubRow>, Error> {
+) -> Result<(Vec<SubRow>, Vec<RawSubRow>), Error> {
     let dialect = store.dialect();
     let list: Vec<String> = std::iter::once(&sub.key)
         .chain(&sub.fields)
@@ -1745,24 +1786,31 @@ async fn read_sub_rows<S: Store>(
         quote(&sub.key.column.column)
     );
     let mut rows = Vec::new();
+    let mut raw = Vec::new();
     for cells in store.query(&text, &[key_value(table, key)?]).await? {
         let mut cells = cells.into_iter();
-        let mut next =
-            |column: &Column| from_cell(cells.next().unwrap_or(Cell::Null), column, table);
-        let at = match next(&sub.key.column)? {
+        let raw_key = cells.next().unwrap_or(Cell::Null);
+        let at = match from_cell(raw_key.clone(), &sub.key.column, table)? {
             Some(Value::String(at)) => at,
             Some(other) => other.to_string(),
             None => continue,
         };
         let mut values = Map::new();
+        let mut raw_fields = Vec::with_capacity(sub.fields.len());
         for field in &sub.fields {
-            if let Some(value) = next(&field.column)? {
+            let cell = cells.next().unwrap_or(Cell::Null);
+            raw_fields.push(cell.clone());
+            if let Some(value) = from_cell(cell, &field.column, table)? {
                 values.insert(field.name.clone(), value);
             }
         }
         rows.push(SubRow { key: at, values });
+        raw.push(RawSubRow {
+            key: raw_key,
+            fields: raw_fields,
+        });
     }
-    Ok(rows)
+    Ok((rows, raw))
 }
 
 /// The row of a key of a use's shared table (D103's step 4): its values by
@@ -1830,18 +1878,23 @@ fn version_of(cell: Option<Cell>, table: &Table, key: &str) -> Result<i64, Error
 /// The checks that hold a store whose locks are fenced to the reads a
 /// command made under a lock, each a condition the unit checks before its
 /// writes: a row read is still at the version read, a row read absent is
-/// still absent, and a table read to have rows still has them, or still
-/// none, each of a soft-deletable table's live rows. A read of a type the
-/// layout lacks, or of a spec, answers from the layout and needs none; one
-/// of sub-table rows under a lock was refused as it was asked for.
+/// still absent, a table read to have rows still has them or still none,
+/// each multi-row page read (`linked`, `holding`, `rows`) still holds the
+/// exact page read with each returned row at its version and no phantom
+/// inserts before its end, and each sub-table read of a behavior that
+/// writes beside its rows still holds the exact sub-rows and values read.
+/// A read of a type the layout lacks, or of a spec, answers from the
+/// layout and needs none.
 fn fences_of<S: Store>(
-    layout: &Layout,
+    host: &Host<'_>,
     store: &S,
     answers: &Answers,
+    captures: &[(ReadRequest, RawSubRowsCapture)],
 ) -> Result<Vec<Statement>, Error> {
     if !store.fenced() {
         return Ok(Vec::new());
     }
+    let layout = host.layout;
     let dialect = store.dialect();
     let mut fences = Vec::new();
     for Answered {
@@ -1888,16 +1941,38 @@ fn fences_of<S: Store>(
                 let any = format!("SELECT 1 FROM {}{}", quote(&table.table), live_where(table));
                 fences.push(Statement::check(format!("{not}EXISTS ({any})"), Vec::new()));
             }
-            // A sub-table's rows change only with a write of their row,
-            // which moves its version (a use that writes beside its rows
-            // was refused as it asked), so the check of the row's own read
-            // under the lock holds them too (Stock's records, Calendar's
-            // bookings, D103's step 4). A run that read them under the lock
-            // and not their row has nothing to hold them to.
-            (ReadRequest::SubRows { type_name, key, .. }, Answer::SubRows(_)) => {
-                if layout.table(type_name).is_none() {
+            (
+                ReadRequest::SubRows {
+                    type_name,
+                    key,
+                    use_id,
+                    table: sub_name,
+                },
+                Answer::SubRows(decoded),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                if writes_beside(host, type_name, use_id) {
+                    let sub = sub_table_of(table, use_id, sub_name)?;
+                    let capture = captures.iter().find_map(|(req, cap)| match cap {
+                        RawSubRowsCapture::SubRows(rows) if req == request => Some(rows.as_slice()),
+                        _ => None,
+                    });
+                    if let Some(raw_rows) = capture {
+                        fences.extend(sub_row_fences(dialect, table, sub, key, raw_rows)?);
+                    } else {
+                        fences.extend(sub_row_fences_from_decoded(
+                            dialect, table, sub, key, decoded,
+                        )?);
+                    }
                     continue;
                 }
+                // A sub-table's rows change only with a write of their row,
+                // which moves its version, so the check of the row's own read
+                // under the lock holds them too (Stock's records, Calendar's
+                // bookings, D103's step 4). A run that read them under the lock
+                // and not their row has nothing to hold them to.
                 let row_held = answers.reads.iter().any(|read| {
                     read.held > 0
                         && matches!(&read.request, ReadRequest::Row { type_name: of, key: at } if of == type_name && at == key)
@@ -1909,8 +1984,403 @@ fn fences_of<S: Store>(
                     .into());
                 }
             }
+            (
+                ReadRequest::Linked {
+                    type_name,
+                    field,
+                    key,
+                    after,
+                    ..
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let Some(column) = table.own.iter().find(|column| column.field == *field) else {
+                    return Err(internal(format!(
+                        "{} has no own field {field} in the behaviors' layout",
+                        table.type_name
+                    ))
+                    .into());
+                };
+                let mut binder = Binder::new(dialect);
+                let bound = binder.bind(to_column(&Value::String(key.clone()), column, table)?);
+                let mut conditions = vec![format!("{} = {bound}", quote(&column.column))];
+                if let Some(live) = &table.live {
+                    conditions.push(format!("{} IS NULL", quote(&live.column)));
+                }
+                if let Some(after) = after {
+                    let bound = binder.bind(key_value(table, after)?);
+                    conditions.push(format!("{} > {bound}", quote(&table.key.column)));
+                }
+                fences.extend(page_fences(
+                    dialect,
+                    table,
+                    &conditions,
+                    &binder.values,
+                    page,
+                )?);
+            }
+            (
+                ReadRequest::Holding {
+                    type_name,
+                    use_id,
+                    field,
+                    value,
+                    after,
+                    ..
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let column = owned_column_of(table, use_id, field)?;
+                let mut binder = Binder::new(dialect);
+                let bound = binder.bind(to_column(value, column, table)?);
+                let mut conditions = vec![format!("{} = {bound}", quote(&column.column))];
+                if let Some(live) = &table.live {
+                    conditions.push(format!("{} IS NULL", quote(&live.column)));
+                }
+                if let Some(after) = after {
+                    let bound = binder.bind(key_value(table, after)?);
+                    conditions.push(format!("{} > {bound}", quote(&table.key.column)));
+                }
+                fences.extend(page_fences(
+                    dialect,
+                    table,
+                    &conditions,
+                    &binder.values,
+                    page,
+                )?);
+            }
+            (
+                ReadRequest::Rows {
+                    type_name,
+                    equal,
+                    tables,
+                    after,
+                    ..
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let mut binder = Binder::new(dialect);
+                let mut conditions = Vec::new();
+                let mut impossible = false;
+                for (field, value) in equal {
+                    let Some(column) = table.own.iter().find(|column| column.field == *field)
+                    else {
+                        return Err(internal(format!(
+                            "{} has no own field {field} in the behaviors' layout",
+                            table.type_name
+                        ))
+                        .into());
+                    };
+                    if value.is_null() {
+                        conditions.push(format!("{} IS NULL", quote(&column.column)));
+                    } else if UUID_TYPES.contains(&column.type_name.as_str())
+                        && !value
+                            .as_str()
+                            .is_some_and(|text| uuid_value(text).is_some())
+                    {
+                        impossible = true;
+                        break;
+                    } else {
+                        let at = binder.bind(to_column(value, column, table)?);
+                        conditions.push(format!("{} = {at}", quote(&column.column)));
+                    }
+                }
+                if impossible {
+                    continue;
+                }
+                if let Some(live) = &table.live {
+                    conditions.push(format!("{} IS NULL", quote(&live.column)));
+                }
+                if let Some(after) = after {
+                    let at = binder.bind(key_value(table, after)?);
+                    conditions.push(format!("{} > {at}", quote(&table.key.column)));
+                }
+                fences.extend(page_fences(
+                    dialect,
+                    table,
+                    &conditions,
+                    &binder.values,
+                    page,
+                )?);
+                let capture = captures.iter().find_map(|(req, cap)| match cap {
+                    RawSubRowsCapture::Page(map) if req == request => Some(map),
+                    _ => None,
+                });
+                for named in tables {
+                    if !writes_beside(host, type_name, &named.use_id) && !table.version.is_empty() {
+                        continue;
+                    }
+                    let sub = sub_table_of(table, &named.use_id, &named.table)?;
+                    for keyed in &page.rows {
+                        if let Some(raw_rows) = capture.and_then(|map| {
+                            map.get(&(keyed.key.clone(), named.use_id.clone(), named.table.clone()))
+                        }) {
+                            fences
+                                .extend(sub_row_fences(dialect, table, sub, &keyed.key, raw_rows)?);
+                        } else {
+                            let decoded = keyed
+                                .tables
+                                .get(&named.use_id)
+                                .and_then(|by_table| by_table.get(&named.table))
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            fences.extend(sub_row_fences_from_decoded(
+                                dialect, table, sub, &keyed.key, decoded,
+                            )?);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
+    }
+    Ok(fences)
+}
+
+/// Fence checks for one page of a `linked`, `holding` or `rows` read under
+/// a lock (D103).
+fn page_fences(
+    dialect: Dialect,
+    table: &Table,
+    base_conditions: &[String],
+    base_values: &[Bind],
+    page: &LinkedRows,
+) -> Result<Vec<Statement>, Error> {
+    let where_clause = |extra: &[String]| -> String {
+        let mut all: Vec<&str> = base_conditions.iter().map(String::as_str).collect();
+        all.extend(extra.iter().map(String::as_str));
+        if all.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", all.join(" AND "))
+        }
+    };
+    let mut fences = Vec::new();
+    for keyed in &page.rows {
+        let mut values = base_values.to_vec();
+        values.push(key_value(table, &keyed.key)?);
+        let mut extra = vec![format!(
+            "{} = {}",
+            quote(&table.key.column),
+            placeholder(dialect, values.len())
+        )];
+        if !table.version.is_empty() {
+            values.push(Bind::Int(keyed.row.version));
+            extra.push(format!(
+                "{} = {}",
+                quote(&table.version),
+                placeholder(dialect, values.len())
+            ));
+        }
+        fences.push(Statement::check(
+            format!(
+                "EXISTS (SELECT 1 FROM {}{})",
+                quote(&table.table),
+                where_clause(&extra)
+            ),
+            values,
+        ));
+    }
+    if page.rows.is_empty() {
+        let not = if page.more { "" } else { "NOT " };
+        fences.push(Statement::check(
+            format!(
+                "{not}EXISTS (SELECT 1 FROM {}{})",
+                quote(&table.table),
+                where_clause(&[])
+            ),
+            base_values.to_vec(),
+        ));
+        return Ok(fences);
+    }
+    let count =
+        i64::try_from(page.rows.len()).map_err(|_| internal("page row count overflows i64"))?;
+    if page.more {
+        let last_key = key_value(table, &page.rows[page.rows.len() - 1].key)?;
+        let mut count_values = base_values.to_vec();
+        count_values.push(last_key.clone());
+        let last_p = placeholder(dialect, count_values.len());
+        count_values.push(Bind::Int(count));
+        let count_p = placeholder(dialect, count_values.len());
+        let le = [format!("{} <= {last_p}", quote(&table.key.column))];
+        fences.push(Statement::check(
+            format!(
+                "(SELECT COUNT(*) FROM {}{}) = {count_p}",
+                quote(&table.table),
+                where_clause(&le)
+            ),
+            count_values,
+        ));
+        let mut more_values = base_values.to_vec();
+        more_values.push(last_key);
+        let gt_p = placeholder(dialect, more_values.len());
+        let gt = [format!("{} > {gt_p}", quote(&table.key.column))];
+        fences.push(Statement::check(
+            format!(
+                "EXISTS (SELECT 1 FROM {}{})",
+                quote(&table.table),
+                where_clause(&gt)
+            ),
+            more_values,
+        ));
+        return Ok(fences);
+    }
+    let mut count_values = base_values.to_vec();
+    count_values.push(Bind::Int(count));
+    let count_p = placeholder(dialect, count_values.len());
+    fences.push(Statement::check(
+        format!(
+            "(SELECT COUNT(*) FROM {}{}) = {count_p}",
+            quote(&table.table),
+            where_clause(&[])
+        ),
+        count_values,
+    ));
+    Ok(fences)
+}
+
+/// Fence checks for one row's sub-table rows of a beside-writing behavior
+/// under a lock (D103).
+fn sub_row_fences(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    row_key: &str,
+    raw_rows: &[RawSubRow],
+) -> Result<Vec<Statement>, Error> {
+    let bound_row = key_value(table, row_key)?;
+    if raw_rows.is_empty() {
+        return Ok(vec![Statement::check(
+            format!(
+                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {})",
+                quote(&sub.table),
+                quote(&sub.row),
+                placeholder(dialect, 1)
+            ),
+            vec![bound_row],
+        )]);
+    }
+    let count =
+        i64::try_from(raw_rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
+    let mut fences = vec![Statement::check(
+        format!(
+            "(SELECT COUNT(*) FROM {} WHERE {} = {}) = {}",
+            quote(&sub.table),
+            quote(&sub.row),
+            placeholder(dialect, 1),
+            placeholder(dialect, 2)
+        ),
+        vec![bound_row.clone(), Bind::Int(count)],
+    )];
+    for raw in raw_rows {
+        let mut values = vec![bound_row.clone(), Bind::of_cell(&raw.key)];
+        let mut conds = vec![
+            format!("{} = {}", quote(&sub.row), placeholder(dialect, 1)),
+            format!(
+                "{} = {}",
+                quote(&sub.key.column.column),
+                placeholder(dialect, 2)
+            ),
+        ];
+        for (i, field) in sub.fields.iter().enumerate() {
+            let cell = raw.fields.get(i).unwrap_or(&Cell::Null);
+            if matches!(cell, Cell::Null) {
+                conds.push(format!("{} IS NULL", quote(&field.column.column)));
+            } else {
+                values.push(Bind::of_cell(cell));
+                conds.push(format!(
+                    "{} = {}",
+                    quote(&field.column.column),
+                    placeholder(dialect, values.len())
+                ));
+            }
+        }
+        fences.push(Statement::check(
+            format!(
+                "EXISTS (SELECT 1 FROM {} WHERE {})",
+                quote(&sub.table),
+                conds.join(" AND ")
+            ),
+            values,
+        ));
+    }
+    Ok(fences)
+}
+
+/// Fallback fence checks from decoded sub-rows when no raw capture was
+/// recorded.
+fn sub_row_fences_from_decoded(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    row_key: &str,
+    rows: &[SubRow],
+) -> Result<Vec<Statement>, Error> {
+    let bound_row = key_value(table, row_key)?;
+    if rows.is_empty() {
+        return Ok(vec![Statement::check(
+            format!(
+                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {})",
+                quote(&sub.table),
+                quote(&sub.row),
+                placeholder(dialect, 1)
+            ),
+            vec![bound_row],
+        )]);
+    }
+    let count = i64::try_from(rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
+    let mut fences = vec![Statement::check(
+        format!(
+            "(SELECT COUNT(*) FROM {} WHERE {} = {}) = {}",
+            quote(&sub.table),
+            quote(&sub.row),
+            placeholder(dialect, 1),
+            placeholder(dialect, 2)
+        ),
+        vec![bound_row.clone(), Bind::Int(count)],
+    )];
+    for row in rows {
+        let mut values = vec![bound_row.clone(), Bind::Text(row.key.clone())];
+        let mut conds = vec![
+            format!("{} = {}", quote(&sub.row), placeholder(dialect, 1)),
+            format!(
+                "{} = {}",
+                quote(&sub.key.column.column),
+                placeholder(dialect, 2)
+            ),
+        ];
+        for field in &sub.fields {
+            match row.values.get(&field.name) {
+                None | Some(Value::Null) => {
+                    conds.push(format!("{} IS NULL", quote(&field.column.column)));
+                }
+                Some(value) => {
+                    values.push(to_column(value, &field.column, table)?);
+                    conds.push(format!(
+                        "{} = {}",
+                        quote(&field.column.column),
+                        placeholder(dialect, values.len())
+                    ));
+                }
+            }
+        }
+        fences.push(Statement::check(
+            format!(
+                "EXISTS (SELECT 1 FROM {} WHERE {})",
+                quote(&sub.table),
+                conds.join(" AND ")
+            ),
+            values,
+        ));
     }
     Ok(fences)
 }

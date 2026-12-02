@@ -7,9 +7,9 @@ name: prebuilt-deps
 # WebAssembly core, keyed by the commit in superscalar.pin and the Rust and
 # wasm-pack versions in tools.env; the version-graph core's static
 # archive and wasm32 module, keyed by the core's sources and the Rust
-# version; and the behaviors' core's wasm32 module (rules), keyed by the
-# engine workspace sources and declarations that build
-# superschematic-rules-wasm and the Rust version. superscalar is a
+# version; and the behaviors' core's static archive and wasm32 module
+# (rules), keyed by the engine workspace sources and declarations that
+# build superschematic-rules-wasm and the Rust version. superscalar is a
 # repository of its own whose release process this one does not drive, so
 # this repository publishes them.
 #
@@ -18,8 +18,8 @@ name: prebuilt-deps
 # plan reads each family's key from the checkout and looks for its
 # prerelease, prebuilt-<family>-<key>; a family that has one is done. build
 # builds every family from source on each platform's runner, as
-# scripts/superscalar-dep.sh and scripts/versiongraph-archive.sh do for a
-# checkout, the wasm32 modules on linux-x64 alone since each is one file for
+# scripts/superscalar-dep.sh, scripts/versiongraph-archive.sh and
+# scripts/rules-archive.sh do for a checkout, the wasm32 modules on linux-x64 alone since each is one file for
 # every platform, links the core CLI against the archive and runs it, and
 # packs the tarballs. publish writes each missing family's manifest.json over
 # its tarballs and attaches them to a new prerelease on the commit, and
@@ -54,6 +54,7 @@ on:
       - scripts/prebuilt_deps.py
       - scripts/superscalar-dep.sh
       - scripts/versiongraph-archive.sh
+      - scripts/rules-archive.sh
       - .github/workflows/prebuilt-deps.yml
   workflow_dispatch:
 
@@ -161,6 +162,9 @@ jobs:
       - name: Build the version-graph archive
         run: scripts/versiongraph-archive.sh
 
+      - name: Build the rules archive
+        run: scripts/rules-archive.sh
+
       - name: Build the version-graph wasm32 module
         if: matrix.wasm
         run: cd runtime/versiongraph/rust && cargo build --release --target wasm32-unknown-unknown
@@ -229,7 +233,7 @@ jobs:
             {
               echo "The prebuilt $family dependencies for key \`${tag##*-}\`, built from \`$GITHUB_SHA\` by the prebuilt-deps workflow (D82)."
               echo "\`manifest.json\` lists each tarball's SHA-256; its own is \`$digest\`, which prebuilt.pin pins."
-              echo "\`scripts/superscalar-dep.sh --prebuilt\`, \`scripts/versiongraph-archive.sh --prebuilt\` and \`runtime/rules/typescript/scripts/build-wasm.mjs\` stage them in a checkout without Rust."
+              echo "\`scripts/superscalar-dep.sh --prebuilt\`, \`scripts/versiongraph-archive.sh --prebuilt\`, \`scripts/rules-archive.sh --prebuilt\` and \`runtime/rules/typescript/scripts/build-wasm.mjs\` stage them in a checkout without Rust."
             } > notes.md
             gh release create "$tag" \
               --repo "$GITHUB_REPOSITORY" \

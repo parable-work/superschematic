@@ -211,7 +211,7 @@ fn a_config_is_held_to_its_schema_and_the_tables_workflow() {
     let bare = TypeSpec::new("Task").with(UseSpec::on_type("Dependencies", json!({})));
     assert_eq!(
         rule(&core, &bare, "Dependencies"),
-        "it gates the type's Workflow, which the type does not list"
+        "type Task: behavior Dependencies requires behavior Workflow, which the type does not list"
     );
     assert!(define(&core, &task(json!({}))).is_ok());
     // The gated states default to the terminal ones: done and dropped.

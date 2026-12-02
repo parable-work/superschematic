@@ -65,7 +65,7 @@ func TestCommerceFixtureLoads(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := owned(inventory), []string{"stockOnHand:Generic.Int64", "stockHeld:Generic.Int64"}; !slices.Equal(got, want) {
+	if got, want := owned(inventory), []string{"stockOnHand:Generic.Int64", "stockHeld:Generic.Int64", "stockLow:boolean"}; !slices.Equal(got, want) {
 		t.Errorf("Inventory's owned fields = %v, want %v", got, want)
 	}
 	if got, want := owned(checkout), []string{"holdsState:string", "holdsTotal:Generic.JSON", "status:string", "statusEnteredAt:Temporal.DateTime"}; !slices.Equal(got, want) {

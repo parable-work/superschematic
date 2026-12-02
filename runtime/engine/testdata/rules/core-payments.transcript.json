@@ -4124,7 +4124,8 @@
               "owned": {
                 "Stock": {
                   "onHand": 0,
-                  "held": 0
+                  "held": 0,
+                  "low": false
                 }
               }
             },
@@ -4173,7 +4174,8 @@
               "owned": {
                 "Stock": {
                   "onHand": 3,
-                  "held": 0
+                  "held": 0,
+                  "low": false
                 }
               }
             },
@@ -4436,7 +4438,8 @@
                   "owned": {
                     "Stock": {
                       "onHand": 3,
-                      "held": 2
+                      "held": 2,
+                      "low": false
                     }
                   }
                 }
@@ -4838,7 +4841,8 @@
                   "owned": {
                     "Stock": {
                       "onHand": 1,
-                      "held": 0
+                      "held": 0,
+                      "low": false
                     }
                   }
                 }

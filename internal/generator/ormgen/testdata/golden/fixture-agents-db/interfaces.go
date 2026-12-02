@@ -33,8 +33,10 @@ type AccountRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *AccountCreate) (*types.Account, error)
 	CreateMany(ctx context.Context, inputs []*AccountCreate) ([]*types.Account, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *AccountUpdate) (*types.Account, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *AccountUpdate) (*types.Account, error)
 	UpdateMany(ctx context.Context, filter *AccountFilter, update *AccountUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *AccountFilter) (int, error)
 	Budget() AccountBudgetOperations
 	Status() AccountStatusOperations
@@ -61,8 +63,10 @@ type JobRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *JobCreate) (*types.Job, error)
 	CreateMany(ctx context.Context, inputs []*JobCreate) ([]*types.Job, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *JobUpdate) (*types.Job, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *JobUpdate) (*types.Job, error)
 	UpdateMany(ctx context.Context, filter *JobFilter, update *JobUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *JobFilter) (int, error)
 	Lease() JobLeaseOperations
 	Retries() JobRetriesOperations
@@ -91,8 +95,10 @@ type SessionRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *SessionCreate) (*types.Session, error)
 	CreateMany(ctx context.Context, inputs []*SessionCreate) ([]*types.Session, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *SessionUpdate) (*types.Session, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *SessionUpdate) (*types.Session, error)
 	UpdateMany(ctx context.Context, filter *SessionFilter, update *SessionUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *SessionFilter) (int, error)
 	Presence() SessionPresenceOperations
 	Status() SessionStatusOperations
@@ -120,8 +126,10 @@ type WorkspaceRepositoryInterface interface {
 	CreateOne(ctx context.Context, input *WorkspaceCreate) (*types.Workspace, error)
 	CreateMany(ctx context.Context, inputs []*WorkspaceCreate) ([]*types.Workspace, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *WorkspaceUpdate) (*types.Workspace, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *WorkspaceUpdate) (*types.Workspace, error)
 	UpdateMany(ctx context.Context, filter *WorkspaceFilter, update *WorkspaceUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *WorkspaceFilter) (int, error)
 	Budget() WorkspaceBudgetOperations
 }
@@ -356,11 +364,19 @@ func (r *NoOpAccountRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpAccountRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *AccountUpdate) (*types.Account, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpAccountRepository) UpdateMany(_ context.Context, _ *AccountFilter, _ *AccountUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpAccountRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpAccountRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -500,11 +516,19 @@ func (r *NoOpJobRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _
 	return nil, ErrNotFound
 }
 
+func (r *NoOpJobRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *JobUpdate) (*types.Job, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpJobRepository) UpdateMany(_ context.Context, _ *JobFilter, _ *JobUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpJobRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpJobRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -653,11 +677,19 @@ func (r *NoOpSessionRepository) UpdateOne(_ context.Context, _ types.IdentityUUI
 	return nil, ErrNotFound
 }
 
+func (r *NoOpSessionRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *SessionUpdate) (*types.Session, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpSessionRepository) UpdateMany(_ context.Context, _ *SessionFilter, _ *SessionUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpSessionRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpSessionRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -757,11 +789,19 @@ func (r *NoOpWorkspaceRepository) UpdateOne(_ context.Context, _ types.IdentityU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpWorkspaceRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *WorkspaceUpdate) (*types.Workspace, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpWorkspaceRepository) UpdateMany(_ context.Context, _ *WorkspaceFilter, _ *WorkspaceUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpWorkspaceRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpWorkspaceRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

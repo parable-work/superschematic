@@ -34,8 +34,10 @@ type OrderRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *OrderCreate, on OrderUniqueKey, update *OrderUpdate, opts *UpsertOptions) (UpsertResult[*types.Order], error)
 	UpsertMany(ctx context.Context, inputs []*OrderCreate, on OrderUniqueKey, update OrderFields, opts *UpsertOptions) ([]UpsertResult[*types.Order], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *OrderUpdate) (*types.Order, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *OrderUpdate) (*types.Order, error)
 	UpdateMany(ctx context.Context, filter *OrderFilter, update *OrderUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *OrderFilter) (int, error)
 	Status() OrderStatusOperations
 }
@@ -64,8 +66,10 @@ type ShipmentRepositoryInterface interface {
 	UpsertOneResult(ctx context.Context, input *ShipmentCreate, on ShipmentUniqueKey, update *ShipmentUpdate, opts *UpsertOptions) (UpsertResult[*types.Shipment], error)
 	UpsertMany(ctx context.Context, inputs []*ShipmentCreate, on ShipmentUniqueKey, update ShipmentFields, opts *UpsertOptions) ([]UpsertResult[*types.Shipment], error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *ShipmentUpdate) (*types.Shipment, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *ShipmentUpdate) (*types.Shipment, error)
 	UpdateMany(ctx context.Context, filter *ShipmentFilter, update *ShipmentUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *ShipmentFilter) (int, error)
 	Status() ShipmentStatusOperations
 	PaymentStatus() ShipmentPaymentStatusOperations
@@ -297,11 +301,19 @@ func (r *NoOpOrderRepository) UpdateOne(_ context.Context, _ types.IdentityUUID,
 	return nil, ErrNotFound
 }
 
+func (r *NoOpOrderRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *OrderUpdate) (*types.Order, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpOrderRepository) UpdateMany(_ context.Context, _ *OrderFilter, _ *OrderUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpOrderRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpOrderRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -398,11 +410,19 @@ func (r *NoOpShipmentRepository) UpdateOne(_ context.Context, _ types.IdentityUU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpShipmentRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *ShipmentUpdate) (*types.Shipment, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpShipmentRepository) UpdateMany(_ context.Context, _ *ShipmentFilter, _ *ShipmentUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpShipmentRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpShipmentRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 

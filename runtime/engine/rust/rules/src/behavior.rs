@@ -201,6 +201,10 @@ pub struct Declaration {
     /// defect, as an undeclared event kind is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<SignalDecl>,
+    /// Companion behaviors a type composing this behavior must also compose
+    /// (D103). Enforced when the core binds a type's uses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
 }
 
 /// One declared signal (D77's primitive 2): its name and who sends it.
@@ -584,6 +588,15 @@ impl Declaration {
     /// The declaration of a behavior a caller presents a precondition.
     pub fn preconditions(mut self) -> Self {
         self.preconditions = true;
+        self
+    }
+
+    /// The declaration with a required companion behavior, kept once (D103).
+    pub fn require(mut self, behavior: impl Into<String>) -> Self {
+        let behavior = behavior.into();
+        if !self.requires.contains(&behavior) {
+            self.requires.push(behavior);
+        }
         self
     }
 

@@ -1023,15 +1023,125 @@ for (const dialect of dialects) {
       ]);
     });
 
-    test(`a read across a table under a lock ${dialect.name === 'Postgres' ? 'is made under the advisory lock' : 'is refused as internal on SQLite, which has no check of it yet'}`, async () => {
+    test(`a read across a table under a lock ${dialect.name === 'Postgres' ? 'is made under the advisory lock' : 'is fenced in the unit on SQLite and retries when a concurrent write changes the page'}`, async () => {
       await memberTables();
-      const run = db.transaction(store => runTableOperation(onMembers(store), 'Member', 'Tally', 'sweep', { vendor: 'a', read: true, lock: 'Member/sweep' }, alice));
-      if (db.dialect === 'postgres') {
-        expect(await run).toEqual({ read: 2 });
-      } else {
-        await expect(run).rejects.toMatchObject({ code: 'internal', message: "rules: a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)" });
+      const result = await db.transaction(store => runTableOperation(onMembers(store), 'Member', 'Tally', 'sweep', { vendor: 'a', read: true, lock: 'Member/sweep' }, alice));
+      expect(result).toEqual({ read: 2 });
+      if (db.dialect === 'sqlite') {
+        let applies = 0;
+        const insertingMember = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO member (id, vendor, rank) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, ['m6', 'a', 6]);
+            return store.apply(statements);
+          },
+        });
+        const applied = await db.transaction(store =>
+          execute(onMembers(insertingMember(store)), 'Member', {
+            caller: alice,
+            now: clock,
+            action: { kind: 'tableOperation', useId: 'Tally', operation: 'sweep', params: { vendor: 'a', read: true, lock: 'Member/sweep' } },
+          })
+        );
+        expect([applied.result, applied.attempts]).toEqual([{ read: 3 }, 2]);
+        await db.exec(`DELETE FROM member WHERE id = ${p(1)}`, ['m6']);
       }
     });
+
+    if (dialect.name === 'bun:sqlite') {
+      test('a linked read under a lock is fenced in the unit on SQLite and retries when a concurrent write adds a matching row', async () => {
+        await memberTables();
+        const linkedCore: RulesCore = {
+          run(_spec, _command, answers = {}) {
+            if ((answers.locks ?? []).length === 0) return { lock: ['Member/vendor-a'] };
+            const found = answers.reads?.find(read => read.request.kind === 'linked' && (read.held ?? 0) > 0);
+            if (found === undefined || !('linked' in found.answer)) {
+              return { read: [{ kind: 'linked', type: 'Member', field: 'vendor', key: 'a', limit: 10 }] };
+            }
+            return { done: { changed: { result: { keys: found.answer.linked.rows.map(r => r.key) } } } };
+          },
+        };
+        let applies = 0;
+        const inserting = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO member (id, vendor, rank) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, ['m7', 'a', 7]);
+            return store.apply(statements);
+          },
+        });
+        const applied = await db.transaction(store =>
+          execute(
+            { core: linkedCore, layout: memberLayout, store: inserting(store), now: () => clock },
+            'Member',
+            { caller: alice, now: clock, action: { kind: 'tableOperation', useId: 'Tally', operation: 'sweep', params: {} } }
+          )
+        );
+        expect([applied.result, applied.attempts]).toEqual([{ keys: ['m1', 'm2', 'm7'] }, 2]);
+        await db.exec(`DELETE FROM member WHERE id = ${p(1)}`, ['m7']);
+      });
+
+      test('a sub-table read of a beside-writing behavior under a lock is fenced in the unit on SQLite and retries when a sub-row changes without bumping the parent version', async () => {
+        await memberTables();
+        const besideCore: RulesCore = {
+          declarations: () => [{ name: 'Tally', operations: [{ beside: true }] }],
+          run(_spec, _command, answers = {}) {
+            if ((answers.locks ?? []).length === 0) return { lock: ['Member/m1/notes'] };
+            const found = answers.reads?.find(read => read.request.kind === 'subRows' && (read.held ?? 0) > 0);
+            if (found === undefined || !('subRows' in found.answer)) {
+              return { read: [{ kind: 'subRows', type: 'Member', key: 'm1', useId: 'Tally', table: 'notes' }] };
+            }
+            return { done: { changed: { result: { notes: found.answer.subRows } } } };
+          },
+        };
+        let applies = 0;
+        const insertingSubRow = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO member_tally_notes (member_id, name, text) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, ['m1', 'b', 'fresh']);
+            return store.apply(statements);
+          },
+        });
+        const applied = await db.transaction(store =>
+          execute(
+            { core: besideCore, layout: memberLayout, store: insertingSubRow(store), now: () => clock },
+            'Member',
+            { caller: alice, now: clock, action: { kind: 'operation', key: 'm1', useId: 'Tally', operation: 'sweep', params: {} } }
+          )
+        );
+        expect(applied.attempts).toBe(2);
+        expect(applied.result).toEqual({
+          notes: [
+            { key: 'b', values: { text: 'fresh' } },
+            { key: 'why', values: { text: 'spare' } },
+          ],
+        });
+
+        // Updating a sub-row value without changing the parent row version also triggers a retry.
+        applies = 0;
+        const updatingSubRow = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`UPDATE member_tally_notes SET text = ${p(1)} WHERE member_id = ${p(2)} AND name = ${p(3)}`, ['edited', 'm1', 'b']);
+            return store.apply(statements);
+          },
+        });
+        const updated = await db.transaction(store =>
+          execute(
+            { core: besideCore, layout: memberLayout, store: updatingSubRow(store), now: () => clock },
+            'Member',
+            { caller: alice, now: clock, action: { kind: 'operation', key: 'm1', useId: 'Tally', operation: 'sweep', params: {} } }
+          )
+        );
+        expect(updated.attempts).toBe(2);
+        expect(updated.result).toEqual({
+          notes: [
+            { key: 'b', values: { text: 'edited' } },
+            { key: 'why', values: { text: 'spare' } },
+          ],
+        });
+        await db.exec(`DELETE FROM member_tally_notes WHERE member_id = ${p(1)} AND name = ${p(2)}`, ['m1', 'b']);
+      });
+    }
 
     if (dialect.name === 'Postgres') {
       test("a lock is the transaction's advisory lock on the key, which another connection cannot take until it ends", async () => {

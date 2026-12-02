@@ -45,8 +45,8 @@ func TestATableWhoseFieldsAreBehaviorsLeavesTheOwnedFieldsOutOfItsInputs(t *test
 		t.Fatalf("Rules = %+v, want the layout document", output.Rules)
 	}
 	order := repositoryOf(t, output, "Order")
-	if !order.HasBehaviors || order.CreateInput() != "OrderCreate" || order.HasIfVersion() {
-		t.Fatalf("Order: behaviors %t, create input %s, IfVersion %t; want true, OrderCreate, false", order.HasBehaviors, order.CreateInput(), order.HasIfVersion())
+	if !order.HasBehaviors || order.CreateInput() != "OrderCreate" || !order.HasIfVersion() {
+		t.Fatalf("Order: behaviors %t, create input %s, IfVersion %t; want true, OrderCreate, true", order.HasBehaviors, order.CreateInput(), order.HasIfVersion())
 	}
 	var owned []string
 	for _, f := range order.OwnedFields {
@@ -130,10 +130,16 @@ func TestATableWhoseFieldsAreBehaviorsLeavesTheOwnedFieldsOutOfItsInputs(t *test
 			t.Errorf("query.go has no %q", want)
 		}
 	}
-	for _, unwanted := range []string{"UpdateOneIfVersion", "DeleteOneIfVersion", "versionMiss"} {
-		if strings.Contains(string(source), unwanted) {
-			t.Errorf("repository_shipment.go has %s, which a table whose fields are behaviors does not", unwanted)
+	for _, want := range []string{
+		"func (r *ShipmentRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *ShipmentUpdate) (*types.Shipment, error)",
+		"func (r *ShipmentRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error",
+	} {
+		if !strings.Contains(string(source), want) {
+			t.Errorf("repository_shipment.go has no %q", want)
 		}
+	}
+	if strings.Contains(string(source), "versionMiss") {
+		t.Errorf("repository_shipment.go has versionMiss, which behavior tables delegate to rules.Execute")
 	}
 
 	plain := repositoryOf(t, generateFixture(t, "fixture-optimistic-db"), "Shelf")
@@ -219,8 +225,8 @@ func TestTheCommandsOfADatabaseWhoseUsesTakePreconditionsPresentThem(t *testing.
 		"repository_job.go": {
 			"type JobLeasePrecondition struct {\n\t// Token is the lease's current fencing token",
 			"\tToken int64 `json:\"token\"`\n}",
-			"&rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx)}",
-			"opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}",
+			"&rules.ExecuteOptions{OwnColumns: columns, Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}",
+			"opts := &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx), ExpectedVersion: expectedVersion}",
 		},
 		"repository_session.go": {
 			"return &rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}",

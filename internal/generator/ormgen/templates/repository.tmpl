@@ -5208,7 +5208,7 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 }
 {{- end }}
 
-{{- if .HasIfVersion }}
+{{- if and .HasIfVersion (not .HasBehaviors) }}
 
 // DeleteOneIfVersion soft deletes a single {{ .TypeName }} only if its current
 // _version matches expectedVersion. It returns ErrVersionConflict when the row
@@ -5402,7 +5402,7 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	return nil
 }
 {{- end }}
-{{- if .HasIfVersion }}
+{{- if and .HasIfVersion (not .HasBehaviors) }}
 
 // DeleteOneIfVersion permanently deletes a single {{ .TypeName }} only if its
 // current _version matches expectedVersion. It returns ErrVersionConflict when
@@ -6350,9 +6350,19 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*{{ .TypeName }}C
 
 {{ docComment "" (printf "UpdateOne updates a single %s row by ID through the behaviors' core (D103), in a transaction: the own fields update sets, which holds no field a behavior owns, and the row is read back.%s It returns ErrNotFound when no live row holds id, and any other refusal of the core's as the *rules.Refusal it is." .TypeName (or (and .Preconditions " The update presents the preconditions WithPreconditions names (D104).") "")) }}
 func (r *{{ .Name }}) UpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
-	{{- if .FenceCAS }}
-	return r.behaviorUpdateOne(ctx, id, update, "", "", 0)
+	{{- if or .HasIfVersion .FenceCAS }}
+	return r.behaviorUpdateOne(ctx, id, update{{ if .HasIfVersion }}, nil{{ end }}{{ if .FenceCAS }}, "", "", 0{{ end }})
 }
+{{- if .HasIfVersion }}
+
+// UpdateOneIfVersion updates a single {{ .TypeName }} row by ID through the behaviors'
+// core only if its current _version matches expectedVersion. It returns
+// ErrVersionConflict when the row exists at another version and ErrNotFound
+// when it does not exist.
+func (r *{{ .Name }}) UpdateOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return r.behaviorUpdateOne(ctx, id, update, &expectedVersion{{ if .FenceCAS }}, "", "", 0{{ end }})
+}
+{{- end }}
 {{- $repo := . }}
 {{- range .FenceCAS }}
 
@@ -6368,11 +6378,11 @@ func (r *{{ $repo.Name }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ 
 	if update.{{ .GoField }} != nil {
 		return nil, fmt.Errorf("update {{ $repo.TypeName }}: UpdateOneIf{{ .GoField }} advances {{ .Field }} itself; leave {{ .GoField }} unset in update")
 	}
-	return r.behaviorUpdateOne(ctx, id, update, {{ printf "%q" .ColumnName }}, {{ goRawString .PostgresLockSQL }}, int64(expected))
+	return r.behaviorUpdateOne(ctx, id, update{{ if $repo.HasIfVersion }}, nil{{ end }}, {{ printf "%q" .ColumnName }}, {{ goRawString .PostgresLockSQL }}, int64(expected))
 }
 {{- end }}
 
-func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceLockSQL string, expectedFence int64) (*types.{{ .TypeName }}, error) {
+func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update{{ if .HasIfVersion }}, expectedVersion *int64{{ end }}{{ if .FenceCAS }}, fenceCol, fenceLockSQL string, expectedFence int64{{ end }}) (*types.{{ .TypeName }}, error) {
 	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
@@ -6429,7 +6439,7 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 			columns[fenceCol] = expectedFence + 1
 		}
 		{{- end }}
-		if err := rules.RunUpdate(ctx, rulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}}); err != nil {
+		if err := rules.RunUpdate(ctx, rulesHost(tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}{{ if .HasIfVersion }}, ExpectedVersion: expectedVersion{{ end }}}); err != nil {
 			return nil, behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
 		}
 		return repo.GetOne(ctx, id, nil)
@@ -6446,6 +6456,20 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 
 {{ docComment "" (printf "DeleteOne %s a single %s row by ID through the behaviors' core (D103), in a transaction%s.%s It returns ErrNotFound when no live row holds id, and any other refusal of the core's as the *rules.Refusal it is." $verb .TypeName $how (or (and .Preconditions " The delete presents the preconditions WithPreconditions names (D104).") "")) }}
 func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	{{- if .HasIfVersion }}
+	return r.behaviorDeleteOne(ctx, id, nil)
+}
+
+// DeleteOneIfVersion {{ $verb }} a single {{ .TypeName }} row by ID through the
+// behaviors' core only if its current _version matches expectedVersion. It
+// returns ErrVersionConflict when the row exists at another version and
+// ErrNotFound when it does not exist.
+func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64) error {
+	return r.behaviorDeleteOne(ctx, id, &expectedVersion)
+}
+
+func (r *{{ .Name }}) behaviorDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion *int64) error {
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
 		return err
@@ -6457,7 +6481,7 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
-		opts := &rules.ExecuteOptions{ {{- if .Preconditions }}Preconditions: behaviorPreconditions(ctx){{ end -}} }
+		opts := &rules.ExecuteOptions{ {{- if .Preconditions }}Preconditions: behaviorPreconditions(ctx){{ if .HasIfVersion }}, {{ end }}{{ end }}{{ if .HasIfVersion }}ExpectedVersion: expectedVersion{{ end -}} }
 		{{- if .HasSoftDelete }}
 		opts.SoftDelete = map[string]any{ {{- printf "%q" .DeletedAtCol }}: time.Now()}
 		{{- if .HasDeletedBy }}

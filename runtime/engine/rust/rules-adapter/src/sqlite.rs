@@ -141,11 +141,9 @@ pub fn run_operation_with(
 /// without a row, and returns its result; null params are `{}`. The core
 /// reads the table's rows through the read across a table, a page at a
 /// time, and writes each row it reaches through a call on that row, each
-/// held to its version; one that writes no row applies nothing, so a
-/// read-only one (Pool's pick) writes nothing on the connection. A read of
-/// a table's rows under a lock is refused as internal, since SQLite has no
-/// check of one yet; the options' preconditions are refused, since a
-/// precondition is a row's.
+/// held to its version; one that writes no row applies nothing unless it
+/// took a lock, in which case its unit checks the fenced reads. The
+/// options' preconditions are refused, since a precondition is a row's.
 #[allow(clippy::too_many_arguments)]
 pub fn run_table_operation(
     host: &Host<'_>,
@@ -489,11 +487,13 @@ fn sql_value(value: &Bind) -> SqlValue {
         Bind::Null => SqlValue::Null,
         Bind::Text(text) => SqlValue::Text(text.clone()),
         Bind::Int(n) => SqlValue::Integer(*n),
+        Bind::Real(x) => SqlValue::Real(*x),
         Bind::Number(number) => match number.as_i64() {
             Some(n) => SqlValue::Integer(n),
             None => number.as_f64().map_or(SqlValue::Null, SqlValue::Real),
         },
         Bind::Bool(flag) => SqlValue::Integer(i64::from(*flag)),
+        Bind::Blob(bytes) => SqlValue::Blob(bytes.clone()),
         // A list SQLite holds as the JSON text of an array (D182).
         Bind::Uuids(ids) => SqlValue::Text(Value::from(ids.clone()).to_string()),
     }
@@ -1025,5 +1025,240 @@ mod tests {
             alice(),
         ));
         assert_eq!(refused.code, Code::NotFound);
+    }
+
+    #[test]
+    fn sqlite_fenced_multi_row_and_beside_sub_row_reads_retry_on_concurrent_mutation() {
+        use superschematic_rules::{
+            Behavior, ConfigError, ConfigTarget, Core, Cx, Declaration, Hook, TableRef,
+        };
+
+        struct LockedReadsBehavior;
+        impl Behavior for LockedReadsBehavior {
+            type Config = Value;
+
+            fn declaration(&self) -> Declaration {
+                Declaration::new("LockedReads")
+                    .field("tag")
+                    .table("notes")
+                    .operation("linked", false)
+                    .operation("holding", false)
+                    .table_operation("rows", false)
+                    .beside_operation("sub")
+            }
+
+            fn parse_config(
+                &self,
+                raw: &Value,
+                _target: &ConfigTarget<'_>,
+            ) -> Result<Value, ConfigError> {
+                Ok(raw.clone())
+            }
+
+            fn operation(&self, cx: &Cx<'_, Value>, name: &str, params: &Value) -> Hook<Value> {
+                cx.lock("LockedReads/fence")?;
+                match name {
+                    "linked" => {
+                        let page = cx.read_linked("Item", "ownerId", "u1", None)?;
+                        Ok(json!({
+                            "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+                            "more": page.more
+                        }))
+                    }
+                    "holding" => {
+                        let page =
+                            cx.read_holding("Item", "LockedReads", "tag", &json!("hot"), None)?;
+                        Ok(json!({
+                            "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+                            "more": page.more
+                        }))
+                    }
+                    "rows" => {
+                        let mut equal = Map::new();
+                        equal.insert("ownerId".into(), json!("u1"));
+                        let tables = if params["withSub"].as_bool() == Some(true) {
+                            vec![TableRef::new("LockedReads", "notes")]
+                        } else {
+                            Vec::new()
+                        };
+                        let page = cx.read_rows("Item", &equal, &tables, None)?;
+                        Ok(json!({
+                            "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+                            "notes": page.rows.iter().map(|r| {
+                                r.tables.get("LockedReads").and_then(|t| t.get("notes")).cloned().unwrap_or_default()
+                            }).collect::<Vec<_>>()
+                        }))
+                    }
+                    "sub" => {
+                        let rows = cx.sub_rows("notes")?;
+                        Ok(json!({ "notes": rows }))
+                    }
+                    _ => Err(superschematic_rules::Refusal::internal("unknown op").into()),
+                }
+            }
+        }
+
+        let core = Core::new().with(LockedReadsBehavior);
+        let layout = crate::Layout::from_json(
+            r#"{
+                "types": {
+                    "Item": {
+                        "type": "Item",
+                        "table": "item",
+                        "key": {"field": "id", "column": "id", "type": "string"},
+                        "version": "_version",
+                        "own": [{"field": "ownerId", "column": "owner_id", "type": "string"}],
+                        "uses": [{
+                            "id": "LockedReads",
+                            "behavior": "LockedReads",
+                            "member": "lr",
+                            "fields": [{"name": "tag", "field": "lrTag", "column": "lr_tag", "type": "string"}],
+                            "operations": [
+                                {"name": "linked", "writes": false},
+                                {"name": "holding", "writes": false},
+                                {"name": "rows", "writes": false, "scope": "table"},
+                                {"name": "sub", "writes": true}
+                            ],
+                            "tables": [{
+                                "name": "notes",
+                                "table": "item_lr_notes",
+                                "row": "item_id",
+                                "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                                "fields": [{"name": "body", "field": "body", "column": "body", "type": "string"}]
+                            }]
+                        }],
+                        "spec": {
+                            "name": "Item",
+                            "uses": [{"behavior": "LockedReads", "config": {}}]
+                        }
+                    }
+                }
+            }"#,
+        )
+        .expect("layout parses");
+
+        let conn = Connection::open_in_memory().expect("SQLite opens");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE "item" (id TEXT PRIMARY KEY, owner_id TEXT, lr_tag TEXT, _version INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE "item_lr_notes" (item_id TEXT NOT NULL, name TEXT NOT NULL, body TEXT, PRIMARY KEY (item_id, name));
+            INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i1', 'u1', 'hot', 1);
+            INSERT INTO "item_lr_notes" (item_id, name, body) VALUES ('i1', 'n1', 'hello');
+            "#,
+        )
+        .expect("seed");
+        let host = Host::new(&core, &layout);
+
+        // 1. linked under lock retries when a concurrent insert adds a matching row.
+        let inserting_linked = Moving::new(
+            &conn,
+            r#"INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i2', 'u1', 'cold', 1)"#,
+            Vec::new(),
+            1,
+        );
+        let res = finish(run::execute(
+            &host,
+            &inserting_linked,
+            "Item",
+            Command::new(
+                alice(),
+                1000,
+                Action::Operation {
+                    key: "i1".into(),
+                    use_id: "LockedReads".into(),
+                    operation: "linked".into(),
+                    params: json!({}),
+                },
+            ),
+            &ExecuteOptions::default(),
+        ))
+        .expect("linked succeeds after retry");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(res.result, json!({"keys": ["i1", "i2"], "more": false}));
+
+        // 2. holding under lock retries when a concurrent insert adds a matching row.
+        let inserting_holding = Moving::new(
+            &conn,
+            r#"INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i3', 'u2', 'hot', 1)"#,
+            Vec::new(),
+            1,
+        );
+        let res = finish(run::execute(
+            &host,
+            &inserting_holding,
+            "Item",
+            Command::new(
+                alice(),
+                1000,
+                Action::Operation {
+                    key: "i1".into(),
+                    use_id: "LockedReads".into(),
+                    operation: "holding".into(),
+                    params: json!({}),
+                },
+            ),
+            &ExecuteOptions::default(),
+        ))
+        .expect("holding succeeds after retry");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(res.result, json!({"keys": ["i1", "i3"], "more": false}));
+
+        // 3. rows (with beside-writing sub-table) under lock retries when a sub-row mutates without bumping parent version.
+        let mutating_sub_for_rows = Moving::new(
+            &conn,
+            r#"UPDATE "item_lr_notes" SET body = 'updated' WHERE item_id = 'i1' AND name = 'n1'"#,
+            Vec::new(),
+            1,
+        );
+        let res = finish(run::execute(
+            &host,
+            &mutating_sub_for_rows,
+            "Item",
+            Command::new(
+                alice(),
+                1000,
+                Action::TableOperation {
+                    use_id: "LockedReads".into(),
+                    operation: "rows".into(),
+                    params: json!({"withSub": true}),
+                },
+            ),
+            &ExecuteOptions::default(),
+        ))
+        .expect("rows with beside sub-table succeeds after retry");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(
+            res.result["notes"][0][0]["values"]["body"],
+            json!("updated")
+        );
+
+        // 4. beside-writing subRows under lock retries when a sub-row is inserted without bumping parent version.
+        let inserting_sub = Moving::new(
+            &conn,
+            r#"INSERT INTO "item_lr_notes" (item_id, name, body) VALUES ('i1', 'n2', NULL)"#,
+            Vec::new(),
+            1,
+        );
+        let res = finish(run::execute(
+            &host,
+            &inserting_sub,
+            "Item",
+            Command::new(
+                alice(),
+                1000,
+                Action::Operation {
+                    key: "i1".into(),
+                    use_id: "LockedReads".into(),
+                    operation: "sub".into(),
+                    params: json!({}),
+                },
+            ),
+            &ExecuteOptions::default(),
+        ))
+        .expect("beside subRows succeeds after retry");
+        assert_eq!(res.attempts, 2);
+        let notes = res.result["notes"].as_array().expect("notes array");
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1]["key"], json!("n2"));
     }
 }

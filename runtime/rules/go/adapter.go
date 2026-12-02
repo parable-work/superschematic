@@ -187,7 +187,16 @@ type ExecuteOptions struct {
 	// gives an update, a delete or an operation. The core refuses any other
 	// command that presents one.
 	Preconditions Preconditions
+	// ExpectedVersion, when non-nil, fences an update or delete of the
+	// command's own row on that _version: Execute returns ErrVersionConflict
+	// when the live row exists at another version, and the core's not_found
+	// refusal when no live row holds the key.
+	ExpectedVersion *int64
 }
+
+// ErrVersionConflict is returned by Execute when ExecuteOptions.ExpectedVersion
+// is set and the command's own row exists at a different version.
+var ErrVersionConflict = errors.New("rules: version conflict")
 
 // CreateOptions is what a create through the core takes beside its own
 // fields.
@@ -277,6 +286,14 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 	if err := refuseOwnedWrites(table, run); err != nil {
 		return nil, err
 	}
+	if opts.ExpectedVersion != nil {
+		if run.Action.Kind != ActionUpdate && run.Action.Kind != ActionDelete {
+			return nil, Internal("expected version check is only supported on update and delete commands")
+		}
+		if table.Version == "" {
+			return nil, Internal("expected version check requires a version column on %s", typeName)
+		}
+	}
 	deadline := run.Action.Kind == ActionDeadline
 	if deadline && table.Deadlines == nil {
 		return nil, Internal("a deadline %s.%s of %s ran, and the behaviors' layout gives %s no deadline queue", run.Action.UseID, run.Action.Name, typeName, typeName)
@@ -301,7 +318,7 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 				return nil, busyOr(err, typeName, run, attempt)
 			}
 		}
-		changes, reads, err := settle(ctx, host, core, table.Spec, run)
+		changes, reads, err := settle(ctx, host, core, table.Spec, run, opts.ExpectedVersion)
 		if err != nil {
 			return nil, busyOr(err, typeName, run, attempt)
 		}
@@ -562,7 +579,7 @@ func PrepareCreate(ctx context.Context, host Host, typeName string, own map[stri
 	if err := refuseOwnedWrites(table, command); err != nil {
 		return nil, err
 	}
-	changes, reads, err := settle(ctx, host, core, table.Spec, command)
+	changes, reads, err := settle(ctx, host, core, table.Spec, command, nil)
 	if err != nil {
 		return nil, busyOr(err, typeName, command, 1)
 	}
@@ -873,7 +890,7 @@ func refuseOwnedWrites(table *Table, command Command) error {
 // the store, recording with it how many locks were held when it was made,
 // and takes each lock asked for. It returns the change set and the answers
 // the core decided on, or the core's refusal.
-func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Command) (*ChangeSet, []Answered, error) {
+func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Command, expectedVersion *int64) (*ChangeSet, []Answered, error) {
 	var reads []Answered
 	var locks []string
 	for round := 0; round < MaxRounds; round++ {
@@ -893,11 +910,19 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 			}
 		case step.Read != nil:
 			for _, request := range step.Read {
-				answer, err := answerOf(ctx, host, request, len(locks))
+				answer, rawSubRows, err := answerOf(ctx, host, request)
 				if err != nil {
 					return nil, nil, err
 				}
-				answered := Answered{Request: request, Answer: answer, Held: len(locks)}
+				if expectedVersion != nil &&
+					request.Kind == ReadKindRow &&
+					request.Type == spec.Name &&
+					request.Key == keyOfCommand(command) &&
+					answer.Row != nil &&
+					answer.Row.Version != *expectedVersion {
+					return nil, nil, ErrVersionConflict
+				}
+				answered := Answered{Request: request, Answer: answer, Held: len(locks), rawSubRows: rawSubRows}
 				replaced := false
 				for i := range reads {
 					if sameRequest(reads[i].Request, request) {
@@ -962,29 +987,27 @@ func contains(list []string, item string) bool {
 	return false
 }
 
-// answerOf is the answer to one of the core's reads, through the store,
-// made while the command holds held locks; a kind of read the adapter does
-// not take refuses the command as internal, and so does a read of
-// sub-table rows, of the rows that link to a row, of the rows whose use's
-// field holds a value or of a table's rows under a lock on a store whose
-// locks are fenced, which its unit has no check of yet. A holding read and
-// a read across a table are answered as a linked read is.
-func answerOf(ctx context.Context, host Host, request ReadRequest, held int) (Answer, error) {
+// answerOf is the answer to one of the core's reads, through the store; a
+// kind of read the adapter does not take refuses the command as internal.
+// A holding read and a read across a table are answered as a linked read is.
+// When the read reads sub-table rows, the returned capture retains their
+// raw cells for fenced checks on SQLite and D1 (fencesOf).
+func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *rawSubRowsCapture, error) {
 	switch request.Kind {
 	case ReadKindRow:
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindRow}, nil
+			return Answer{Kind: ReadKindRow}, nil, nil
 		}
 		row, err := readRow(ctx, host.Store, table, request.Key)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindRow, Row: row}, nil
+		return Answer{Kind: ReadKindRow, Row: row}, nil, nil
 	case ReadKindHasRows:
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindHasRows}, nil
+			return Answer{Kind: ReadKindHasRows}, nil, nil
 		}
 		where := ""
 		if table.Live != nil {
@@ -992,16 +1015,16 @@ func answerOf(ctx context.Context, host Host, request ReadRequest, held int) (An
 		}
 		rows, err := host.Store.Query(ctx, fmt.Sprintf("SELECT 1 AS one FROM %s%s LIMIT 1", quote(table.Table), where))
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindHasRows, HasRows: len(rows) > 0}, nil
+		return Answer{Kind: ReadKindHasRows, HasRows: len(rows) > 0}, nil, nil
 	case ReadKindSpec:
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindSpec}, nil
+			return Answer{Kind: ReadKindSpec}, nil, nil
 		}
 		spec := table.Spec
-		return Answer{Kind: ReadKindSpec, Spec: &spec}, nil
+		return Answer{Kind: ReadKindSpec, Spec: &spec}, nil, nil
 	case ReadKindComposing:
 		// The layout's types that compose the behavior, in name order: an
 		// operation of the namespace runs over them (D77's primitive 3). The
@@ -1022,99 +1045,85 @@ func answerOf(ctx context.Context, host Host, request ReadRequest, held int) (An
 				}
 			}
 		}
-		return Answer{Kind: ReadKindComposing, Specs: specs}, nil
+		return Answer{Kind: ReadKindComposing, Specs: specs}, nil, nil
 	case ReadKindPermissions:
 		held, err := readPermissions(ctx, host.Store, host.Layout.Permissions, request.Subjects, request.Agents)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindPermissions, Permissions: held}, nil
+		return Answer{Kind: ReadKindPermissions, Permissions: held}, nil, nil
 	case ReadKindSubRows:
-		// A read of sub-table rows under a fenced lock is held to its
-		// row's version (fencesOf), unless its use's behavior writes
-		// beside its rows, which moves no version.
-		if held > 0 && host.Store.Locks() == LocksFenced {
-			beside, err := writesBeside(host, request.Type, request.UseID)
-			if err != nil {
-				return Answer{}, err
-			}
-			if beside {
-				return Answer{}, Internal("a read under a lock of sub-table rows of %s's use %s, whose behavior writes beside its rows, has no check on SQLite or D1 yet (D103)", request.Type, request.UseID)
-			}
-		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindSubRows, SubRows: []SubRow{}}, nil
+			return Answer{Kind: ReadKindSubRows, SubRows: []SubRow{}}, nil, nil
 		}
-		rows, err := readSubRows(ctx, host.Store, table, request.Key, request.UseID, request.Table)
+		rows, raw, err := readSubRowsRaw(ctx, host.Store, table, request.Key, request.UseID, request.Table)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindSubRows, SubRows: rows}, nil
+		return Answer{Kind: ReadKindSubRows, SubRows: rows}, &rawSubRowsCapture{subRows: raw}, nil
 	case ReadKindSharedRow:
 		// Each write of a shared row is held to the version it was read
 		// at, so the read needs no check of its own under a lock.
 		table, err := host.Layout.table(request.Type)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
 		row, err := readSharedRow(ctx, host.Store, table, request.UseID, request.Table, request.Key)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindSharedRow, SharedRow: row}, nil
+		return Answer{Kind: ReadKindSharedRow, SharedRow: row}, nil, nil
 	case ReadKindLinked:
-		if held > 0 && host.Store.Locks() == LocksFenced {
-			return Answer{}, Internal("a read of the rows that link to a row under a lock has no check on SQLite or D1 yet (D103)")
-		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil
+			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
 		}
 		linked, err := readLinked(ctx, host.Store, table, request)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindLinked, Linked: linked}, nil
+		return Answer{Kind: ReadKindLinked, Linked: linked}, nil, nil
 	case ReadKindHolding:
-		if held > 0 && host.Store.Locks() == LocksFenced {
-			return Answer{}, Internal("a read of the rows whose behavior's field holds a value under a lock has no check on SQLite or D1 yet (D103)")
-		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil
+			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
 		}
 		holding, err := readHolding(ctx, host.Store, table, request)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindLinked, Linked: holding}, nil
+		return Answer{Kind: ReadKindLinked, Linked: holding}, nil, nil
 	case ReadKindRows:
-		if held > 0 && host.Store.Locks() == LocksFenced {
-			return Answer{}, Internal("a read of a table's rows under a lock has no check on SQLite or D1 yet (D103)")
-		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
-			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil
+			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
 		}
-		rows, err := readRows(ctx, host.Store, table, request)
+		rows, rawSubRows, err := readRows(ctx, host.Store, table, request)
 		if err != nil {
-			return Answer{}, err
+			return Answer{}, nil, err
 		}
-		return Answer{Kind: ReadKindLinked, Linked: rows}, nil
+		var capture *rawSubRowsCapture
+		if len(rawSubRows) > 0 {
+			capture = &rawSubRowsCapture{page: rawSubRows}
+		}
+		return Answer{Kind: ReadKindLinked, Linked: rows}, capture, nil
 	default:
-		return Answer{}, Internal("the adapter answers no read of this kind: %s", jsonText(request))
+		return Answer{}, nil, Internal("the adapter answers no read of this kind: %s", jsonText(request))
 	}
 }
 
 // fencesOf is the checks that hold a store whose locks are fenced to the
 // reads a command made under a lock, each a condition the unit checks
 // before its writes: a row read is still at the version read, a row read
-// absent is still absent, and a table read to have rows still has them, or
-// still none, each of a soft-deletable table's live rows. A read of a type
-// the layout lacks, or of a spec, answers from the layout and needs none.
-// Answers made before the latest lock are asked for again, so a command
-// that takes a lock decides on reads made under it alone.
+// absent is still absent, a table read to have rows still has them or
+// still none, each multi-row page read (linked, holding, rows) still holds
+// the exact page read with each returned row at its version and no phantom
+// inserts before its end, and each sub-table read of a behavior that
+// writes beside its rows still holds the exact sub-rows and values read. A
+// read of a type the layout lacks, or of a spec, answers from the layout
+// and needs none. Answers made before the latest lock are asked for again,
+// so a command that takes a lock decides on reads made under it alone.
 func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 	if host.Store.Locks() != LocksFenced {
 		return nil, nil
@@ -1122,7 +1131,7 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 	dialect := host.Store.Dialect()
 	var fences []Statement
 	for _, read := range reads {
-		if read.Held == 0 || read.Request.Kind == ReadKindSpec {
+		if read.Held == 0 || read.Request.Kind == ReadKindSpec || read.Request.Kind == ReadKindComposing || read.Request.Kind == ReadKindPermissions {
 			continue
 		}
 		table := host.Layout.Types[read.Request.Type]
@@ -1159,6 +1168,31 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			}
 			fences = append(fences, Statement{Text: not + "EXISTS (" + rows + ")", Values: []any{}, Check: true})
 		case read.Request.Kind == ReadKindSubRows && read.Answer.Kind == ReadKindSubRows:
+			beside, err := writesBeside(host, read.Request.Type, read.Request.UseID)
+			if err != nil {
+				return nil, err
+			}
+			if beside {
+				_, sub, err := subTableOf(table, read.Request.UseID, read.Request.Table)
+				if err != nil {
+					return nil, err
+				}
+				var rawRows []rawSubRow
+				if read.rawSubRows != nil {
+					rawRows = read.rawSubRows.subRows
+				} else {
+					rawRows, err = rawSubRowsFromAnswer(table, sub, dialect, read.Answer.SubRows)
+					if err != nil {
+						return nil, err
+					}
+				}
+				subFences, err := subRowFences(dialect, table, sub, read.Request.Key, rawRows)
+				if err != nil {
+					return nil, err
+				}
+				fences = append(fences, subFences...)
+				continue
+			}
 			// A sub-table's rows change only with a write of their row,
 			// which moves its version, so the check of the row's own read
 			// under the lock holds them too (Stock's records, Calendar's
@@ -1173,7 +1207,327 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			if !rowHeld {
 				return nil, Internal("a read under a lock of sub-table rows of %s %s is held to its row's version, and the run read no row of it under the lock (D103)", read.Request.Type, read.Request.Key)
 			}
+		case read.Request.Kind == ReadKindLinked && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
+			var column *Column
+			for i := range table.Own {
+				if table.Own[i].Field == read.Request.Field {
+					column = &table.Own[i]
+				}
+			}
+			if column == nil {
+				return nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, read.Request.Field)
+			}
+			encoded, err := json.Marshal(read.Request.Key)
+			if err != nil {
+				return nil, fmt.Errorf("rules: encode the key %q: %w", read.Request.Key, err)
+			}
+			bound, err := toColumn(encoded, *column, table, dialect)
+			if err != nil {
+				return nil, err
+			}
+			baseValues := []any{bound}
+			baseConditions := []string{quote(column.Column) + " = " + placeholder(dialect, 1)}
+			if table.Live != nil {
+				baseConditions = append(baseConditions, quote(table.Live.Column)+" IS NULL")
+			}
+			if read.Request.After != "" {
+				after, err := keyValue(table, read.Request.After)
+				if err != nil {
+					return nil, err
+				}
+				baseValues = append(baseValues, after)
+				baseConditions = append(baseConditions, quote(table.Key.Column)+" > "+placeholder(dialect, len(baseValues)))
+			}
+			pf, err := pageFences(dialect, table, baseConditions, baseValues, read.Answer.Linked)
+			if err != nil {
+				return nil, err
+			}
+			fences = append(fences, pf...)
+		case read.Request.Kind == ReadKindHolding && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
+			use := useOf(table, read.Request.UseID)
+			if use == nil {
+				return nil, Internal("%s has no use %s in the behaviors' layout", table.Type, read.Request.UseID)
+			}
+			field := fieldOf(use, read.Request.Field)
+			if field == nil {
+				return nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, read.Request.UseID, use.Behavior, read.Request.Field)
+			}
+			bound, err := toColumn(json.RawMessage(read.Request.Value), field.Column, table, dialect)
+			if err != nil {
+				return nil, err
+			}
+			baseValues := []any{bound}
+			baseConditions := []string{quote(field.Column.Column) + " = " + placeholder(dialect, 1)}
+			if table.Live != nil {
+				baseConditions = append(baseConditions, quote(table.Live.Column)+" IS NULL")
+			}
+			if read.Request.After != "" {
+				after, err := keyValue(table, read.Request.After)
+				if err != nil {
+					return nil, err
+				}
+				baseValues = append(baseValues, after)
+				baseConditions = append(baseConditions, quote(table.Key.Column)+" > "+placeholder(dialect, len(baseValues)))
+			}
+			pf, err := pageFences(dialect, table, baseConditions, baseValues, read.Answer.Linked)
+			if err != nil {
+				return nil, err
+			}
+			fences = append(fences, pf...)
+		case read.Request.Kind == ReadKindRows && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
+			names := make([]string, 0, len(read.Request.Equal))
+			for name := range read.Request.Equal {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			var baseValues []any
+			var baseConditions []string
+			impossible := false
+			for _, name := range names {
+				var column *Column
+				for i := range table.Own {
+					if table.Own[i].Field == name {
+						column = &table.Own[i]
+					}
+				}
+				if column == nil {
+					return nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
+				}
+				raw := read.Request.Equal[name]
+				if isNull(raw) {
+					baseConditions = append(baseConditions, quote(column.Column)+" IS NULL")
+					continue
+				}
+				if uuidTypes[column.Type] && !column.List {
+					var text string
+					if json.Unmarshal(raw, &text) != nil {
+						impossible = true
+						break
+					}
+					if _, ok := uuidValue(text); !ok {
+						impossible = true
+						break
+					}
+				}
+				value, err := toColumn(raw, *column, table, dialect)
+				if err != nil {
+					return nil, err
+				}
+				baseValues = append(baseValues, value)
+				baseConditions = append(baseConditions, quote(column.Column)+" = "+placeholder(dialect, len(baseValues)))
+			}
+			if impossible {
+				continue
+			}
+			if table.Live != nil {
+				baseConditions = append(baseConditions, quote(table.Live.Column)+" IS NULL")
+			}
+			if read.Request.After != "" {
+				after, err := keyValue(table, read.Request.After)
+				if err != nil {
+					return nil, err
+				}
+				baseValues = append(baseValues, after)
+				baseConditions = append(baseConditions, quote(table.Key.Column)+" > "+placeholder(dialect, len(baseValues)))
+			}
+			pf, err := pageFences(dialect, table, baseConditions, baseValues, read.Answer.Linked)
+			if err != nil {
+				return nil, err
+			}
+			fences = append(fences, pf...)
+			for _, ref := range read.Request.Tables {
+				beside, err := writesBeside(host, read.Request.Type, ref.UseID)
+				if err != nil {
+					return nil, err
+				}
+				if !beside && table.Version != "" {
+					continue
+				}
+				_, sub, err := subTableOf(table, ref.UseID, ref.Table)
+				if err != nil {
+					return nil, err
+				}
+				for _, keyed := range read.Answer.Linked.Rows {
+					var rawRows []rawSubRow
+					if read.rawSubRows != nil && read.rawSubRows.page != nil {
+						rawRows = read.rawSubRows.page[rawSubRowKey{rowKey: keyed.Key, useID: ref.UseID, table: ref.Table}]
+					} else {
+						var decoded []SubRow
+						if byUse := keyed.Tables[ref.UseID]; byUse != nil {
+							decoded = byUse[ref.Table]
+						}
+						rawRows, err = rawSubRowsFromAnswer(table, sub, dialect, decoded)
+						if err != nil {
+							return nil, err
+						}
+					}
+					subFences, err := subRowFences(dialect, table, sub, keyed.Key, rawRows)
+					if err != nil {
+						return nil, err
+					}
+					fences = append(fences, subFences...)
+				}
+			}
 		}
+	}
+	return fences, nil
+}
+
+func fenceRawCell(dialect Dialect, cell any) any {
+	if dialect == DialectSQLite {
+		if t, ok := cell.(time.Time); ok {
+			return isoText(t)
+		}
+	}
+	return cell
+}
+
+func rawSubRowsFromAnswer(table *Table, sub *SubTable, dialect Dialect, rows []SubRow) ([]rawSubRow, error) {
+	out := make([]rawSubRow, 0, len(rows))
+	for _, row := range rows {
+		fields := make([]any, len(sub.Fields))
+		for i, field := range sub.Fields {
+			raw, ok := row.Values[field.Name]
+			if !ok {
+				fields[i] = nil
+				continue
+			}
+			v, err := toColumn(raw, field.Column, table, dialect)
+			if err != nil {
+				return nil, err
+			}
+			fields[i] = v
+		}
+		out = append(out, rawSubRow{key: row.Key, fields: fields})
+	}
+	return out, nil
+}
+
+func pageFences(dialect Dialect, table *Table, baseConditions []string, baseValues []any, page *LinkedRows) ([]Statement, error) {
+	where := func(extra ...string) string {
+		all := make([]string, 0, len(baseConditions)+len(extra))
+		all = append(all, baseConditions...)
+		all = append(all, extra...)
+		if len(all) == 0 {
+			return ""
+		}
+		return " WHERE " + strings.Join(all, " AND ")
+	}
+	var fences []Statement
+	for _, keyed := range page.Rows {
+		boundKey, err := keyValue(table, keyed.Key)
+		if err != nil {
+			return nil, err
+		}
+		values := make([]any, 0, len(baseValues)+2)
+		values = append(values, baseValues...)
+		values = append(values, boundKey)
+		extra := []string{quote(table.Key.Column) + " = " + placeholder(dialect, len(values))}
+		if table.Version != "" {
+			values = append(values, keyed.Row.Version)
+			extra = append(extra, quote(table.Version)+" = "+placeholder(dialect, len(values)))
+		}
+		fences = append(fences, Statement{
+			Text:   fmt.Sprintf("EXISTS (SELECT 1 FROM %s%s)", quote(table.Table), where(extra...)),
+			Values: values,
+			Check:  true,
+		})
+	}
+	if len(page.Rows) == 0 {
+		not := "NOT "
+		if page.More {
+			not = ""
+		}
+		values := append([]any(nil), baseValues...)
+		if values == nil {
+			values = []any{}
+		}
+		fences = append(fences, Statement{
+			Text:   fmt.Sprintf("%sEXISTS (SELECT 1 FROM %s%s)", not, quote(table.Table), where()),
+			Values: values,
+			Check:  true,
+		})
+		return fences, nil
+	}
+	if page.More {
+		lastKey, err := keyValue(table, page.Rows[len(page.Rows)-1].Key)
+		if err != nil {
+			return nil, err
+		}
+		countValues := make([]any, 0, len(baseValues)+2)
+		countValues = append(countValues, baseValues...)
+		countValues = append(countValues, lastKey, int64(len(page.Rows)))
+		fences = append(fences, Statement{
+			Text: fmt.Sprintf("(SELECT COUNT(*) FROM %s%s) = %s",
+				quote(table.Table),
+				where(quote(table.Key.Column)+" <= "+placeholder(dialect, len(baseValues)+1)),
+				placeholder(dialect, len(baseValues)+2)),
+			Values: countValues,
+			Check:  true,
+		})
+		moreValues := make([]any, 0, len(baseValues)+1)
+		moreValues = append(moreValues, baseValues...)
+		moreValues = append(moreValues, lastKey)
+		fences = append(fences, Statement{
+			Text: fmt.Sprintf("EXISTS (SELECT 1 FROM %s%s)",
+				quote(table.Table),
+				where(quote(table.Key.Column)+" > "+placeholder(dialect, len(baseValues)+1))),
+			Values: moreValues,
+			Check:  true,
+		})
+		return fences, nil
+	}
+	countValues := make([]any, 0, len(baseValues)+1)
+	countValues = append(countValues, baseValues...)
+	countValues = append(countValues, int64(len(page.Rows)))
+	fences = append(fences, Statement{
+		Text:   fmt.Sprintf("(SELECT COUNT(*) FROM %s%s) = %s", quote(table.Table), where(), placeholder(dialect, len(baseValues)+1)),
+		Values: countValues,
+		Check:  true,
+	})
+	return fences, nil
+}
+
+func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, rawRows []rawSubRow) ([]Statement, error) {
+	boundRow, err := keyValue(table, rowKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(rawRows) == 0 {
+		return []Statement{{
+			Text:   fmt.Sprintf("NOT EXISTS (SELECT 1 FROM %s WHERE %s = %s)", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1)),
+			Values: []any{boundRow},
+			Check:  true,
+		}}, nil
+	}
+	fences := []Statement{{
+		Text:   fmt.Sprintf("(SELECT COUNT(*) FROM %s WHERE %s = %s) = %s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), placeholder(dialect, 2)),
+		Values: []any{boundRow, int64(len(rawRows))},
+		Check:  true,
+	}}
+	for _, raw := range rawRows {
+		values := []any{boundRow, fenceRawCell(dialect, raw.key)}
+		conds := []string{
+			quote(sub.Row) + " = " + placeholder(dialect, 1),
+			quote(sub.Key.Column.Column) + " = " + placeholder(dialect, 2),
+		}
+		for i, field := range sub.Fields {
+			var cell any
+			if i < len(raw.fields) {
+				cell = raw.fields[i]
+			}
+			if cell == nil {
+				conds = append(conds, quote(field.Column.Column)+" IS NULL")
+				continue
+			}
+			values = append(values, fenceRawCell(dialect, cell))
+			conds = append(conds, quote(field.Column.Column)+" = "+placeholder(dialect, len(values)))
+		}
+		fences = append(fences, Statement{
+			Text:   fmt.Sprintf("EXISTS (SELECT 1 FROM %s WHERE %s)", quote(sub.Table), strings.Join(conds, " AND ")),
+			Values: values,
+			Check:  true,
+		})
 	}
 	return fences, nil
 }

@@ -24,7 +24,7 @@ import (
 {{- if .HasEncryptedEndpoints }}
 	"errors"
 {{- end }}
-{{- if or (and .IsPublic (not .Auth.Identity)) .HasManualRoutes }}
+{{- if or .ScaffoldsAuthMiddleware .HasManualRoutes }}
 	"net/http"
 {{- end }}
 {{- if or .HasEncryptedEndpoints .HasPagingImport }}
@@ -202,7 +202,7 @@ func (d *{{ $d.Struct }}) {{ .Method }}(ctx context.Context, item deriver.Derive
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if and .IsPublic (not .Auth.Identity) }}
+{{- if .ScaffoldsAuthMiddleware }}
 
 // AuthMiddleware authenticates the end user on the protected routes of
 // {{ .SchemaName }}. The server's entrypoint passes it to the generated

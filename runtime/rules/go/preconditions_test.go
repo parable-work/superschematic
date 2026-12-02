@@ -373,13 +373,40 @@ func TestTheCoreReadsTheRowsWhoseUsesFieldHoldsAValue(t *testing.T) {
 		_, err = read(false, `{"kind":"holding","type":"Job","useId":"Lease","field":"active","value":true,"limit":500}`)
 		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: Job's use Lease (Lease) has no field active in the behaviors' layout"})
 
-		// Under a lock, a store whose locks are fenced has no check of it
-		// yet.
+		// Under a lock, SQLite checks the page in the unit and retries when a
+		// concurrent write inserts a new matching row before the apply.
 		_, err = read(true, holding("holder", `"wren"`, "", 500))
+		if err != nil {
+			t.Errorf("a holding read under a lock: %v", err)
+		}
 		if db.Dialect == rules.DialectSQLite {
-			wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a read of the rows whose behavior's field holds a value under a lock has no check on SQLite or D1 yet (D103)"})
-		} else if err != nil {
-			t.Errorf("a holding read under a lock on Postgres: %v", err)
+			req := holding("holder", `"wren"`, "", 500)
+			retryCore := script(t,
+				`{"lock":["Job/all"]}`, `{"read":[`+req+`]}`, changed(""),
+				`{"lock":["Job/all"]}`, `{"read":[`+req+`]}`, changed(""),
+			)
+			var res *rules.Result
+			err = inTx(t, db, jobHost(retryCore, layout), func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO "job" (id, title, lease_holder, lease_token) VALUES (%s, 'f', 'wren', 1)`, db.P(1)), "j6")
+					return err
+				}
+				return wrapped
+			}, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Job", rules.Command{Caller: alice, Now: 7000, Action: rules.Action{Kind: rules.ActionOperation, Key: "j1", UseID: "Lease", Operation: "held", Params: json.RawMessage(`{}`)}}, nil)
+				return err
+			})
+			if err != nil {
+				t.Fatalf("a holding read under a lock retrying on SQLite: %v", err)
+			}
+			if res.Attempts != 2 {
+				t.Errorf("attempts = %d, want 2", res.Attempts)
+			}
 		}
 	})
 }

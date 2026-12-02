@@ -225,7 +225,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_filing_changes
   AFTER INSERT OR UPDATE OR DELETE ON filing
@@ -251,7 +251,7 @@ BEGIN
   WHERE h."contract_id" = NEW."id";
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_contract_filing_dates
   AFTER UPDATE ON contract
