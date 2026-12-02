@@ -305,6 +305,7 @@ mod tests {
             list,
             required: false,
             unique: false,
+            secret: false,
             relation: None,
             min_length: None,
             max_length: None,
