@@ -66,14 +66,6 @@ const googleTokenMargin = 5 * time.Minute
 // maxGoogleTokenBytes bounds the metadata server's answer.
 const maxGoogleTokenBytes = 64 << 10
 
-// googleAuth reports whether trace export to endpoint sends the account's
-// access token: whether endpoint is an https URL whose host is
-// googleapis.com or under it, and no headers variable names an
-// authorization header.
-func googleAuth(endpoint string, getenv func(string) string) bool {
-	return googleAuthFor(endpoint, TracesHeadersVariable, getenv)
-}
-
 // googleAuthFor reports whether export for the signal whose per-signal
 // headers variable is signalHeadersVar sends the account's access token to
 // endpoint.
@@ -198,13 +190,6 @@ func endpointHost(endpoint string) string {
 		return ""
 	}
 	return u.Host
-}
-
-// exportTimeoutOf is the timeout of one trace export:
-// OTEL_EXPORTER_OTLP_TRACES_TIMEOUT, else OTEL_EXPORTER_OTLP_TIMEOUT, in
-// milliseconds, else ten seconds, OpenTelemetry's default.
-func exportTimeoutOf(getenv func(string) string) time.Duration {
-	return exportTimeoutFor(TracesTimeoutVariable, getenv)
 }
 
 // exportTimeoutFor is the timeout of one export for the signal whose
