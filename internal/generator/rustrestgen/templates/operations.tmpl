@@ -28,6 +28,7 @@ pub const {{ .ConstName }}: OperationInfo = OperationInfo {
     require_ownership: {{ .RequireOwnership }},
     manual: {{ .Manual }},
     rate_limit: {{ .RateLimitExpr }},
+    body_limit: {{ .BodyLimitExpr }},
     service: {{ .ServiceExpr }},
 };
 {{- end }}

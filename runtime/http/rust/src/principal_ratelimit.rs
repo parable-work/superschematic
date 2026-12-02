@@ -7,13 +7,19 @@
 //! it fails closed. Past the limit the route answers 429 with `Retry-After`
 //! in whole seconds, at least 1.
 
-use crate::{error_response, ApiError, CredentialKind, Principal};
+use crate::response::error_bytes_response;
+use crate::{ApiError, CredentialKind, Principal};
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
+use axum::response::Response;
+use bytes::Bytes;
 use http::header::RETRY_AFTER;
 use http::StatusCode;
+#[cfg(feature = "server")]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,8 +51,61 @@ pub trait PrincipalRateLimitStore: Send + Sync {
     ) -> Result<RateLimitDecision, Box<dyn std::error::Error + Send + Sync>>;
 }
 
+/// Evaluates a per-principal rate limit for a direct request without axum.
+/// Returns `Some(response)` when refused (400 missing principal, 429 limit
+/// exceeded with `Retry-After`, or 503 store failure), or `None` when allowed.
+pub async fn check_principal_rate_limit(
+    store: &dyn PrincipalRateLimitStore,
+    bucket: &str,
+    requests_per_minute: u32,
+    principal: Option<&Principal>,
+) -> Option<http::Response<Bytes>> {
+    let key = principal.and_then(|principal| {
+        if let Some(credential) = &principal.credential {
+            if credential.kind == CredentialKind::ApiKey && !credential.id.is_empty() {
+                return Some(format!("key:{}", credential.id));
+            }
+        }
+        if principal.subject.is_empty() {
+            None
+        } else {
+            Some(principal.subject.clone())
+        }
+    });
+    let Some(key) = key else {
+        return Some(error_bytes_response(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "rate_limit_principal_missing",
+            "This operation is limited per principal and the request names none",
+        )));
+    };
+    let window = Duration::from_secs(60);
+    match store.take(bucket, &key, requests_per_minute, window).await {
+        Err(err) => {
+            tracing::error!(bucket = %bucket, error = %err, "principal rate limit store failed");
+            Some(error_bytes_response(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "rate_limit_unavailable",
+                "Rate limit check is unavailable; try again shortly",
+            )))
+        }
+        Ok(decision) if !decision.allowed => {
+            let mut response = error_bytes_response(ApiError::too_many_requests(format!(
+                "This principal exceeded {requests_per_minute} requests per minute"
+            )));
+            response.headers_mut().insert(
+                RETRY_AFTER,
+                retry_after_seconds(decision.retry_after).into(),
+            );
+            Some(response)
+        }
+        Ok(_) => None,
+    }
+}
+
 /// One route's principal limit: its store, its bucket (the route's method
 /// and path) and its requests per minute.
+#[cfg(feature = "server")]
 #[derive(Clone)]
 pub(crate) struct PrincipalLimit {
     pub(crate) store: Arc<dyn PrincipalRateLimitStore>,
@@ -54,60 +113,21 @@ pub(crate) struct PrincipalLimit {
     pub(crate) requests_per_minute: u32,
 }
 
+#[cfg(feature = "server")]
 impl PrincipalLimit {
     pub(crate) async fn run(self, request: Request, next: Next) -> Response {
-        let principal = request
-            .extensions()
-            .get::<Principal>()
-            .and_then(|principal| {
-                if let Some(credential) = &principal.credential {
-                    if credential.kind == CredentialKind::ApiKey && !credential.id.is_empty() {
-                        return Some(format!("key:{}", credential.id));
-                    }
-                }
-                if principal.subject.is_empty() {
-                    None
-                } else {
-                    Some(principal.subject.clone())
-                }
-            });
-        let Some(principal) = principal else {
-            return error_response(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "rate_limit_principal_missing",
-                "This operation is limited per principal and the request names none",
-            ))
-            .into_response();
-        };
-        let window = Duration::from_secs(60);
-        match self
-            .store
-            .take(&self.bucket, &principal, self.requests_per_minute, window)
-            .await
+        let principal = request.extensions().get::<Principal>();
+        if let Some(response) = check_principal_rate_limit(
+            self.store.as_ref(),
+            &self.bucket,
+            self.requests_per_minute,
+            principal,
+        )
+        .await
         {
-            Err(err) => {
-                tracing::error!(bucket = %self.bucket, error = %err, "principal rate limit store failed");
-                error_response(ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "rate_limit_unavailable",
-                    "Rate limit check is unavailable; try again shortly",
-                ))
-                .into_response()
-            }
-            Ok(decision) if !decision.allowed => {
-                let mut response = error_response(ApiError::too_many_requests(format!(
-                    "This principal exceeded {} requests per minute",
-                    self.requests_per_minute
-                )))
-                .into_response();
-                response.headers_mut().insert(
-                    RETRY_AFTER,
-                    retry_after_seconds(decision.retry_after).into(),
-                );
-                response
-            }
-            Ok(_) => next.run(request).await,
+            return response.map(axum::body::Body::from);
         }
+        next.run(request).await
     }
 }
 

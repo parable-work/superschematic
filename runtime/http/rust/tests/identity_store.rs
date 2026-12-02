@@ -1242,3 +1242,105 @@ async fn name_is_login() {
         "alice@example.com"
     );
 }
+
+/// When another SQLite connection holds the write lock past the store's busy
+/// timeout, `SqlStore` surfaces `StoreError::Busy` and the identity service
+/// answers HTTP 503 (`service_unavailable`) instead of 500 (D116).
+#[tokio::test]
+async fn sqlite_busy_timeout_returns_busy_and_http_503() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use superschematic_http_runtime::identity::{
+        hash_password, Config, LoginInput, Rusqlite, Service, OP_LOGIN,
+    };
+
+    struct TempSqlite(std::path::PathBuf);
+    impl Drop for TempSqlite {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(format!("{}-wal", self.0.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", self.0.display()));
+        }
+    }
+
+    let unique = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = TempSqlite(std::env::temp_dir().join(format!(
+        "superschematic-identity-busy-{}-{unique}.sqlite",
+        std::process::id()
+    )));
+
+    // Initialize schema and seed a user so login reaches session creation.
+    let setup = rusqlite::Connection::open(&path.0).unwrap();
+    setup.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    setup.execute_batch(&fixture("sqlite/create.sql")).unwrap();
+    drop(setup);
+
+    // Open the store's connection with a very short busy timeout so contention
+    // fails quickly and deterministically.
+    let client_conn = rusqlite::Connection::open(&path.0).unwrap();
+    client_conn.busy_timeout(Duration::from_millis(20)).unwrap();
+    let client = Arc::new(Rusqlite::new(client_conn).unwrap());
+    let store = Arc::new(SqlStore::new(client, &descriptor(|_| {}), support::catalog()).unwrap());
+
+    let cfg = Config::parse(
+        br#"{"password":{"argon2":{"memoryKiB":64,"iterations":1,"parallelism":1}}}"#,
+    )
+    .unwrap();
+    let password_hash = hash_password("correct horse battery staple", cfg.argon2_params()).unwrap();
+    store
+        .create_user(NewUser {
+            login: "alice@example.com".to_owned(),
+            name: "Alice".to_owned(),
+            password_hash,
+            at: at(Duration::ZERO),
+        })
+        .await
+        .unwrap();
+    let service = Arc::new(Service::new(store.clone(), cfg).unwrap());
+
+    // Hold an exclusive write lock on a second connection.
+    let holder = rusqlite::Connection::open(&path.0).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    // 1. Direct SqlStore write fails with StoreError::Busy.
+    let store_err = store
+        .create_user(new_user("bob@example.com", "Bob"))
+        .await
+        .expect_err("locked SQLite file should fail with Busy");
+    assert!(
+        matches!(store_err, StoreError::Busy(_)),
+        "expected StoreError::Busy, got {store_err:?}"
+    );
+
+    // 2. Service login (which verifies the password then writes a session)
+    //    returns HTTP 503 service_unavailable.
+    let login_err = service
+        .login(&LoginInput {
+            login: "alice@example.com".to_owned(),
+            password: "correct horse battery staple".to_owned(),
+            session: String::new(),
+        })
+        .await
+        .expect_err("login under write lock should fail with 503");
+    assert_eq!(login_err.status, http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(login_err.code, "service_unavailable");
+
+    // 3. Direct HTTP handler (`serve_bytes`) surfaces the 503 status and code.
+    let req = http::Request::builder()
+        .method(http::Method::POST)
+        .uri("/auth/login")
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(superschematic_http_runtime::Bytes::from_static(
+            br#"{"login":"alice@example.com","password":"correct horse battery staple"}"#,
+        ))
+        .unwrap();
+    let resp = service.serve_bytes(OP_LOGIN, req, HashMap::new()).await;
+    assert_eq!(resp.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = serde_json::from_slice(resp.body()).unwrap();
+    assert_eq!(body["code"], "service_unavailable");
+
+    holder.execute_batch("ROLLBACK;").unwrap();
+}

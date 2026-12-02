@@ -40,6 +40,9 @@ pub enum StoreError {
     InvalidName { scalar: String, reason: String },
     /// A descriptor the store cannot be built from.
     Descriptor(String),
+    /// The database was busy or locked past its busy timeout (SQLite
+    /// `SQLITE_BUSY` / `SQLITE_LOCKED`, D58/D116): answered as 503.
+    Busy(Box<dyn std::error::Error + Send + Sync>),
     /// The database refused or failed a statement.
     Database(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -76,6 +79,7 @@ impl fmt::Display for StoreError {
                 write!(f, "identity: the name is not a {scalar}: {reason}")
             }
             StoreError::Descriptor(reason) => write!(f, "identity: descriptor: {reason}"),
+            StoreError::Busy(err) => write!(f, "identity: database busy: {err}"),
             StoreError::Database(err) => write!(f, "identity: {err}"),
         }
     }
@@ -84,7 +88,7 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            StoreError::Database(err) => Some(err.as_ref()),
+            StoreError::Busy(err) | StoreError::Database(err) => Some(err.as_ref()),
             _ => None,
         }
     }

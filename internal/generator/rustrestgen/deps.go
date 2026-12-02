@@ -565,10 +565,9 @@ func (o *APIOutput) ChecksEndUsers() bool {
 	return o.HasAuth && o.Identity == nil
 }
 
-// HandlersFields are the fields of Handlers: one per namespace, the
-// authenticator when the implementation establishes the end user, and the
-// webhook verifiers.
-func (o *APIOutput) HandlersFields() []string {
+// NonWebhookHandlersFields are the unconditional fields of Handlers (excluding
+// server-only webhook_verifiers).
+func (o *APIOutput) NonWebhookHandlersFields() []string {
 	var fields []string
 	for _, ns := range o.Namespaces {
 		fields = append(fields, rustutil.ToSnakeCase(ns))
@@ -576,6 +575,14 @@ func (o *APIOutput) HandlersFields() []string {
 	if o.ChecksEndUsers() {
 		fields = append(fields, "authenticator")
 	}
+	return fields
+}
+
+// HandlersFields are the fields of Handlers: one per namespace, the
+// authenticator when the implementation establishes the end user, and the
+// webhook verifiers.
+func (o *APIOutput) HandlersFields() []string {
+	fields := o.NonWebhookHandlersFields()
 	if len(o.WebhookProviders) > 0 {
 		fields = append(fields, "webhook_verifiers")
 	}
@@ -596,14 +603,14 @@ func (o *APIOutput) DepsUses() []string {
 	for _, ns := range o.Namespaces {
 		interfaces = append(interfaces, rustutil.ToPascalCase(ns)+"Implementation")
 	}
-	if len(o.WebhookProviders) > 0 {
-		interfaces = append(interfaces, "WebhookVerifier")
-	}
 	if o.HasDerivers() {
 		// The database's types, which type the derivers' methods (D74).
 		uses = append(uses, "use crate::"+DatabaseTypesModule+";")
 	}
 	uses = append(uses, rustutil.UseLine("crate::interfaces", interfaces))
+	if len(o.WebhookProviders) > 0 {
+		uses = append(uses, "#[cfg(feature = \"server\")]\nuse crate::interfaces::WebhookVerifier;")
+	}
 	if o.HasTraits() {
 		// The Jobs, Workers and derivers' traits, after crate's paths, as
 		// rustfmt orders them.

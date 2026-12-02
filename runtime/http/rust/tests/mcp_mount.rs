@@ -51,6 +51,7 @@ const fn operation(
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     }
 }
@@ -939,6 +940,7 @@ fn confirming_idempotent_tool_short_circuits_confirmation_on_replay() {
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     };
     let cancel_op = OperationInfo {
@@ -951,6 +953,7 @@ fn confirming_idempotent_tool_short_circuits_confirmation_on_replay() {
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     };
     let ops: &'static [OperationInfo] = Box::leak(Box::new([place_op, cancel_op]));

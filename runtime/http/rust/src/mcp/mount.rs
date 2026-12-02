@@ -17,29 +17,55 @@
 use super::{
     caller_of, check_route_tools, outcome_of, problem_of, serve, tool_request, CallGate,
     CallOutcome, ConfirmationStore, Confirmations, EndpointTool, Options, Problem, RouteTool,
-    ServerInfo, Tool, ToolError, ToolSet, MCP_MAX_BODY_BYTES, MCP_PATH,
+    ServerInfo, Tool, ToolError, ToolSet,
 };
-use crate::request_id::{request_id_of, request_ids};
-use crate::response::problem_body;
+#[cfg(feature = "server")]
+use super::{MCP_MAX_BODY_BYTES, MCP_PATH};
+use crate::handle::check_service_and_auth;
+#[cfg(feature = "server")]
+use crate::request_id::request_ids;
+use crate::request_id::{request_id_of, stamp_request_id};
+use crate::response::{error_bytes_response, problem_body};
+#[cfg(feature = "server")]
+use crate::{error_response, handle, RouteControls};
 use crate::{
-    error_response, handle, ApiError, Authenticator, OperationInfo, Principal, RouteControls,
-    ServiceAuthenticator, ServiceCaller, DEFAULT_OPENAPI_VERSION,
+    ApiError, Authenticator, OperationInfo, Principal, ServiceAuthenticator, ServiceCaller,
+    DEFAULT_OPENAPI_VERSION,
 };
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::body::Body;
+#[cfg(feature = "server")]
 use axum::extract::{MatchedPath, OriginalUri, Request, State};
+#[cfg(feature = "server")]
 use axum::middleware::{from_fn, Next};
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
 use axum::routing::post;
+#[cfg(feature = "server")]
 use axum::Router;
-use bytes::{Bytes, BytesMut};
-use http::header::WWW_AUTHENTICATE;
+use bytes::Bytes;
+#[cfg(feature = "server")]
+use bytes::BytesMut;
+use http::header::{ALLOW, WWW_AUTHENTICATE};
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
+#[cfg(feature = "server")]
 use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+
+/// A hostless async handler dispatching a whole `http::Request<Bytes>` to a
+/// whole `http::Response<Bytes>`.
+pub type BytesHandler = Arc<
+    dyn Fn(http::Request<Bytes>) -> Pin<Box<dyn Future<Output = http::Response<Bytes>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Computes the `WWW-Authenticate` header value to attach to a 401 response
 /// from the MCP endpoint (RFC 9728 section 5.1, #695).
@@ -231,9 +257,263 @@ impl PartialEq for EndpointOptions {
 
 impl Eq for EndpointOptions {}
 
+/// Shared configuration for mounting an MCP endpoint directly over
+/// [`BytesHandler`] callbacks with no axum router under it (D116).
+pub struct DirectMount<'a> {
+    pub api: &'a str,
+    pub version: &'a str,
+    pub requires_auth: bool,
+    pub tools: &'a str,
+    pub operations: &'a [OperationInfo],
+    pub routes: BytesHandler,
+    pub checks: Option<BytesHandler>,
+    pub manual_routes: bool,
+    pub authenticator: Option<Arc<dyn Authenticator>>,
+    pub service_authenticator: Option<Arc<dyn ServiceAuthenticator>>,
+}
+
+/// A built hostless MCP endpoint that serves `POST`, `GET` and `DELETE` on
+/// `/api/mcp` directly over `http::Request<Bytes>` -> `http::Response<Bytes>`.
+pub struct DirectEndpoint {
+    endpoint: Arc<Endpoint>,
+    requires_auth: bool,
+    service_authenticator: Option<Arc<dyn ServiceAuthenticator>>,
+    challenge: Option<ChallengeFn>,
+}
+
+impl DirectMount<'_> {
+    /// Builds a [`DirectEndpoint`] after validating the tool table, operations,
+    /// confirmation key and authenticator.
+    pub fn build(self, options: &EndpointOptions) -> Result<DirectEndpoint, String> {
+        let (endpoint, _) = build_endpoint(
+            self.api,
+            self.version,
+            self.requires_auth,
+            self.tools,
+            self.operations,
+            self.routes,
+            self.checks,
+            self.manual_routes,
+            self.authenticator,
+            options,
+        )?;
+        Ok(DirectEndpoint {
+            endpoint: Arc::new(endpoint),
+            requires_auth: self.requires_auth,
+            service_authenticator: self.service_authenticator,
+            challenge: options.challenge.clone(),
+        })
+    }
+}
+
+impl DirectEndpoint {
+    /// Answers a request to `/api/mcp` directly with no axum router.
+    pub async fn handle(&self, mut request: http::Request<Bytes>) -> http::Response<Bytes> {
+        let request_id = request_id_of(request.headers());
+        if let Ok(header) = HeaderValue::from_str(&request_id) {
+            request
+                .headers_mut()
+                .insert(crate::response::REQUEST_ID_HEADER, header);
+        }
+        if !matches!(
+            *request.method(),
+            Method::POST | Method::GET | Method::DELETE
+        ) {
+            let mut response = http::Response::new(Bytes::new());
+            *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+            response
+                .headers_mut()
+                .insert(ALLOW, HeaderValue::from_static("DELETE, GET, POST"));
+            return stamp_request_id(response, &request_id);
+        }
+        let (mut parts, body) = request.into_parts();
+        let challenge_header = self.challenge.as_ref().and_then(|f| f(&parts));
+        let auth_result = check_service_and_auth(
+            &parts,
+            self.service_authenticator.as_deref(),
+            None,
+            if self.requires_auth {
+                self.endpoint.authenticator.as_deref()
+            } else {
+                None
+            },
+            &[],
+            None,
+        )
+        .await;
+        let (service, principal) = match auth_result {
+            Ok(pair) => pair,
+            Err(err) => {
+                let mut response = error_bytes_response(err);
+                if response.status() == StatusCode::UNAUTHORIZED
+                    && !response.headers().contains_key(WWW_AUTHENTICATE)
+                {
+                    if let Some(value) = challenge_header
+                        .as_deref()
+                        .and_then(|v| HeaderValue::from_str(v).ok())
+                    {
+                        response.headers_mut().insert(WWW_AUTHENTICATE, value);
+                    }
+                }
+                return stamp_request_id(response, &request_id);
+            }
+        };
+        parts.extensions.remove::<Principal>();
+        parts.extensions.remove::<ServiceCaller>();
+        let request = http::Request::from_parts(parts, body);
+        let options = self
+            .endpoint
+            .server
+            .clone()
+            .with_caller(caller_of(
+                principal.as_ref().map(|p| p.subject.as_str()),
+                service.as_ref().map(|c| c.deployable.as_str()),
+            ))
+            .with_request_id(request_id.as_str());
+        let tools = RouterTools {
+            endpoint: &self.endpoint,
+            incoming: &request,
+            principal,
+            request_id: &request_id,
+        };
+        let mut response = serve(&request, &tools, &options).await;
+        if response.status() == StatusCode::UNAUTHORIZED
+            && !response.headers().contains_key(WWW_AUTHENTICATE)
+        {
+            if let Some(value) = challenge_header
+                .as_deref()
+                .and_then(|v| HeaderValue::from_str(v).ok())
+            {
+                response.headers_mut().insert(WWW_AUTHENTICATE, value);
+            }
+        }
+        stamp_request_id(response, &request_id)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_endpoint(
+    api: &str,
+    version: &str,
+    requires_auth: bool,
+    tools_json: &str,
+    operations: &[OperationInfo],
+    routes: BytesHandler,
+    checks: Option<BytesHandler>,
+    manual_routes: bool,
+    authenticator: Option<Arc<dyn Authenticator>>,
+    options: &EndpointOptions,
+) -> Result<(Endpoint, Option<Arc<dyn Authenticator>>), String> {
+    let tools: Vec<RouteTool> = serde_json::from_str(tools_json)
+        .map_err(|error| format!("the MCP tool table of {api} does not read: {error}"))?;
+    check_route_tools(&tools)?;
+    for extra in &options.tools {
+        let name = extra.tool().name;
+        if tools.iter().any(|tool| tool.tool.name == name) {
+            return Err(format!(
+                "MCP tool {name} of {api} is both a route's and the endpoint's own"
+            ));
+        }
+    }
+    let mut entries = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let operation = operations
+            .iter()
+            .find(|operation| {
+                tool.operation
+                    .strip_prefix(operation.namespace)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    == Some(operation.name)
+            })
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "MCP tool {} names operation {}, which the router of {api} does not have",
+                    tool.tool.name, tool.operation
+                )
+            })?;
+        let method = Method::from_bytes(operation.method.as_bytes()).map_err(|_| {
+            format!(
+                "MCP tool {}'s operation {} has the method {}, which is none",
+                tool.tool.name, tool.operation, operation.method
+            )
+        })?;
+        entries.push(Entry {
+            tool,
+            operation,
+            method,
+        });
+    }
+    let confirmations = match entries.iter().find(|entry| entry.tool.confirm) {
+        None => None,
+        Some(confirming) => {
+            let name = &confirming.tool.tool.name;
+            let key = options.confirmation_key.as_ref().ok_or_else(|| {
+                format!(
+                    "MCP tool {name} of {api} runs only once the person confirms it, so RouterOptions.mcp.confirmation_key is required: a random secret of at least 32 bytes, the same on every instance (D93)"
+                )
+            })?;
+            let refused = |error| format!("the MCP endpoint of {api}: {error}");
+            let mut confirmations = Confirmations::new(key.as_bytes())
+                .map_err(refused)?
+                .with_scope(api);
+            if let Some(seconds) = options.confirmation_ttl_seconds {
+                confirmations = confirmations.with_ttl_seconds(seconds).map_err(refused)?;
+            }
+            if let Some(store) = &options.confirmation_store {
+                confirmations = confirmations.with_store(Arc::clone(store));
+            }
+            Some(Arc::new(confirmations))
+        }
+    };
+    let version = match version {
+        "" => DEFAULT_OPENAPI_VERSION,
+        version => version,
+    };
+    let mut server = Options::new(
+        options
+            .server_info
+            .clone()
+            .unwrap_or_else(|| ServerInfo::new(api, version)),
+    );
+    if let Some(instructions) = options
+        .instructions
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        server = server.with_instructions(instructions);
+    }
+    if let Some(confirmations) = confirmations {
+        server = server.with_confirmations(confirmations);
+    }
+    let auth_for_controls = if requires_auth {
+        let auth = authenticator.as_ref().ok_or_else(|| {
+            format!("the MCP endpoint of {api} needs a caller, and its router has no authenticator")
+        })?;
+        Some(Arc::clone(auth))
+    } else {
+        None
+    };
+    Ok((
+        Endpoint {
+            api: api.to_owned(),
+            entries,
+            routes,
+            checks,
+            manual_routes,
+            authenticator,
+            call_gate: options.call_gate.clone(),
+            tools: options.tools.clone(),
+            server,
+        },
+        auth_for_controls,
+    ))
+}
+
 /// What a generated router says about its MCP endpoint, and what it hands
 /// it: the TypeScript runtime's `McpMount` with the router's parts beside
 /// it.
+#[cfg(feature = "server")]
 pub struct Mount<'a> {
     /// The API's name: the server's default name, the scope a confirmation
     /// is bound to, and the name in an unknown tool's error.
@@ -273,6 +553,15 @@ pub struct Mount<'a> {
     pub transport: bool,
 }
 
+#[cfg(feature = "server")]
+fn router_handler(router: Router) -> BytesHandler {
+    Arc::new(move |request| {
+        let router = router.clone();
+        Box::pin(async move { handle(&router, request).await })
+    })
+}
+
+#[cfg(feature = "server")]
 impl Mount<'_> {
     /// The router of the API's MCP endpoint: `POST /api/mcp`, and `GET` and
     /// `DELETE`, which answer 405, each behind the endpoint's controls.
@@ -288,90 +577,18 @@ impl Mount<'_> {
     /// argument, a tool that confirms with no confirmation key or a short
     /// one, and an endpoint that needs a caller with no authenticator.
     pub fn router(self, options: &EndpointOptions) -> Result<Router, String> {
-        let api = self.api;
-        let tools: Vec<RouteTool> = serde_json::from_str(self.tools)
-            .map_err(|error| format!("the MCP tool table of {api} does not read: {error}"))?;
-        check_route_tools(&tools)?;
-        for extra in &options.tools {
-            let name = extra.tool().name;
-            if tools.iter().any(|tool| tool.tool.name == name) {
-                return Err(format!(
-                    "MCP tool {name} of {api} is both a route's and the endpoint's own"
-                ));
-            }
-        }
-        let mut entries = Vec::with_capacity(tools.len());
-        for tool in tools {
-            let operation = self
-                .operations
-                .iter()
-                .find(|operation| {
-                    tool.operation
-                        .strip_prefix(operation.namespace)
-                        .and_then(|rest| rest.strip_prefix('.'))
-                        == Some(operation.name)
-                })
-                .copied()
-                .ok_or_else(|| {
-                    format!(
-                        "MCP tool {} names operation {}, which the router of {api} does not have",
-                        tool.tool.name, tool.operation
-                    )
-                })?;
-            let method = Method::from_bytes(operation.method.as_bytes()).map_err(|_| {
-                format!(
-                    "MCP tool {}'s operation {} has the method {}, which is none",
-                    tool.tool.name, tool.operation, operation.method
-                )
-            })?;
-            entries.push(Entry {
-                tool,
-                operation,
-                method,
-            });
-        }
-        let confirmations = match entries.iter().find(|entry| entry.tool.confirm) {
-            None => None,
-            Some(confirming) => {
-                let name = &confirming.tool.tool.name;
-                let key = options.confirmation_key.as_ref().ok_or_else(|| {
-                    format!(
-                        "MCP tool {name} of {api} runs only once the person confirms it, so RouterOptions.mcp.confirmation_key is required: a random secret of at least 32 bytes, the same on every instance (D93)"
-                    )
-                })?;
-                let refused = |error| format!("the MCP endpoint of {api}: {error}");
-                let mut confirmations = Confirmations::new(key.as_bytes())
-                    .map_err(refused)?
-                    .with_scope(api);
-                if let Some(seconds) = options.confirmation_ttl_seconds {
-                    confirmations = confirmations.with_ttl_seconds(seconds).map_err(refused)?;
-                }
-                if let Some(store) = &options.confirmation_store {
-                    confirmations = confirmations.with_store(Arc::clone(store));
-                }
-                Some(Arc::new(confirmations))
-            }
-        };
-        let version = match self.version {
-            "" => DEFAULT_OPENAPI_VERSION,
-            version => version,
-        };
-        let mut server = Options::new(
-            options
-                .server_info
-                .clone()
-                .unwrap_or_else(|| ServerInfo::new(api, version)),
-        );
-        if let Some(instructions) = options
-            .instructions
-            .as_deref()
-            .filter(|text| !text.is_empty())
-        {
-            server = server.with_instructions(instructions);
-        }
-        if let Some(confirmations) = confirmations {
-            server = server.with_confirmations(confirmations);
-        }
+        let (endpoint, auth_for_controls) = build_endpoint(
+            self.api,
+            self.version,
+            self.requires_auth,
+            self.tools,
+            self.operations,
+            router_handler(self.routes),
+            self.checks.map(router_handler),
+            self.manual_routes,
+            self.authenticator,
+            options,
+        )?;
 
         // The endpoint's own controls, in a route's order: its rate limit,
         // the service step, the caller a route of the API needs, then its
@@ -383,28 +600,13 @@ impl Mount<'_> {
         if let Some(authenticator) = &self.service_authenticator {
             controls = controls.identify_service(Arc::clone(authenticator));
         }
-        if self.requires_auth {
-            let authenticator = self.authenticator.as_ref().ok_or_else(|| {
-                format!(
-                    "the MCP endpoint of {api} needs a caller, and its router has no authenticator"
-                )
-            })?;
-            controls = controls.authorize(Arc::clone(authenticator), &[]);
+        if let Some(authenticator) = auth_for_controls {
+            controls = controls.authorize(authenticator, &[]);
         }
         if let Some(seconds) = options.timeout_seconds.filter(|seconds| *seconds > 0) {
             controls = controls.timeout_seconds(seconds);
         }
-        let endpoint = Arc::new(Endpoint {
-            api: api.to_owned(),
-            entries,
-            routes: self.routes,
-            checks: self.checks,
-            manual_routes: self.manual_routes,
-            authenticator: self.authenticator,
-            call_gate: options.call_gate.clone(),
-            tools: options.tools.clone(),
-            server,
-        });
+        let endpoint = Arc::new(endpoint);
         let route = controls.apply(post(answer).get(answer).delete(answer));
         let mut router = Router::new().route(MCP_PATH, route).with_state(endpoint);
         if let Some(challenge) = options.challenge.clone() {
@@ -443,8 +645,8 @@ struct Entry {
 struct Endpoint {
     api: String,
     entries: Vec<Entry>,
-    routes: Router,
-    checks: Option<Router>,
+    routes: BytesHandler,
+    checks: Option<BytesHandler>,
     manual_routes: bool,
     authenticator: Option<Arc<dyn Authenticator>>,
     // What holds each call before its route runs (D158).
@@ -458,6 +660,7 @@ struct Endpoint {
 
 // answer serves one request to the endpoint, as the caller its controls
 // established.
+#[cfg(feature = "server")]
 async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
     // What the endpoint's own route put on the request is no part of a
@@ -493,6 +696,7 @@ async fn answer(State(endpoint): State<Arc<Endpoint>>, request: Request) -> Resp
 
 // read_capped reads a body up to limit bytes and one frame past it, which
 // the transport then refuses as too large without the rest being read.
+#[cfg(feature = "server")]
 async fn read_capped(mut body: Body, limit: usize) -> Result<Bytes, axum::Error> {
     let mut read = BytesMut::new();
     while let Some(frame) = body.frame().await {
@@ -625,7 +829,7 @@ impl ToolSet for RouterTools<'_> {
             request.extensions_mut().insert(crate::McpGated);
         }
         let path = request.uri().path().to_owned();
-        let response = handle(&self.endpoint.routes, request).await;
+        let response = (self.endpoint.routes)(request).await;
         Ok(outcome_of(&response, self.request_id, &path))
     }
 
@@ -656,7 +860,7 @@ impl ToolSet for RouterTools<'_> {
             return Ok(None);
         };
         let path = request.uri().path().to_owned();
-        let response = handle(checks, request).await;
+        let response = (checks)(request).await;
         if response
             .headers()
             .get(crate::idempotency::REPLAY_HEADER)
@@ -669,10 +873,19 @@ impl ToolSet for RouterTools<'_> {
     }
 }
 
+/// Whole-response equivalent of [`reached`] (204 No Content) for hostless
+/// direct route checks.
+pub fn reached_bytes() -> http::Response<Bytes> {
+    let mut response = http::Response::new(Bytes::new());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    response
+}
+
 /// What a route's check answers a request nothing refused (D98): it would
 /// reach the implementation. A generated router's check of a route runs
 /// the route's controls but its rate limit, then its decoding, and answers
 /// this in the implementation's place.
+#[cfg(feature = "server")]
 pub fn reached() -> Response {
     http::StatusCode::NO_CONTENT.into_response()
 }

@@ -11,24 +11,37 @@
 //! the host's: the listener, TLS, the body's limit, timeouts, rate limits,
 //! CORS and draining ([`crate::RouterOptions::transport`]).
 
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
+#[cfg(feature = "server")]
 use axum::body::Body;
+#[cfg(feature = "server")]
 use axum::Router;
 use bytes::Bytes;
-use http::{Request, Response};
+use http::header::ALLOW;
+use http::request::Parts;
+#[cfg(feature = "server")]
+use http::Request;
+use http::{HeaderValue, Method, Response, StatusCode};
+#[cfg(feature = "server")]
 use http_body_util::BodyExt;
+#[cfg(feature = "server")]
 use tower_service::Service;
 
 use crate::error::ApiError;
+#[cfg(feature = "server")]
 use crate::response::{problem_body, PROBLEM_CONTENT_TYPE};
+use crate::{Authenticator, Principal, ServiceAuthenticator, ServiceCaller, ServiceClause};
 
 /// Answers `request` through `router`, with no transport under either:
 /// the request's body is read already, and the response's is whole.
+#[cfg(feature = "server")]
 pub async fn handle(router: &Router, request: Request<Bytes>) -> Response<Bytes> {
     let mut router = router.clone();
     let request = request.map(Body::from);
@@ -47,7 +60,47 @@ pub async fn handle(router: &Router, request: Request<Bytes>) -> Response<Bytes>
     }
 }
 
+/// Runs an axum route middleware (such as a `WebhookVerifier`) around a
+/// direct `Request<Bytes> -> Response<Bytes>` handler, returning a whole
+/// `Response<Bytes>`.
+#[cfg(feature = "server")]
+pub async fn run_axum_middleware<M, MFut, H, HFut>(
+    middleware: M,
+    handler: H,
+    request: Request<Bytes>,
+) -> Response<Bytes>
+where
+    M: Fn(axum::extract::Request, axum::middleware::Next) -> MFut + Clone + Send + Sync + 'static,
+    MFut: Future<Output = axum::response::Response> + Send + 'static,
+    H: Fn(Request<Bytes>) -> HFut + Clone + Send + Sync + 'static,
+    HFut: Future<Output = Response<Bytes>> + Send + 'static,
+{
+    let inner = move |req: axum::extract::Request| {
+        let handler = handler.clone();
+        async move {
+            let (parts, body) = req.into_parts();
+            let bytes = match body.collect().await {
+                Ok(collected) => collected.to_bytes(),
+                Err(err) => {
+                    return problem(&ApiError::bad_request(format!(
+                        "The request body could not be read: {err}"
+                    )))
+                    .map(Body::from);
+                }
+            };
+            handler(Request::from_parts(parts, bytes))
+                .await
+                .map(Body::from)
+        }
+    };
+    let router = Router::new()
+        .fallback(inner)
+        .layer(axum::middleware::from_fn(middleware));
+    handle(&router, request).await
+}
+
 /// A problem as a whole response, for an answer the router did not write.
+#[cfg(feature = "server")]
 fn problem(err: &ApiError) -> Response<Bytes> {
     let body = problem_body(err, None).to_string();
     let mut response = Response::new(Bytes::from(body));
@@ -56,6 +109,211 @@ fn problem(err: &ApiError) -> Response<Bytes> {
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static(PROBLEM_CONTENT_TYPE),
     );
+    response
+}
+
+/// Result of matching a request's method and path against a table of routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteMatch<T> {
+    /// A route matched both path and method.
+    Matched {
+        handler: T,
+        params: HashMap<String, String>,
+    },
+    /// The path matched one or more routes, but none accept the request method.
+    MethodNotAllowed { allow: String },
+    /// No route pattern matched the path.
+    NotFound,
+}
+
+/// Matches a single OpenAPI/axum path pattern (using `{name}` segments) against
+/// a raw request path, returning raw captured segment values on a match.
+pub fn match_route_path(pattern: &str, path: &str) -> Option<HashMap<String, String>> {
+    let mut pattern_segments = pattern.split('/');
+    let mut path_segments = path.split('/');
+    let mut params = HashMap::new();
+    loop {
+        match (pattern_segments.next(), path_segments.next()) {
+            (None, None) => return Some(params),
+            (Some(pat), Some(actual)) => {
+                if let Some(name) = pat.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    if name.is_empty() || actual.is_empty() {
+                        return None;
+                    }
+                    params.insert(name.to_owned(), actual.to_owned());
+                } else if pat != actual {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Compares two matching path patterns of equal segment count, preferring
+/// static segments over `{param}` captures left-to-right (matching axum/matchit).
+fn compare_pattern_specificity(a: &str, b: &str) -> Ordering {
+    for (seg_a, seg_b) in a.split('/').zip(b.split('/')) {
+        let a_static = !(seg_a.starts_with('{') && seg_a.ends_with('}'));
+        let b_static = !(seg_b.starts_with('{') && seg_b.ends_with('}'));
+        match (a_static, b_static) {
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            _ => {}
+        }
+    }
+    Ordering::Equal
+}
+
+/// Matches `(method, path)` against `(route_method, pattern, handler)` entries,
+/// preferring static segments over parameter captures, supporting `HEAD` on
+/// `GET` routes, and returning `MethodNotAllowed` with `Allow` when the path
+/// matches another method.
+pub fn match_route<T: Copy>(
+    routes: &[(&str, &str, T)],
+    method: &Method,
+    path: &str,
+) -> RouteMatch<T> {
+    let mut best_pattern: Option<&str> = None;
+    let mut best_matches: Vec<(&str, T, HashMap<String, String>)> = Vec::new();
+    for &(route_method, pattern, handler) in routes {
+        let Some(params) = match_route_path(pattern, path) else {
+            continue;
+        };
+        match best_pattern {
+            None => {
+                best_pattern = Some(pattern);
+                best_matches.push((route_method, handler, params));
+            }
+            Some(current) => match compare_pattern_specificity(pattern, current) {
+                Ordering::Greater => {
+                    best_pattern = Some(pattern);
+                    best_matches.clear();
+                    best_matches.push((route_method, handler, params));
+                }
+                Ordering::Equal => {
+                    best_matches.push((route_method, handler, params));
+                }
+                Ordering::Less => {}
+            },
+        }
+    }
+    if best_matches.is_empty() {
+        return RouteMatch::NotFound;
+    }
+    let req_method = method.as_str();
+    if let Some((_, handler, params)) = best_matches
+        .iter()
+        .find(|(m, _, _)| m.eq_ignore_ascii_case(req_method))
+    {
+        return RouteMatch::Matched {
+            handler: *handler,
+            params: params.clone(),
+        };
+    }
+    if *method == Method::HEAD {
+        if let Some((_, handler, params)) = best_matches
+            .iter()
+            .find(|(m, _, _)| m.eq_ignore_ascii_case("GET"))
+        {
+            return RouteMatch::Matched {
+                handler: *handler,
+                params: params.clone(),
+            };
+        }
+    }
+    let mut allowed: BTreeSet<String> = BTreeSet::new();
+    for (m, _, _) in &best_matches {
+        let upper = m.to_ascii_uppercase();
+        if upper == "GET" {
+            allowed.insert("HEAD".to_owned());
+        }
+        allowed.insert(upper);
+    }
+    RouteMatch::MethodNotAllowed {
+        allow: allowed.into_iter().collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// Validates that `path` is valid percent-encoding and percent-decodes each
+/// captured path parameter exactly once, refusing bad escapes or invalid UTF-8
+/// with 400.
+pub fn decode_path_captures(
+    path: &str,
+    raw: HashMap<String, String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    if !crate::path::path_is_percent_encoded(path) {
+        return Err(ApiError::bad_request(
+            "The request path is not valid percent-encoding",
+        ));
+    }
+    let mut decoded = HashMap::with_capacity(raw.len());
+    for (key, value) in raw {
+        let Some(value) = crate::path::percent_decode(&value) else {
+            return Err(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ));
+        };
+        decoded.insert(key, value);
+    }
+    Ok(decoded)
+}
+
+/// Runs a route's service step and end-user authentication/authorization step
+/// directly against `parts`, without an axum middleware stack (D37, D116).
+pub async fn check_service_and_auth(
+    parts: &Parts,
+    service_auth: Option<&dyn ServiceAuthenticator>,
+    service_clause: Option<ServiceClause>,
+    user_auth: Option<&dyn Authenticator>,
+    required_permissions: &[&str],
+    operation: Option<&str>,
+) -> Result<(Option<ServiceCaller>, Option<Principal>), ApiError> {
+    let service_caller = match service_auth {
+        Some(authenticator) => authenticator.authenticate(parts).await?,
+        None => None,
+    };
+    let admitted_by_service = match service_clause {
+        Some(clause) => crate::service_auth::service_step(
+            clause.mode,
+            clause.from,
+            service_caller.as_ref(),
+            user_auth.is_some(),
+        )?,
+        None => false,
+    };
+    let principal = if let (Some(authenticator), false) = (user_auth, admitted_by_service) {
+        let principal = authenticator.authenticate(parts).await?;
+        if let Some(operation) = operation {
+            authenticator
+                .called(principal.as_ref(), operation, &parts.method)
+                .await?;
+        }
+        let required: Vec<String> = required_permissions
+            .iter()
+            .map(|permission| (*permission).to_owned())
+            .collect();
+        Some(crate::auth::admit(authenticator, principal, &required)?)
+    } else {
+        None
+    };
+    Ok((service_caller, principal))
+}
+
+/// Empty 404 Not Found response matching axum's default fallback.
+pub fn not_found_response() -> Response<Bytes> {
+    let mut response = Response::new(Bytes::new());
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+/// Empty 405 Method Not Allowed response with an `Allow` header matching axum.
+pub fn method_not_allowed_response(allow: &str) -> Response<Bytes> {
+    let mut response = Response::new(Bytes::new());
+    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    if let Ok(value) = HeaderValue::from_str(allow) {
+        response.headers_mut().insert(ALLOW, value);
+    }
     response
 }
 
@@ -95,22 +353,55 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::{get, post};
-    use http::StatusCode;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Mutex};
+
+    struct OneshotState<T> {
+        value: Option<T>,
+        waker: Option<Waker>,
+    }
+
+    struct OneshotFuture<T> {
+        state: Arc<Mutex<OneshotState<T>>>,
+        started: Option<mpsc::Sender<()>>,
+    }
+
+    impl<T> Future for OneshotFuture<T> {
+        type Output = T;
+
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut guard = self.state.lock().unwrap();
+            if let Some(value) = guard.value.take() {
+                return Poll::Ready(value);
+            }
+            guard.waker = Some(cx.waker().clone());
+            drop(guard);
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+            }
+            Poll::Pending
+        }
+    }
 
     #[test]
     fn block_on_runs_a_future_that_is_woken_from_another_thread() {
-        let (sender, receiver) = tokio::sync::oneshot::channel::<u32>();
+        let state = Arc::new(Mutex::new(OneshotState::<u32> {
+            value: None,
+            waker: None,
+        }));
         let (started, wait) = mpsc::channel::<()>();
+        let worker_state = Arc::clone(&state);
         let worker = thread::spawn(move || {
             wait.recv().expect("the future is polled");
             thread::sleep(std::time::Duration::from_millis(20));
-            sender.send(7).expect("the receiver waits");
+            let mut guard = worker_state.lock().unwrap();
+            guard.value = Some(7);
+            if let Some(waker) = guard.waker.take() {
+                waker.wake();
+            }
         });
-        let value = block_on(async move {
-            started.send(()).expect("the worker waits");
-            receiver.await.expect("a value")
+        let value = block_on(OneshotFuture {
+            state,
+            started: Some(started),
         });
         assert_eq!(value, 7);
         worker.join().expect("the worker ends");
@@ -118,7 +409,74 @@ mod tests {
     }
 
     #[test]
+    fn match_route_prefers_static_segments_handles_head_and_reports_405() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Op {
+            List,
+            Create,
+            Summary,
+            Get,
+        }
+        let routes = [
+            ("GET", "/api/items", Op::List),
+            ("POST", "/api/items", Op::Create),
+            ("GET", "/api/items/{id}", Op::Get),
+            ("GET", "/api/items/summary", Op::Summary),
+        ];
+
+        assert_eq!(
+            match_route(&routes, &Method::GET, "/api/items/summary"),
+            RouteMatch::Matched {
+                handler: Op::Summary,
+                params: HashMap::new(),
+            }
+        );
+        assert_eq!(
+            match_route(&routes, &Method::GET, "/api/items/abc%20123"),
+            RouteMatch::Matched {
+                handler: Op::Get,
+                params: HashMap::from([("id".to_owned(), "abc%20123".to_owned())]),
+            }
+        );
+        assert_eq!(
+            match_route(&routes, &Method::HEAD, "/api/items"),
+            RouteMatch::Matched {
+                handler: Op::List,
+                params: HashMap::new(),
+            }
+        );
+        assert_eq!(
+            match_route(&routes, &Method::DELETE, "/api/items"),
+            RouteMatch::MethodNotAllowed {
+                allow: "GET, HEAD, POST".to_owned(),
+            }
+        );
+        assert_eq!(
+            match_route(&routes, &Method::GET, "/api/items/"),
+            RouteMatch::NotFound
+        );
+        assert_eq!(
+            match_route(&routes, &Method::GET, "/api/missing"),
+            RouteMatch::NotFound
+        );
+    }
+
+    #[test]
+    fn decode_path_captures_decodes_valid_escapes_and_refuses_bad_ones() {
+        let raw = HashMap::from([("id".to_owned(), "caf%C3%A9%2F1".to_owned())]);
+        let decoded = decode_path_captures("/api/items/caf%C3%A9%2F1", raw).unwrap();
+        assert_eq!(decoded.get("id").map(String::as_str), Some("caf\u{00e9}/1"));
+
+        let bad = HashMap::from([("id".to_owned(), "%ZZ".to_owned())]);
+        let err = decode_path_captures("/api/items/%ZZ", bad).unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
     fn handle_answers_a_whole_request_with_a_whole_response() {
+        use axum::routing::{get, post};
+
         let router = Router::new()
             .route("/api/ping", get(|| async { "pong" }))
             .route(

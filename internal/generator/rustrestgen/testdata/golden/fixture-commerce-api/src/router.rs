@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -51,6 +69,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -60,6 +79,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -150,7 +170,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -182,6 +202,28 @@ impl CheckoutHoldsHoldsListHoldsArgs {
     }
 }
 
+async fn run_checkout_holds_holds_list_holds(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: CheckoutHoldsHoldsListHoldsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Checkout's Holds listHolds, a Holds (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::CheckoutHoldsListHoldsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Checkout",
+        &args.id,
+        "Holds",
+        "listHolds",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_checkout_holds_holds_list_holds(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -235,19 +277,83 @@ async fn handle_checkout_holds_holds_list_holds(
     {
         return response;
     }
-    // Checkout's Holds listHolds, a Holds (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::CheckoutHoldsListHoldsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Checkout",
-        &args.id,
-        "Holds",
-        "listHolds",
-        &Value::Object(Default::default()),
+    run_checkout_holds_holds_list_holds(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_checkout_holds_holds_list_holds(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("holdsListHolds"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_checkout_holds_holds_list_holds(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/checkout/{id}/holds/list-holds".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "checkout-holds.holdsListHolds",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_checkout_holds_holds_list_holds(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of checkout-holds.holdsRetakeHolds in the order the TypeScript
@@ -269,6 +375,28 @@ impl CheckoutHoldsHoldsRetakeHoldsArgs {
     }
 }
 
+async fn run_checkout_holds_holds_retake_holds(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: CheckoutHoldsHoldsRetakeHoldsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Checkout's Holds retakeHolds, a Holds (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::CheckoutHoldsRetakeHoldsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Checkout",
+        &args.id,
+        "Holds",
+        "retakeHolds",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_checkout_holds_holds_retake_holds(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -322,19 +450,83 @@ async fn handle_checkout_holds_holds_retake_holds(
     {
         return response;
     }
-    // Checkout's Holds retakeHolds, a Holds (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::CheckoutHoldsRetakeHoldsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Checkout",
-        &args.id,
-        "Holds",
-        "retakeHolds",
-        &Value::Object(Default::default()),
+    run_checkout_holds_holds_retake_holds(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_checkout_holds_holds_retake_holds(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("holdsRetakeHolds"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_checkout_holds_holds_retake_holds(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/checkout/{id}/holds/retake-holds".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "checkout-holds.holdsRetakeHolds",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_checkout_holds_holds_retake_holds(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of checkout-holds.statusTransition in the order the TypeScript
@@ -358,6 +550,28 @@ impl CheckoutHoldsStatusTransitionArgs {
     }
 }
 
+async fn run_checkout_holds_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: CheckoutHoldsStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Checkout's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::CheckoutStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Checkout",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_checkout_holds_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -423,19 +637,91 @@ async fn handle_checkout_holds_status_transition(
     {
         return response;
     }
-    // Checkout's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::CheckoutStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Checkout",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_checkout_holds_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_checkout_holds_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_checkout_holds_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/checkout/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "checkout-holds.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_checkout_holds_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockAdjustStock in the order the TypeScript
@@ -459,6 +745,28 @@ impl InventoryStockStockAdjustStockArgs {
     }
 }
 
+async fn run_inventory_stock_stock_adjust_stock(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockAdjustStockArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock adjustStock, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockAdjustStockResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "adjustStock",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_adjust_stock(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -524,19 +832,91 @@ async fn handle_inventory_stock_stock_adjust_stock(
     {
         return response;
     }
-    // Inventory's Stock adjustStock, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockAdjustStockResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "adjustStock",
-        &args.input,
+    run_inventory_stock_stock_adjust_stock(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_adjust_stock(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockAdjustStock"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_adjust_stock(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/adjust-stock".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockAdjustStock",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_adjust_stock(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockCheckHold in the order the TypeScript
@@ -560,6 +940,28 @@ impl InventoryStockStockCheckHoldArgs {
     }
 }
 
+async fn run_inventory_stock_stock_check_hold(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockCheckHoldArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock checkHold, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockCheckHoldResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "checkHold",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_check_hold(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -625,19 +1027,91 @@ async fn handle_inventory_stock_stock_check_hold(
     {
         return response;
     }
-    // Inventory's Stock checkHold, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockCheckHoldResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "checkHold",
-        &args.input,
+    run_inventory_stock_stock_check_hold(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_check_hold(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockCheckHold"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_check_hold(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/check-hold".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockCheckHold",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_check_hold(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockCommitFor in the order the TypeScript
@@ -661,6 +1135,28 @@ impl InventoryStockStockCommitForArgs {
     }
 }
 
+async fn run_inventory_stock_stock_commit_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockCommitForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock commitFor, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockCommitForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "commitFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_commit_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -726,19 +1222,91 @@ async fn handle_inventory_stock_stock_commit_for(
     {
         return response;
     }
-    // Inventory's Stock commitFor, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockCommitForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "commitFor",
-        &args.input,
+    run_inventory_stock_stock_commit_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_commit_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockCommitFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_commit_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/commit-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockCommitFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_commit_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockCountStock in the order the TypeScript
@@ -762,6 +1330,28 @@ impl InventoryStockStockCountStockArgs {
     }
 }
 
+async fn run_inventory_stock_stock_count_stock(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockCountStockArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock countStock, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockCountStockResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "countStock",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_count_stock(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -827,19 +1417,91 @@ async fn handle_inventory_stock_stock_count_stock(
     {
         return response;
     }
-    // Inventory's Stock countStock, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockCountStockResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "countStock",
-        &args.input,
+    run_inventory_stock_stock_count_stock(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_count_stock(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockCountStock"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_count_stock(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/count-stock".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockCountStock",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_count_stock(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockHoldFor in the order the TypeScript
@@ -863,6 +1525,28 @@ impl InventoryStockStockHoldForArgs {
     }
 }
 
+async fn run_inventory_stock_stock_hold_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockHoldForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock holdFor, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockHoldForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "holdFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_hold_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -928,19 +1612,91 @@ async fn handle_inventory_stock_stock_hold_for(
     {
         return response;
     }
-    // Inventory's Stock holdFor, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockHoldForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "holdFor",
-        &args.input,
+    run_inventory_stock_stock_hold_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_hold_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockHoldFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_hold_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/hold-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockHoldFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_hold_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockListStockMovements in the order the TypeScript
@@ -964,6 +1720,28 @@ impl InventoryStockStockListStockMovementsArgs {
     }
 }
 
+async fn run_inventory_stock_stock_list_stock_movements(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockListStockMovementsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock listStockMovements, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockListStockMovementsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "listStockMovements",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_list_stock_movements(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1029,19 +1807,91 @@ async fn handle_inventory_stock_stock_list_stock_movements(
     {
         return response;
     }
-    // Inventory's Stock listStockMovements, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockListStockMovementsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "listStockMovements",
-        &args.input,
+    run_inventory_stock_stock_list_stock_movements(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_list_stock_movements(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockListStockMovements"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_list_stock_movements(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/list-stock-movements".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockListStockMovements",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_list_stock_movements(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockReceiveStock in the order the TypeScript
@@ -1065,6 +1915,28 @@ impl InventoryStockStockReceiveStockArgs {
     }
 }
 
+async fn run_inventory_stock_stock_receive_stock(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockReceiveStockArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock receiveStock, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockReceiveStockResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "receiveStock",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_receive_stock(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1130,19 +2002,91 @@ async fn handle_inventory_stock_stock_receive_stock(
     {
         return response;
     }
-    // Inventory's Stock receiveStock, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockReceiveStockResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "receiveStock",
-        &args.input,
+    run_inventory_stock_stock_receive_stock(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_receive_stock(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockReceiveStock"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_receive_stock(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/receive-stock".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockReceiveStock",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_receive_stock(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockReleaseFor in the order the TypeScript
@@ -1166,6 +2110,28 @@ impl InventoryStockStockReleaseForArgs {
     }
 }
 
+async fn run_inventory_stock_stock_release_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockReleaseForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock releaseFor, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockReleaseForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "releaseFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_release_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1231,19 +2197,91 @@ async fn handle_inventory_stock_stock_release_for(
     {
         return response;
     }
-    // Inventory's Stock releaseFor, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockReleaseForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "releaseFor",
-        &args.input,
+    run_inventory_stock_stock_release_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_release_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockReleaseFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_release_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/release-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockReleaseFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_release_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of inventory-stock.stockReturnFor in the order the TypeScript
@@ -1267,6 +2305,28 @@ impl InventoryStockStockReturnForArgs {
     }
 }
 
+async fn run_inventory_stock_stock_return_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: InventoryStockStockReturnForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Inventory's Stock returnFor, a Stock (D103): the behaviors' core
+    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
+    let result: Result<types::InventoryStockReturnForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Inventory",
+        &args.id,
+        "Stock",
+        "returnFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_inventory_stock_stock_return_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1332,19 +2392,162 @@ async fn handle_inventory_stock_stock_return_for(
     {
         return response;
     }
-    // Inventory's Stock returnFor, a Stock (D103): the behaviors' core
-    // runs it on a transaction of fixture-commerce-db's pool, as the request's caller.
-    let result: Result<types::InventoryStockReturnForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Inventory",
-        &args.id,
-        "Stock",
-        "returnFor",
-        &args.input,
+    run_inventory_stock_stock_return_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_inventory_stock_stock_return_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("stockReturnFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_inventory_stock_stock_return_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/inventory/{id}/stock/return-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "inventory-stock.stockReturnFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_inventory_stock_stock_return_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/checkout/{id}/holds/list-holds", DirectRoute::Op0),
+    ("POST", "/api/checkout/{id}/holds/retake-holds", DirectRoute::Op1),
+    ("POST", "/api/checkout/{id}/status/transition", DirectRoute::Op2),
+    ("POST", "/api/inventory/{id}/stock/adjust-stock", DirectRoute::Op3),
+    ("POST", "/api/inventory/{id}/stock/check-hold", DirectRoute::Op4),
+    ("POST", "/api/inventory/{id}/stock/commit-for", DirectRoute::Op5),
+    ("POST", "/api/inventory/{id}/stock/count-stock", DirectRoute::Op6),
+    ("POST", "/api/inventory/{id}/stock/hold-for", DirectRoute::Op7),
+    ("POST", "/api/inventory/{id}/stock/list-stock-movements", DirectRoute::Op8),
+    ("POST", "/api/inventory/{id}/stock/receive-stock", DirectRoute::Op9),
+    ("POST", "/api/inventory/{id}/stock/release-for", DirectRoute::Op10),
+    ("POST", "/api/inventory/{id}/stock/return-for", DirectRoute::Op11),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_checkout_holds_holds_list_holds(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_checkout_holds_holds_retake_holds(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_checkout_holds_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_inventory_stock_stock_adjust_stock(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_inventory_stock_stock_check_hold(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_inventory_stock_stock_commit_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_inventory_stock_stock_count_stock(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_inventory_stock_stock_hold_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_inventory_stock_stock_list_stock_movements(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_inventory_stock_stock_receive_stock(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_inventory_stock_stock_release_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_inventory_stock_stock_return_for(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1353,8 +2556,8 @@ async fn handle_inventory_stock_stock_return_for(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1368,7 +2571,8 @@ async fn handle_inventory_stock_stock_return_for(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1390,17 +2594,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-commerce-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

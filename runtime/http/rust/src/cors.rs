@@ -27,16 +27,25 @@
 //! ```
 
 use std::collections::BTreeMap;
+#[cfg(feature = "server")]
 use std::convert::Infallible;
+#[cfg(feature = "server")]
 use std::future::Future;
+#[cfg(feature = "server")]
 use std::pin::Pin;
+#[cfg(feature = "server")]
 use std::sync::Arc;
+#[cfg(feature = "server")]
 use std::task::{Context, Poll};
 
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
 use http::header::{ACCESS_CONTROL_REQUEST_METHOD, ORIGIN};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+#[cfg(feature = "server")]
+use http::StatusCode;
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 
 use crate::stackconfig;
 use crate::OperationInfo;
@@ -314,17 +323,20 @@ impl Api {
 /// itself. A preflight from an origin the policy does not list is one of
 /// those, which the router answers, through the identity runtime's CORS for
 /// a trusted origin. A request no API takes reaches the router as it is.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct SiteCorsLayer {
     apis: Arc<[Api]>,
 }
 
+#[cfg(feature = "server")]
 impl SiteCorsLayer {
     pub fn new(apis: Vec<Api>) -> Self {
         SiteCorsLayer { apis: apis.into() }
     }
 }
 
+#[cfg(feature = "server")]
 impl<S> tower_layer::Layer<S> for SiteCorsLayer {
     type Service = SiteCors<S>;
 
@@ -337,12 +349,14 @@ impl<S> tower_layer::Layer<S> for SiteCorsLayer {
 }
 
 /// The service [`SiteCorsLayer`] wraps a router's in.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct SiteCors<S> {
     inner: S,
     apis: Arc<[Api]>,
 }
 
+#[cfg(feature = "server")]
 impl<S> tower_service::Service<Request> for SiteCors<S>
 where
     S: tower_service::Service<Request, Response = Response, Error = Infallible>
@@ -379,6 +393,7 @@ where
     }
 }
 
+#[cfg(feature = "server")]
 impl<S> SiteCors<S> {
     /// The decision of the API that takes `request`, or `None` for a
     /// request without an `Origin` or one no API takes.
@@ -401,6 +416,7 @@ impl<S> SiteCors<S> {
 /// Sets a decision's headers on an answer: each in place of what is there
 /// for the answer the layer makes, and only where the router set none on
 /// one it made, so a CORS check of the API's own keeps its answer.
+#[cfg(feature = "server")]
 fn set_headers(headers: &mut HeaderMap, decided: &BTreeMap<&'static str, String>, replace: bool) {
     for (name, value) in decided {
         let (Ok(name), Ok(value)) = (
@@ -420,9 +436,13 @@ fn set_headers(headers: &mut HeaderMap, decided: &BTreeMap<&'static str, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "server")]
     use axum::body::Body;
+    #[cfg(feature = "server")]
     use axum::routing::{get, post};
+    #[cfg(feature = "server")]
     use axum::Router;
+    #[cfg(feature = "server")]
     use tower::ServiceExt;
 
     fn operation(method: &'static str, path: &'static str) -> OperationInfo {
@@ -436,6 +456,7 @@ mod tests {
             require_ownership: false,
             manual: false,
             rate_limit: None,
+            body_limit: None,
             service: None,
         }
     }
@@ -499,6 +520,7 @@ mod tests {
         assert_eq!(policy.origins, ["https://a.dev"]);
     }
 
+    #[cfg(feature = "server")]
     async fn send(
         app: &Router,
         method: &str,
@@ -519,6 +541,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(feature = "server")]
     fn allowed(response: &Response) -> Option<&str> {
         response
             .headers()
@@ -527,6 +550,7 @@ mod tests {
     }
 
     /// Go's `TestHandlerPicksTheAPIThatTakesTheRequest`.
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn a_request_is_the_first_api_whose_routes_take_it() {
         let policy = |origin: &str, method: &str| Policy {
@@ -609,7 +633,7 @@ mod tests {
     /// that a site calls and whose identity config trusts another origin
     /// answers both, the site layer around the router and the identity
     /// runtime's CORS on it.
-    #[cfg(feature = "identity")]
+    #[cfg(all(feature = "server", feature = "identity"))]
     #[tokio::test]
     async fn the_identity_runtime_answers_its_trusted_origins() {
         const SITE: &str = "https://shop-web.acme.dev";

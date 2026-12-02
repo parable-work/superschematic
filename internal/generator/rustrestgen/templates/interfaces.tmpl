@@ -13,12 +13,15 @@
 {{ end }}use crate::types;
 use async_trait::async_trait;
 {{- if or .WebhookProviders .ManualEndpoints }}
+#[cfg(feature = "server")]
 use axum::extract::Request;
 {{- end }}
 {{- if .WebhookProviders }}
+#[cfg(feature = "server")]
 use axum::middleware::Next;
 {{- end }}
 {{- if or .WebhookProviders .ManualEndpoints }}
+#[cfg(feature = "server")]
 use axum::response::Response;
 {{- end }}
 use {{ .RuntimeCrateIdent }}::{ {{- if .Identity }}ApiError, IdentityAuthenticator, RequestContext{{ else if .HasAuth }}ApiError, Authenticator, RequestContext{{ else }}ApiError, RequestContext{{ end }}{{ if .HasPrincipalRateLimit }}, PrincipalRateLimitStore{{ end }}{{ if .HasServiceCallers }}, ServiceAuthenticator{{ end }}{{ if .HasIdempotent }}, idempotency{{ end -}} };
@@ -136,6 +139,7 @@ pub trait {{ toPascalCase . }}Implementation: Send + Sync + 'static {
 /// request. It answers with the response the method returns, or an `Err` as
 /// its problem. A stack's server mounts what the implementation's
 /// `create_manual_routes` builds.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait ManualRoutes: Send + Sync + 'static {
 {{- range .ManualEndpoints }}
@@ -151,6 +155,7 @@ pub trait ManualRoutes: Send + Sync + 'static {
 /// every other step of their routes, the handler's extractors included. It
 /// is axum middleware: it answers a request it refuses and passes one it
 /// accepts to `next`, rebuilt with the body's bytes when it read them.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait WebhookVerifier: Send + Sync + 'static {
     async fn verify(&self, request: Request, next: Next) -> Response;
@@ -197,6 +202,7 @@ pub struct Implementations {
 {{- if .WebhookProviders }}
     /// The verifier of each @hmacVerified provider, keyed by provider.
     /// `build_router` panics without one for every provider.
+    #[cfg(feature = "server")]
     pub webhook_verifiers: HashMap<String, Arc<dyn WebhookVerifier>>,
 {{- end }}
 {{- if .HasBehaviorOperations }}
@@ -240,6 +246,7 @@ pub struct Implementations {
 }
 {{- if .WebhookProviders }}
 
+#[cfg(feature = "server")]
 impl Implementations {
     /// Checks that `webhook_verifiers` has a verifier for every @hmacVerified
     /// provider of the schema.

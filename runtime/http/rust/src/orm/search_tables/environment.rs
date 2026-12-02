@@ -176,15 +176,22 @@ pub use pg::*;
 #[cfg(feature = "postgres")]
 mod pg {
     use std::collections::{BTreeMap, BTreeSet};
+    #[cfg(feature = "server")]
     use std::sync::Arc;
     use std::time::SystemTime;
 
+    #[cfg(feature = "server")]
     use axum::extract::{Request, State};
+    #[cfg(feature = "server")]
     use axum::response::{IntoResponse, Response};
+    #[cfg(feature = "server")]
     use axum::routing::any;
+    #[cfg(feature = "server")]
     use axum::{Json, Router};
     use deadpool_postgres::GenericClient;
+    #[cfg(feature = "server")]
     use http::request::Parts;
+    #[cfg(feature = "server")]
     use http::{Method, StatusCode};
     use serde_json::{json, Map, Value};
 
@@ -195,15 +202,20 @@ mod pg {
         FindOptions, OrderBy, Values, ACCESS_GRANTS, ACCESS_ROLES,
     };
     use super::super::pg::{bound, param, rank_index, scope_forms, RankInput, RankedIndex};
-    use super::super::shared::{query_pairs, text_of};
+    #[cfg(feature = "server")]
+    use super::super::shared::query_pairs;
+    use super::super::shared::text_of;
     use super::super::{
         index_search, postgres_query, search_plan, search_sources_of, whole_for, Indexed,
         SearchIndexing, SearchOptions, SearchableDefinition, MAX_LIMIT, MAX_OFFSET,
     };
     use super::*;
     use crate::access::reaches_of;
-    use crate::auth::{Authenticator, GrantReach, Principal};
+    #[cfg(feature = "server")]
+    use crate::auth::Authenticator;
+    use crate::auth::{GrantReach, Principal};
     use crate::civil::parse_rfc3339;
+    #[cfg(feature = "server")]
     use crate::response::error_response;
     use crate::uuid62::{parse_uuid, uuid_to_base62};
     use crate::ApiError;
@@ -1101,6 +1113,7 @@ mod pg {
         search_environment(index, sources, principal, &request, options).await
     }
 
+    #[cfg(feature = "server")]
     fn environment_request_of(parts: &Parts) -> Result<EnvironmentSearchRequest, ApiError> {
         let pairs = query_pairs(parts);
         let list = |name: &str| -> Vec<String> {
@@ -1140,6 +1153,7 @@ mod pg {
     }
 
     /// What [`environment_search_routes`] serves from.
+    #[cfg(feature = "server")]
     #[derive(Clone)]
     pub struct EnvironmentSearchRoutes {
         /// The search database's pool and definition.
@@ -1154,6 +1168,7 @@ mod pg {
         pub options: EnvironmentSearchOptions,
     }
 
+    #[cfg(feature = "server")]
     impl EnvironmentSearchRoutes {
         /// The route over `index` and `sources`, as `authenticator` establishes
         /// each caller, at `/api/search`.
@@ -1176,6 +1191,7 @@ mod pg {
     /// own: `GET {base}?q&databases&tables&scope&limit&offset`, the caller's
     /// search as `{ data: EnvironmentSearchResult }`; 401 with no caller, 400
     /// for a request it cannot read, 405 for another method.
+    #[cfg(feature = "server")]
     pub fn environment_search_routes(routes: EnvironmentSearchRoutes) -> Router {
         let base = routes
             .base
@@ -1188,6 +1204,7 @@ mod pg {
             .with_state(Arc::new(routes))
     }
 
+    #[cfg(feature = "server")]
     async fn serve(
         State(routes): State<Arc<EnvironmentSearchRoutes>>,
         request: Request,
@@ -1198,6 +1215,7 @@ mod pg {
         }
     }
 
+    #[cfg(feature = "server")]
     async fn answer(
         routes: &EnvironmentSearchRoutes,
         request: Request,

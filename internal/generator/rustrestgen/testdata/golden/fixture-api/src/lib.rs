@@ -15,5 +15,9 @@ pub use schemas_fixture_api_types as types;
 pub use superschematic_http_runtime as runtime;
 
 pub use interfaces::*;
-pub use router::{build_router, build_router_with, build_router_with_manual_routes, Api, RouterState};
-pub use superschematic_http_runtime::{request_ids, RouterOptions};
+#[cfg(feature = "server")]
+pub use router::{build_router, build_router_with, build_router_with_manual_routes};
+pub use router::{Api, RouterState};
+#[cfg(feature = "server")]
+pub use superschematic_http_runtime::request_ids;
+pub use superschematic_http_runtime::RouterOptions;

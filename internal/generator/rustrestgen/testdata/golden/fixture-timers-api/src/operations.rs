@@ -21,6 +21,7 @@ pub const TICKET_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const TICKET_TIMERS_FIRE_TIMER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const TICKET_TIMERS_RESET_TIMER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const TICKET_TIMERS_SNOOZE_TIMER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

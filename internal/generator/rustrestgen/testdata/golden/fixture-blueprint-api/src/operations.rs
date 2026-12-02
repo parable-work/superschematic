@@ -21,6 +21,7 @@ pub const BATCH_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const JOB_DEPENDENCIES_ADD_BLOCKER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const JOB_DEPENDENCIES_LIST_BLOCKERS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const JOB_DEPENDENCIES_REMOVE_BLOCKER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -81,6 +85,7 @@ pub const JOB_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

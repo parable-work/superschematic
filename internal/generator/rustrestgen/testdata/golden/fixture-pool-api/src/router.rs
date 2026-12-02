@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -50,6 +68,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -59,6 +78,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -149,7 +169,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -181,6 +201,28 @@ impl AccountPoolPickArgs {
     }
 }
 
+async fn run_account_pool_pick(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountPoolPickArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Pool pick, a Pool (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountPoolPickResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        "Pool",
+        "pick",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_pool_pick(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -232,19 +274,87 @@ async fn handle_account_pool_pick(
     {
         return response;
     }
-    // Account's Pool pick, a Pool (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountPoolPickResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        "Pool",
-        "pick",
-        &args.input,
+    run_account_pool_pick(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_pool_pick(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("poolPick"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_pool_pick(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/pool/pick".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.poolPick",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_pool_pick(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetCheckReserve in the order the TypeScript
@@ -268,6 +378,28 @@ impl AccountBudgetCheckReserveArgs {
     }
 }
 
+async fn run_account_budget_check_reserve(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetCheckReserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget checkReserve, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetCheckReserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "checkReserve",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_check_reserve(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -333,19 +465,91 @@ async fn handle_account_budget_check_reserve(
     {
         return response;
     }
-    // Account's Budget checkReserve, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetCheckReserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "checkReserve",
-        &args.input,
+    run_account_budget_check_reserve(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_check_reserve(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetCheckReserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_check_reserve(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/check-reserve".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetCheckReserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_check_reserve(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetObserve in the order the TypeScript
@@ -369,6 +573,28 @@ impl AccountBudgetObserveArgs {
     }
 }
 
+async fn run_account_budget_observe(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetObserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget observe, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetObserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "observe",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_observe(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -434,19 +660,91 @@ async fn handle_account_budget_observe(
     {
         return response;
     }
-    // Account's Budget observe, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetObserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "observe",
-        &args.input,
+    run_account_budget_observe(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_observe(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetObserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_observe(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/observe".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetObserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_observe(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetRecordUsage in the order the TypeScript
@@ -470,6 +768,28 @@ impl AccountBudgetRecordUsageArgs {
     }
 }
 
+async fn run_account_budget_record_usage(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetRecordUsageArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget recordUsage, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetRecordUsageResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "recordUsage",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_record_usage(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -535,19 +855,91 @@ async fn handle_account_budget_record_usage(
     {
         return response;
     }
-    // Account's Budget recordUsage, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetRecordUsageResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "recordUsage",
-        &args.input,
+    run_account_budget_record_usage(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_record_usage(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetRecordUsage"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_record_usage(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetRecordUsage",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_record_usage(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetRecordUsageFor in the order the TypeScript
@@ -571,6 +963,28 @@ impl AccountBudgetRecordUsageForArgs {
     }
 }
 
+async fn run_account_budget_record_usage_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetRecordUsageForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget recordUsageFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetRecordUsageForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "recordUsageFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_record_usage_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -636,19 +1050,91 @@ async fn handle_account_budget_record_usage_for(
     {
         return response;
     }
-    // Account's Budget recordUsageFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetRecordUsageForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "recordUsageFor",
-        &args.input,
+    run_account_budget_record_usage_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_record_usage_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetRecordUsageFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_record_usage_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetRecordUsageFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_record_usage_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetReserve in the order the TypeScript
@@ -672,6 +1158,28 @@ impl AccountBudgetReserveArgs {
     }
 }
 
+async fn run_account_budget_reserve(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetReserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget reserve, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetReserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "reserve",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_reserve(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -737,19 +1245,91 @@ async fn handle_account_budget_reserve(
     {
         return response;
     }
-    // Account's Budget reserve, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetReserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "reserve",
-        &args.input,
+    run_account_budget_reserve(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_reserve(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetReserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_reserve(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetReserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_reserve(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetReserveFor in the order the TypeScript
@@ -773,6 +1353,28 @@ impl AccountBudgetReserveForArgs {
     }
 }
 
+async fn run_account_budget_reserve_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetReserveForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget reserveFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetReserveForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "reserveFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_reserve_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -838,19 +1440,91 @@ async fn handle_account_budget_reserve_for(
     {
         return response;
     }
-    // Account's Budget reserveFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetReserveForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "reserveFor",
-        &args.input,
+    run_account_budget_reserve_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_reserve_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetReserveFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_reserve_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetReserveFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_reserve_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSetLimit in the order the TypeScript
@@ -874,6 +1548,28 @@ impl AccountBudgetSetLimitArgs {
     }
 }
 
+async fn run_account_budget_set_limit(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSetLimitArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget setLimit, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSetLimitResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "setLimit",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_set_limit(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -939,19 +1635,91 @@ async fn handle_account_budget_set_limit(
     {
         return response;
     }
-    // Account's Budget setLimit, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSetLimitResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "setLimit",
-        &args.input,
+    run_account_budget_set_limit(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_set_limit(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSetLimit"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_set_limit(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/set-limit".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSetLimit",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_set_limit(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSettle in the order the TypeScript
@@ -975,6 +1743,28 @@ impl AccountBudgetSettleArgs {
     }
 }
 
+async fn run_account_budget_settle(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSettleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget settle, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSettleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "settle",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_settle(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1040,19 +1830,91 @@ async fn handle_account_budget_settle(
     {
         return response;
     }
-    // Account's Budget settle, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSettleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "settle",
-        &args.input,
+    run_account_budget_settle(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_settle(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSettle"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_settle(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSettle",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_settle(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSettleFor in the order the TypeScript
@@ -1076,6 +1938,28 @@ impl AccountBudgetSettleForArgs {
     }
 }
 
+async fn run_account_budget_settle_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSettleForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget settleFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSettleForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "settleFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_settle_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1141,19 +2025,91 @@ async fn handle_account_budget_settle_for(
     {
         return response;
     }
-    // Account's Budget settleFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSettleForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "settleFor",
-        &args.input,
+    run_account_budget_settle_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_settle_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSettleFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_settle_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSettleFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_settle_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.poolMarkOut in the order the TypeScript
@@ -1177,6 +2133,28 @@ impl AccountPoolMarkOutArgs {
     }
 }
 
+async fn run_account_pool_mark_out(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountPoolMarkOutArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Pool markOut, a Pool (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountPoolMarkOutResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Pool",
+        "markOut",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_pool_mark_out(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1242,19 +2220,91 @@ async fn handle_account_pool_mark_out(
     {
         return response;
     }
-    // Account's Pool markOut, a Pool (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountPoolMarkOutResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Pool",
-        "markOut",
-        &args.input,
+    run_account_pool_mark_out(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_pool_mark_out(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("poolMarkOut"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_pool_mark_out(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/pool/mark-out".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.poolMarkOut",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_pool_mark_out(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.poolReportRoom in the order the TypeScript
@@ -1278,6 +2328,28 @@ impl AccountPoolReportRoomArgs {
     }
 }
 
+async fn run_account_pool_report_room(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountPoolReportRoomArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Pool reportRoom, a Pool (D103): the behaviors' core
+    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
+    let result: Result<types::AccountPoolReportRoomResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Pool",
+        "reportRoom",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_pool_report_room(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1343,19 +2415,162 @@ async fn handle_account_pool_report_room(
     {
         return response;
     }
-    // Account's Pool reportRoom, a Pool (D103): the behaviors' core
-    // runs it on a transaction of fixture-pool-db's pool, as the request's caller.
-    let result: Result<types::AccountPoolReportRoomResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Pool",
-        "reportRoom",
-        &args.input,
+    run_account_pool_report_room(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_pool_report_room(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("poolReportRoom"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_pool_report_room(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/pool/report-room".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.poolReportRoom",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_pool_report_room(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/account/pool/pick", DirectRoute::Op0),
+    ("POST", "/api/account/{id}/budget/check-reserve", DirectRoute::Op1),
+    ("POST", "/api/account/{id}/budget/observe", DirectRoute::Op2),
+    ("POST", "/api/account/{id}/budget/record-usage", DirectRoute::Op3),
+    ("POST", "/api/account/{id}/budget/record-usage-for", DirectRoute::Op4),
+    ("POST", "/api/account/{id}/budget/reserve", DirectRoute::Op5),
+    ("POST", "/api/account/{id}/budget/reserve-for", DirectRoute::Op6),
+    ("POST", "/api/account/{id}/budget/set-limit", DirectRoute::Op7),
+    ("POST", "/api/account/{id}/budget/settle", DirectRoute::Op8),
+    ("POST", "/api/account/{id}/budget/settle-for", DirectRoute::Op9),
+    ("POST", "/api/account/{id}/pool/mark-out", DirectRoute::Op10),
+    ("POST", "/api/account/{id}/pool/report-room", DirectRoute::Op11),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_account_pool_pick(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_account_budget_check_reserve(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_account_budget_observe(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_account_budget_record_usage(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_account_budget_record_usage_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_account_budget_reserve(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_account_budget_reserve_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_account_budget_set_limit(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_account_budget_settle(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_account_budget_settle_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_account_pool_mark_out(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_account_pool_report_room(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1364,8 +2579,8 @@ async fn handle_account_pool_report_room(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1379,7 +2594,8 @@ async fn handle_account_pool_report_room(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1401,17 +2617,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-pool-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

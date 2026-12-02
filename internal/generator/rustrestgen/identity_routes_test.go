@@ -50,7 +50,7 @@ func TestWriteRustAPIGoldenUserRoutes(t *testing.T) {
 	}
 	for file, want := range map[string][]string{
 		"Cargo.toml": {
-			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", features = ["identity"] }`,
+			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", default-features = false, features = ["identity"] }`,
 			`identity-sqlite = ["superschematic-http-runtime/identity-sqlite"]`,
 			`superscalar = { path = "../../../../third_party/superscalar/crates/core" }`,
 		},

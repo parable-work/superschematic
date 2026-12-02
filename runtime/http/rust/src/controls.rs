@@ -869,6 +869,7 @@ mod tests {
             require_ownership: false,
             manual: false,
             rate_limit: Some(2),
+            body_limit: None,
             service: None,
         };
         let log = Log::default();

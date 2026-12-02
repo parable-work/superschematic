@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -61,6 +79,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -70,6 +89,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -215,7 +235,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -249,6 +269,28 @@ impl AccountBudgetCheckReserveArgs {
     }
 }
 
+async fn run_account_budget_check_reserve(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetCheckReserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget checkReserve, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetCheckReserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "checkReserve",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_check_reserve(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -314,19 +356,91 @@ async fn handle_account_budget_check_reserve(
     {
         return response;
     }
-    // Account's Budget checkReserve, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetCheckReserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "checkReserve",
-        &args.input,
+    run_account_budget_check_reserve(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_check_reserve(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetCheckReserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_check_reserve(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/check-reserve".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetCheckReserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_check_reserve(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetObserve in the order the TypeScript
@@ -350,6 +464,28 @@ impl AccountBudgetObserveArgs {
     }
 }
 
+async fn run_account_budget_observe(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetObserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget observe, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetObserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "observe",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_observe(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -415,19 +551,91 @@ async fn handle_account_budget_observe(
     {
         return response;
     }
-    // Account's Budget observe, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetObserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "observe",
-        &args.input,
+    run_account_budget_observe(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_observe(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetObserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_observe(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/observe".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetObserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_observe(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetRecordUsage in the order the TypeScript
@@ -451,6 +659,28 @@ impl AccountBudgetRecordUsageArgs {
     }
 }
 
+async fn run_account_budget_record_usage(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetRecordUsageArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget recordUsage, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetRecordUsageResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "recordUsage",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_record_usage(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -516,19 +746,91 @@ async fn handle_account_budget_record_usage(
     {
         return response;
     }
-    // Account's Budget recordUsage, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetRecordUsageResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "recordUsage",
-        &args.input,
+    run_account_budget_record_usage(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_record_usage(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetRecordUsage"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_record_usage(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetRecordUsage",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_record_usage(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetRecordUsageFor in the order the TypeScript
@@ -552,6 +854,28 @@ impl AccountBudgetRecordUsageForArgs {
     }
 }
 
+async fn run_account_budget_record_usage_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetRecordUsageForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget recordUsageFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetRecordUsageForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "recordUsageFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_record_usage_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -617,19 +941,91 @@ async fn handle_account_budget_record_usage_for(
     {
         return response;
     }
-    // Account's Budget recordUsageFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetRecordUsageForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "recordUsageFor",
-        &args.input,
+    run_account_budget_record_usage_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_record_usage_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetRecordUsageFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_record_usage_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/record-usage-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetRecordUsageFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_record_usage_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetReserve in the order the TypeScript
@@ -653,6 +1049,28 @@ impl AccountBudgetReserveArgs {
     }
 }
 
+async fn run_account_budget_reserve(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetReserveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget reserve, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetReserveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "reserve",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_reserve(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -718,19 +1136,91 @@ async fn handle_account_budget_reserve(
     {
         return response;
     }
-    // Account's Budget reserve, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetReserveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "reserve",
-        &args.input,
+    run_account_budget_reserve(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_reserve(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetReserve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_reserve(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetReserve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_reserve(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetReserveFor in the order the TypeScript
@@ -754,6 +1244,28 @@ impl AccountBudgetReserveForArgs {
     }
 }
 
+async fn run_account_budget_reserve_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetReserveForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget reserveFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetReserveForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "reserveFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_reserve_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -819,19 +1331,91 @@ async fn handle_account_budget_reserve_for(
     {
         return response;
     }
-    // Account's Budget reserveFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetReserveForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "reserveFor",
-        &args.input,
+    run_account_budget_reserve_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_reserve_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetReserveFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_reserve_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/reserve-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetReserveFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_reserve_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSetLimit in the order the TypeScript
@@ -855,6 +1439,28 @@ impl AccountBudgetSetLimitArgs {
     }
 }
 
+async fn run_account_budget_set_limit(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSetLimitArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget setLimit, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSetLimitResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "setLimit",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_set_limit(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -920,19 +1526,91 @@ async fn handle_account_budget_set_limit(
     {
         return response;
     }
-    // Account's Budget setLimit, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSetLimitResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "setLimit",
-        &args.input,
+    run_account_budget_set_limit(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_set_limit(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSetLimit"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_set_limit(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/set-limit".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSetLimit",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_set_limit(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSettle in the order the TypeScript
@@ -956,6 +1634,28 @@ impl AccountBudgetSettleArgs {
     }
 }
 
+async fn run_account_budget_settle(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSettleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget settle, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSettleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "settle",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_settle(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1021,19 +1721,91 @@ async fn handle_account_budget_settle(
     {
         return response;
     }
-    // Account's Budget settle, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSettleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "settle",
-        &args.input,
+    run_account_budget_settle(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_settle(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSettle"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_settle(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSettle",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_settle(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.budgetSettleFor in the order the TypeScript
@@ -1057,6 +1829,28 @@ impl AccountBudgetSettleForArgs {
     }
 }
 
+async fn run_account_budget_settle_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetSettleForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget settleFor, a Budget (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountBudgetSettleForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+        "settleFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_budget_settle_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1122,19 +1916,91 @@ async fn handle_account_budget_settle_for(
     {
         return response;
     }
-    // Account's Budget settleFor, a Budget (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountBudgetSettleForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "Budget",
-        "settleFor",
-        &args.input,
+    run_account_budget_settle_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_settle_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetSettleFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_budget_settle_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/budget/settle-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetSettleFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_settle_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of account.statusTransition in the order the TypeScript
@@ -1158,6 +2024,28 @@ impl AccountStatusTransitionArgs {
     }
 }
 
+async fn run_account_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::AccountStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_account_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1223,19 +2111,91 @@ async fn handle_account_status_transition(
     {
         return response;
     }
-    // Account's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::AccountStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Account",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_account_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_account_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/account/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseExpireHolder in the order the TypeScript
@@ -1257,6 +2217,28 @@ impl JobLeaseExpireHolderArgs {
     }
 }
 
+async fn run_job_lease_expire_holder(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseExpireHolderArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease expireHolder, a Lease (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseExpireHolderResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        "Lease",
+        "expireHolder",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_expire_holder(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1308,19 +2290,87 @@ async fn handle_job_lease_expire_holder(
     {
         return response;
     }
-    // Job's Lease expireHolder, a Lease (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseExpireHolderResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        "Lease",
-        "expireHolder",
-        &args.input,
+    run_job_lease_expire_holder(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_expire_holder(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseExpireHolder"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_expire_holder(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/lease/expire-holder".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseExpireHolder",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_expire_holder(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseAcknowledge in the order the TypeScript
@@ -1344,6 +2394,28 @@ impl JobLeaseAcknowledgeArgs {
     }
 }
 
+async fn run_job_lease_acknowledge(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseAcknowledgeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease acknowledge, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::GenericJSON, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "acknowledge",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_acknowledge(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1409,19 +2481,91 @@ async fn handle_job_lease_acknowledge(
     {
         return response;
     }
-    // Job's Lease acknowledge, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::GenericJSON, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "acknowledge",
-        &args.input,
+    run_job_lease_acknowledge(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_acknowledge(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseAcknowledge"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_acknowledge(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acknowledge".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseAcknowledge",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_acknowledge(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseAcquire in the order the TypeScript
@@ -1445,6 +2589,28 @@ impl JobLeaseAcquireArgs {
     }
 }
 
+async fn run_job_lease_acquire(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseAcquireArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease acquire, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseAcquireResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "acquire",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_acquire(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1510,19 +2676,91 @@ async fn handle_job_lease_acquire(
     {
         return response;
     }
-    // Job's Lease acquire, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseAcquireResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "acquire",
-        &args.input,
+    run_job_lease_acquire(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_acquire(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseAcquire"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_acquire(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/acquire".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseAcquire",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_acquire(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseDirect in the order the TypeScript
@@ -1546,6 +2784,28 @@ impl JobLeaseDirectArgs {
     }
 }
 
+async fn run_job_lease_direct(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseDirectArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease direct, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseDirectResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "direct",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_direct(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1611,19 +2871,91 @@ async fn handle_job_lease_direct(
     {
         return response;
     }
-    // Job's Lease direct, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseDirectResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "direct",
-        &args.input,
+    run_job_lease_direct(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_direct(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseDirect"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_direct(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/direct".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseDirect",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_direct(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseExpire in the order the TypeScript
@@ -1647,6 +2979,28 @@ impl JobLeaseExpireArgs {
     }
 }
 
+async fn run_job_lease_expire(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseExpireArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease expire, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseExpireResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "expire",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_expire(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1712,19 +3066,91 @@ async fn handle_job_lease_expire(
     {
         return response;
     }
-    // Job's Lease expire, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseExpireResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "expire",
-        &args.input,
+    run_job_lease_expire(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_expire(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseExpire"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_expire(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/expire".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseExpire",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_expire(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseHeartbeat in the order the TypeScript
@@ -1748,6 +3174,28 @@ impl JobLeaseHeartbeatArgs {
     }
 }
 
+async fn run_job_lease_heartbeat(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseHeartbeatArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease heartbeat, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseHeartbeatResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "heartbeat",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_heartbeat(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1813,19 +3261,91 @@ async fn handle_job_lease_heartbeat(
     {
         return response;
     }
-    // Job's Lease heartbeat, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseHeartbeatResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "heartbeat",
-        &args.input,
+    run_job_lease_heartbeat(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_heartbeat(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseHeartbeat"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_heartbeat(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/heartbeat".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseHeartbeat",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_heartbeat(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseRelease in the order the TypeScript
@@ -1849,6 +3369,28 @@ impl JobLeaseReleaseArgs {
     }
 }
 
+async fn run_job_lease_release(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseReleaseArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease release, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::GenericJSON, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "release",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_release(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1914,19 +3456,91 @@ async fn handle_job_lease_release(
     {
         return response;
     }
-    // Job's Lease release, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::GenericJSON, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "release",
-        &args.input,
+    run_job_lease_release(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_release(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseRelease"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_release(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/release".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseRelease",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_release(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.leaseResetExpiries in the order the TypeScript
@@ -1950,6 +3564,28 @@ impl JobLeaseResetExpiriesArgs {
     }
 }
 
+async fn run_job_lease_reset_expiries(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseResetExpiriesArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease resetExpiries, a Lease (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobLeaseResetExpiriesResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+        "resetExpiries",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_lease_reset_expiries(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2015,19 +3651,91 @@ async fn handle_job_lease_reset_expiries(
     {
         return response;
     }
-    // Job's Lease resetExpiries, a Lease (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobLeaseResetExpiriesResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Lease",
-        "resetExpiries",
-        &args.input,
+    run_job_lease_reset_expiries(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_reset_expiries(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseResetExpiries"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_lease_reset_expiries(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/lease/reset-expiries".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseResetExpiries",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_reset_expiries(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.retriesRecordAttempt in the order the TypeScript
@@ -2051,6 +3759,28 @@ impl JobRetriesRecordAttemptArgs {
     }
 }
 
+async fn run_job_retries_record_attempt(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobRetriesRecordAttemptArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Retries recordAttempt, a Retries (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobRetriesRecordAttemptResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Retries",
+        "recordAttempt",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_retries_record_attempt(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2116,19 +3846,91 @@ async fn handle_job_retries_record_attempt(
     {
         return response;
     }
-    // Job's Retries recordAttempt, a Retries (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobRetriesRecordAttemptResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "Retries",
-        "recordAttempt",
-        &args.input,
+    run_job_retries_record_attempt(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_retries_record_attempt(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("retriesRecordAttempt"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_retries_record_attempt(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/retries/record-attempt".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.retriesRecordAttempt",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_retries_record_attempt(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of job.statusTransition in the order the TypeScript
@@ -2152,6 +3954,28 @@ impl JobStatusTransitionArgs {
     }
 }
 
+async fn run_job_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::JobStatusTransitionResult, ApiError> = behaviors::run_operation_with_preconditions(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_job_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2217,19 +4041,91 @@ async fn handle_job_status_transition(
     {
         return response;
     }
-    // Job's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::JobStatusTransitionResult, ApiError> = behaviors::run_operation_with_preconditions(
-        &state.implementations.behaviors,
-        &ctx,
-        "Job",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_job_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_job_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/job/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of session.presenceBeat in the order the TypeScript
@@ -2251,6 +4147,28 @@ impl SessionPresenceBeatArgs {
     }
 }
 
+async fn run_session_presence_beat(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: SessionPresenceBeatArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Session's Presence beat, a Presence (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::SessionPresenceBeatResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Session",
+        &args.id,
+        "Presence",
+        "beat",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_session_presence_beat(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2304,19 +4222,83 @@ async fn handle_session_presence_beat(
     {
         return response;
     }
-    // Session's Presence beat, a Presence (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::SessionPresenceBeatResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Session",
-        &args.id,
-        "Presence",
-        "beat",
-        &Value::Object(Default::default()),
+    run_session_presence_beat(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_session_presence_beat(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("presenceBeat"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_session_presence_beat(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/session/{id}/presence/beat".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "session.presenceBeat",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_session_presence_beat(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of session.presenceMiss in the order the TypeScript
@@ -2338,6 +4320,28 @@ impl SessionPresenceMissArgs {
     }
 }
 
+async fn run_session_presence_miss(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: SessionPresenceMissArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Session's Presence miss, a Presence (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::SessionPresenceMissResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Session",
+        &args.id,
+        "Presence",
+        "miss",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_session_presence_miss(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2391,19 +4395,83 @@ async fn handle_session_presence_miss(
     {
         return response;
     }
-    // Session's Presence miss, a Presence (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::SessionPresenceMissResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Session",
-        &args.id,
-        "Presence",
-        "miss",
-        &Value::Object(Default::default()),
+    run_session_presence_miss(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_session_presence_miss(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("presenceMiss"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_session_presence_miss(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/session/{id}/presence/miss".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "session.presenceMiss",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_session_presence_miss(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of session.statusTransition in the order the TypeScript
@@ -2427,6 +4495,28 @@ impl SessionStatusTransitionArgs {
     }
 }
 
+async fn run_session_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: SessionStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Session's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
+    let result: Result<types::SessionStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Session",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_session_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2492,19 +4582,195 @@ async fn handle_session_status_transition(
     {
         return response;
     }
-    // Session's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-agents-db's pool, as the request's caller.
-    let result: Result<types::SessionStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Session",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_session_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_session_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_session_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/session/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "session.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_session_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+    Op13,
+    Op14,
+    Op15,
+    Op16,
+    Op17,
+    Op18,
+    Op19,
+    Op20,
+    Op21,
+    Op22,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/account/{id}/budget/check-reserve", DirectRoute::Op0),
+    ("POST", "/api/account/{id}/budget/observe", DirectRoute::Op1),
+    ("POST", "/api/account/{id}/budget/record-usage", DirectRoute::Op2),
+    ("POST", "/api/account/{id}/budget/record-usage-for", DirectRoute::Op3),
+    ("POST", "/api/account/{id}/budget/reserve", DirectRoute::Op4),
+    ("POST", "/api/account/{id}/budget/reserve-for", DirectRoute::Op5),
+    ("POST", "/api/account/{id}/budget/set-limit", DirectRoute::Op6),
+    ("POST", "/api/account/{id}/budget/settle", DirectRoute::Op7),
+    ("POST", "/api/account/{id}/budget/settle-for", DirectRoute::Op8),
+    ("POST", "/api/account/{id}/status/transition", DirectRoute::Op9),
+    ("POST", "/api/job/lease/expire-holder", DirectRoute::Op10),
+    ("POST", "/api/job/{id}/lease/acknowledge", DirectRoute::Op11),
+    ("POST", "/api/job/{id}/lease/acquire", DirectRoute::Op12),
+    ("POST", "/api/job/{id}/lease/direct", DirectRoute::Op13),
+    ("POST", "/api/job/{id}/lease/expire", DirectRoute::Op14),
+    ("POST", "/api/job/{id}/lease/heartbeat", DirectRoute::Op15),
+    ("POST", "/api/job/{id}/lease/release", DirectRoute::Op16),
+    ("POST", "/api/job/{id}/lease/reset-expiries", DirectRoute::Op17),
+    ("POST", "/api/job/{id}/retries/record-attempt", DirectRoute::Op18),
+    ("POST", "/api/job/{id}/status/transition", DirectRoute::Op19),
+    ("POST", "/api/session/{id}/presence/beat", DirectRoute::Op20),
+    ("POST", "/api/session/{id}/presence/miss", DirectRoute::Op21),
+    ("POST", "/api/session/{id}/status/transition", DirectRoute::Op22),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_account_budget_check_reserve(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_account_budget_observe(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_account_budget_record_usage(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_account_budget_record_usage_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_account_budget_reserve(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_account_budget_reserve_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_account_budget_set_limit(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_account_budget_settle(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_account_budget_settle_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_account_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_job_lease_expire_holder(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_job_lease_acknowledge(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_job_lease_acquire(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_job_lease_direct(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_job_lease_expire(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_job_lease_heartbeat(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_job_lease_release(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_job_lease_reset_expiries(Arc::clone(state), request, params).await,
+            DirectRoute::Op18 => dispatch_job_retries_record_attempt(Arc::clone(state), request, params).await,
+            DirectRoute::Op19 => dispatch_job_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op20 => dispatch_session_presence_beat(Arc::clone(state), request, params).await,
+            DirectRoute::Op21 => dispatch_session_presence_miss(Arc::clone(state), request, params).await,
+            DirectRoute::Op22 => dispatch_session_status_transition(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -2513,8 +4779,8 @@ async fn handle_session_status_transition(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -2528,7 +4794,8 @@ async fn handle_session_status_transition(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -2550,17 +4817,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-agents-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

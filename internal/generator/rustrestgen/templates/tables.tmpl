@@ -21,7 +21,7 @@ use crate::runtime::orm::{Equals, Ordered, Text};
 {{- if .TablesListPages }}
 use crate::runtime::page::Page;
 {{- end }}
-use crate::runtime::{ApiError, Principal};
+use crate::runtime::{ApiError, Principal, ServiceCaller};
 
 {{- if eq .DatabaseDialect "sqlite" }}
 /// What the router serves the table operations from: the repositories of
@@ -98,6 +98,7 @@ fn operation(
 pub(crate) async fn {{ .SnakeName }}(
     tables: &Tables,
     principal: Option<Principal>,
+    service_caller: Option<ServiceCaller>,
 {{- if .HasArgs }}
     args: {{ .ArgsName }},
 {{- end }}
@@ -111,7 +112,6 @@ pub(crate) async fn {{ .SnakeName }}(
         {{ .Table.Literal }},
     )?;
 {{- $mut := or .Table.Path .Table.Filter }}
-{{- if or .Table.Input .Table.Search .Table.List }}
     let {{ if $mut }}mut {{ end }}request = TableRequest {
 {{- if .Table.Input }}
         input: Some(input_of(&args.input, raw.as_ref())?),
@@ -126,11 +126,9 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- if .Table.List }}
         page: Some(args.page),
 {{- end }}
+        service_caller,
         ..TableRequest::default()
     };
-{{- else }}
-    let {{ if $mut }}mut {{ end }}request = TableRequest::default();
-{{- end }}
 {{- range .Table.Path }}
     request.path_arg("{{ .Name }}", &args.{{ .Field }})?;
 {{- end }}

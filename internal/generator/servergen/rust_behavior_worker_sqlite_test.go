@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/mcptools"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
@@ -194,11 +195,10 @@ func (w rustBehaviorWorkerOnSQLite) checkCompiles(t *testing.T, cargo string) {
 	cargoCommand(t, cargo, in.Dir, rustTargetDir(t), "clippy", "--quiet", "--", "-D", "warnings")
 }
 
-// TestARustAppOnASQLiteFileIsRefused: a Rust server, job and worker open a
-// database's SQLite file (D116), and an app, whose program takes the
-// database as a pool, does not yet, so its entrypoint is refused, naming
-// the database.
-func TestARustAppOnASQLiteFileIsRefused(t *testing.T) {
+// TestARustAppOnASQLiteFileOpensItsFile verifies D116: a Rust app over a
+// SQLite database opens its SQLite file via open_file, passes its optional MCP
+// confirmation key into <App>Parts, and formats cleanly with rustfmt.
+func TestARustAppOnASQLiteFileOpensItsFile(t *testing.T) {
 	repoRoot := testpaths.TempDir(t)
 	out := filepath.Join(repoRoot, "schemas", "dist")
 	paths := rustFakePaths(repoRoot)
@@ -206,13 +206,51 @@ func TestARustAppOnASQLiteFileIsRefused(t *testing.T) {
 	paths.RulesBehaviorsRust = filepath.Join(repoRoot, "runtime", "engine", "rust", "rules-behaviors")
 	f := rustTimersFixture
 	crate := f.onSQLite(t, f.apiCrate(t, out, paths))
-	crate.output.Apps = []rustrestgen.AppInfo{{Name: "Desk"}}
+	crate.output.Apps = []rustrestgen.AppInfo{{Name: "Desk", Parts: "DeskParts"}}
+	crate.output.MCP = &rustrestgen.MCPInfo{
+		Endpoint:        &mcptools.Endpoint{Confirming: []string{"close_ticket"}},
+		ConfirmationKey: "MCP_CONFIRMATION_KEY",
+	}
 	in := f.workerInput(t, repoRoot, out, paths, crate, "TicketTimers", "fixture-timers-api-desk")
 	in.Worker = nil
 	in.App = &servergen.AppInput{Name: "Desk", Implementation: servergen.RustImplementation{Crate: "desk", Lib: "desk"}}
-	_, err := servergen.PlanRust(in)
-	want := "stack timers-stack: app fixture-timers-api-desk serves fixture-timers-api on fixture-timers-db, whose DB service lists sqlite first; a Rust server, job, worker and deriver open a SQLite file, and an app does not yet (D116)"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("PlanRust = %v, want %q", err, want)
+
+	planned, err := servergen.PlanRust(in)
+	if err != nil {
+		t.Fatalf("PlanRust: %v", err)
+	}
+	if len(planned.Files) != 1 || len(planned.Databases) != 0 {
+		t.Fatalf("Files=%d Databases=%d, want 1 and 0", len(planned.Files), len(planned.Databases))
+	}
+	dir := filepath.Join(out, "apps", "timers-stack", "fixture-timers-api-desk")
+	if err := servergen.WriteRust(planned, dir); err != nil {
+		t.Fatalf("WriteRust: %v", err)
+	}
+	mainPath := filepath.Join(dir, "src", "main.rs")
+	mainBytes, err := os.ReadFile(mainPath)
+	if err != nil {
+		t.Fatalf("read main.rs: %v", err)
+	}
+	main := string(mainBytes)
+	for _, want := range []string{
+		"use std::sync::Arc;",
+		"use superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};",
+		"open_file(\n        \"fixture-timers-db\",",
+		"mcp_confirmation_key: Some(fixture_timers_api_config.mcp_confirmation_key.clone()),",
+	} {
+		if !strings.Contains(main, want) {
+			t.Errorf("app main.rs missing %q:\n%s", want, main)
+		}
+	}
+	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+		if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", mainPath).CombinedOutput(); err != nil {
+			t.Errorf("rustfmt lays out SQLite app main.rs otherwise: %v\n%s", err, diff)
+		}
+	}
+
+	// Without ConfirmationKey, a confirming MCP endpoint on an app is still refused.
+	crate.output.MCP.ConfirmationKey = ""
+	if _, err := servergen.PlanRust(in); err == nil || !strings.Contains(err.Error(), "outputs.api.mcpConfirmationKey") {
+		t.Fatalf("PlanRust without mcpConfirmationKey = %v, want missing confirmation key error", err)
 	}
 }

@@ -32,12 +32,12 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::Request;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::header::CONTENT_LENGTH;
+use axum::response::Response;
 use axum::Router;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::telemetry::{self, Defaults};
-use superschematic_http_runtime::Shutdown;
+use superschematic_http_runtime::{error_response, ApiError, Shutdown};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
 use schemas_timers_stack_desktop_embedded as environment;
@@ -46,9 +46,6 @@ use environment::{Embedded, Failure, Options, DEFAULT_PORT, ENVIRONMENT, STACK};
 
 /// The directory the databases' files live under when `--data` names none.
 const DEFAULT_DATA_DIR: &str = "data";
-
-/// The most bytes of a request's body the binary reads.
-const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// How long the requests in flight at SIGTERM or SIGINT have to finish.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -228,16 +225,26 @@ async fn run(address: SocketAddr, data: PathBuf) -> Result<(), Failure> {
     stopped
 }
 
-/// Reads a request's body, up to BODY_LIMIT, and answers it through the
-/// library.
+/// Reads a request's body, up to the matched route's limit, and answers it
+/// through the library.
 async fn answer(embedded: &Embedded, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let Ok(body) = to_bytes(body, BODY_LIMIT).await else {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "the request's body is larger than this binary reads\n",
-        )
-            .into_response();
+    let limit = environment::body_limit(&parts.method, parts.uri.path());
+    let declared_too_large = parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .is_some_and(|length| length > limit);
+    if declared_too_large {
+        return error_response(ApiError::payload_too_large(
+            "Request body exceeds the accepted size",
+        ));
+    }
+    let Ok(body) = to_bytes(body, limit).await else {
+        return error_response(ApiError::payload_too_large(
+            "Request body exceeds the accepted size",
+        ));
     };
     let request = Request::from_parts(parts, body);
     embedded.handle(request).await.map(Body::from)

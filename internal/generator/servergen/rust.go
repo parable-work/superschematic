@@ -1081,8 +1081,6 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 				databases[db] = d
 				switch {
-				case o.Deps.SQLite && s.App != nil:
-					return nil, fmt.Errorf("stack %s: %s %s serves %s on %s, whose DB service lists sqlite first; a Rust server, job, worker and deriver open a SQLite file, and an app does not yet (D116)", in.Stack, s.Kind, in.Server, o.SchemaName, db)
 				case o.Deps.SQLite:
 					d.SQLite = true
 					s.Files = append(s.Files, d)
@@ -1235,20 +1233,19 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			// The MCP endpoint signs the confirmations of its tools that
 			// ask with the secret its config names (D93, D116).
 			tools := strings.Join(o.MCP.Confirming, ", ")
-			if s.App != nil {
-				return nil, fmt.Errorf("stack %s: app %s hosts %s, whose MCP endpoint runs %s only once the person confirms the call; an app's program builds the API's router itself, and the build hands it no confirmation key yet (D116); serve %s from a Rust server, or turn outputs.api.mcp off in its config", in.Stack, in.Server, o.SchemaName, tools, o.SchemaName)
-			}
 			if o.MCP.ConfirmationKey == "" || api.Config == "" {
-				return nil, fmt.Errorf("stack %s: server %s serves %s, whose MCP endpoint runs %s only once the person confirms the call, and whose config holds no confirmation key; set outputs.api.mcpConfirmationKey (D93)", in.Stack, in.Server, o.SchemaName, tools)
+				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose MCP endpoint runs %s only once the person confirms the call, and whose config holds no confirmation key; set outputs.api.mcpConfirmationKey (D93)", in.Stack, s.Kind, in.Server, o.SchemaName, tools)
 			}
 			api.MCPConfirmationKey = api.Config + "." + envgen.RustFieldName(o.MCP.ConfirmationKey)
-			if api.RateLimitStore != nil {
-				api.MCPConfirmationStore = api.RateLimitStore
-			} else if len(api.MemoryStores) > 0 {
-				api.MCPConfirmationStore = api.MemoryStores[0].Store
-			}
-			if api.RouterOptions == "" {
-				api.RouterOptions = taken.take(stem + "_router_options")
+			if s.App == nil {
+				if api.RateLimitStore != nil {
+					api.MCPConfirmationStore = api.RateLimitStore
+				} else if len(api.MemoryStores) > 0 {
+					api.MCPConfirmationStore = api.MemoryStores[0].Store
+				}
+				if api.RouterOptions == "" {
+					api.RouterOptions = taken.take(stem + "_router_options")
+				}
 			}
 		}
 		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && !background && s.App == nil {
@@ -1450,9 +1447,9 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		// TypeScript's do (D54).
 		features["gcs"] = true
 	}
-	if len(s.MemoryStores) > 0 {
+	if len(s.MemoryStores) > 0 && !in.Embedded {
 		// Only an entrypoint whose APIs list a store links the Redis
-		// client (D75).
+		// client (D75). An embedded binary runs InProcessMemoryStore instead.
 		features["memorystore-redis"] = true
 	}
 	for _, a := range in.APIs {
@@ -1996,9 +1993,17 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 func (s *RustServer) appUses(runtime string) []string {
 	uses := s.bucketUses(runtime)
 	if s.AnyIdentity() {
-		uses = append(uses, rustutil.UseLine(runtime+"::identity", []string{"PostgresPool", "Store"}))
+		identity := []string{"Store"}
+		if slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.Store != "" }) {
+			identity = append(identity, "PostgresPool")
+		}
+		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	uses = append(uses, s.memoryStoreUses(runtime)...)
+	if len(s.Files) > 0 {
+		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
+	}
 	if len(s.Databases) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
 	}

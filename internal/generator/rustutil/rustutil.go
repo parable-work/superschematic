@@ -182,6 +182,8 @@ func UseLine(path string, items []string) string {
 			return 0
 		case item != "" && strings.ToLower(item[:1]) == item[:1]:
 			return 1
+		case item != "" && strings.ToUpper(item) == item:
+			return 3
 		}
 		return 2
 	}

@@ -361,7 +361,10 @@ impl Tables {
             // Every read and write keeps to what the caller sees (D156).
             let mut repositories = Repositories::new(connection, (tables.definition)()?)?
                 .acting(routes::acting(principal.as_ref()))
-                .with_caller(Caller::of(principal.as_ref()))
+                .with_caller(routes::caller(
+                    principal.as_ref(),
+                    request.service_caller.as_ref(),
+                ))
                 .with_access(AccessCaller::of(principal.as_ref()));
             if let Some(keys) = tables.keys.as_deref() {
                 repositories = repositories.with_keys(keys);
@@ -1653,5 +1656,161 @@ mod tests {
             names(serde_json::json!({"durations": List::overlaps(vec!["30m0s"])})),
             vec!["ab", "ba"]
         );
+    }
+
+    #[tokio::test]
+    async fn tables_serve_passes_standing_in_service_caller_to_rules() {
+        use std::sync::{Mutex, OnceLock};
+
+        struct RecordingRules {
+            seen: Mutex<Vec<Caller>>,
+        }
+
+        impl Rules for RecordingRules {
+            fn create(
+                &self,
+                connection: &Connection,
+                create: CoreCreate<'_>,
+            ) -> Result<String, Error> {
+                self.seen.lock().unwrap().push(create.caller);
+                let title = create
+                    .fields
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                connection
+                    .execute(
+                        r#"INSERT INTO "note" ("title") VALUES (?1)"#,
+                        rusqlite::params![title],
+                    )
+                    .map_err(|err| failure("insert", &err))?;
+                Ok(connection.last_insert_rowid().to_string())
+            }
+
+            fn update(&self, _: &Connection, _: CoreUpdate<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+
+            fn delete(&self, _: &Connection, _: CoreDelete<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+
+            fn operation(&self, _: &Connection, _: CoreOperation<'_>) -> Result<Value, Error> {
+                unreachable!()
+            }
+        }
+
+        static DEF: OnceLock<Definition> = OnceLock::new();
+        let def = || -> Result<&'static Definition, Error> {
+            Ok(DEF.get_or_init(|| {
+                let mut value: Value = serde_json::from_str(NOTE).unwrap();
+                value["tables"][0]["behaviors"] = serde_json::json!({});
+                Definition::parse(&value.to_string()).unwrap()
+            }))
+        };
+        static OP: OnceLock<TableOperation> = OnceLock::new();
+        let op = OP.get_or_init(|| {
+            TableOperation::parse(
+                r#"{"kind":"create","type":"Note","key":"id","view":["id","title"],"body":["title"]}"#,
+            )
+            .unwrap()
+        });
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "superschematic-orm-standing-in-{}-{unique}.sqlite",
+            std::process::id()
+        ));
+        let setup = Connection::open(&path).unwrap();
+        setup
+            .execute_batch(
+                r#"CREATE TABLE "note" ("id" INTEGER PRIMARY KEY, "title" TEXT NOT NULL, "created_at" TEXT NOT NULL DEFAULT '2026-10-11T00:00:00.000Z', "updated_at" TEXT NOT NULL DEFAULT '2026-10-11T00:00:00.000Z');"#,
+            )
+            .unwrap();
+        drop(setup);
+
+        let db = Arc::new(Database::open(&path).unwrap());
+        let rules = Arc::new(RecordingRules {
+            seen: Mutex::new(Vec::new()),
+        });
+        let tables = Tables::new(Arc::clone(&db), def).with_rules(rules.clone());
+
+        // 1. Calling service standing in (no principal): Caller::standing_in(deployable).
+        let service = crate::ServiceCaller::new("billing-worker", ["billing-api"], "svc-sub");
+        let req = TableRequest {
+            input: Some(serde_json::json!({"title": "from service"})),
+            service_caller: Some(service.clone()),
+            ..Default::default()
+        };
+        tables.serve(op, None, req).await.unwrap();
+
+        // 2. Calling service forwarding an end-user principal: principal wins (stands_in = false).
+        let principal = Principal::new("user-42", ["notes.write"]);
+        let req = TableRequest {
+            input: Some(serde_json::json!({"title": "from user"})),
+            service_caller: Some(service),
+            ..Default::default()
+        };
+        tables.serve(op, Some(principal), req).await.unwrap();
+
+        let seen = rules.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], Caller::standing_in("billing-worker"));
+        assert!(seen[0].stands_in);
+        assert!(seen[0].permissions.is_empty());
+        assert_eq!(seen[1].subject, "user-42");
+        assert!(!seen[1].stands_in);
+        assert_eq!(seen[1].permissions, vec!["notes.write"]);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn projection_search_probe_filters_view_through_source_table() {
+        let mut value: Value = serde_json::from_str(NOTE).unwrap();
+        value["tables"][0]["name"] = Value::from("NoteView");
+        value["tables"][0]["table"] = Value::from("note_view");
+        value["tables"][0]["search"] = Value::from("note.search_text");
+        value["tables"][0]["searchProbe"] =
+            Value::from("note_view.id IN (SELECT note.id FROM note%s)");
+        value["tables"][0]["statements"]["qualifiedColumns"] = Value::from(
+            r#"note_view."id", note_view."title", note_view."created_at", note_view."updated_at""#,
+        );
+        value["tables"][0]["statements"]["findMany"] =
+            Value::from("SELECT %s FROM note_view%s%s%s");
+        value["tables"][0]["statements"]["count"] = Value::from("SELECT COUNT(*) FROM note_view%s");
+        value["tables"][0]["columns"][0]["qualified"] = Value::from("note_view.id");
+        value["tables"][0]["columns"][1]["qualified"] = Value::from("note_view.title");
+        value["tables"][0]["columns"][2]["qualified"] = Value::from("note_view.created_at");
+        value["tables"][0]["columns"][3]["qualified"] = Value::from("note_view.updated_at");
+        let definition = Definition::parse(&value.to_string()).unwrap();
+
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE note (id INTEGER PRIMARY KEY, title TEXT NOT NULL, \
+                 search_text TEXT NOT NULL, \
+                 created_at TEXT DEFAULT '2026-10-11T00:00:00.000Z' NOT NULL, \
+                 updated_at TEXT DEFAULT '2026-10-11T00:00:00.000Z' NOT NULL); \
+                 CREATE VIEW note_view AS SELECT id, title, created_at, updated_at FROM note; \
+                 INSERT INTO note (id, title, search_text) VALUES \
+                 (1, 'Alpha', 'alpha invoice'), \
+                 (2, 'Beta', 'beta receipt');",
+            )
+            .unwrap();
+
+        let orm = Repositories::new(&connection, &definition).unwrap();
+        let view = orm.table("NoteView").unwrap();
+        let filter = serde_json::json!({"searchText": "invoice"});
+        let found = view
+            .find_many(filter.as_object(), &FindOptions::default())
+            .unwrap();
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(found.rows[0]["title"], "Alpha");
     }
 }

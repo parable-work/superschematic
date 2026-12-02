@@ -9,8 +9,11 @@
 
 use crate::types;
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::middleware::Next;
+#[cfg(feature = "server")]
 use axum::response::Response;
 use superschematic_http_runtime::{ApiError, Authenticator, RequestContext};
 use std::collections::HashMap;
@@ -89,6 +92,7 @@ pub trait WebhookImplementation: Send + Sync + 'static {
 /// request. It answers with the response the method returns, or an `Err` as
 /// its problem. A stack's server mounts what the implementation's
 /// `create_manual_routes` builds.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait ManualRoutes: Send + Sync + 'static {
     /// Answers webhook.receiveRawGithubEvent, `POST /api/webhooks/github/raw`.
@@ -103,6 +107,7 @@ pub trait ManualRoutes: Send + Sync + 'static {
 /// every other step of their routes, the handler's extractors included. It
 /// is axum middleware: it answers a request it refuses and passes one it
 /// accepts to `next`, rebuilt with the body's bytes when it read them.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait WebhookVerifier: Send + Sync + 'static {
     async fn verify(&self, request: Request, next: Next) -> Response;
@@ -118,9 +123,11 @@ pub struct Implementations {
     pub authenticator: Arc<dyn Authenticator>,
     /// The verifier of each @hmacVerified provider, keyed by provider.
     /// `build_router` panics without one for every provider.
+    #[cfg(feature = "server")]
     pub webhook_verifiers: HashMap<String, Arc<dyn WebhookVerifier>>,
 }
 
+#[cfg(feature = "server")]
 impl Implementations {
     /// Checks that `webhook_verifiers` has a verifier for every @hmacVerified
     /// provider of the schema.

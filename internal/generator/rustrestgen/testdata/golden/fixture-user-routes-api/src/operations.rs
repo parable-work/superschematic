@@ -21,6 +21,7 @@ pub const ACCOUNT_CAPABILITIES: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const ACCOUNT_LIST_API_KEYS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const ACCOUNT_CREATE_API_KEY: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(10),
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const ACCOUNT_REVOKE_API_KEY: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -81,6 +85,7 @@ pub const ACCOUNT_ROTATE_API_KEY: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(10),
+    body_limit: None,
     service: None,
 };
 
@@ -96,6 +101,7 @@ pub const ACCOUNT_LOGIN: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(10),
+    body_limit: None,
     service: None,
 };
 
@@ -111,6 +117,7 @@ pub const ACCOUNT_LOGOUT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -126,6 +133,7 @@ pub const ACCOUNT_ME: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -141,6 +149,7 @@ pub const ACCOUNT_CHANGE_PASSWORD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(10),
+    body_limit: None,
     service: None,
 };
 
@@ -156,6 +165,7 @@ pub const ACCOUNT_REGISTER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(5),
+    body_limit: None,
     service: None,
 };
 
@@ -171,6 +181,7 @@ pub const ACCOUNT_LIST_SESSIONS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -186,6 +197,7 @@ pub const ACCOUNT_REVOKE_SESSION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -201,6 +213,7 @@ pub const ACCOUNT_ADMIN_LIST_ROLES: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -216,6 +229,7 @@ pub const ACCOUNT_ADMIN_CREATE_ROLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -231,6 +245,7 @@ pub const ACCOUNT_ADMIN_DELETE_ROLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -246,6 +261,7 @@ pub const ACCOUNT_ADMIN_UPDATE_ROLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -261,6 +277,7 @@ pub const ACCOUNT_ADMIN_LIST_USERS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -276,6 +293,7 @@ pub const ACCOUNT_ADMIN_CREATE_USER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -291,6 +309,7 @@ pub const ACCOUNT_ADMIN_GET_USER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -306,6 +325,7 @@ pub const ACCOUNT_ADMIN_APPROVE_USER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -321,6 +341,7 @@ pub const ACCOUNT_ADMIN_DISABLE_USER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -336,6 +357,7 @@ pub const ACCOUNT_ADMIN_ENABLE_USER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -351,6 +373,7 @@ pub const ACCOUNT_ADMIN_LIST_USER_API_KEYS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -366,6 +389,7 @@ pub const ACCOUNT_ADMIN_REVOKE_USER_API_KEY: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -381,6 +405,7 @@ pub const ACCOUNT_ADMIN_SET_USER_PASSWORD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -396,6 +421,7 @@ pub const ACCOUNT_ADMIN_REVOKE_ROLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -411,6 +437,7 @@ pub const ACCOUNT_ADMIN_GRANT_ROLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -425,6 +452,7 @@ pub const GREETING_GREET: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

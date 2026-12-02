@@ -153,6 +153,8 @@ func TestUseLine(t *testing.T) {
 			"use superschematic_http_runtime::{cors, IdentityAuthenticator, JwtServiceAuthenticator, Rate};"},
 		{"superschematic_http_runtime", []string{"cors", "IdentityAuthenticator", "JwtServiceAuthenticator", "RateLimits"},
 			"use superschematic_http_runtime::{\n    cors, IdentityAuthenticator, JwtServiceAuthenticator, RateLimits,\n};"},
+		{"superschematic_http_runtime", []string{"DEFAULT_BODY_LIMIT", "IdentityAuthenticator", "body_limit_for"},
+			"use superschematic_http_runtime::{body_limit_for, IdentityAuthenticator, DEFAULT_BODY_LIMIT};"},
 	} {
 		if got := UseLine(tc.path, tc.items); got != tc.want {
 			t.Errorf("UseLine(%s, %v) =\n%s\nwant\n%s", tc.path, tc.items, got, tc.want)

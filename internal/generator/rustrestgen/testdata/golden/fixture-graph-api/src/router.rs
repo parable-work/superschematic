@@ -3,22 +3,40 @@
 
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -70,6 +88,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -79,6 +98,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -194,7 +214,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -226,6 +246,21 @@ impl RecipeGetRecipeArgs {
     }
 }
 
+async fn run_recipe_get_recipe(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeGetRecipeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .recipe
+        .get_recipe(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_get_recipe(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -279,12 +314,83 @@ async fn handle_recipe_get_recipe(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .recipe
-        .get_recipe(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_recipe_get_recipe(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_get_recipe(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("getRecipe"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_get_recipe(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.getRecipe",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_get_recipe(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.materialize in the order the TypeScript
@@ -308,6 +414,25 @@ impl RecipeMaterializeArgs {
     }
 }
 
+async fn run_recipe_materialize(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeMaterializeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's materialize (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_materialize(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_materialize(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -361,16 +486,83 @@ async fn handle_recipe_materialize(
     {
         return response;
     }
-    // Recipe's materialize (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_materialize(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_materialize(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_materialize(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("materialize"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_materialize(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/commits/{commit}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.materialize",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_materialize(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.diff in the order the TypeScript
@@ -396,6 +588,25 @@ impl RecipeDiffArgs {
     }
 }
 
+async fn run_recipe_diff(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeDiffArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's diff (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_diff(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_diff(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -449,16 +660,83 @@ async fn handle_recipe_diff(
     {
         return response;
     }
-    // Recipe's diff (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_diff(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_diff(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_diff(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("diff"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_diff(&path_params, &query) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/diff".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.diff",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_diff(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.entityHistory in the order the TypeScript
@@ -484,6 +762,25 @@ impl RecipeEntityHistoryArgs {
     }
 }
 
+async fn run_recipe_entity_history(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeEntityHistoryArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's entityHistory (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_entity_history(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_entity_history(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -537,16 +834,83 @@ async fn handle_recipe_entity_history(
     {
         return response;
     }
-    // Recipe's entityHistory (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_entity_history(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_entity_history(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_entity_history(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("entityHistory"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_entity_history(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/entities/{kind}/{key}/history".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.entityHistory",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_entity_history(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.branch in the order the TypeScript
@@ -570,6 +934,25 @@ impl RecipeBranchArgs {
     }
 }
 
+async fn run_recipe_branch(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeBranchArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's branch (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_branch(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_branch(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -635,16 +1018,91 @@ async fn handle_recipe_branch(
     {
         return response;
     }
-    // Recipe's branch (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_branch(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_branch(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_branch(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("branch"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_branch(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.branch",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_branch(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.arrange in the order the TypeScript
@@ -670,6 +1128,25 @@ impl RecipeArrangeArgs {
     }
 }
 
+async fn run_recipe_arrange(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeArrangeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's arrange (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_arrange(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_arrange(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -735,16 +1212,91 @@ async fn handle_recipe_arrange(
     {
         return response;
     }
-    // Recipe's arrange (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_arrange(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_arrange(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_arrange(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("arrange"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_arrange(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/arrange".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.arrange",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_arrange(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.commit in the order the TypeScript
@@ -770,6 +1322,25 @@ impl RecipeCommitArgs {
     }
 }
 
+async fn run_recipe_commit(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeCommitArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's commit (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_commit(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_commit(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -835,16 +1406,91 @@ async fn handle_recipe_commit(
     {
         return response;
     }
-    // Recipe's commit (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_commit(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_commit(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_commit(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("commit"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_commit(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/commit".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.commit",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_commit(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.discard in the order the TypeScript
@@ -870,6 +1516,25 @@ impl RecipeDiscardArgs {
     }
 }
 
+async fn run_recipe_discard(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeDiscardArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's discard (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_discard(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_discard(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -935,16 +1600,91 @@ async fn handle_recipe_discard(
     {
         return response;
     }
-    // Recipe's discard (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_discard(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_discard(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_discard(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("discard"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_discard(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/discard".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.discard",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_discard(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.save in the order the TypeScript
@@ -970,6 +1710,25 @@ impl RecipeSaveArgs {
     }
 }
 
+async fn run_recipe_save(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeSaveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's save (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_save(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_save(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1035,16 +1794,91 @@ async fn handle_recipe_save(
     {
         return response;
     }
-    // Recipe's save (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_save(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_save(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_save(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("save"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_save(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("put"), "/api/recipes/{id}/refs/{ref}/edits".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.save",
+                method: "PUT",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_save(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.history in the order the TypeScript
@@ -1068,6 +1902,25 @@ impl RecipeHistoryArgs {
     }
 }
 
+async fn run_recipe_history(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeHistoryArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's history (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_history(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_history(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1121,16 +1974,83 @@ async fn handle_recipe_history(
     {
         return response;
     }
-    // Recipe's history (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_history(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_history(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_history(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("history"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_history(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/history".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.history",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_history(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.merge in the order the TypeScript
@@ -1156,6 +2076,25 @@ impl RecipeMergeArgs {
     }
 }
 
+async fn run_recipe_merge(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeMergeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's merge (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_merge(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_merge(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1221,16 +2160,91 @@ async fn handle_recipe_merge(
     {
         return response;
     }
-    // Recipe's merge (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_merge(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_merge(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_merge(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("merge"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_merge(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/merge".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.merge",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_merge(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.rebase in the order the TypeScript
@@ -1256,6 +2270,25 @@ impl RecipeRebaseArgs {
     }
 }
 
+async fn run_recipe_rebase(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeRebaseArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's rebase (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_rebase(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_rebase(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1321,16 +2354,91 @@ async fn handle_recipe_rebase(
     {
         return response;
     }
-    // Recipe's rebase (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_rebase(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_rebase(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_rebase(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("rebase"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_rebase(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/rebase".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.rebase",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_rebase(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.revert in the order the TypeScript
@@ -1356,6 +2464,25 @@ impl RecipeRevertArgs {
     }
 }
 
+async fn run_recipe_revert(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeRevertArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's revert (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_revert(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_revert(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1421,16 +2548,91 @@ async fn handle_recipe_revert(
     {
         return response;
     }
-    // Recipe's revert (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_revert(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_revert(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_revert(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("revert"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_revert(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/revert".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.revert",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_revert(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.seal in the order the TypeScript
@@ -1456,6 +2658,25 @@ impl RecipeSealArgs {
     }
 }
 
+async fn run_recipe_seal(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeSealArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's seal (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_seal(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_seal(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1521,16 +2742,91 @@ async fn handle_recipe_seal(
     {
         return response;
     }
-    // Recipe's seal (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_seal(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_seal(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_seal(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("seal"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_seal(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/seal".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.seal",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_seal(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.compose in the order the TypeScript
@@ -1554,6 +2850,25 @@ impl RecipeComposeArgs {
     }
 }
 
+async fn run_recipe_compose(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeComposeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's compose (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_compose(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_compose(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1607,16 +2922,83 @@ async fn handle_recipe_compose(
     {
         return response;
     }
-    // Recipe's compose (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_compose(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_compose(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_compose(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("compose"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_compose(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/tree".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.compose",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_compose(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.release in the order the TypeScript
@@ -1640,6 +3022,25 @@ impl RecipeReleaseArgs {
     }
 }
 
+async fn run_recipe_release(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeReleaseArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's release (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_release(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_release(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1705,16 +3106,91 @@ async fn handle_recipe_release(
     {
         return response;
     }
-    // Recipe's release (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_release(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_release(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_release(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.release"],
+        Some("release"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_recipe_release(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/release".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.release",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_release(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of recipe.released in the order the TypeScript
@@ -1736,6 +3212,25 @@ impl RecipeReleasedArgs {
     }
 }
 
+async fn run_recipe_released(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RecipeReleasedArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Recipe's released (D138): run through the graph's facade over
+    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::recipe_released(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_recipe_released(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1789,16 +3284,169 @@ async fn handle_recipe_released(
     {
         return response;
     }
-    // Recipe's released (D138): run through the graph's facade over
-    // fixture-version-graph-db's pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::recipe_released(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
+    run_recipe_released(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_recipe_released(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["recipes.write"],
+        Some("released"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_recipe_released(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/released".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "recipe.released",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_recipe_released(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+    Op13,
+    Op14,
+    Op15,
+    Op16,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("GET", "/api/recipes/{id}", DirectRoute::Op0),
+    ("GET", "/api/recipes/{id}/commits/{commit}", DirectRoute::Op1),
+    ("GET", "/api/recipes/{id}/diff", DirectRoute::Op2),
+    ("GET", "/api/recipes/{id}/entities/{kind}/{key}/history", DirectRoute::Op3),
+    ("POST", "/api/recipes/{id}/refs", DirectRoute::Op4),
+    ("POST", "/api/recipes/{id}/refs/{ref}/arrange", DirectRoute::Op5),
+    ("POST", "/api/recipes/{id}/refs/{ref}/commit", DirectRoute::Op6),
+    ("POST", "/api/recipes/{id}/refs/{ref}/discard", DirectRoute::Op7),
+    ("PUT", "/api/recipes/{id}/refs/{ref}/edits", DirectRoute::Op8),
+    ("GET", "/api/recipes/{id}/refs/{ref}/history", DirectRoute::Op9),
+    ("POST", "/api/recipes/{id}/refs/{ref}/merge", DirectRoute::Op10),
+    ("POST", "/api/recipes/{id}/refs/{ref}/rebase", DirectRoute::Op11),
+    ("POST", "/api/recipes/{id}/refs/{ref}/revert", DirectRoute::Op12),
+    ("POST", "/api/recipes/{id}/refs/{ref}/seal", DirectRoute::Op13),
+    ("GET", "/api/recipes/{id}/refs/{ref}/tree", DirectRoute::Op14),
+    ("POST", "/api/recipes/{id}/release", DirectRoute::Op15),
+    ("GET", "/api/recipes/{id}/released", DirectRoute::Op16),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_recipe_get_recipe(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_recipe_materialize(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_recipe_diff(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_recipe_entity_history(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_recipe_branch(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_recipe_arrange(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_recipe_commit(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_recipe_discard(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_recipe_save(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_recipe_history(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_recipe_merge(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_recipe_rebase(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_recipe_revert(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_recipe_seal(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_recipe_compose(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_recipe_release(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_recipe_released(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1807,8 +3455,8 @@ async fn handle_recipe_released(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1822,7 +3470,8 @@ async fn handle_recipe_released(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1844,17 +3493,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-graph-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

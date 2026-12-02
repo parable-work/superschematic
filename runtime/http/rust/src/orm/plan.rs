@@ -863,12 +863,20 @@ impl<'a> Plan<'a> {
         }
         if let (Some(search), Some(Value::String(text))) = (&table.search, filter.get("searchText"))
         {
+            let mut words = Vec::new();
             for term in terms(text) {
                 args.push(Bound {
                     value: Value::String(like_pattern(&term)),
                     marks: Marks::TEXT,
                 });
-                conditions.push(fill(&c.search, &[search, &args.len()])?);
+                words.push(fill(&c.search, &[search, &args.len()])?);
+            }
+            if let Some(probe) = &table.search_probe {
+                if !words.is_empty() {
+                    conditions.push(fill(probe, &[&self.where_of(&words)])?);
+                }
+            } else {
+                conditions.extend(words);
             }
         }
         // allOf's filters' conditions are the filter's own, ANDed (D99).

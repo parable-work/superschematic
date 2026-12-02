@@ -21,6 +21,7 @@ pub const TICKET_COMMENTS_COMMENTS_DELETE_MESSAGE: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const TICKET_COMMENTS_COMMENTS_EDIT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const TICKET_COMMENTS_COMMENTS_FOLLOW: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const TICKET_COMMENTS_COMMENTS_GET_MESSAGE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -81,6 +85,7 @@ pub const TICKET_COMMENTS_COMMENTS_LIST_EDITS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -96,6 +101,7 @@ pub const TICKET_COMMENTS_COMMENTS_LIST_MESSAGES: OperationInfo = OperationInfo 
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -111,6 +117,7 @@ pub const TICKET_COMMENTS_COMMENTS_LIST_PINNED: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -126,6 +133,7 @@ pub const TICKET_COMMENTS_COMMENTS_LIST_REACTIONS: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -141,6 +149,7 @@ pub const TICKET_COMMENTS_COMMENTS_MARK_READ: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -156,6 +165,7 @@ pub const TICKET_COMMENTS_COMMENTS_PIN: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -171,6 +181,7 @@ pub const TICKET_COMMENTS_COMMENTS_POST: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -186,6 +197,7 @@ pub const TICKET_COMMENTS_COMMENTS_PURGE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -201,6 +213,7 @@ pub const TICKET_COMMENTS_COMMENTS_REACT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -216,6 +229,7 @@ pub const TICKET_COMMENTS_COMMENTS_REOPEN: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -231,6 +245,7 @@ pub const TICKET_COMMENTS_COMMENTS_RESOLVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -246,6 +261,7 @@ pub const TICKET_COMMENTS_COMMENTS_UNPIN: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -261,6 +277,7 @@ pub const TICKET_COMMENTS_COMMENTS_UNREACT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

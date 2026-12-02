@@ -786,7 +786,7 @@ mod tests {
     /// A refusal's detail and details, the 400 it is.
     fn refusal<T: fmt::Debug>(result: Result<T, ApiError>) -> (String, Value) {
         let err = result.expect_err("expected a refusal");
-        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.status, http::StatusCode::BAD_REQUEST);
         assert_eq!(err.code, "bad_request");
         (
             err.message,

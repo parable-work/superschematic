@@ -478,11 +478,15 @@ pub use query::{fts_query, postgres_query, search_plan, SearchPlan, SearchTerm, 
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod shared {
+    #[cfg(feature = "server")]
     use http::request::Parts;
     use serde_json::Value;
 
-    use super::{SearchRequest, SearchableDefinition};
+    #[cfg(feature = "server")]
+    use super::SearchRequest;
+    use super::SearchableDefinition;
     use crate::orm::Definition;
+    #[cfg(feature = "server")]
     use crate::ApiError;
 
     /// The `@searchable` tables of `definition`, by type name, in the
@@ -508,6 +512,7 @@ mod shared {
         column.rsplit('.').next().unwrap_or(column)
     }
 
+    #[cfg(feature = "server")]
     fn decode(text: &str) -> String {
         let bytes = text.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
@@ -534,6 +539,7 @@ mod shared {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn query_pairs(parts: &Parts) -> Vec<(String, String)> {
         parts
             .uri
@@ -551,6 +557,7 @@ mod shared {
     /// The search a request of the route asks for:
     /// `?q&tables&scope&limit&offset`, a list comma-separated or
     /// repeated; a 400 for a number it cannot read.
+    #[cfg(feature = "server")]
     pub(super) fn request_of(parts: &Parts) -> Result<SearchRequest, ApiError> {
         let pairs = query_pairs(parts);
         let list = |name: &str| -> Vec<String> {
@@ -595,11 +602,16 @@ pub use pg::*;
 mod pg {
     use std::sync::Arc;
 
+    #[cfg(feature = "server")]
     use axum::extract::{Request, State};
+    #[cfg(feature = "server")]
     use axum::response::{IntoResponse, Response};
+    #[cfg(feature = "server")]
     use axum::routing::any;
+    #[cfg(feature = "server")]
     use axum::{Json, Router};
     use deadpool_postgres::GenericClient;
+    #[cfg(feature = "server")]
     use http::{Method, StatusCode};
     use serde_json::{json, Map, Value};
 
@@ -607,10 +619,15 @@ mod pg {
     use super::super::{
         audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks,
     };
-    use super::shared::{quoted_of, request_of, text_of};
+    #[cfg(feature = "server")]
+    use super::shared::request_of;
+    use super::shared::{quoted_of, text_of};
     use super::*;
-    use crate::auth::{Authenticator, Principal};
+    #[cfg(feature = "server")]
+    use crate::auth::Authenticator;
+    use crate::auth::Principal;
     use crate::providers::{ModelEmbedRequest, ModelProvider};
+    #[cfg(feature = "server")]
     use crate::response::error_response;
     use crate::uuid62::{parse_uuid, uuid_to_base62};
     use crate::ApiError;
@@ -1396,6 +1413,7 @@ mod pg {
     }
 
     /// What [`search_routes`] serves from.
+    #[cfg(feature = "server")]
     #[derive(Clone)]
     pub struct SearchRoutes {
         /// The database's pool and definition.
@@ -1409,6 +1427,7 @@ mod pg {
         pub options: SearchOptions,
     }
 
+    #[cfg(feature = "server")]
     impl SearchRoutes {
         /// The route over `tables`, as `authenticator` establishes each
         /// caller, at `/api/search`.
@@ -1426,6 +1445,7 @@ mod pg {
     /// `GET {base}?q&tables&scope&limit&offset`, the caller's search as
     /// `{ data: SearchResult }`; 401 with no caller, 400 for a request it
     /// cannot read, 405 for another method.
+    #[cfg(feature = "server")]
     pub fn search_routes(routes: SearchRoutes) -> Router {
         let base = routes
             .base
@@ -1438,6 +1458,7 @@ mod pg {
             .with_state(Arc::new(routes))
     }
 
+    #[cfg(feature = "server")]
     async fn serve(State(routes): State<Arc<SearchRoutes>>, request: Request) -> Response {
         match answer(&routes, request).await {
             Ok(response) => response,
@@ -1445,6 +1466,7 @@ mod pg {
         }
     }
 
+    #[cfg(feature = "server")]
     async fn answer(routes: &SearchRoutes, request: Request) -> Result<Response, ApiError> {
         let (parts, _) = request.into_parts();
         if parts.method != Method::GET {

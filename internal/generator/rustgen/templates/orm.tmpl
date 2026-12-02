@@ -29,12 +29,18 @@
 {{- end}}
 {{- range .ORM.Tables}}
 {{- if .ReadOnly}}
+{{- if .Projection}}
+//!
+//! `{{.Type}}` is the projection `{{.Relation}}` (D90): its repository reads
+//! its view and has no write.
+{{- else}}
 //!
 //! `{{.Type}}` holds the released rows of `{{.ReleasedOf}}`, which the graph's
 //! release owns (D139): its repository reads them and has no write.
 {{- if .LiveRoot}} Its
 //! reads leave out the rows of a soft-deleted root, unless they include
 //! deleted rows, and a restore of the root sees them again.
+{{- end}}
 {{- end}}
 {{- end}}
 {{- end}}
@@ -441,9 +447,14 @@ pub mod postgres {
 {{- end}}
 {{range .ORM.Tables}}
 {{- if .ReadOnly}}
+{{- if .Projection}}
+    /// The repository of `{{.Type}}` on a Postgres client, which only reads
+    /// the view `{{.Relation}}` (D90).
+{{- else}}
     /// The repository of `{{.Type}}` on a Postgres client, which only reads:
     /// the table holds the released rows of `{{.ReleasedOf}}`, and the graph's
     /// release owns them (D139).
+{{- end}}
     pub struct {{.Type}}Repository<'a, C>(
         // The table has no create and no update, so the runtime's
         // repository is given `()` for what each sets.
@@ -868,8 +879,13 @@ pub mod postgres {
         }
 {{- end}}
 {{range .ORM.Tables}}
+{{- if .Projection}}
+        /// The repository of `{{.Type}}`, which only reads the view
+        /// `{{.Relation}}` (D90).
+{{- else}}
         /// The repository of `{{.Type}}`{{if .ReadOnly}}, which only reads: the graph's
         /// release owns the rows (D139){{end}}.
+{{- end}}
         pub fn {{.Fn}}(&self) -> Result<{{.Type}}Repository<'_, C>, orm::Error> {
             self.0.typed("{{.Type}}"){{if .ReadOnly}}.map({{.Type}}Repository){{end}}
         }
@@ -942,9 +958,14 @@ pub mod sqlite {
 {{- end}}
 {{range .ORM.Tables}}
 {{- if .ReadOnly}}
+{{- if .Projection}}
+    /// The repository of `{{.Type}}` on a SQLite connection, which only reads
+    /// the view `{{.Relation}}` (D90).
+{{- else}}
     /// The repository of `{{.Type}}` on a SQLite connection, which only reads:
     /// the table holds the released rows of `{{.ReleasedOf}}`, and the graph's
     /// release owns them (D139).
+{{- end}}
     pub struct {{.Type}}Repository<'a>(
         // The table has no create and no update, so the runtime's
         // repository is given `()` for what each sets.
@@ -1324,8 +1345,13 @@ pub mod sqlite {
         }
 {{- end}}
 {{range .ORM.Tables}}
+{{- if .Projection}}
+        /// The repository of `{{.Type}}`, which only reads the view
+        /// `{{.Relation}}` (D90).
+{{- else}}
         /// The repository of `{{.Type}}`{{if .ReadOnly}}, which only reads: the graph's
         /// release owns the rows (D139){{end}}.
+{{- end}}
         pub fn {{.Fn}}(&self) -> Result<{{.Type}}Repository<'_>, orm::Error> {
             self.0.typed("{{.Type}}"){{if .ReadOnly}}.map({{.Type}}Repository){{end}}
         }

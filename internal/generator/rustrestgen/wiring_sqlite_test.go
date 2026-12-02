@@ -138,7 +138,8 @@ func TestWriteRustAPIGoldenAccessWiringOnSQLite(t *testing.T) {
 		"use crate::runtime::access::Logged;",
 		"use crate::runtime::access::teams::sqlite::SqliteTeams;",
 		"Arc::new(SqliteTeams::new(self.tables.clone())?),",
-		"use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};",
+		"use crate::runtime::orm::calendar::sqlite::CalendarTool;",
+		"use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes};",
 		"use crate::runtime::orm::sqlite::{Database, Tables};",
 	} {
 		if !strings.Contains(generated["src/wiring.rs"], want) {

@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -46,6 +64,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -55,6 +74,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -120,7 +140,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -154,6 +174,28 @@ impl ProblemSchedulesCancelScheduleArgs {
     }
 }
 
+async fn run_problem_schedules_cancel_schedule(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesCancelScheduleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules cancelSchedule, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesCancelScheduleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "cancelSchedule",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_cancel_schedule(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -219,19 +261,91 @@ async fn handle_problem_schedules_cancel_schedule(
     {
         return response;
     }
-    // Problem's Schedules cancelSchedule, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesCancelScheduleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "cancelSchedule",
-        &args.input,
+    run_problem_schedules_cancel_schedule(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_cancel_schedule(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesCancelSchedule"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_cancel_schedule(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/cancel-schedule".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesCancelSchedule",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_cancel_schedule(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.schedulesListSchedules in the order the TypeScript
@@ -255,6 +369,28 @@ impl ProblemSchedulesListSchedulesArgs {
     }
 }
 
+async fn run_problem_schedules_list_schedules(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesListSchedulesArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules listSchedules, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesListSchedulesResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "listSchedules",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_list_schedules(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -320,19 +456,91 @@ async fn handle_problem_schedules_list_schedules(
     {
         return response;
     }
-    // Problem's Schedules listSchedules, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesListSchedulesResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "listSchedules",
-        &args.input,
+    run_problem_schedules_list_schedules(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_list_schedules(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesListSchedules"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_list_schedules(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/list-schedules".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesListSchedules",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_list_schedules(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.schedulesPauseSchedule in the order the TypeScript
@@ -356,6 +564,28 @@ impl ProblemSchedulesPauseScheduleArgs {
     }
 }
 
+async fn run_problem_schedules_pause_schedule(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesPauseScheduleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules pauseSchedule, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesPauseScheduleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "pauseSchedule",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_pause_schedule(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -421,19 +651,91 @@ async fn handle_problem_schedules_pause_schedule(
     {
         return response;
     }
-    // Problem's Schedules pauseSchedule, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesPauseScheduleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "pauseSchedule",
-        &args.input,
+    run_problem_schedules_pause_schedule(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_pause_schedule(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesPauseSchedule"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_pause_schedule(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/pause-schedule".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesPauseSchedule",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_pause_schedule(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.schedulesReportRun in the order the TypeScript
@@ -457,6 +759,28 @@ impl ProblemSchedulesReportRunArgs {
     }
 }
 
+async fn run_problem_schedules_report_run(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesReportRunArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules reportRun, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesReportRunResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "reportRun",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_report_run(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -522,19 +846,91 @@ async fn handle_problem_schedules_report_run(
     {
         return response;
     }
-    // Problem's Schedules reportRun, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesReportRunResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "reportRun",
-        &args.input,
+    run_problem_schedules_report_run(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_report_run(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesReportRun"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_report_run(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/report-run".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesReportRun",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_report_run(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.schedulesResumeSchedule in the order the TypeScript
@@ -558,6 +954,28 @@ impl ProblemSchedulesResumeScheduleArgs {
     }
 }
 
+async fn run_problem_schedules_resume_schedule(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesResumeScheduleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules resumeSchedule, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesResumeScheduleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "resumeSchedule",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_resume_schedule(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -623,19 +1041,91 @@ async fn handle_problem_schedules_resume_schedule(
     {
         return response;
     }
-    // Problem's Schedules resumeSchedule, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesResumeScheduleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "resumeSchedule",
-        &args.input,
+    run_problem_schedules_resume_schedule(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_resume_schedule(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesResumeSchedule"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_resume_schedule(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/resume-schedule".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesResumeSchedule",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_resume_schedule(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.schedulesSetSchedule in the order the TypeScript
@@ -659,6 +1149,28 @@ impl ProblemSchedulesSetScheduleArgs {
     }
 }
 
+async fn run_problem_schedules_set_schedule(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemSchedulesSetScheduleArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's Schedules setSchedule, a Schedules (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemSchedulesSetScheduleResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "Schedules",
+        "setSchedule",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_schedules_set_schedule(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -724,19 +1236,91 @@ async fn handle_problem_schedules_set_schedule(
     {
         return response;
     }
-    // Problem's Schedules setSchedule, a Schedules (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemSchedulesSetScheduleResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "Schedules",
-        "setSchedule",
-        &args.input,
+    run_problem_schedules_set_schedule(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_schedules_set_schedule(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("schedulesSetSchedule"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_schedules_set_schedule(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/schedules/set-schedule".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.schedulesSetSchedule",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_schedules_set_schedule(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of problem.statusTransition in the order the TypeScript
@@ -760,6 +1344,28 @@ impl ProblemStatusTransitionArgs {
     }
 }
 
+async fn run_problem_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ProblemStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Problem's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
+    let result: Result<types::ProblemStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Problem",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_problem_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -825,19 +1431,147 @@ async fn handle_problem_status_transition(
     {
         return response;
     }
-    // Problem's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-schedules-db's pool, as the request's caller.
-    let result: Result<types::ProblemStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Problem",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_problem_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_problem_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_problem_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/problem/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "problem.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_problem_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/problem/{id}/schedules/cancel-schedule", DirectRoute::Op0),
+    ("POST", "/api/problem/{id}/schedules/list-schedules", DirectRoute::Op1),
+    ("POST", "/api/problem/{id}/schedules/pause-schedule", DirectRoute::Op2),
+    ("POST", "/api/problem/{id}/schedules/report-run", DirectRoute::Op3),
+    ("POST", "/api/problem/{id}/schedules/resume-schedule", DirectRoute::Op4),
+    ("POST", "/api/problem/{id}/schedules/set-schedule", DirectRoute::Op5),
+    ("POST", "/api/problem/{id}/status/transition", DirectRoute::Op6),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_problem_schedules_cancel_schedule(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_problem_schedules_list_schedules(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_problem_schedules_pause_schedule(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_problem_schedules_report_run(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_problem_schedules_resume_schedule(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_problem_schedules_set_schedule(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_problem_status_transition(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -846,8 +1580,8 @@ async fn handle_problem_status_transition(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -861,7 +1595,8 @@ async fn handle_problem_status_transition(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -883,17 +1618,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-schedules-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

@@ -3,18 +3,22 @@ name = "{{ .CrateName }}"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99.0"
-{{- if .Identity }}
 
+[features]
+default = ["server"]
+# The HTTP server transport (build_router, axum, and tokio). Turn off with
+# `default-features = false` for hostless `Api::handle` builds (D116).
+server = ["dep:axum", "dep:tokio", "{{ .RuntimeCrate }}/server"]
+{{- if .Identity }}
 # The identity store's SQL client (D50): a service turns one on, or binds a
 # client of its own (`runtime::identity::Client`).
-[features]
 identity-postgres = ["{{ .RuntimeCrate }}/identity-postgres"]
 identity-sqlite = ["{{ .RuntimeCrate }}/identity-sqlite"]
 {{- end }}
 
 [dependencies]
 async-trait = "0.1.89"
-axum = { version = "0.8.9", features = ["json", "matched-path"] }
+axum = { version = "0.8.9", features = ["json", "matched-path"], optional = true }
 http = "1"
 {{- if .HasDerivers }}
 serde = { version = "1.0.228", features = ["derive"] }
@@ -24,14 +28,14 @@ serde = "{{ rulesSerdeVersion }}"
 serde = "1.0.228"
 {{- end }}
 serde_json = "1.0.149"
-tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread"], optional = true }
 {{- if .HasEnvConfig }}
 dotenvy = "0.15"
 {{- end }}
 {{- if .Deps }}
 tracing = { version = "{{ tracingVersion }}", default-features = false, features = ["std"] }
 {{- end }}
-{{ .RuntimeCrate }} = { path = "{{ .RuntimeDepPath }}"{{ with .RuntimeFeatures }}, features = [{{ range $i, $f := . }}{{ if $i }}, {{ end }}"{{ $f }}"{{ end }}]{{ end }} }
+{{ .RuntimeCrate }} = { path = "{{ .RuntimeDepPath }}", default-features = false{{ with .RuntimeFeatures }}, features = [{{ range $i, $f := . }}{{ if $i }}, {{ end }}"{{ $f }}"{{ end }}]{{ end }} }
 {{ .TypesCrate }} = { path = "{{ .TypesDepPath }}" }
 {{- with .Identity }}
 {{- if .ScalarDepPath }}

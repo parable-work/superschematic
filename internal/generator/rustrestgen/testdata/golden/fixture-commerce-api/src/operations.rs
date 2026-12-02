@@ -21,6 +21,7 @@ pub const CHECKOUT_HOLDS_HOLDS_LIST_HOLDS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const CHECKOUT_HOLDS_HOLDS_RETAKE_HOLDS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const CHECKOUT_HOLDS_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const INVENTORY_STOCK_STOCK_ADJUST_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -81,6 +85,7 @@ pub const INVENTORY_STOCK_STOCK_CHECK_HOLD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -96,6 +101,7 @@ pub const INVENTORY_STOCK_STOCK_COMMIT_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -111,6 +117,7 @@ pub const INVENTORY_STOCK_STOCK_COUNT_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -126,6 +133,7 @@ pub const INVENTORY_STOCK_STOCK_HOLD_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -141,6 +149,7 @@ pub const INVENTORY_STOCK_STOCK_LIST_STOCK_MOVEMENTS: OperationInfo = OperationI
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -156,6 +165,7 @@ pub const INVENTORY_STOCK_STOCK_RECEIVE_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -171,6 +181,7 @@ pub const INVENTORY_STOCK_STOCK_RELEASE_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -186,6 +197,7 @@ pub const INVENTORY_STOCK_STOCK_RETURN_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

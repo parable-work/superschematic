@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -50,6 +68,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -59,6 +78,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -149,7 +169,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -181,6 +201,28 @@ impl BookingHoldsHoldsListHoldsArgs {
     }
 }
 
+async fn run_booking_holds_holds_list_holds(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: BookingHoldsHoldsListHoldsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Booking's Holds listHolds, a Holds (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::BookingHoldsListHoldsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Booking",
+        &args.id,
+        "Holds",
+        "listHolds",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_booking_holds_holds_list_holds(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -234,19 +276,83 @@ async fn handle_booking_holds_holds_list_holds(
     {
         return response;
     }
-    // Booking's Holds listHolds, a Holds (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::BookingHoldsListHoldsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Booking",
-        &args.id,
-        "Holds",
-        "listHolds",
-        &Value::Object(Default::default()),
+    run_booking_holds_holds_list_holds(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_booking_holds_holds_list_holds(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("holdsListHolds"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_booking_holds_holds_list_holds(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/booking/{id}/holds/list-holds".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "booking-holds.holdsListHolds",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_booking_holds_holds_list_holds(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of booking-holds.holdsRetakeHolds in the order the TypeScript
@@ -268,6 +374,28 @@ impl BookingHoldsHoldsRetakeHoldsArgs {
     }
 }
 
+async fn run_booking_holds_holds_retake_holds(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: BookingHoldsHoldsRetakeHoldsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Booking's Holds retakeHolds, a Holds (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::BookingHoldsRetakeHoldsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Booking",
+        &args.id,
+        "Holds",
+        "retakeHolds",
+        &Value::Object(Default::default()),
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_booking_holds_holds_retake_holds(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -321,19 +449,83 @@ async fn handle_booking_holds_holds_retake_holds(
     {
         return response;
     }
-    // Booking's Holds retakeHolds, a Holds (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::BookingHoldsRetakeHoldsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Booking",
-        &args.id,
-        "Holds",
-        "retakeHolds",
-        &Value::Object(Default::default()),
+    run_booking_holds_holds_retake_holds(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_booking_holds_holds_retake_holds(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("holdsRetakeHolds"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_booking_holds_holds_retake_holds(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/booking/{id}/holds/retake-holds".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "booking-holds.holdsRetakeHolds",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_booking_holds_holds_retake_holds(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of booking-holds.statusTransition in the order the TypeScript
@@ -357,6 +549,28 @@ impl BookingHoldsStatusTransitionArgs {
     }
 }
 
+async fn run_booking_holds_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: BookingHoldsStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Booking's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::BookingStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Booking",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_booking_holds_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -422,19 +636,91 @@ async fn handle_booking_holds_status_transition(
     {
         return response;
     }
-    // Booking's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::BookingStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Booking",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_booking_holds_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_booking_holds_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_booking_holds_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/booking/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "booking-holds.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_booking_holds_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarFindAvailability in the order the TypeScript
@@ -456,6 +742,28 @@ impl DeskCalendarCalendarFindAvailabilityArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_find_availability(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarFindAvailabilityArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar findAvailability, a Calendar (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarFindAvailabilityResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        "Calendar",
+        "findAvailability",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_find_availability(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -507,19 +815,87 @@ async fn handle_desk_calendar_calendar_find_availability(
     {
         return response;
     }
-    // Desk's Calendar findAvailability, a Calendar (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarFindAvailabilityResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        "Calendar",
-        "findAvailability",
-        &args.input,
+    run_desk_calendar_calendar_find_availability(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_find_availability(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarFindAvailability"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_find_availability(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/calendar/find-availability".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarFindAvailability",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_find_availability(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarAddClosure in the order the TypeScript
@@ -543,6 +919,28 @@ impl DeskCalendarCalendarAddClosureArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_add_closure(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarAddClosureArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar addClosure, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarAddClosureResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "addClosure",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_add_closure(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -608,19 +1006,91 @@ async fn handle_desk_calendar_calendar_add_closure(
     {
         return response;
     }
-    // Desk's Calendar addClosure, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarAddClosureResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "addClosure",
-        &args.input,
+    run_desk_calendar_calendar_add_closure(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_add_closure(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarAddClosure"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_add_closure(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/add-closure".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarAddClosure",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_add_closure(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarCheckHold in the order the TypeScript
@@ -644,6 +1114,28 @@ impl DeskCalendarCalendarCheckHoldArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_check_hold(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarCheckHoldArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar checkHold, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarCheckHoldResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "checkHold",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_check_hold(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -709,19 +1201,91 @@ async fn handle_desk_calendar_calendar_check_hold(
     {
         return response;
     }
-    // Desk's Calendar checkHold, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarCheckHoldResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "checkHold",
-        &args.input,
+    run_desk_calendar_calendar_check_hold(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_check_hold(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarCheckHold"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_check_hold(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/check-hold".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarCheckHold",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_check_hold(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarCommitFor in the order the TypeScript
@@ -745,6 +1309,28 @@ impl DeskCalendarCalendarCommitForArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_commit_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarCommitForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar commitFor, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarCommitForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "commitFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_commit_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -810,19 +1396,91 @@ async fn handle_desk_calendar_calendar_commit_for(
     {
         return response;
     }
-    // Desk's Calendar commitFor, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarCommitForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "commitFor",
-        &args.input,
+    run_desk_calendar_calendar_commit_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_commit_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarCommitFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_commit_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/commit-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarCommitFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_commit_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarHoldFor in the order the TypeScript
@@ -846,6 +1504,28 @@ impl DeskCalendarCalendarHoldForArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_hold_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarHoldForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar holdFor, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarHoldForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "holdFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_hold_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -911,19 +1591,91 @@ async fn handle_desk_calendar_calendar_hold_for(
     {
         return response;
     }
-    // Desk's Calendar holdFor, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarHoldForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "holdFor",
-        &args.input,
+    run_desk_calendar_calendar_hold_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_hold_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarHoldFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_hold_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/hold-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarHoldFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_hold_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarListBookings in the order the TypeScript
@@ -947,6 +1699,28 @@ impl DeskCalendarCalendarListBookingsArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_list_bookings(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarListBookingsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar listBookings, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarListBookingsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "listBookings",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_list_bookings(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1012,19 +1786,91 @@ async fn handle_desk_calendar_calendar_list_bookings(
     {
         return response;
     }
-    // Desk's Calendar listBookings, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarListBookingsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "listBookings",
-        &args.input,
+    run_desk_calendar_calendar_list_bookings(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_list_bookings(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarListBookings"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_list_bookings(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/list-bookings".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarListBookings",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_list_bookings(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarReleaseFor in the order the TypeScript
@@ -1048,6 +1894,28 @@ impl DeskCalendarCalendarReleaseForArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_release_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarReleaseForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar releaseFor, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarReleaseForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "releaseFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_release_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1113,19 +1981,91 @@ async fn handle_desk_calendar_calendar_release_for(
     {
         return response;
     }
-    // Desk's Calendar releaseFor, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarReleaseForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "releaseFor",
-        &args.input,
+    run_desk_calendar_calendar_release_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_release_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarReleaseFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_release_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/release-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarReleaseFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_release_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarRemoveClosure in the order the TypeScript
@@ -1149,6 +2089,28 @@ impl DeskCalendarCalendarRemoveClosureArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_remove_closure(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarRemoveClosureArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar removeClosure, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarRemoveClosureResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "removeClosure",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_remove_closure(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1214,19 +2176,91 @@ async fn handle_desk_calendar_calendar_remove_closure(
     {
         return response;
     }
-    // Desk's Calendar removeClosure, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarRemoveClosureResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "removeClosure",
-        &args.input,
+    run_desk_calendar_calendar_remove_closure(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_remove_closure(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarRemoveClosure"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_remove_closure(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/remove-closure".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarRemoveClosure",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_remove_closure(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of desk-calendar.calendarSetOpeningHours in the order the TypeScript
@@ -1250,6 +2284,28 @@ impl DeskCalendarCalendarSetOpeningHoursArgs {
     }
 }
 
+async fn run_desk_calendar_calendar_set_opening_hours(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: DeskCalendarCalendarSetOpeningHoursArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Desk's Calendar setOpeningHours, a Calendar (D103): the behaviors' core
+    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
+    let result: Result<types::DeskCalendarSetOpeningHoursResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Desk",
+        &args.id,
+        "Calendar",
+        "setOpeningHours",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_desk_calendar_calendar_set_opening_hours(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1315,19 +2371,162 @@ async fn handle_desk_calendar_calendar_set_opening_hours(
     {
         return response;
     }
-    // Desk's Calendar setOpeningHours, a Calendar (D103): the behaviors' core
-    // runs it on a transaction of fixture-calendar-db's pool, as the request's caller.
-    let result: Result<types::DeskCalendarSetOpeningHoursResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Desk",
-        &args.id,
-        "Calendar",
-        "setOpeningHours",
-        &args.input,
+    run_desk_calendar_calendar_set_opening_hours(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_desk_calendar_calendar_set_opening_hours(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("calendarSetOpeningHours"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_desk_calendar_calendar_set_opening_hours(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/desk/{id}/calendar/set-opening-hours".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "desk-calendar.calendarSetOpeningHours",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_desk_calendar_calendar_set_opening_hours(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/booking/{id}/holds/list-holds", DirectRoute::Op0),
+    ("POST", "/api/booking/{id}/holds/retake-holds", DirectRoute::Op1),
+    ("POST", "/api/booking/{id}/status/transition", DirectRoute::Op2),
+    ("POST", "/api/desk/calendar/find-availability", DirectRoute::Op3),
+    ("POST", "/api/desk/{id}/calendar/add-closure", DirectRoute::Op4),
+    ("POST", "/api/desk/{id}/calendar/check-hold", DirectRoute::Op5),
+    ("POST", "/api/desk/{id}/calendar/commit-for", DirectRoute::Op6),
+    ("POST", "/api/desk/{id}/calendar/hold-for", DirectRoute::Op7),
+    ("POST", "/api/desk/{id}/calendar/list-bookings", DirectRoute::Op8),
+    ("POST", "/api/desk/{id}/calendar/release-for", DirectRoute::Op9),
+    ("POST", "/api/desk/{id}/calendar/remove-closure", DirectRoute::Op10),
+    ("POST", "/api/desk/{id}/calendar/set-opening-hours", DirectRoute::Op11),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_booking_holds_holds_list_holds(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_booking_holds_holds_retake_holds(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_booking_holds_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_desk_calendar_calendar_find_availability(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_desk_calendar_calendar_add_closure(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_desk_calendar_calendar_check_hold(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_desk_calendar_calendar_commit_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_desk_calendar_calendar_hold_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_desk_calendar_calendar_list_bookings(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_desk_calendar_calendar_release_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_desk_calendar_calendar_remove_closure(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_desk_calendar_calendar_set_opening_hours(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1336,8 +2535,8 @@ async fn handle_desk_calendar_calendar_set_opening_hours(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1351,7 +2550,8 @@ async fn handle_desk_calendar_calendar_set_opening_hours(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1373,17 +2573,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-calendar-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

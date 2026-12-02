@@ -69,6 +69,17 @@ impl ClientError {
     pub fn is_unique_violation(&self) -> bool {
         matches!(self.code.as_deref(), Some("23505" | "2067" | "1555"))
     }
+
+    /// Whether SQLite refused the statement because the database or table was
+    /// busy or locked (`SQLITE_BUSY` = 5, `SQLITE_LOCKED` = 6, including all
+    /// extended result codes whose low 8 bits are 5 or 6).
+    pub fn is_busy(&self) -> bool {
+        self.code
+            .as_deref()
+            .filter(|code| code.len() <= 4)
+            .and_then(|code| code.parse::<i32>().ok())
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+    }
 }
 
 impl fmt::Display for ClientError {
@@ -824,6 +835,44 @@ mod sqlite_binding {
 
         async fn rollback(mut self: Box<Self>) -> Result<(), ClientError> {
             self.end("ROLLBACK")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientError;
+
+    fn err(code: Option<&str>) -> ClientError {
+        ClientError {
+            code: code.map(str::to_owned),
+            source: Box::new(std::io::Error::other("synthetic")),
+        }
+    }
+
+    #[test]
+    fn detects_sqlite_busy_and_locked_extended_codes() {
+        for code in ["5", "261", "517", "773", "1029", "6", "262", "518"] {
+            assert!(
+                err(Some(code)).is_busy(),
+                "expected code {code} to be detected as SQLite busy/locked"
+            );
+        }
+        for code in [
+            None,
+            Some(""),
+            Some("19"),
+            Some("1555"),
+            Some("2067"),
+            Some("23505"),
+            Some("40001"),
+            Some("00005"),
+            Some("55P03"),
+        ] {
+            assert!(
+                !err(code).is_busy(),
+                "expected code {code:?} NOT to be detected as SQLite busy/locked"
+            );
         }
     }
 }

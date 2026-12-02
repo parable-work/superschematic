@@ -429,9 +429,10 @@ pub fn route_gate_args(
 }
 
 /// Runs `gate` on a direct route invocation unless `mcp_gated` is true,
-/// returning a problem response when the gate refuses or fails.
+/// returning a whole `http::Response<Bytes>` problem response when the gate
+/// refuses or fails.
 #[allow(clippy::too_many_arguments)]
-pub async fn check_route_gate(
+pub async fn check_route_gate_bytes(
     gate: Option<&Arc<dyn RouteGate>>,
     mcp_gated: bool,
     principal: Option<&Principal>,
@@ -440,7 +441,7 @@ pub async fn check_route_gate(
     query: &crate::QueryValues,
     body: Option<&Value>,
     request_id: Option<&str>,
-) -> Option<axum::response::Response> {
+) -> Option<http::Response<bytes::Bytes>> {
     if mcp_gated {
         return None;
     }
@@ -452,11 +453,39 @@ pub async fn check_route_gate(
     let args = route_gate_args(path_params, query, body);
     match gate.check(Some(principal), route, &args).await {
         Ok(None) => None,
-        Ok(Some(problem)) => Some(crate::problem_response(problem, request_id)),
-        Err(err) => Some(crate::error_response(ApiError::internal(format!(
-            "route gate failed: {err}"
-        )))),
+        Ok(Some(problem)) => Some(crate::response::problem_bytes_response(problem, request_id)),
+        Err(err) => Some(crate::response::error_bytes_response(ApiError::internal(
+            format!("route gate failed: {err}"),
+        ))),
     }
+}
+
+/// Runs `gate` on a direct route invocation unless `mcp_gated` is true,
+/// returning a problem response when the gate refuses or fails.
+#[cfg(feature = "server")]
+#[allow(clippy::too_many_arguments)]
+pub async fn check_route_gate(
+    gate: Option<&Arc<dyn RouteGate>>,
+    mcp_gated: bool,
+    principal: Option<&Principal>,
+    route: RouteAutonomy,
+    path_params: &std::collections::HashMap<String, String>,
+    query: &crate::QueryValues,
+    body: Option<&Value>,
+    request_id: Option<&str>,
+) -> Option<axum::response::Response> {
+    check_route_gate_bytes(
+        gate,
+        mcp_gated,
+        principal,
+        route,
+        path_params,
+        query,
+        body,
+        request_id,
+    )
+    .await
+    .map(|response| response.map(axum::body::Body::from))
 }
 
 #[cfg(test)]

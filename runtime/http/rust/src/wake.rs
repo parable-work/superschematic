@@ -359,5 +359,5 @@ pub async fn settled() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests;

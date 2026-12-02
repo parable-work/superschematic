@@ -6,7 +6,7 @@
 //! runtime's `triage-routes.ts` and the Go runtime's `inbound/triage_routes.go`
 //! serve them.
 
-use axum::http::StatusCode;
+use http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

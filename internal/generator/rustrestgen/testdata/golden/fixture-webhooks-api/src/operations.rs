@@ -20,6 +20,7 @@ pub const EVENT_GET_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -34,6 +35,7 @@ pub const WEBHOOK_RECEIVE_GITHUB_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -49,6 +51,7 @@ pub const WEBHOOK_RECEIVE_RAW_GITHUB_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: true,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -63,6 +66,7 @@ pub const WEBHOOK_RECEIVE_LEDGER_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -77,6 +81,7 @@ pub const WEBHOOK_RECEIVE_PLAID_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -91,6 +96,7 @@ pub const WEBHOOK_RECEIVE_STRIPE_EVENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(1),
+    body_limit: None,
     service: None,
 };
 

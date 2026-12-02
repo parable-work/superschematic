@@ -85,7 +85,7 @@ func TestWriteRustAPIGoldenTimersOnSQLite(t *testing.T) {
 	generated := writeSQLiteBehaviorsGolden(t, timersFixture.api, output, deps)
 	for file, want := range map[string][]string{
 		"Cargo.toml": {
-			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", features = ["sqlite"] }`,
+			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", default-features = false, features = ["sqlite"] }`,
 			`superschematic-rules-adapter = { path = "../../../../runtime/engine/rust/rules-adapter", features = ["sqlite"] }`,
 		},
 		"src/deps.rs": {"pub db: Arc<Database>,", "behaviors: crate::behaviors::Behaviors::new(db),"},

@@ -13,15 +13,21 @@
 //! The Go and TypeScript runtimes read the setting and decide each request
 //! alike (`runtime/http/testdata/client_version_parity.json`).
 
-use crate::{error_response, ApiError};
+#[cfg(feature = "server")]
+use crate::error_response;
+use crate::ApiError;
+#[cfg(feature = "server")]
 use axum::extract::Request;
-use axum::http::{HeaderMap, StatusCode};
+#[cfg(feature = "server")]
 use axum::middleware::Next;
+#[cfg(feature = "server")]
 use axum::response::Response;
+use http::{HeaderMap, StatusCode};
 use serde_json::json;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(feature = "server")]
 use std::sync::Arc;
 
 /// The request header a client names itself in.
@@ -300,6 +306,7 @@ impl Minimums {
 /// its minimum is answered 426 with the problem `client_too_old`, and every
 /// other request runs. Layer it with
 /// `axum::middleware::from_fn_with_state(Arc::new(minimums), require_client_version)`.
+#[cfg(feature = "server")]
 pub async fn require_client_version(
     axum::extract::State(minimums): axum::extract::State<Arc<Minimums>>,
     request: Request,

@@ -26,8 +26,8 @@ use super::cross_origin::{check_cross_origin, request_host};
 use super::errors::{
     api_key_not_held, cross_origin, field_refusal, forbidden, internal, invalid_credentials,
     invalid_permissions, no_api_keys, no_role_proposals, not_covered, not_held, oauth_session_only,
-    pending_approval, proposal_not_pending, session_only, store_error, unauthenticated,
-    FieldErrors, CODE_UNAUTHORIZED,
+    pending_approval, proposal_not_pending, session_only, store_error, store_failure,
+    unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
 };
 use super::json;
 use super::oauth::{
@@ -1090,7 +1090,7 @@ impl Service {
                 self.verify(self.dummy.clone(), &input.password).await?;
                 return Err(invalid_credentials());
             }
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         if record.password_hash.is_empty() {
             self.verify(self.dummy.clone(), &input.password).await?;
@@ -1113,7 +1113,7 @@ impl Service {
             self.store
                 .rehash_password(&record.user.id, &record.password_hash, &hash)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
         }
         self.issue(&record.user, transport).await
     }
@@ -1192,7 +1192,7 @@ impl Service {
                 expires_at,
             })
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let result = LoginResult {
             user: SessionUser {
                 id: user.id.clone(),
@@ -1353,7 +1353,7 @@ impl Service {
         let record = match self.store.find_session(&hash_token(token)).await {
             Ok(record) => record,
             Err(StoreError::NotFound) => return Err(unauthenticated()),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         let now = self.now();
         let session = &record.session;
@@ -1378,13 +1378,13 @@ impl Service {
             self.store
                 .touch_session(&session.id, now, stale_before)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
         }
         let roles = self
             .store
             .user_roles(&record.user.id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let permissions = effective_permissions(roles.iter().map(|r| r.permissions.as_slice()));
         Ok(IdentityPrincipal {
             id: record.user.id,
@@ -1418,7 +1418,7 @@ impl Service {
         let record = match self.store.find_api_key(&hash_token(token)).await {
             Ok(record) => record,
             Err(StoreError::NotFound) => return Err(unauthenticated()),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         let now = self.now();
         let key = &record.api_key;
@@ -1448,13 +1448,13 @@ impl Service {
             self.store
                 .touch_api_key(&key.id, now, stale_before)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
         }
         let mut roles = self
             .store
             .user_roles(&record.user.id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         if let Some(named) = &key.permissions {
             roles = narrow_roles(&roles, named);
         }
@@ -1483,7 +1483,7 @@ impl Service {
         self.store
             .revoke_session(&caller.session_id, self.now())
             .await
-            .map_err(|err| internal(&err))
+            .map_err(store_failure)
     }
 
     /// Lists the caller's active sessions, newest first (#656): non-revoked,
@@ -1583,7 +1583,7 @@ impl Service {
         let record = match self.store.find_credential(&caller.id).await {
             Ok(record) => record,
             Err(StoreError::NotFound) => return Err(unauthenticated()),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         let stored = if record.password_hash.is_empty() {
             self.dummy.clone()
@@ -1598,7 +1598,7 @@ impl Service {
         self.store
             .set_password(&caller.id, &hash, self.now(), Some(&caller.session_id))
             .await
-            .map_err(|err| internal(&err))
+            .map_err(store_failure)
     }
 
     /// Sets a user's password with no session and no current password:
@@ -1613,7 +1613,7 @@ impl Service {
         self.store
             .set_password(user_id, &hash, self.now(), None)
             .await
-            .map_err(|err| internal(&err))
+            .map_err(store_failure)
     }
 
     /// Refuses a caller the rule does not give the administration
@@ -1658,11 +1658,7 @@ impl Service {
         pending: Option<bool>,
     ) -> Result<Vec<IdentityUser>, ApiError> {
         self.require(caller, PERMISSION_USERS_READ)?;
-        let users = self
-            .store
-            .list_users()
-            .await
-            .map_err(|err| internal(&err))?;
+        let users = self.store.list_users().await.map_err(store_failure)?;
         Ok(users
             .into_iter()
             .filter(|user| pending.is_none_or(|p| user.pending == p))

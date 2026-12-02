@@ -534,22 +534,32 @@ pub mod sqlite;
 
 #[cfg(feature = "postgres")]
 mod pg {
+    #[cfg(feature = "server")]
     use std::sync::Arc;
     use std::time::SystemTime;
 
+    #[cfg(feature = "server")]
     use axum::extract::{Request, State};
+    #[cfg(feature = "server")]
     use axum::response::Response;
+    #[cfg(feature = "server")]
     use axum::routing::any;
+    #[cfg(feature = "server")]
     use axum::Router;
     use deadpool_postgres::GenericClient;
     use serde_json::{Map, Value};
 
     use super::super::postgres::{query_rows, Repositories, Tables};
     use super::super::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
-    use super::shared::{self, CalendarHost, Settings};
+    #[cfg(feature = "server")]
+    use super::shared::Settings;
+    use super::shared::{self, CalendarHost};
     use super::*;
     use crate::access::{IssueGrant, IssuedGrant};
-    use crate::auth::{Authenticator, Principal};
+    #[cfg(feature = "server")]
+    use crate::auth::Authenticator;
+    use crate::auth::Principal;
+    #[cfg(feature = "server")]
     use crate::response::error_response;
     use crate::ApiError;
 
@@ -591,6 +601,7 @@ mod pg {
             })
         }
 
+        #[cfg(feature = "server")]
         fn acting_as(&self, principal: &Principal) -> Result<Self, Error> {
             let host = Self::of(&self.repositories)?;
             Ok(Self {
@@ -718,6 +729,7 @@ mod pg {
     }
 
     /// What [`calendar_routes`] serves from.
+    #[cfg(feature = "server")]
     #[derive(Clone)]
     pub struct CalendarRoutes {
         /// The database's pool and definition, and its fields' keys.
@@ -737,6 +749,7 @@ mod pg {
         pub now: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
     }
 
+    #[cfg(feature = "server")]
     impl CalendarRoutes {
         /// The routes over `tables`, as `authenticator` establishes each
         /// caller, under `/api/calendar`.
@@ -775,11 +788,13 @@ mod pg {
     ///   caller a feed; the answer holds its URL's token once.
     /// - `POST {base}/feeds/{id}/rotate`, `DELETE {base}/feeds/{id}`: the
     ///   caller's own feed.
+    #[cfg(feature = "server")]
     pub fn calendar_routes(routes: CalendarRoutes) -> Router {
         let base = routes.settings().base();
         shared::router(&base, Arc::new(routes), any(serve))
     }
 
+    #[cfg(feature = "server")]
     async fn serve(State(routes): State<Arc<CalendarRoutes>>, request: Request) -> Response {
         match answer(&routes, request).await {
             Ok(response) => response,
@@ -787,6 +802,7 @@ mod pg {
         }
     }
 
+    #[cfg(feature = "server")]
     async fn answer(routes: &CalendarRoutes, request: Request) -> Result<Response, ApiError> {
         let settings = routes.settings();
         let call = shared::call_of(&settings, request).await?;

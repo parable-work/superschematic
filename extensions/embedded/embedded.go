@@ -51,20 +51,28 @@ const (
 	// hosted DB schema under the binary's data directory.
 	SQLite = "embedded.sqlite"
 
+	// MemoryStore holds a MemoryStore service in process inside the binary
+	// (InProcessMemoryStore, D75, D116).
+	MemoryStore = "embedded.memorystore"
+
 	// Assets serves a site's built files, which the binary carries as
 	// data, and each API of the binary under its path, on one origin (D91).
 	Assets = "embedded.assets"
 
 	// SQLConnector and WorkerSQLConnector connect a server and a worker to
-	// a database's file. HTTPConnector and WorkerHTTPConnector connect one
-	// to an API another server of the binary serves, which the caller
-	// reaches through the callee's handle, in the process. SiteConnector
-	// connects the site to an API of the binary, on the site's own origin.
-	SQLConnector        = "embedded.process-sqlite"
-	WorkerSQLConnector  = "embedded.worker-sqlite"
-	HTTPConnector       = "embedded.process-process"
-	WorkerHTTPConnector = "embedded.worker-process"
-	SiteConnector       = "embedded.assets-process"
+	// a database's file. MemoryStoreConnector and WorkerMemoryStoreConnector
+	// connect them to an in-process memory store. HTTPConnector and
+	// WorkerHTTPConnector connect one to an API another server of the binary
+	// serves, which the caller reaches through the callee's handle, in the
+	// process. SiteConnector connects the site to an API of the binary, on
+	// the site's own origin.
+	SQLConnector               = "embedded.process-sqlite"
+	WorkerSQLConnector         = "embedded.worker-sqlite"
+	MemoryStoreConnector       = "embedded.process-memorystore"
+	WorkerMemoryStoreConnector = "embedded.worker-memorystore"
+	HTTPConnector              = "embedded.process-process"
+	WorkerHTTPConnector        = "embedded.worker-process"
+	SiteConnector              = "embedded.assets-process"
 
 	// PolicyNoDomain refuses an environment that sets a domain.
 	PolicyNoDomain = "embedded-no-domain"
@@ -91,6 +99,9 @@ const (
 
 	// TypeDatabase is a SQLite file under the binary's data directory.
 	TypeDatabase = "embedded:sqlite/database:Database"
+
+	// TypeMemoryStore is an in-process memory store inside the binary.
+	TypeMemoryStore = "embedded:binary/memorystore:MemoryStore"
 
 	// TypeSite is the site whose files the binary carries.
 	TypeSite = "embedded:binary/site:Site"
@@ -167,6 +178,13 @@ func (Extension) Register(r *registry.Registry) error {
 			Lower:     lowerDatabase,
 		},
 		{
+			Name:      MemoryStore,
+			Kind:      ir.DeployableMemoryStore,
+			NameOf:    deployableName,
+			AddressOf: none,
+			Lower:     lowerMemoryStore,
+		},
+		{
 			Name:            Assets,
 			Kind:            ir.DeployableSite,
 			NameOf:          deployableName,
@@ -184,6 +202,8 @@ func (Extension) Register(r *registry.Registry) error {
 	for _, spec := range []registry.ConnectorSpec{
 		{Name: SQLConnector, Edge: ir.EdgeSQL, From: Process, To: SQLite, Connect: connectSQL},
 		{Name: WorkerSQLConnector, Edge: ir.EdgeSQL, From: Worker, To: SQLite, Connect: connectSQL},
+		{Name: MemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Process, To: MemoryStore, Connect: connectMemoryStore},
+		{Name: WorkerMemoryStoreConnector, Edge: ir.EdgeMemoryStore, From: Worker, To: MemoryStore, Connect: connectMemoryStore},
 		{Name: HTTPConnector, Edge: ir.EdgeHTTP, From: Process, To: Process, Connect: connectHTTP},
 		{Name: WorkerHTTPConnector, Edge: ir.EdgeHTTP, From: Worker, To: Process, Connect: connectHTTP},
 		{Name: SiteConnector, Edge: ir.EdgeSite, From: Assets, To: Process, Connect: connectSite},
@@ -201,17 +221,17 @@ func (Extension) Register(r *registry.Registry) error {
 		Name:      Target,
 		Extension: Name,
 		Platforms: map[ir.DeployableKind]string{
-			ir.DeployableServer:   Process,
-			ir.DeployableWorker:   Worker,
-			ir.DeployableDatabase: SQLite,
-			ir.DeployableSite:     Assets,
+			ir.DeployableServer:      Process,
+			ir.DeployableWorker:      Worker,
+			ir.DeployableDatabase:    SQLite,
+			ir.DeployableMemoryStore: MemoryStore,
+			ir.DeployableSite:        Assets,
 		},
 		Unplaced: map[ir.DeployableKind]string{
-			ir.DeployableJob:         "the binary is one process a person starts, and it runs no job on a schedule or on demand (D116); run the job from an environment on another target",
-			ir.DeployableBucket:      "the binary keeps no bucket: one on a local directory is not built (D116); keep the objects in an environment on another target",
-			ir.DeployableMemoryStore: "the binary reaches no memory store server, and the runtime's in-process store is not wired into it yet (D116)",
-			ir.DeployableDeriver:     "the binary runs no deriver: a deriver of tables on a SQLite file is not built (D116, D146); run the deriver from an environment on another target",
-			ir.DeployableApp:         "the binary serves each API through its handle, and an app is its API's own HTTP program (D78), which it does not link (D116)",
+			ir.DeployableJob:     "the binary is one process a person starts, and it runs no job on a schedule or on demand (D116); run the job from an environment on another target",
+			ir.DeployableBucket:  "the binary keeps no bucket: one on a local directory is not built (D116); keep the objects in an environment on another target",
+			ir.DeployableDeriver: "the binary runs no deriver: a deriver of tables on a SQLite file is not built (D116, D146); run the deriver from an environment on another target",
+			ir.DeployableApp:     "the binary serves each API through its handle, and an app is its API's own HTTP program (D78), which it does not link (D116)",
 		},
 		Values:        json.RawMessage(targetValues),
 		ResourceTypes: types,
@@ -282,6 +302,15 @@ var resourceTypes = map[string]string{
 	    "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$"},
 	    "service": {"type": "string", "minLength": 1},
 	    "file": {"type": "string", "pattern": "^databases/[a-z_][a-z0-9_]*\\.sqlite$"}
+	  },
+	  "additionalProperties": false
+	}`,
+	TypeMemoryStore: `{
+	  "type": "object",
+	  "required": ["name", "service"],
+	  "properties": {
+	    "name": {"type": "string", "minLength": 1},
+	    "service": {"type": "string", "minLength": 1}
 	  },
 	  "additionalProperties": false
 	}`,
@@ -430,6 +459,21 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	return out, nil
 }
 
+// lowerMemoryStore lowers a MemoryStore deployable to its in-process resource
+// node inside the binary (D75, D116).
+func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
+	d := ctx.Deployable
+	return registry.Lowered{Resources: []*ir.Resource{{
+		ID:   d.Name + ".memorystore",
+		Type: TypeMemoryStore,
+		Properties: map[string]any{
+			"name":    d.ResourceName,
+			"service": d.Name,
+		},
+		Phase: ir.PhaseInfrastructure,
+	}}}, nil
+}
+
 // lowerSite lowers a site to its node: its package, the script that
 // builds it and the directory the build writes, which `stack build`
 // compiles into the binary.
@@ -456,6 +500,17 @@ func lowerSite(ctx registry.PlatformContext) (registry.Lowered, error) {
 // checks no caller.
 func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	return registry.Connected{Value: ir.DatabaseConnection{URL: "sqlite:" + DatabaseFile(ctx.Edge.Service.Name)}}, nil
+}
+
+// connectMemoryStore connects a server or worker inside the binary to an
+// in-process memory store (D75, D116). The binary instantiates
+// InProcessMemoryStore directly and never dials the placeholder URL.
+func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, error) {
+	return registry.Connected{Value: ir.MemoryStoreConnection{
+		Store: ctx.Edge.Service.Name,
+		URL:   "redis://in-process",
+		Auth:  ir.MemoryStoreAuthNone,
+	}}, nil
 }
 
 // apiURL is where the binary's origin serves the API service named
@@ -516,7 +571,7 @@ func connectSite(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // platforms are the platforms that place a deployable inside the binary.
-var platforms = []string{Process, Worker, SQLite, Assets}
+var platforms = []string{Process, Worker, SQLite, MemoryStore, Assets}
 
 // checkNoDomain refuses a domain: the binary is reached on the machine it
 // is installed on.

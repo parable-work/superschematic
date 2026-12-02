@@ -55,8 +55,9 @@
 //!
 //! which a deriver's entrypoint calls with the API's Deps.
 {{- end }}
-{{- $handlers := .HandlersFields }}
+{{- $handlers := .NonWebhookHandlersFields }}
 {{ if .WebhookProviders }}
+#[cfg(feature = "server")]
 use std::collections::HashMap;
 {{- end }}
 use std::sync::Arc;
@@ -165,6 +166,7 @@ pub struct Handlers {
 {{- if .WebhookProviders }}
     /// The verifier of each @hmacVerified provider, keyed by provider: {{ join .WebhookProviders ", " }}.
     /// `build_router` panics without one for every provider.
+    #[cfg(feature = "server")]
     pub webhook_verifiers: HashMap<String, Arc<dyn WebhookVerifier>>,
 {{- end }}
 }
@@ -236,12 +238,19 @@ impl Implementations {
     /// triage operations run (#746): what `Deps.inbound` holds.
 {{- end }}
 {{ .NewSignature }}
-{{- if not $handlers }}
+{{- if and (not $handlers) (not .WebhookProviders) }}
+        let Handlers {} = handlers;
+{{- else if and (not $handlers) .WebhookProviders }}
+        #[cfg(not(feature = "server"))]
         let Handlers {} = handlers;
 {{- end }}
         Self {
 {{- range $handlers }}
             {{ . }}: handlers.{{ . }},
+{{- end }}
+{{- if .WebhookProviders }}
+            #[cfg(feature = "server")]
+            webhook_verifiers: handlers.webhook_verifiers,
 {{- end }}
 {{- if .Identity }}
             authenticator,

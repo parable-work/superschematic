@@ -32,23 +32,33 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::extract::{Request, State};
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
 use axum::routing::any;
+#[cfg(feature = "server")]
 use axum::{Json, Router};
+#[cfg(feature = "server")]
 use http::{Method, StatusCode};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::shared::{quoted_of, request_of, search_sources_of, text_of};
+#[cfg(feature = "server")]
+use super::shared::request_of;
+use super::shared::{quoted_of, search_sources_of, text_of};
 use super::{
     clean, fts_query, hex_sha256, search_plan, search_tool_request, snippet_parts, whole, Indexed,
     SearchHit, SearchIndexing, SearchOptions, SearchRequest, SearchResult, SearchableDefinition,
     CLOSE, MAX_LIMIT, MAX_OFFSET, OPEN,
 };
-use crate::auth::{Authenticator, Principal};
+#[cfg(feature = "server")]
+use crate::auth::Authenticator;
+use crate::auth::Principal;
 use crate::orm::sqlite::{execute_rows, query_rows, Repositories, Tables};
 use crate::orm::{audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks};
+#[cfg(feature = "server")]
 use crate::response::error_response;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 use crate::ApiError;
@@ -566,6 +576,7 @@ pub fn call_search_tool(
 
 /// What [`search_routes`] serves from: the Postgres `SearchRoutes` over a
 /// SQLite file.
+#[cfg(feature = "server")]
 #[derive(Clone)]
 pub struct SearchRoutes {
     /// The file and the database's definition.
@@ -579,6 +590,7 @@ pub struct SearchRoutes {
     pub options: SearchOptions,
 }
 
+#[cfg(feature = "server")]
 impl SearchRoutes {
     /// The route over `tables`, as `authenticator` establishes each
     /// caller, at `/api/search`.
@@ -596,6 +608,7 @@ impl SearchRoutes {
 /// `search_routes`' path and answers: `GET {base}?q&tables&scope&limit&offset`,
 /// the caller's search as `{ data: SearchResult }`; 401 with no caller,
 /// 400 for a request it cannot read, 405 for another method.
+#[cfg(feature = "server")]
 pub fn search_routes(routes: SearchRoutes) -> Router {
     let base = routes
         .base
@@ -608,6 +621,7 @@ pub fn search_routes(routes: SearchRoutes) -> Router {
         .with_state(Arc::new(routes))
 }
 
+#[cfg(feature = "server")]
 async fn serve(State(routes): State<Arc<SearchRoutes>>, request: Request) -> Response {
     match answer(routes, request).await {
         Ok(response) => response,
@@ -615,6 +629,7 @@ async fn serve(State(routes): State<Arc<SearchRoutes>>, request: Request) -> Res
     }
 }
 
+#[cfg(feature = "server")]
 async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response, ApiError> {
     let (parts, _) = request.into_parts();
     if parts.method != Method::GET {

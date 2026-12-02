@@ -5,18 +5,28 @@
 //! in-process caller needs to run an operation by the route's rules: the
 //! route's facts (`OperationInfo`), its admission, and the input check.
 
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
 use axum::Json;
-use http::Method;
+use bytes::Bytes;
+use http::{Method, StatusCode};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+#[cfg(feature = "server")]
+use crate::error_response;
+use crate::response::{error_bytes_response, json_bytes_response};
 use crate::schema::{ParseError, UnknownFields, ValidationErrors};
 use crate::service_auth::service_step;
 use crate::{
-    admit, error_response, wrap_envelope, ApiError, Authenticator, ObjectPrepare, Principal,
-    RequestContext, ServiceCaller,
+    admit, wrap_envelope, ApiError, Authenticator, ObjectPrepare, Principal, RequestContext,
+    ServiceCaller,
 };
+
+/// The default maximum request body size in bytes (2 MiB) when a route
+/// declares no `@bodyLimit`.
+pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// One operation as the service's router serves it. The generated crate's
 /// `operations` module declares one for each operation
@@ -50,6 +60,8 @@ pub struct OperationInfo {
     /// for the operation, which every way into it that shares the registry
     /// counts against (D44, amended).
     pub rate_limit: Option<u32>,
+    /// The route's `@bodyLimit`, in mebibytes; `None` without one (or below 1).
+    pub body_limit: Option<u32>,
     /// The operation's effective `@requireService` or `@allowService`
     /// clause, as its route applies it (D37); `None` without one.
     pub service: Option<ServiceClause>,
@@ -155,6 +167,35 @@ impl OperationInfo {
         ctx.service_caller = Some(caller);
         ctx
     }
+
+    /// The route's `@bodyLimit` in bytes (`body_limit * 1 MiB`), or `None`
+    /// when the route declares none.
+    pub fn body_limit_bytes(&self) -> Option<usize> {
+        self.body_limit
+            .map(|megabytes| (megabytes as usize).saturating_mul(1024 * 1024))
+    }
+}
+
+/// The maximum request body size in bytes for `method` and `path` over
+/// `operations`: the matched operation's `@bodyLimit` in bytes when declared,
+/// else `default_limit` (D116).
+pub fn body_limit_for(
+    operations: &[OperationInfo],
+    method: &Method,
+    path: &str,
+    default_limit: usize,
+) -> usize {
+    let routes: Vec<(&str, &str, Option<u32>)> = operations
+        .iter()
+        .map(|op| (op.method, op.path, op.body_limit))
+        .collect();
+    match crate::handle::match_route(&routes, method, path) {
+        crate::handle::RouteMatch::Matched {
+            handler: Some(megabytes),
+            ..
+        } => (megabytes as usize).saturating_mul(1024 * 1024),
+        _ => default_limit,
+    }
 }
 
 /// Checks an input a caller built, not a request's body, as the router
@@ -230,9 +271,27 @@ pub fn body_fields(
     }
 }
 
+/// What a direct handler answers for its implementation's result as a whole
+/// `http::Response<Bytes>`: the result's JSON in the success envelope, or the
+/// refusal's problem. A result that does not serialize is 500.
+pub fn operation_bytes_response<T: Serialize>(
+    result: Result<T, ApiError>,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    match result.and_then(|data| {
+        serde_json::to_value(data).map_err(|err| {
+            ApiError::internal(format!("The response could not be serialized: {err}"))
+        })
+    }) {
+        Ok(data) => json_bytes_response(StatusCode::OK, wrap_envelope(data, request_id)),
+        Err(err) => error_bytes_response(err),
+    }
+}
+
 /// What a handler answers for its implementation's result: the result's
 /// JSON in the success envelope, or the refusal's problem. A result that
 /// does not serialize is 500.
+#[cfg(feature = "server")]
 pub fn operation_response<T: Serialize>(
     result: Result<T, ApiError>,
     request_id: Option<&str>,
@@ -249,7 +308,7 @@ pub fn operation_response<T: Serialize>(
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
+    use http::StatusCode;
     use serde_json::json;
 
     use super::*;
@@ -369,6 +428,7 @@ mod tests {
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     };
 
@@ -427,8 +487,10 @@ mod tests {
     }
 
     /// Reads `Service-Authorization: Bearer <deployable>:<api>,...`.
+    #[cfg(feature = "server")]
     struct Services;
 
+    #[cfg(feature = "server")]
     #[async_trait::async_trait]
     impl crate::ServiceAuthenticator for Services {
         async fn authenticate(
@@ -448,6 +510,7 @@ mod tests {
         Principal::new(subject, permissions.split(',').filter(|p| !p.is_empty()))
     }
 
+    #[cfg(feature = "server")]
     fn caller_of(token: &str) -> ServiceCaller {
         let (deployable, serves) = token.split_once(':').unwrap_or((token, ""));
         ServiceCaller::in_process(deployable, serves.split(',').filter(|api| !api.is_empty()))
@@ -474,6 +537,7 @@ mod tests {
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: Some(ServiceClause {
             mode: ServiceMode::Require,
             from: &["shop-orders"],
@@ -593,6 +657,7 @@ mod tests {
 
     /// What an in-process call gets: the service step, then, unless the
     /// caller alone is admitted, the end-user step.
+    #[cfg(feature = "server")]
     fn in_process(
         operation: &OperationInfo,
         caller: Option<&str>,
@@ -614,6 +679,7 @@ mod tests {
     }
 
     /// What a request to the route gets.
+    #[cfg(feature = "server")]
     async fn routed(
         router: &axum::Router,
         caller: Option<&str>,
@@ -648,6 +714,7 @@ mod tests {
     // caller (none, listed, not listed), user clause and end user (none,
     // with the permission, without it), an in-process call gets the
     // status and code a request to a RouteControls route gets.
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn the_in_process_service_step_is_the_routes() {
         use crate::RouteControls;
@@ -730,5 +797,54 @@ mod tests {
             "Request body must be a JSON object"
         );
         assert!(body_fields(Some(&json!({"a": 1})), true).unwrap().is_some());
+    }
+
+    #[test]
+    fn body_limit_for_resolves_per_route_limits_with_specificity() {
+        const UPLOAD: OperationInfo = OperationInfo {
+            method: "POST",
+            path: "/api/items/{id}/upload",
+            body_limit: Some(10),
+            ..AUDIT
+        };
+        const SMALL: OperationInfo = OperationInfo {
+            method: "POST",
+            path: "/api/items/small/upload",
+            body_limit: Some(1),
+            ..AUDIT
+        };
+        const DEFAULTED: OperationInfo = OperationInfo {
+            method: "POST",
+            path: "/api/items",
+            body_limit: None,
+            ..AUDIT
+        };
+        let ops = [UPLOAD, SMALL, DEFAULTED];
+        assert_eq!(
+            body_limit_for(
+                &ops,
+                &Method::POST,
+                "/api/items/42/upload",
+                DEFAULT_BODY_LIMIT
+            ),
+            10 * 1024 * 1024
+        );
+        assert_eq!(
+            body_limit_for(
+                &ops,
+                &Method::POST,
+                "/api/items/small/upload",
+                DEFAULT_BODY_LIMIT
+            ),
+            1024 * 1024
+        );
+        assert_eq!(
+            body_limit_for(&ops, &Method::POST, "/api/items", DEFAULT_BODY_LIMIT),
+            DEFAULT_BODY_LIMIT
+        );
+        assert_eq!(
+            body_limit_for(&ops, &Method::GET, "/api/unknown", DEFAULT_BODY_LIMIT),
+            DEFAULT_BODY_LIMIT
+        );
     }
 }

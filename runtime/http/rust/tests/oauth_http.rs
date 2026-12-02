@@ -139,6 +139,7 @@ static NOTES_OPS: &[OperationInfo] = &[OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 }];
 

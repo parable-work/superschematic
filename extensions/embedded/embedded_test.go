@@ -311,12 +311,6 @@ func TestResolutionRefusesWhatTheBinaryCannotHold(t *testing.T) {
 		_, errs := resolve(t, notes(), svcs)
 		mustFail(t, errs, stack.CodeUnrealizable, "target embedded places no job", "it runs no job")
 	})
-	t.Run("a memory store", func(t *testing.T) {
-		svcs := append(services(), stack.Service{Name: "notes-cache", Kind: ir.SchemaKindMemoryStore})
-		service(svcs, notesAPI.Name).MemoryStores = []ir.ServiceRef{{Name: "notes-cache", Kind: ir.SchemaKindMemoryStore}}
-		_, errs := resolve(t, notes(), svcs)
-		mustFail(t, errs, stack.CodeUnrealizable, "memoryStore notes-cache: target embedded places no memoryStore", "in-process store is not wired into it yet", "enabled: false")
-	})
 	t.Run("more than one instance of a worker", func(t *testing.T) {
 		svcs := services()
 		service(svcs, notesDB.Name).Queues = []string{"NoteSaved"}
@@ -392,4 +386,63 @@ func TestADatabaseNamesItsAdoption(t *testing.T) {
 	s.Environments[0].Settings[0].Values = map[string]any{"adoption": map[string]any{"model": "adopted.json"}}
 	_, errs := resolve(t, s, services())
 	mustFail(t, errs, stack.CodeInvalidSettings, "settings of notes-db on platform embedded.sqlite")
+}
+
+// TestAMemoryStoreRunsInProcess: a memory store listed by an API or worker in
+// an embedded environment is placed on embedded.memorystore (D75, D116) and
+// connected in process without needing a Redis server, while `enabled: false`
+// still leaves it disabled.
+func TestAMemoryStoreRunsInProcess(t *testing.T) {
+	cacheRef := ir.ServiceRef{Name: "notes-cache", Kind: ir.SchemaKindMemoryStore}
+	svcs := append(services(), stack.Service{Name: cacheRef.Name, Kind: ir.SchemaKindMemoryStore})
+	service(svcs, notesDB.Name).Queues = []string{"NoteSaved"}
+	service(svcs, notesAPI.Name).MemoryStores = []ir.ServiceRef{cacheRef}
+	service(svcs, notesAPI.Name).Workers = []ir.Worker{{Name: "IndexNotes", Queue: "NoteSaved"}}
+
+	env := mustResolve(t, notes(), svcs)
+	store := env.Deployable(cacheRef.Name)
+	if store == nil || store.Platform != embedded.MemoryStore {
+		t.Fatalf("memory store deployable = %+v, want platform %s", store, embedded.MemoryStore)
+	}
+	foundRes := false
+	for _, res := range env.Resources.Resources {
+		if res.Type == embedded.TypeMemoryStore && res.Properties["service"] == cacheRef.Name {
+			foundRes = true
+		}
+	}
+	if !foundRes {
+		t.Errorf("resolved resources missing %s for %s", embedded.TypeMemoryStore, cacheRef.Name)
+	}
+	for _, d := range env.Deployables {
+		if d.Kind != ir.DeployableServer && d.Kind != ir.DeployableWorker {
+			continue
+		}
+		if d.Name == auditAPI.Name {
+			continue
+		}
+		var conn map[string]any
+		for _, b := range d.Bindings {
+			if value, ok := b.Value.(map[string]any); ok && value["store"] == cacheRef.Name {
+				conn = value
+			}
+		}
+		if conn == nil || conn["url"] != "redis://in-process" || conn["auth"] != ir.MemoryStoreAuthNone {
+			t.Errorf("%s %s binding for %s = %v, want in-process connection", d.Kind, d.Name, cacheRef.Name, conn)
+		}
+	}
+
+	// Turning the store off (`enabled: false`) still disables it cleanly.
+	disabled := false
+	s := notes()
+	s.Environments[0].Settings = []*ir.DeployableSettings{{
+		Of:      stacktest.Of(cacheRef),
+		Enabled: &disabled,
+	}}
+	off := mustResolve(t, s, svcs)
+	if off.Deployable(cacheRef.Name) != nil {
+		t.Errorf("disabled memory store should not appear in Deployables")
+	}
+	if len(off.Disabled) != 1 || off.Disabled[0].Name != cacheRef.Name {
+		t.Errorf("Disabled = %+v, want [%s]", off.Disabled, cacheRef.Name)
+	}
 }

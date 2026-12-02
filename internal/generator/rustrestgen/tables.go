@@ -96,7 +96,7 @@ type UnservedTable struct {
 
 // tableInfo is the table operation endpoint serves, or nil for any other
 // operation, and for one the Rust server writes no handler for yet, with
-// why: an operation over a projection. The loader
+// why (merge, D147). The loader
 // fills an operation's TableOperation and refuses what no handler serves;
 // IR that did not go through it is refused here, naming the operation,
 // since a handler written from half of it would serve something else.
@@ -116,10 +116,18 @@ func tableInfo(schema *ir.Schema, endpoint apigen.EndpointInfo, info EndpointInf
 		return refuse("whose kind, table and database are not all set (kind %q, type %q, database %q); the loader fills an operation's tableOperation and checks it, so load the schema before generating", op.Kind, op.Type, op.Database)
 	}
 	if op.Kind == ir.TableOperationMerge {
+		if op.Projection {
+			return refuse("whose merge is over a projection")
+		}
 		return unserved("it merges one row of %s into another (D147), which the TypeScript server serves and the Rust server writes no handler of yet: implement it over merge_into", op.Type)
 	}
 	if op.Projection {
-		return unserved("it reads the projection %s, and the Rust repositories read tables so far", op.Type)
+		if op.Kind != ir.TableOperationRead && op.Kind != ir.TableOperationList {
+			return refuse("whose %s is over a projection", op.Kind)
+		}
+		if len(op.By) > 0 {
+			return refuse("whose row rule is over a projection")
+		}
 	}
 	if len(op.Behaviors) > 0 && op.Kind != ir.TableOperationCreate {
 		return refuse("whose %s takes create behavior parameters", op.Kind)

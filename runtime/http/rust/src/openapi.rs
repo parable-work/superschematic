@@ -1,10 +1,15 @@
 //! Serving a generated server's OpenAPI document and its documentation page,
 //! as the generated Go server serves them.
 
-use axum::http::header::CONTENT_TYPE;
+#[cfg(feature = "server")]
 use axum::response::IntoResponse;
+#[cfg(feature = "server")]
 use axum::routing::get;
+#[cfg(feature = "server")]
 use axum::Router;
+use bytes::Bytes;
+use http::header::{ALLOW, CONTENT_TYPE};
+use http::{HeaderValue, Method, Response, StatusCode};
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::sync::Arc;
@@ -191,9 +196,52 @@ pub fn rapidoc_html(title: &str) -> String {
     )
 }
 
+/// Answers `GET`/`HEAD` requests to `/api/openapi.json` and `/api/docs` without
+/// axum, or returns `None` when `options.serve_openapi` is off or `path` is
+/// neither route. Other methods on those paths answer 405 with `Allow: GET, HEAD`.
+pub fn handle_openapi(
+    raw: &str,
+    title: &str,
+    options: &RouterOptions,
+    method: &Method,
+    path: &str,
+) -> Option<Response<Bytes>> {
+    if !options.serve_openapi {
+        return None;
+    }
+    let (content_type, body) = match path {
+        "/api/openapi.json" => (
+            "application/json",
+            openapi_document(raw, &options.openapi_version, &options.openapi_base_url),
+        ),
+        "/api/docs" => ("text/html; charset=utf-8", rapidoc_html(title)),
+        _ => return None,
+    };
+    if method != Method::GET && method != Method::HEAD {
+        let mut response = Response::new(Bytes::new());
+        *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
+        return Some(response);
+    }
+    let payload = if method == Method::HEAD {
+        Bytes::new()
+    } else {
+        Bytes::from(body)
+    };
+    let mut response = Response::new(payload);
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    Some(response)
+}
+
 /// A router serving `raw` at `GET /api/openapi.json`, with the version and
 /// server URL of `options`, and its RapiDoc page titled `title` at
 /// `GET /api/docs`. Empty when `options.serve_openapi` is off.
+#[cfg(feature = "server")]
 pub fn openapi_router(raw: &str, title: &str, options: &RouterOptions) -> Router {
     if !options.serve_openapi {
         return Router::new();
@@ -226,11 +274,6 @@ fn escape_html(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
     use super::*;
 
     const RAW: &str = r#"{"openapi":"3.0.3","info":{"title":"shop","version":"__OPENAPI_VERSION__"},"servers":[{"url":"__OPENAPI_BASE_URL__"}],"paths":{}}"#;
@@ -277,44 +320,84 @@ mod tests {
         assert!(page.contains(r#"spec-url="/api/openapi.json""#));
     }
 
-    async fn get(router: Router, path: &str) -> (StatusCode, String, String) {
-        let response = router
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .map(|v| v.to_str().unwrap().to_owned())
-            .unwrap_or_default();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            content_type,
-            String::from_utf8(body.to_vec()).unwrap(),
-        )
-    }
-
-    #[tokio::test]
-    async fn the_router_serves_the_document_and_the_page() {
-        let router = openapi_router(RAW, "shop", &RouterOptions::default());
-        let (status, content_type, body) = get(router.clone(), "/api/openapi.json").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(content_type, "application/json");
-        let document: Value = serde_json::from_str(&body).unwrap();
+    #[test]
+    fn handle_openapi_serves_document_and_docs_directly() {
+        let opts = RouterOptions::default();
+        let doc_resp = handle_openapi(RAW, "shop", &opts, &Method::GET, "/api/openapi.json")
+            .expect("serves document");
+        assert_eq!(doc_resp.status(), StatusCode::OK);
+        assert_eq!(doc_resp.headers()[CONTENT_TYPE], "application/json");
+        let document: Value = serde_json::from_slice(doc_resp.body()).unwrap();
         assert_eq!(document["info"]["version"], DEFAULT_OPENAPI_VERSION);
-        assert_eq!(document["servers"][0]["url"], DEFAULT_OPENAPI_BASE_URL);
-        let (status, content_type, body) = get(router, "/api/docs").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(content_type, "text/html; charset=utf-8");
-        assert!(body.contains("<rapi-doc"));
+
+        let docs_resp =
+            handle_openapi(RAW, "shop", &opts, &Method::GET, "/api/docs").expect("serves docs");
+        assert_eq!(docs_resp.status(), StatusCode::OK);
+        assert_eq!(
+            docs_resp.headers()[CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+
+        let wrong_method = handle_openapi(RAW, "shop", &opts, &Method::POST, "/api/openapi.json")
+            .expect("405 on POST");
+        assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
 
         let off = RouterOptions {
             serve_openapi: false,
             ..RouterOptions::default()
         };
-        let (status, _, _) = get(openapi_router(RAW, "shop", &off), "/api/openapi.json").await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(handle_openapi(RAW, "shop", &off, &Method::GET, "/api/openapi.json").is_none());
+    }
+
+    #[cfg(feature = "server")]
+    mod server_tests {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        use super::super::*;
+        use super::RAW;
+
+        async fn get(router: Router, path: &str) -> (StatusCode, String, String) {
+            let response = router
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap().to_owned())
+                .unwrap_or_default();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                content_type,
+                String::from_utf8(body.to_vec()).unwrap(),
+            )
+        }
+
+        #[tokio::test]
+        async fn the_router_serves_the_document_and_the_page() {
+            let router = openapi_router(RAW, "shop", &RouterOptions::default());
+            let (status, content_type, body) = get(router.clone(), "/api/openapi.json").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(content_type, "application/json");
+            let document: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(document["info"]["version"], DEFAULT_OPENAPI_VERSION);
+            assert_eq!(document["servers"][0]["url"], DEFAULT_OPENAPI_BASE_URL);
+            let (status, content_type, body) = get(router, "/api/docs").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(content_type, "text/html; charset=utf-8");
+            assert!(body.contains("<rapi-doc"));
+
+            let off = RouterOptions {
+                serve_openapi: false,
+                ..RouterOptions::default()
+            };
+            let (status, _, _) = get(openapi_router(RAW, "shop", &off), "/api/openapi.json").await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
     }
 }

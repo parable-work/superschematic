@@ -3,23 +3,42 @@
 
 use crate::interfaces::*;
 use crate::types;
+#[cfg(feature = "server")]
 use axum::extract::Request;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -58,6 +77,7 @@ pub struct RouterState {
 /// A @rateLimit route's limiter is its operation's in a `RateLimits`
 /// registry (D44, amended): `build_router` makes one of its own, and
 /// `build_router_with` takes `options.rate_limits`.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -70,6 +90,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// limiters from `options.rate_limits`, so the routers built with one
 /// registry, or a router and a Topcoat app's procedures and pages, count a
 /// client against one budget.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     mount(implementations, options, None)
 }
@@ -81,6 +102,7 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
 /// the caller included, and hands it the request, whose response it sends.
 /// A stack's server mounts what the implementation's `create_manual_routes`
 /// builds.
+#[cfg(feature = "server")]
 pub fn build_router_with_manual_routes(
     implementations: Implementations,
     options: RouterOptions,
@@ -91,6 +113,7 @@ pub fn build_router_with_manual_routes(
 
 /// The router of `build_router_with`, with the manual routes when
 /// `manual_routes` holds their handlers.
+#[cfg(feature = "server")]
 fn mount(
     implementations: Implementations,
     options: RouterOptions,
@@ -160,7 +183,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -173,6 +196,20 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
     out
 }
 
+async fn run_session_current_tenant(
+    state: &RouterState,
+    ctx: RequestContext,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .session
+        .current_tenant(ctx)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_session_current_tenant(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -208,12 +245,73 @@ async fn handle_session_current_tenant(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .session
-        .current_tenant(ctx)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_session_current_tenant(
+        state.as_ref(),
+        ctx,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_session_current_tenant(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("currentTenant"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/auth/me".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "session.currentTenant",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_session_current_tenant(
+            state.as_ref(),
+            ctx,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of tenant.listTenants in the order the TypeScript
@@ -237,6 +335,21 @@ impl TenantListTenantsArgs {
     }
 }
 
+async fn run_tenant_list_tenants(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TenantListTenantsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .tenant
+        .list_tenants(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_tenant_list_tenants(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -276,12 +389,79 @@ async fn handle_tenant_list_tenants(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .tenant
-        .list_tenants(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_tenant_list_tenants(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_tenant_list_tenants(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["tenants.read"],
+        Some("listTenants"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_tenant_list_tenants(&query) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tenants".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "tenant.listTenants",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_tenant_list_tenants(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of tenant.createTenant in the order the TypeScript
@@ -303,6 +483,21 @@ impl TenantCreateTenantArgs {
     }
 }
 
+async fn run_tenant_create_tenant(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TenantCreateTenantArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .tenant
+        .create_tenant(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_tenant_create_tenant(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -354,12 +549,87 @@ async fn handle_tenant_create_tenant(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .tenant
-        .create_tenant(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_tenant_create_tenant(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_tenant_create_tenant(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["tenants.write"],
+        Some("createTenant"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_tenant_create_tenant(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/tenants".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "tenant.createTenant",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_tenant_create_tenant(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of tenant.getTenant in the order the TypeScript
@@ -383,6 +653,21 @@ impl TenantGetTenantArgs {
     }
 }
 
+async fn run_tenant_get_tenant(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TenantGetTenantArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .tenant
+        .get_tenant(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_tenant_get_tenant(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -436,12 +721,83 @@ async fn handle_tenant_get_tenant(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .tenant
-        .get_tenant(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_tenant_get_tenant(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_tenant_get_tenant(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["tenants.read"],
+        Some("getTenant"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_tenant_get_tenant(&path_params, &query) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tenants/{id}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "tenant.getTenant",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_tenant_get_tenant(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of tenant.updateSecret in the order the TypeScript
@@ -465,6 +821,21 @@ impl TenantUpdateSecretArgs {
     }
 }
 
+async fn run_tenant_update_secret(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TenantUpdateSecretArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .tenant
+        .update_secret(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_tenant_update_secret(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -530,17 +901,97 @@ async fn handle_tenant_update_secret(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .tenant
-        .update_secret(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_tenant_update_secret(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_tenant_update_secret(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["tenants.write"],
+        Some("updateSecret"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_tenant_update_secret(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("patch"), "/api/tenants/{id}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "tenant.updateSecret",
+                method: "PATCH",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_tenant_update_secret(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Hands a request of tenant.customHandler to its handler in `ManualRoutes`,
 /// with the `RequestContext` a mounted route builds, and answers with its
 /// response, or an `Err` as its problem.
+#[cfg(feature = "server")]
 async fn handle_tenant_custom_handler(
     State(manual_routes): State<Arc<dyn ManualRoutes>>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
@@ -559,14 +1010,64 @@ async fn handle_tenant_custom_handler(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("GET", "/api/auth/me", DirectRoute::Op0),
+    ("GET", "/api/tenants", DirectRoute::Op1),
+    ("POST", "/api/tenants", DirectRoute::Op2),
+    ("GET", "/api/tenants/{id}", DirectRoute::Op3),
+    ("PATCH", "/api/tenants/{id}", DirectRoute::Op4),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_session_current_tenant(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_tenant_list_tenants(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_tenant_create_tenant(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_tenant_get_tenant(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_tenant_update_secret(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
+}
+
 /// The API with no transport under it (D116): a request in and a response
 /// out, for a host that has no HTTP server of its own to mount a router
 /// on, or wants none between itself and the API. `handle` does what the
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -580,7 +1081,8 @@ async fn handle_tenant_custom_handler(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -603,17 +1105,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

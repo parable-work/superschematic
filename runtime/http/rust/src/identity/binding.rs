@@ -1,8 +1,11 @@
 //! Origin and IP/CIDR binding validation and matching for API keys (D114).
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(feature = "server")]
+use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+#[cfg(feature = "server")]
 use axum::extract::ConnectInfo;
 use http::request::Parts;
 use http::HeaderMap;
@@ -263,6 +266,7 @@ pub(crate) fn client_ip_from_parts(parts: &Parts) -> Option<String> {
     if let Some(ip) = client_ip_from_headers(&parts.headers) {
         return Some(ip);
     }
+    #[cfg(feature = "server")]
     if let Some(ConnectInfo(peer)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
         return Some(peer.ip().to_string());
     }

@@ -240,6 +240,7 @@ const OPERATIONS: &[OperationInfo] = &[
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     },
     OperationInfo {
@@ -252,6 +253,7 @@ const OPERATIONS: &[OperationInfo] = &[
         require_ownership: false,
         manual: false,
         rate_limit: None,
+        body_limit: None,
         service: None,
     },
 ];

@@ -13,16 +13,21 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::body::Body;
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::middleware::from_fn;
-use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
 use axum::routing::{get, post};
+#[cfg(feature = "server")]
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use bytes::Bytes;
 use http::header::{
-    ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY,
     CONTENT_TYPE, LOCATION, PRAGMA, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use http::request::Parts;
@@ -31,7 +36,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 
 use crate::mcp::ChallengeFn;
-use crate::{error_response, request_ids, OperationInfo, RouteControls, RouterOptions};
+use crate::request_id::{request_id_of, stamp_request_id};
+use crate::response::error_bytes_response;
+#[cfg(feature = "server")]
+use crate::{request_ids, OperationInfo, RouteControls, RouterOptions};
 
 use super::cross_origin::request_host;
 use super::oauth::{AuthorizeOutcome, OAuthAnswer};
@@ -117,6 +125,7 @@ pub fn oauth_challenge(service: Arc<Service>) -> Option<ChallengeFn> {
     }))
 }
 
+#[cfg(feature = "server")]
 fn route_info(
     name: &'static str,
     method: &'static str,
@@ -133,10 +142,12 @@ fn route_info(
         require_ownership: false,
         manual: true,
         rate_limit: Some(rate_limit),
+        body_limit: None,
         service: None,
     }
 }
 
+#[cfg(feature = "server")]
 fn controls_for(
     options: &RouterOptions,
     name: &'static str,
@@ -152,6 +163,7 @@ fn controls_for(
 /// Axum [`Router`], rate-limited through `options.rate_limits` under
 /// `options.transport`. Returns an empty router when `service` has no OAuth
 /// server attached.
+#[cfg(feature = "server")]
 pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Router {
     let Some(oauth) = service.oauth() else {
         return Router::new();
@@ -199,7 +211,10 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             path,
             controls.apply(get(move |req: Request| {
                 let svc = Arc::clone(&svc);
-                async move { handle_discovery(svc, kind, req) }
+                async move {
+                    let (parts, _) = req.into_parts();
+                    handle_discovery_bytes(&svc, kind, &parts).map(Body::from)
+                }
             })),
         );
     }
@@ -219,11 +234,23 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             controls.apply(
                 get(move |req: Request| {
                     let svc = Arc::clone(&svc_get);
-                    async move { handle_authorize(svc, req).await }
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let bytes = read_bytes(body).await;
+                        handle_authorize_bytes(&svc, &parts, bytes.as_ref())
+                            .await
+                            .map(Body::from)
+                    }
                 })
                 .post(move |req: Request| {
                     let svc = Arc::clone(&svc_post);
-                    async move { handle_authorize(svc, req).await }
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let bytes = read_bytes(body).await;
+                        handle_authorize_bytes(&svc, &parts, bytes.as_ref())
+                            .await
+                            .map(Body::from)
+                    }
                 }),
             ),
         );
@@ -242,7 +269,13 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             OAUTH_TOKEN_PATH,
             controls.apply(post(move |req: Request| {
                 let svc = Arc::clone(&svc);
-                async move { handle_token(svc, req).await }
+                async move {
+                    let (parts, body) = req.into_parts();
+                    let bytes = read_bytes(body).await;
+                    handle_token_bytes(&svc, &parts, bytes.as_ref())
+                        .await
+                        .map(Body::from)
+                }
             })),
         );
     }
@@ -260,7 +293,13 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             OAUTH_REVOKE_PATH,
             controls.apply(post(move |req: Request| {
                 let svc = Arc::clone(&svc);
-                async move { handle_revoke(svc, req).await }
+                async move {
+                    let (parts, body) = req.into_parts();
+                    let bytes = read_bytes(body).await;
+                    handle_revoke_bytes(&svc, &parts, bytes.as_ref())
+                        .await
+                        .map(Body::from)
+                }
             })),
         );
     }
@@ -278,7 +317,13 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             OAUTH_REGISTER_PATH,
             controls.apply(post(move |req: Request| {
                 let svc = Arc::clone(&svc);
-                async move { handle_register(svc, req).await }
+                async move {
+                    let (parts, body) = req.into_parts();
+                    let bytes = read_bytes(body).await;
+                    handle_register_bytes(&svc, &parts, bytes.as_ref())
+                        .await
+                        .map(Body::from)
+                }
             })),
         );
     }
@@ -296,7 +341,10 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
             OAUTH_CONSENT_PATH,
             controls.apply(get(move |req: Request| {
                 let svc = Arc::clone(&svc);
-                async move { handle_consent(svc, req) }
+                async move {
+                    let (parts, _) = req.into_parts();
+                    handle_consent_bytes(&svc, &parts).map(Body::from)
+                }
             })),
         );
     }
@@ -307,17 +355,127 @@ pub fn mount_oauth_routes(service: Arc<Service>, options: &RouterOptions) -> Rou
 impl Service {
     /// Mounts this service's OAuth 2.1 discovery and protocol routes on a new
     /// Axum [`Router`] (empty when the service has no OAuth server).
+    #[cfg(feature = "server")]
     pub fn oauth_router(self: &Arc<Self>, options: &RouterOptions) -> Router {
         mount_oauth_routes(Arc::clone(self), options)
     }
+
+    /// Dispatches OAuth 2.1 discovery and protocol routes directly over a whole
+    /// `http::Request<Bytes>` with no axum router under it (D116). Returns
+    /// `None` when the service has no OAuth server or the path does not match
+    /// an OAuth route.
+    pub async fn handle_oauth_bytes(
+        &self,
+        request: &http::Request<Bytes>,
+    ) -> Option<http::Response<Bytes>> {
+        let oauth = self.oauth()?;
+        let path = request.uri().path();
+        let method = request.method();
+        let request_id = request_id_of(request.headers());
+        let mut parts_req = http::Request::builder()
+            .method(method.clone())
+            .uri(request.uri().clone())
+            .version(request.version());
+        if let Some(headers) = parts_req.headers_mut() {
+            *headers = request.headers().clone();
+        }
+        let (parts, ()) = parts_req.body(()).ok()?.into_parts();
+        let body = (request.body().len() <= MAX_BODY_BYTES).then_some(request.body());
+
+        let discovery_kind = if path == "/.well-known/oauth-protected-resource"
+            || path.starts_with("/.well-known/oauth-protected-resource/")
+        {
+            Some(DiscoveryKind::ProtectedResource)
+        } else if path == "/.well-known/oauth-authorization-server"
+            || path.starts_with("/.well-known/oauth-authorization-server/")
+            || path == "/.well-known/openid-configuration"
+            || path.starts_with("/.well-known/openid-configuration/")
+        {
+            Some(DiscoveryKind::AuthorizationServer)
+        } else {
+            None
+        };
+        if let Some(kind) = discovery_kind {
+            let response = if method == Method::GET || method == Method::HEAD {
+                let mut response = handle_discovery_bytes(self, kind, &parts);
+                if method == Method::HEAD {
+                    *response.body_mut() = Bytes::new();
+                }
+                response
+            } else {
+                method_not_allowed_bytes("GET, HEAD")
+            };
+            return Some(stamp_request_id(response, &request_id));
+        }
+
+        let response = match path {
+            OAUTH_AUTHORIZE_PATH => {
+                if method == Method::GET || method == Method::HEAD || method == Method::POST {
+                    let mut response = handle_authorize_bytes(self, &parts, body).await;
+                    if method == Method::HEAD {
+                        *response.body_mut() = Bytes::new();
+                    }
+                    response
+                } else {
+                    method_not_allowed_bytes("GET, HEAD, POST")
+                }
+            }
+            OAUTH_TOKEN_PATH => {
+                if method == Method::POST {
+                    handle_token_bytes(self, &parts, body).await
+                } else {
+                    method_not_allowed_bytes("POST")
+                }
+            }
+            OAUTH_REVOKE_PATH => {
+                if method == Method::POST {
+                    handle_revoke_bytes(self, &parts, body).await
+                } else {
+                    method_not_allowed_bytes("POST")
+                }
+            }
+            OAUTH_REGISTER_PATH if oauth.registration() => {
+                if method == Method::POST {
+                    handle_register_bytes(self, &parts, body).await
+                } else {
+                    method_not_allowed_bytes("POST")
+                }
+            }
+            OAUTH_CONSENT_PATH if oauth.consent_path().is_none() => {
+                if method == Method::GET || method == Method::HEAD {
+                    let mut response = handle_consent_bytes(self, &parts);
+                    if method == Method::HEAD {
+                        *response.body_mut() = Bytes::new();
+                    }
+                    response
+                } else {
+                    method_not_allowed_bytes("GET, HEAD")
+                }
+            }
+            _ => return None,
+        };
+        Some(stamp_request_id(response, &request_id))
+    }
 }
 
-fn handle_discovery(service: Arc<Service>, kind: DiscoveryKind, request: Request) -> Response {
+fn method_not_allowed_bytes(allow: &'static str) -> http::Response<Bytes> {
+    let mut response = http::Response::new(Bytes::new());
+    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static(allow));
+    response
+}
+
+fn handle_discovery_bytes(
+    service: &Service,
+    kind: DiscoveryKind,
+    parts: &Parts,
+) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return oauth_error(404, "not_found", "No discovery document is at this path.");
     };
-    let (parts, _) = request.into_parts();
-    let base = oauth_base_of(&service, &parts);
+    let base = oauth_base_of(service, parts);
     let path = parts.uri.path().trim_end_matches('/');
     let paths = discovery_paths(&base);
     let allowed = match kind {
@@ -328,11 +486,12 @@ fn handle_discovery(service: Arc<Service>, kind: DiscoveryKind, request: Request
         return oauth_error(404, "not_found", "No discovery document is at this path.");
     }
     let body = match kind {
-        DiscoveryKind::ProtectedResource => oauth.protected_resource_metadata(&service, &base),
-        DiscoveryKind::AuthorizationServer => oauth.authorization_server_metadata(&service, &base),
+        DiscoveryKind::ProtectedResource => oauth.protected_resource_metadata(service, &base),
+        DiscoveryKind::AuthorizationServer => oauth.authorization_server_metadata(service, &base),
     };
     let bytes = serde_json::to_vec(&body).unwrap_or_default();
-    let mut response = (StatusCode::OK, bytes).into_response();
+    let mut response = http::Response::new(Bytes::from(bytes));
+    *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert(
@@ -343,14 +502,17 @@ fn handle_discovery(service: Arc<Service>, kind: DiscoveryKind, request: Request
     response
 }
 
-async fn handle_authorize(service: Arc<Service>, request: Request) -> Response {
+async fn handle_authorize_bytes(
+    service: &Service,
+    parts: &Parts,
+    body: Option<&Bytes>,
+) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return error_page(404, "not_found", "OAuth is not available.");
     };
-    let (parts, body) = request.into_parts();
-    let base = oauth_base_of(&service, &parts);
+    let base = oauth_base_of(service, parts);
     let params = if parts.method == Method::POST {
-        match form_of(&parts.headers, body).await {
+        match form_of_bytes(&parts.headers, body) {
             Some(form) => form,
             None => {
                 return error_page(
@@ -363,14 +525,15 @@ async fn handle_authorize(service: Arc<Service>, request: Request) -> Response {
     } else {
         parse_form_urlencoded(parts.uri.query().unwrap_or_default())
     };
-    match oauth.authorize(&service, &params, &base).await {
+    match oauth.authorize(service, &params, &base).await {
         Ok(AuthorizeOutcome::Error {
             status,
             error,
             description,
         }) => error_page(status, &error, &description),
         Ok(AuthorizeOutcome::Redirect { location }) => {
-            let mut response = StatusCode::FOUND.into_response();
+            let mut response = http::Response::new(Bytes::new());
+            *response.status_mut() = StatusCode::FOUND;
             if let Ok(value) = HeaderValue::from_str(&location) {
                 response.headers_mut().insert(LOCATION, value);
             }
@@ -382,51 +545,60 @@ async fn handle_authorize(service: Arc<Service>, request: Request) -> Response {
                 .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
             response
         }
-        Err(err) => error_response(err),
+        Err(err) => error_bytes_response(err),
     }
 }
 
-async fn handle_token(service: Arc<Service>, request: Request) -> Response {
+async fn handle_token_bytes(
+    service: &Service,
+    parts: &Parts,
+    body: Option<&Bytes>,
+) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return oauth_error(404, "not_found", "OAuth is not available.");
     };
-    let (parts, body) = request.into_parts();
-    let Some(form) = form_of(&parts.headers, body).await else {
+    let Some(form) = form_of_bytes(&parts.headers, body) else {
         return oauth_error(
             400,
             "invalid_request",
             "The token request is an application/x-www-form-urlencoded body of at most 16 KB.",
         );
     };
-    match oauth.token(&service, &form).await {
+    match oauth.token(service, &form).await {
         Ok(answer) => json_answer(answer),
-        Err(err) => error_response(err),
+        Err(err) => error_bytes_response(err),
     }
 }
 
-async fn handle_revoke(service: Arc<Service>, request: Request) -> Response {
+async fn handle_revoke_bytes(
+    service: &Service,
+    parts: &Parts,
+    body: Option<&Bytes>,
+) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return oauth_error(404, "not_found", "OAuth is not available.");
     };
-    let (parts, body) = request.into_parts();
-    let Some(form) = form_of(&parts.headers, body).await else {
+    let Some(form) = form_of_bytes(&parts.headers, body) else {
         return oauth_error(
             400,
             "invalid_request",
             "The revocation request is an application/x-www-form-urlencoded body of at most 16 KB.",
         );
     };
-    match oauth.revoke(&service, &form).await {
+    match oauth.revoke(service, &form).await {
         Ok(answer) => json_answer(answer),
-        Err(err) => error_response(err),
+        Err(err) => error_bytes_response(err),
     }
 }
 
-async fn handle_register(service: Arc<Service>, request: Request) -> Response {
+async fn handle_register_bytes(
+    service: &Service,
+    parts: &Parts,
+    body: Option<&Bytes>,
+) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return oauth_error(404, "not_found", "OAuth is not available.");
     };
-    let (parts, body) = request.into_parts();
     if media_type(&parts.headers) != "application/json" {
         return oauth_error(
             400,
@@ -434,13 +606,14 @@ async fn handle_register(service: Arc<Service>, request: Request) -> Response {
             "The registration is a JSON body.",
         );
     }
-    let Some(text) = read_text(body).await else {
+    let Some(bytes) = body else {
         return oauth_error(
             400,
             "invalid_client_metadata",
             "The registration is larger than 16 KB.",
         );
     };
+    let text = String::from_utf8_lossy(bytes);
     let parsed: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {
@@ -451,18 +624,17 @@ async fn handle_register(service: Arc<Service>, request: Request) -> Response {
             );
         }
     };
-    match oauth.register(&service, &parsed).await {
+    match oauth.register(service, &parsed).await {
         Ok(answer) => json_answer(answer),
-        Err(err) => error_response(err),
+        Err(err) => error_bytes_response(err),
     }
 }
 
-fn handle_consent(service: Arc<Service>, request: Request) -> Response {
+fn handle_consent_bytes(service: &Service, parts: &Parts) -> http::Response<Bytes> {
     let Some(oauth) = service.oauth() else {
         return error_page(404, "not_found", "OAuth is not available.");
     };
-    let (parts, _) = request.into_parts();
-    let base = oauth_base_of(&service, &parts);
+    let base = oauth_base_of(service, parts);
     let nonce = random_nonce();
     let api = format!("{base}{ROUTES_PREFIX}/{}", oauth.sessions_path());
     html_page(StatusCode::OK, consent_page(&nonce, &api), &nonce)
@@ -486,26 +658,31 @@ fn media_type(headers: &HeaderMap) -> String {
         .to_ascii_lowercase()
 }
 
-async fn read_text(body: Body) -> Option<String> {
-    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+#[cfg(feature = "server")]
+async fn read_bytes(body: Body) -> Option<Bytes> {
+    axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok()
 }
 
-async fn form_of(headers: &HeaderMap, body: Body) -> Option<Vec<(String, String)>> {
+fn form_of_bytes(headers: &HeaderMap, body: Option<&Bytes>) -> Option<Vec<(String, String)>> {
     if media_type(headers) != "application/x-www-form-urlencoded" {
         return None;
     }
-    let text = read_text(body).await?;
+    let text = String::from_utf8_lossy(body?);
     Some(parse_form_urlencoded(&text))
 }
 
-fn json_answer(answer: OAuthAnswer) -> Response {
+fn json_answer(answer: OAuthAnswer) -> http::Response<Bytes> {
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = match answer.body {
-        None => status.into_response(),
+        None => {
+            let mut r = http::Response::new(Bytes::new());
+            *r.status_mut() = status;
+            r
+        }
         Some(value) => {
             let bytes = serde_json::to_vec(&value).unwrap_or_default();
-            let mut r = (status, bytes).into_response();
+            let mut r = http::Response::new(Bytes::from(bytes));
+            *r.status_mut() = status;
             r.headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             r
@@ -517,7 +694,7 @@ fn json_answer(answer: OAuthAnswer) -> Response {
     response
 }
 
-fn oauth_error(status: u16, error: &str, description: &str) -> Response {
+fn oauth_error(status: u16, error: &str, description: &str) -> http::Response<Bytes> {
     json_answer(OAuthAnswer {
         status,
         body: Some(json!({
@@ -542,7 +719,7 @@ fn escape_html(text: &str) -> String {
     out
 }
 
-fn error_page(status: u16, error: &str, description: &str) -> Response {
+fn error_page(status: u16, error: &str, description: &str) -> http::Response<Bytes> {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
     let body = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Cannot connect</title></head><body><main><h1>Cannot connect</h1><p>{}</p><p><code>{}</code></p></main></body></html>",
@@ -552,7 +729,7 @@ fn error_page(status: u16, error: &str, description: &str) -> Response {
     html_page(code, body, "")
 }
 
-fn html_page(status: StatusCode, body: String, nonce: &str) -> Response {
+fn html_page(status: StatusCode, body: String, nonce: &str) -> http::Response<Bytes> {
     let sources = if nonce.is_empty() {
         "'none'".to_owned()
     } else {
@@ -561,7 +738,8 @@ fn html_page(status: StatusCode, body: String, nonce: &str) -> Response {
     let csp = format!(
         "default-src 'none'; script-src {sources}; style-src {sources}; connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
     );
-    let mut response = (status, body).into_response();
+    let mut response = http::Response::new(Bytes::from(body));
+    *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_TYPE,

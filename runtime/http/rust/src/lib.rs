@@ -5,6 +5,14 @@
 /// spec and an input parse share with them.
 pub use superschematic_schema_runtime as schema;
 
+/// Re-exported `bytes::Bytes` so generated API crates can build and answer
+/// whole `http::Request<Bytes>` / `http::Response<Bytes>` without naming a
+/// separate `bytes` or `axum` dependency.
+pub use bytes::Bytes;
+
+/// Re-exported `http` crate for transport-free request and response types.
+pub use http;
+
 // Per-record access (D156): the access log of calls and reveals, and with
 // the postgres feature the grants a party or an agent run reaches rows
 // through.
@@ -18,6 +26,7 @@ mod civil;
 /// turns an older one away (D143).
 pub mod client_version;
 mod context;
+#[cfg(feature = "server")]
 mod controls;
 // A site's CORS (D55), which a stack server answers for the APIs it serves.
 pub mod cors;
@@ -48,7 +57,7 @@ mod jws;
 mod jwt;
 // A request in and a response out with no transport, and the block_on a
 // host with no runtime drives it with (D116).
-mod handle;
+pub mod handle;
 mod loopback;
 // An API's MCP endpoint (D81, D116): the stateless transport over a tool
 // set, a call's confirmation (D93, D98), and a router's tools as requests
@@ -109,6 +118,7 @@ mod uuid62;
 #[cfg(feature = "postgres")]
 pub mod wake;
 // A webhook verifier over a JWT carrying the body's SHA-256 (D81).
+#[cfg(feature = "server")]
 mod webhook;
 // A worker's claim loop (D53, D65), with the `postgres` or `sqlite`
 // feature.
@@ -119,16 +129,26 @@ pub mod worker;
 /// error a generated crate passes on without naming its type.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+#[cfg(feature = "server")]
+pub use auth::check_route_gate;
 pub use auth::{
-    admit, bearer_token, check_route_gate, covers, has_any_permission, route_gate_args, ActingFor,
-    Authenticator, Credential, CredentialKind, GrantReach, McpGated, Principal, PrincipalKind,
-    RouteAutonomy, RouteGate,
+    admit, bearer_token, check_route_gate_bytes, covers, has_any_permission, route_gate_args,
+    ActingFor, Authenticator, Credential, CredentialKind, GrantReach, McpGated, Principal,
+    PrincipalKind, RouteAutonomy, RouteGate,
 };
+#[cfg(feature = "server")]
 pub use body::{json_body, query_values};
+pub use body::{json_body_bytes, query_values_from_uri};
 pub use context::RequestContext;
+#[cfg(feature = "server")]
 pub use controls::RouteControls;
 pub use error::ApiError;
-pub use handle::{block_on, handle};
+#[cfg(feature = "server")]
+pub use handle::handle;
+pub use handle::{
+    block_on, check_service_and_auth, decode_path_captures, match_route, match_route_path,
+    method_not_allowed_response, not_found_response, RouteMatch,
+};
 #[cfg(feature = "http-client")]
 pub use http_client::HttpFetcher;
 #[cfg(feature = "identity")]
@@ -136,34 +156,52 @@ pub use identity::IdentityAuthenticator;
 pub use jws::{ed25519_public_jwk_from_pem, is_pem, JwsAlgorithm};
 pub use jwt::{JwtServiceAuthenticator, KeyFetcher};
 pub use loopback::{is_loopback_url, Loopback, LOOPBACK_LIFETIME_SECONDS};
+#[cfg(feature = "server")]
+pub use openapi::openapi_router;
 pub use openapi::{
-    openapi_document, openapi_router, rapidoc_html, RouterOptions, DEFAULT_OPENAPI_BASE_URL,
+    handle_openapi, openapi_document, rapidoc_html, RouterOptions, DEFAULT_OPENAPI_BASE_URL,
     DEFAULT_OPENAPI_VERSION,
 };
+#[cfg(feature = "server")]
+pub use operation::operation_response;
 pub use operation::{
-    body_fields, check_input, input, input_refusal, operation_response, required_input, InputParse,
-    OperationInfo, ServiceClause, ServiceMode,
+    body_fields, body_limit_for, check_input, input, input_refusal, operation_bytes_response,
+    required_input, InputParse, OperationInfo, ServiceClause, ServiceMode, DEFAULT_BODY_LIMIT,
 };
 pub use params::{
     decode_json_param, decode_param, ObjectPrepare, ParamKind, ParamLocation, ParamSpec,
     QueryValues, ScalarCheck, ScalarConstraints, ScalarParse,
 };
 pub use path::path_is_percent_encoded;
-pub use principal_ratelimit::{PrincipalRateLimitStore, RateLimitDecision};
-pub use ratelimit::{client_key, ClientIp, RateLimiter, RateLimits};
-pub use request_id::{request_id_of, request_ids};
-pub use response::{
-    error_response, json_response, problem_body, problem_response, request_id_from_headers,
-    status_title, wrap_envelope, PROBLEM_CONTENT_TYPE,
+pub use principal_ratelimit::{
+    check_principal_rate_limit, PrincipalRateLimitStore, RateLimitDecision,
 };
+pub use ratelimit::{client_key, ClientIp, RateLimiter, RateLimits};
+#[cfg(feature = "server")]
+pub use request_id::request_ids;
+pub use request_id::{request_id_of, stamp_request_id};
+pub use response::{
+    error_bytes_response, json_bytes_response, problem_body, problem_bytes_response,
+    request_id_from_headers, status_title, wrap_envelope, PROBLEM_CONTENT_TYPE, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+pub use response::{error_response, json_response, problem_response};
 pub use service_auth::{
     ServiceAuthConfig, ServiceAuthenticator, ServiceCaller, ServiceCallerConfig, ServiceIssuer,
     SERVICE_AUTHORIZATION,
 };
-pub use shutdown::{CancellationToken, Shutdown};
+#[cfg(any(
+    feature = "server",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "memorystore-redis"
+))]
+pub use shutdown::CancellationToken;
+pub use shutdown::Shutdown;
 pub use token_source::{
     GoogleIdTokenSource, HttpGetter, SignedKeySource, TokenFileSource, TokenFuture, TokenSource,
 };
+#[cfg(feature = "server")]
 pub use webhook::{
     JwtBodyHashOptions, JwtBodyHashVerifier, WebhookKeyLookup, WebhookKeys, INVALID_SIGNATURE_CODE,
 };

@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::Router;
 
 use crate::database_types;
@@ -27,11 +28,15 @@ use crate::runtime::access::teams::sqlite::SqliteTeams;
 use crate::runtime::access::Logged;
 use crate::runtime::access::TeamAuthenticator;
 use crate::runtime::mcp::EndpointTool;
-use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};
+use crate::runtime::orm::calendar::sqlite::CalendarTool;
+#[cfg(feature = "server")]
+use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes};
 use crate::runtime::orm::calendar::CalendarOptions;
 use crate::runtime::orm::sqlite::{Database, Tables};
 use crate::runtime::{Authenticator, BoxError};
-use crate::{Handlers, Implementations};
+use crate::Handlers;
+#[cfg(feature = "server")]
+use crate::Implementations;
 
 /// What the runtime parts are built over: the API's database, and its
 /// config and runtime providers when it has them.
@@ -125,6 +130,7 @@ impl Wired {
 
     /// The parts' routes, a router the server merges beside the API's,
     /// which establish their callers as `implementations`' routes do.
+    #[cfg(feature = "server")]
     pub fn routes(&self, implementations: &Implementations) -> Router {
         let authenticator: Option<Arc<dyn Authenticator>> =
             Some(implementations.authenticator.clone());

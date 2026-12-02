@@ -21,6 +21,7 @@ pub const ORDER_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -35,6 +36,7 @@ pub const ORDER_GET_ORDER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -50,6 +52,7 @@ pub const SHIPMENT_PAYMENT_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -65,6 +68,7 @@ pub const SHIPMENT_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

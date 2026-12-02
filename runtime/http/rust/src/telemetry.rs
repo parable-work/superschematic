@@ -71,7 +71,9 @@ use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
 use opentelemetry_sdk::resource::{EnvResourceDetector, TelemetryResourceDetector};
 use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
+#[cfg(feature = "server")]
 use tower_layer::Layer;
+#[cfg(feature = "server")]
 use tower_service::Service;
 use tracing::{Dispatch, Instrument as _, Metadata};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
@@ -79,6 +81,7 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 
 use crate::logging::{self, JsonLines};
+#[cfg(feature = "server")]
 use crate::OperationInfo;
 
 /// The one OTLP protocol the runtime exports over.
@@ -105,6 +108,7 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The paths [`ServerLayer`] makes no span for: the platform's probes.
+#[cfg(feature = "server")]
 const HEALTH_PATHS: [&str; 2] = ["/healthz", "/readyz"];
 
 /// The runtime's spans that live as long as the process, which the
@@ -629,11 +633,13 @@ impl HttpClient for ExportClient {
 /// named by its method and the path template of the operation whose route
 /// takes it, the most literal of them, such as `GET /api/orders/{id}`, or
 /// its method alone when none does. With export off it calls through.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct ServerLayer {
     routes: Arc<[Route]>,
 }
 
+#[cfg(feature = "server")]
 impl ServerLayer {
     /// The layer of a server whose APIs' operations are `apis`, each the
     /// generated `operations::ALL`.
@@ -657,6 +663,7 @@ impl ServerLayer {
     }
 }
 
+#[cfg(feature = "server")]
 impl<S> Layer<S> for ServerLayer {
     type Service = ServerService<S>;
 
@@ -669,6 +676,7 @@ impl<S> Layer<S> for ServerLayer {
 }
 
 /// The service [`ServerLayer`] wraps around a server's app.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct ServerService<S> {
     inner: S,
@@ -676,8 +684,10 @@ pub struct ServerService<S> {
 }
 
 /// The future of a request that [`ServerService`] serves.
+#[cfg(feature = "server")]
 pub type ResponseFuture<R, E> = Pin<Box<dyn Future<Output = Result<R, E>> + Send>>;
 
+#[cfg(feature = "server")]
 impl<S, B, R> Service<Request<B>> for ServerService<S>
 where
     S: Service<Request<B>, Response = Response<R>>,
@@ -732,6 +742,7 @@ where
 
 /// An operation's route, as [`ServerLayer`] matches it: the method, and
 /// the path segment by segment, a `{param}` segment taking any one segment.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 struct Route {
     method: &'static str,
@@ -739,6 +750,7 @@ struct Route {
     literals: usize,
 }
 
+#[cfg(feature = "server")]
 impl Route {
     fn of(operation: &OperationInfo) -> Self {
         Route {
@@ -768,6 +780,7 @@ impl Route {
     }
 }
 
+#[cfg(feature = "server")]
 fn is_param(segment: &str) -> bool {
     segment.len() > 2 && segment.starts_with('{') && segment.ends_with('}')
 }
@@ -960,6 +973,7 @@ mod tests {
     /// for with `Metadata-Flavor: Google`, held until five minutes before
     /// it expires and then fetched again; a metadata server that fails
     /// fails the export, which sends nothing.
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn each_export_carries_the_access_token() {
         use axum::http::HeaderMap;

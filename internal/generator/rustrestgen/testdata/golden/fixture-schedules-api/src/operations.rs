@@ -21,6 +21,7 @@ pub const PROBLEM_SCHEDULES_CANCEL_SCHEDULE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const PROBLEM_SCHEDULES_LIST_SCHEDULES: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const PROBLEM_SCHEDULES_PAUSE_SCHEDULE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -66,6 +69,7 @@ pub const PROBLEM_SCHEDULES_REPORT_RUN: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -81,6 +85,7 @@ pub const PROBLEM_SCHEDULES_RESUME_SCHEDULE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -96,6 +101,7 @@ pub const PROBLEM_SCHEDULES_SET_SCHEDULE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -111,6 +117,7 @@ pub const PROBLEM_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

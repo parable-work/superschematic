@@ -20,6 +20,7 @@ pub const SESSION_CURRENT_TENANT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -35,6 +36,7 @@ pub const TENANT_CUSTOM_HANDLER: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: true,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -49,6 +51,7 @@ pub const TENANT_LIST_TENANTS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(60),
+    body_limit: Some(1),
     service: None,
 };
 
@@ -63,6 +66,7 @@ pub const TENANT_CREATE_TENANT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -77,6 +81,7 @@ pub const TENANT_GET_TENANT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: Some(60),
+    body_limit: Some(1),
     service: None,
 };
 
@@ -91,6 +96,7 @@ pub const TENANT_UPDATE_SECRET: OperationInfo = OperationInfo {
     require_ownership: true,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

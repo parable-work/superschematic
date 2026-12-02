@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::Router;
 
 use crate::database_types;
@@ -30,6 +31,7 @@ use crate::runtime::postgres::Pool;
 use crate::runtime::queue::{PostgresQueue, QueueDefinition, QueueError};
 use crate::runtime::worker::{run_worker, Options};
 use crate::runtime::{Authenticator, BoxError, Shutdown};
+#[cfg(feature = "server")]
 use crate::Implementations;
 
 /// What the runtime parts are built over: the API's database, and its
@@ -65,6 +67,7 @@ impl Wired {
 
     /// The parts' routes, a router the server merges beside the API's,
     /// which establish their callers as `implementations`' routes do.
+    #[cfg(feature = "server")]
     pub fn routes(&self, implementations: &Implementations) -> Router {
         let authenticator: Option<Arc<dyn Authenticator>> =
             Some(implementations.authenticator.clone());

@@ -5,30 +5,46 @@
 {{ end }}use crate::interfaces::*;
 use crate::types;
 {{- if or .WebhookProviders .ManualEndpoints }}
+#[cfg(feature = "server")]
 use axum::extract::Request;
 {{- end }}
 {{- if .WebhookProviders }}
+#[cfg(feature = "server")]
 use axum::middleware::Next;
 {{- end }}
 {{- if or .WebhookProviders .IdentityEndpoints }}
+#[cfg(feature = "server")]
 use axum::routing::MethodRouter;
 {{- end }}
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
 {{- if or .HasAuth .HasServiceCallers }}
+#[cfg(feature = "server")]
 use axum::Extension;
 {{- end }}
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use {{ .RuntimeCrateIdent }}::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
+};
+use {{ .RuntimeCrateIdent }}::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
 };
 {{- if .HasSortedPages }}
 use {{ .RuntimeCrateIdent }}::page::{PageSpec, SortSpec};
@@ -39,15 +55,26 @@ use {{ .RuntimeCrateIdent }}::page::PageSpec;
 use {{ .RuntimeCrateIdent }}::filter::{self, FieldSpec, FilterSpec, Operator};
 {{- end }}
 {{- if .HasAuth }}
-use {{ .RuntimeCrateIdent }}::{check_route_gate, McpGated, Principal, RouteAutonomy};
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::check_route_gate;
+use {{ .RuntimeCrateIdent }}::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
 {{- end }}
 {{- if .HasControls }}
+#[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::RouteControls;
+{{- end }}
+{{- if .HasPrincipalRateLimit }}
+use {{ .RuntimeCrateIdent }}::check_principal_rate_limit;
+{{- end }}
+{{- if .HasIdempotent }}
+use {{ .RuntimeCrateIdent }}::idempotency;
 {{- end }}
 {{- if .HasServiceCallers }}
 use {{ .RuntimeCrateIdent }}::ServiceCaller;
 {{- end }}
-{{- if .Identity }}
+{{- if and .Identity (not .HasAuth) }}
 use {{ .RuntimeCrateIdent }}::Authenticator;
 {{- end }}
 {{- if .IdentityEndpoints }}
@@ -188,6 +215,7 @@ pub struct RouterState {
 /// person confirms the call (D93), and the endpoint signs a confirmation
 /// with `options.mcp.confirmation_key`, which `build_router_with` takes.
 {{- end }}
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -223,6 +251,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// {{ .MCP.ConfirmingList }} run{{ if eq (len .MCP.Confirming) 1 }}s{{ end }} only once the person confirms the call
 /// (D93).
 {{- end }}
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
 {{- if .ManualEndpoints }}
     mount(implementations, options, None)
@@ -241,6 +270,7 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
 ///
 /// As `build_router` does.
 {{- end }}
+#[cfg(feature = "server")]
 pub fn build_router_with_manual_routes(
     implementations: Implementations,
     options: RouterOptions,
@@ -251,6 +281,7 @@ pub fn build_router_with_manual_routes(
 
 /// The router of `build_router_with`, with the manual routes when
 /// `manual_routes` holds their handlers.
+#[cfg(feature = "server")]
 fn mount(
     implementations: Implementations,
     options: RouterOptions,
@@ -381,6 +412,7 @@ fn mount(
 /// Runs `verifier` before `route`'s handler, so before its extractors read
 /// the body. `build_router` wraps each @hmacVerified operation's route in it;
 /// the service wraps the route it adds for a @manualRouteRegistration one.
+#[cfg(feature = "server")]
 pub fn webhook_verified<S>(route: MethodRouter<S>, verifier: Arc<dyn WebhookVerifier>) -> MethodRouter<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -401,6 +433,7 @@ where
 ///
 /// When the runtime has no operation `op`: a crate generated for a newer
 /// runtime than the one it is built with.
+#[cfg(feature = "server")]
 fn identity_handler(service: &Arc<identity::Service>, op: &str) -> MethodRouter<Arc<RouterState>> {
     service
         .handler(op)
@@ -422,7 +455,7 @@ fn method_from_str(method: &str) -> Method {
 {{- end }}
 {{- if or .Endpoints .ManualEndpoints }}
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -576,6 +609,100 @@ impl {{ .ArgsName }} {
 }
 {{- end }}
 
+async fn run_{{ .SnakeName }}(
+    state: &RouterState,
+    ctx: RequestContext,
+{{- if .HasArgs }}
+    args: {{ .ArgsName }},
+{{- end }}
+{{- if and .Table .Table.Input }}
+    raw: Option<Value>,
+{{- end }}
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+{{- if .Behavior }}
+{{- if .Behavior.Table }}
+    // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
+{{- else }}
+    // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D103): the behaviors' core
+    // runs it on a transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
+{{- end }}
+{{ .BehaviorCall }}
+{{- else if .Table }}
+{{- if and .Page .Page.Sort }}
+    // The page's next names the sort it was read in (D60, amended).
+    let page = args.page.clone();
+{{- end }}
+    // {{ .Table.Type }}'s rows, {{ .Table.Article }} (D106): served from the table's
+    // repository in one transaction of {{ .Table.Database }}, as the request's caller.
+    let result = crate::tables::{{ .SnakeName }}(
+        &state.implementations.tables,
+        ctx.principal.clone(),
+        ctx.service_caller.clone(),
+{{- if .HasArgs }}
+        args,
+{{- end }}
+{{- if .Table.Input }}
+        raw,
+{{- end }}
+    )
+    .await{{ if and .Page .Page.Sort }}
+    .and_then(|listed| listed.bind(&page)){{ end }};
+{{- else if .Graph }}
+    // {{ .Graph.Graph }}'s {{ .Graph.Operation }} (D138): run through the graph's facade over
+    // {{ .Graph.Database }}'s pool, as the request's caller, the root and the ref or
+    // the commit it names read first.
+    let result = crate::graphs::{{ .SnakeName }}(
+        &state.implementations.graphs,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+{{- else if .RowFeature }}
+    // {{ .RowFeature.Type }}'s {{ .RowFeature.Operation }} (#723): run through the references and
+    // attachments of {{ .RowFeature.Database }}'s repositories, as the request's caller.
+    let result = crate::rowfeatures::{{ .SnakeName }}(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+{{- else if .AccessGrants }}
+    // The active grants of {{ .AccessGrants.Database }} (#735): the grants the request's caller
+    // may see, read through the database's repositories.
+    let result = crate::accessgrants::{{ .SnakeName }}(
+        &state.implementations.access_grants,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+{{- else if .Triage }}
+    // {{ .Namespace }}.{{ .Name }} (#746): run through the inbound path of
+    // {{ .Triage.Database }}, as the request's caller.
+    let result = crate::triage::{{ .SnakeName }}(
+        &state.implementations.inbound,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+{{- else }}
+{{- if and .Page .Page.Sort }}
+    // The page's next names the sort it was read in (D60, amended).
+    let page = args.page.clone();
+{{- end }}
+    let result = state
+        .implementations
+        .{{ .ImplementationsField }}
+        .{{ .FunctionName }}(ctx{{ if .HasArgs }}, args{{ end }})
+        .await{{ if and .Page .Page.Sort }}
+        .and_then(|listed| listed.bind(&page)){{ end }};
+{{- end }}
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_{{ .SnakeName }}(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -679,85 +806,263 @@ async fn handle_{{ .SnakeName }}(
         return response;
     }
 {{- end }}
-{{- if .Behavior }}
-{{- if .Behavior.Table }}
-    // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
-{{- else }}
-    // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D103): the behaviors' core
-    // runs it on a transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
-{{- end }}
-{{ .BehaviorCall }}
-{{- else if .Table }}
-{{- if and .Page .Page.Sort }}
-    // The page's next names the sort it was read in (D60, amended).
-    let page = args.page.clone();
-{{- end }}
-    // {{ .Table.Type }}'s rows, {{ .Table.Article }} (D106): served from the table's
-    // repository in one transaction of {{ .Table.Database }}, as the request's caller.
-    let result = crate::tables::{{ .SnakeName }}(
-        &state.implementations.tables,
-        ctx.principal.clone(),
+    run_{{ .SnakeName }}(
+        state.as_ref(),
+        ctx,
 {{- if .HasArgs }}
         args,
 {{- end }}
-{{- if .Table.Input }}
+{{- if and .Table .Table.Input }}
         raw,
 {{- end }}
+        request_id.as_deref(),
     )
-    .await{{ if and .Page .Page.Sort }}
-    .and_then(|listed| listed.bind(&page)){{ end }};
-{{- else if .Graph }}
-    // {{ .Graph.Graph }}'s {{ .Graph.Operation }} (D138): run through the graph's facade over
-    // {{ .Graph.Database }}'s pool, as the request's caller, the root and the ref or
-    // the commit it names read first.
-    let result = crate::graphs::{{ .SnakeName }}(
-        &state.implementations.graphs,
-        ctx.principal.clone(),
-        args,
-    )
-    .await;
-{{- else if .RowFeature }}
-    // {{ .RowFeature.Type }}'s {{ .RowFeature.Operation }} (#723): run through the references and
-    // attachments of {{ .RowFeature.Database }}'s repositories, as the request's caller.
-    let result = crate::rowfeatures::{{ .SnakeName }}(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
-        args,
-    )
-    .await;
-{{- else if .AccessGrants }}
-    // The active grants of {{ .AccessGrants.Database }} (#735): the grants the request's caller
-    // may see, read through the database's repositories.
-    let result = crate::accessgrants::{{ .SnakeName }}(
-        &state.implementations.access_grants,
-        ctx.principal.clone(),
-        args,
-    )
-    .await;
-{{- else if .Triage }}
-    // {{ .Namespace }}.{{ .Name }} (#746): run through the inbound path of
-    // {{ .Triage.Database }}, as the request's caller.
-    let result = crate::triage::{{ .SnakeName }}(
-        &state.implementations.inbound,
-        ctx.principal.clone(),
-        args,
-    )
-    .await;
+    .await
+    .map(axum::body::Body::from)
+}
+
+{{- if .WebhookProvider }}
+
+async fn dispatch_{{ .SnakeName }}(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    #[cfg(feature = "server")]
+    {
+        let verifier = Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]);
+        let inner_state = Arc::clone(&state);
+        {{ $.RuntimeCrateIdent }}::handle::run_axum_middleware(
+            move |req, next| {
+                let verifier = Arc::clone(&verifier);
+                async move { verifier.verify(req, next).await }
+            },
+            move |req| {
+                let inner_state = Arc::clone(&inner_state);
+                let raw_params = raw_params.clone();
+                async move { dispatch_{{ .SnakeName }}_inner(inner_state, req, raw_params).await }
+            },
+            request,
+        )
+        .await
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = (state, request, raw_params);
+        error_bytes_response(ApiError::not_implemented(
+            "Webhook verification requires the server feature",
+        ))
+    }
+}
+
+#[cfg(feature = "server")]
+async fn dispatch_{{ .SnakeName }}_inner(
 {{- else }}
-{{- if and .Page .Page.Sort }}
-    // The page's next names the sort it was read in (D60, amended).
-    let page = args.page.clone();
+
+async fn dispatch_{{ .SnakeName }}(
 {{- end }}
-    let result = state
-        .implementations
-        .{{ .ImplementationsField }}
-        .{{ .FunctionName }}(ctx{{ if .HasArgs }}, args{{ end }})
-        .await{{ if and .Page .Page.Sort }}
-        .and_then(|listed| listed.bind(&page)){{ end }};
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+{{- if or .ServiceStep .RequiresAuth }}
+    let ({{ if .ServiceStep }}service_caller{{ else }}_service_caller{{ end }}, {{ if or .AllowsService .RequiresAuth .Idempotent (and (gt .RateLimit 0) .PrincipalRateLimit) }}principal{{ else }}_principal{{ end }}) = match check_service_and_auth(
+        &parts,
+{{- if .ServiceStep }}
+        Some(state.implementations.service_authenticator.as_ref()),
+        {{ .ServiceExpr }},
+{{- else }}
+        None,
+        None,
 {{- end }}
-    operation_response(result, request_id.as_deref())
+{{- if .RequiresAuth }}
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        {{ .RequiredPermsExpr }},
+        Some({{ rustString .Name }}),
+{{- else }}
+        None,
+        &[],
+        None,
+{{- end }}
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+{{- end }}
+{{- if and (gt .RateLimit 0) .PrincipalRateLimit }}
+    if let Some(response) = check_principal_rate_limit(
+        state.implementations.principal_rate_limit_store.as_ref(),
+        {{ rustString .RateLimitBucket }},
+        {{ .RateLimit }},
+        principal.as_ref(),
+    )
+    .await
+    {
+        return response;
+    }
+{{- end }}
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+{{- if .PathArgs }}
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+{{- else }}
+        let _ = &raw_params;
+{{- end }}
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+{{- if .ReadsBody }}
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+{{- else }}
+        let _ = &body;
+{{- end }}
+{{- if and (or .AllowsService .RequiresAuth) .ReadsBody }}
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+{{- end }}
+{{- if and .Table .Table.Input }}
+        let raw = body.clone();
+{{- end }}
+{{- if .HasArgs }}
+        let args = match decode_{{ .SnakeName }}({{ .DecodeCall }}) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+{{- end }}
+        let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), "{{ .Path }}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+{{- if or .AllowsService .RequiresAuth }}
+        ctx.principal = principal.clone();
+{{- end }}
+{{- if .ServiceStep }}
+        ctx.service_caller = service_caller.clone();
+{{- end }}
+{{- if .PathArgs }}
+        ctx.path_params = path_params;
+{{- end }}
+        ctx.query_params = query.last_values();
+{{- if or .AllowsService .RequiresAuth }}
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: {{ rustString .OperationKey }},
+                method: {{ rustString (toUpper .Method) }},
+                class: {{ .AutonomyClassExpr }},
+                mode: {{ .AutonomyModeExpr }},
+            },
+            &ctx.path_params,
+            &query,
+            {{ if .ReadsBody }}gate_body.as_ref(){{ else }}None{{ end }},
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+{{- end }}
+        run_{{ .SnakeName }}(
+            state.as_ref(),
+            ctx,
+{{- if .HasArgs }}
+            args,
+{{- end }}
+{{- if and .Table .Table.Input }}
+            raw,
+{{- end }}
+            request_id.as_deref(),
+        )
+        .await
+    };
+{{- if .Idempotent }}
+    idempotency::run_bytes(
+        Arc::clone(&state.implementations.idempotency_store),
+        {{ rustString .IdempotencyOperation }},
+        {{ .IdempotencyTTLExpr }},
+        {{ .Idempotent.Required }},
+        {{ .IdempotencyInFlightExpr }},
+        &parts,
+        &body,
+        {{ if or .ServiceStep .RequiresAuth }}principal.as_ref(){{ else }}None{{ end }},
+        {{ if .ServiceStep }}service_caller.as_ref(){{ else }}None{{ end }},
+        execute,
+    )
+    .await
+{{- else }}
+    execute().await
+{{- end }}
+}
+{{- end }}
+{{- range .IdentityEndpoints }}
+
+async fn dispatch_identity_{{ .SnakeName }}(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let ({{ if or .ServiceStep .RequiresAuth }}mut {{ end }}parts, body) = request.into_parts();
+{{- if or .ServiceStep .RequiresAuth }}
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+{{- if .ServiceStep }}
+        Some(state.implementations.service_authenticator.as_ref()),
+        {{ .ServiceExpr }},
+{{- else }}
+        None,
+        None,
+{{- end }}
+{{- if .RequiresAuth }}
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some({{ rustString .Name }}),
+{{- else }}
+        None,
+        &[],
+        None,
+{{- end }}
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+{{- end }}
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::{{ .IdentityConst }},
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
 }
 {{- end }}
 {{- range .ManualEndpoints }}
@@ -765,6 +1070,7 @@ async fn handle_{{ .SnakeName }}(
 /// Hands a request of {{ .Namespace }}.{{ .Name }} to its handler in `ManualRoutes`,
 /// with the `RequestContext` a mounted route builds, and answers with its
 /// response, or an `Err` as its problem.
+#[cfg(feature = "server")]
 async fn handle_{{ .SnakeName }}(
     State(manual_routes): State<Arc<dyn ManualRoutes>>,
 {{- if .AllowsService }}
@@ -817,6 +1123,68 @@ async fn handle_{{ .SnakeName }}(
     }
 }
 {{- end }}
+{{- if or .Endpoints .IdentityEndpoints }}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+{{- range $i, $_ := .Endpoints }}
+    Op{{ $i }},
+{{- end }}
+{{- range $j, $_ := .IdentityEndpoints }}
+    Identity{{ $j }},
+{{- end }}
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+{{- range $i, $e := .Endpoints }}
+    ("{{ toUpper $e.Method }}", "{{ $e.Path }}", DirectRoute::Op{{ $i }}),
+{{- end }}
+{{- range $j, $e := .IdentityEndpoints }}
+    ("{{ toUpper $e.Method }}", "{{ $e.Path }}", DirectRoute::Identity{{ $j }}),
+{{- end }}
+];
+{{- end }}
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+{{- if or .Endpoints .IdentityEndpoints }}
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+{{- range $i, $e := .Endpoints }}
+            DirectRoute::Op{{ $i }} => dispatch_{{ $e.SnakeName }}(Arc::clone(state), request, params).await,
+{{- end }}
+{{- range $j, $e := .IdentityEndpoints }}
+            DirectRoute::Identity{{ $j }} => {
+                dispatch_identity_{{ $e.SnakeName }}(Arc::clone(state), request, params).await
+            }
+{{- end }}
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+{{- else }}
+    let _ = state;
+    let response = not_found_response();
+{{- end }}
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
+}
 
 /// The API with no transport under it (D116): a request in and a response
 /// out, for a host that has no HTTP server of its own to mount a router
@@ -824,8 +1192,8 @@ async fn handle_{{ .SnakeName }}(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -839,7 +1207,11 @@ async fn handle_{{ .SnakeName }}(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
+{{- if .MCP }}
+    mcp: Arc<{{ .RuntimeCrateIdent }}::mcp::DirectEndpoint>,
+{{- end }}
 }
 
 impl Api {
@@ -872,13 +1244,48 @@ impl Api {
     /// As `build_router` does.
 {{- end }}
     pub fn with(implementations: Implementations, options: RouterOptions) -> Self {
+{{- if .WebhookProviders }}
+        #[cfg(feature = "server")]
+        if let Err(message) = implementations.validate_implementations() {
+            panic!("{message}");
+        }
+{{- end }}
         let options = RouterOptions {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
+{{- if .MCP }}
+        let mcp = mcp::direct_endpoint(&state, &options);
+{{- end }}
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
+{{- if .MCP }}
+            mcp,
+{{- end }}
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            {{ rustString .SchemaName }},
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+{{- if .MCP }}
+        if request.uri().path() == {{ .RuntimeCrateIdent }}::mcp::MCP_PATH {
+            return self.mcp.handle(request).await;
+        }
+{{- end }}
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
@@ -888,8 +1295,28 @@ impl Api {
 {{- end }}
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        {{ .RuntimeCrateIdent }}::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+{{- if .Identity }}
+        let identity_service = Arc::clone(self.state.implementations.authenticator.service());
+{{- if .Identity.OAuth }}
+        if let Some(response) = identity_service.handle_oauth_bytes(&request).await {
+            return response;
+        }
+{{- end }}
+        if let Some(preflight) = identity_service.preflight_cors_bytes(&request) {
+            return preflight;
+        }
+        let origin = request
+            .headers()
+            .get(http::header::ORIGIN)
+            .map(|value| value.as_bytes().to_vec())
+            .unwrap_or_default();
+        let mut response = self.handle_inner(request).await;
+        identity_service.apply_cors_bytes(&origin, &mut response);
+        response
+{{- else }}
+        self.handle_inner(request).await
+{{- end }}
     }
 }

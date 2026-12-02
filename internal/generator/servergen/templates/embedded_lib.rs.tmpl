@@ -396,6 +396,28 @@ impl Embedded {
     }
 }
 
+/// The largest request body, in bytes, the binary reads for `method` and
+/// `path`: the matched operation's `@bodyLimit` across each served API, or
+/// [`DEFAULT_BODY_LIMIT`] for any other path (D116).
+pub fn body_limit(method: &Method, path: &str) -> usize {
+{{- range .Wired }}
+    if let Some(subpath) = strip_prefix(path, {{ .Path }}) {
+{{- if .HasMCP }}
+        if subpath == MCP_PATH {
+            return MCP_MAX_BODY_BYTES;
+        }
+{{- end }}
+        return body_limit_for(
+            {{ .Alias }}::operations::ALL,
+            method,
+            subpath,
+            DEFAULT_BODY_LIMIT,
+        );
+    }
+{{- end }}
+    DEFAULT_BODY_LIMIT
+}
+
 /// Opens the binary, as [`Embedded::open`] says.
 async fn open(options: Options) -> Result<Embedded, Failure> {
     let data = options.data_dir;
@@ -469,12 +491,14 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 {{ .ClientLet }}
 {{- end }}
 {{- end }}
-{{- range .MemoryStores }}
+{{- range .MemoryStoreEntries }}
 
-    // {{ .Service }} is off in this environment (D75): every call to it takes
+{{ if .Disabled }}    // {{ .Service }} is off in this environment (D75): every call to it takes
     // its fallback path.
-    let {{ .Var }}: Arc<dyn MemoryStore> =
-        Arc::new(DisabledMemoryStore::new({{ rustString .Service }}));
+{{- else }}    // {{ .Service }} runs in the binary's process (D75, D116): shared by every
+    // API of the binary that lists it.
+{{- end }}
+{{ .OpenLet }}
 {{- end }}
 {{- range .Wired }}
 
@@ -517,9 +541,8 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         .map_err(|err| format!("implementation of {{ .Service }}: {err}"))?;
 {{- end }}
 {{- if .RouterOptions }}
-    // Its MCP endpoint runs a tool that asks only once the person confirms
-    // the call, and signs each confirmation with the key its config holds
-    // (D93, D116).
+    // The API's router options: rate limits, MCP confirmation settings, or
+    // minimum client versions (D75, D93, D116, D143).
 {{ .RouterOptionsLet }}
 {{- end }}
 {{ .ApiLet }}
@@ -697,10 +720,22 @@ fn {{ .Constructor }}(
 }
 {{- end }}
 
+/// Strips `base` from `path` when `path` is `base` or sits under it, returning
+/// the inner path starting with `/`.
+fn strip_prefix<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(base)?;
+    if rest.is_empty() {
+        Some("/")
+    } else if rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 /// Whether `path` is `base` or a path under it.
 fn under(path: &str, base: &str) -> bool {
-    path.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    strip_prefix(path, base).is_some()
 }
 
 /// `request` with `base` taken off its path, the query kept, as the API

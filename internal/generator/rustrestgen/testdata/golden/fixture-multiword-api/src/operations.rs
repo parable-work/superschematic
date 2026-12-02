@@ -20,6 +20,7 @@ pub const POOL_SEARCH_REBUILD_INDEX: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -34,6 +35,7 @@ pub const POOL_SEARCH_GET_INDEX: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

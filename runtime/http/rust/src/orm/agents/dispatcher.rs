@@ -26,9 +26,11 @@ use super::super::store::{
     Db, PartQueue, PgClient, PoolClient, PoolTransaction, Store, StoreGrants, StoreRepositories,
     TxRepositories,
 };
+#[cfg(feature = "server")]
+use super::super::AccessCaller;
 use super::super::{
-    rfc3339_millis, AccessCaller, Caller, Definition, Error, FindOptions, OrderBy, Values,
-    WriteOptions, ACCESS_ROLES,
+    rfc3339_millis, Caller, Definition, Error, FindOptions, OrderBy, Values, WriteOptions,
+    ACCESS_ROLES,
 };
 use super::actions::{
     build_action_record, ActionError, ActionRecord, ActionSpec, ActionStore, ActionTarget,
@@ -48,6 +50,7 @@ use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREF
 use crate::auth::{covers, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{canonical_json, ToolSet};
+#[cfg(feature = "server")]
 use crate::orm::routes::acting;
 use crate::providers::{
     default_internet_for_profile, profile_allows_bash, sandbox_size_preset, ModelUsage, Providers,
@@ -1124,18 +1127,22 @@ impl Agents {
         &self.inner.tables
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn tables(&self) -> &Store {
         &self.inner.tables
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn definition(&self) -> &'static Definition {
         self.inner.definition
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn parts(&self) -> &Parts {
         &self.inner.parts
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn inbound(&self) -> Option<&Inbound> {
         self.inner.inbound.get()
     }
@@ -1179,6 +1186,7 @@ impl Agents {
     /// The repositories of `tx` acting as `principal`: its reads and writes
     /// keep to its reach, and its behaviors' commands run with its
     /// permissions.
+    #[cfg(feature = "server")]
     pub(super) fn as_principal<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
@@ -1591,6 +1599,7 @@ impl Agents {
         Ok((slot, provider))
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn model_slot_of(&self, definition: &Values) -> Result<String> {
         opt(definition, "modelSlot")
             .or_else(|| self.inner.model_slot.clone())
@@ -1604,6 +1613,7 @@ impl Agents {
             .ok_or_else(|| AgentsError::failed("the agents: no model slot is configured"))
     }
 
+    #[cfg(feature = "server")]
     pub(super) fn providers(&self) -> &Providers {
         &self.inner.providers
     }
@@ -3597,6 +3607,7 @@ impl Agents {
         serde_json::from_value(raw.clone()).ok()
     }
 
+    #[cfg(feature = "server")]
     pub(super) async fn read_checkpoint(&self, row: &Values) -> Option<RunCheckpoint> {
         let mut cp = Self::checkpoint_of(row)?;
         if let (Some(object), Some(store)) = (&cp.object, &self.inner.transcripts) {
@@ -3611,6 +3622,7 @@ impl Agents {
         Some(cp)
     }
 
+    #[cfg(feature = "server")]
     pub(super) async fn write_checkpoint(
         &self,
         run_id: &str,
@@ -3920,6 +3932,7 @@ impl Agents {
         Ok((created, url))
     }
 
+    #[cfg(feature = "server")]
     pub(super) async fn can_see_target(
         &self,
         principal: &Principal,
@@ -4010,10 +4023,12 @@ impl Agents {
         Ok(expired.len())
     }
 
+    #[cfg(feature = "server")]
     pub(super) async fn suspend_lease_release(&self, run_id: &str) {
         self.lease_call(run_id, "release").await;
     }
 
+    #[cfg(feature = "server")]
     pub(super) async fn move_run_status(&self, run_id: &str, status: &str) -> Result<()> {
         self.move_run(run_id, status, json!({})).await
     }

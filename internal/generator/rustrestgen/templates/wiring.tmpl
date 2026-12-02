@@ -54,6 +54,7 @@ use std::collections::BTreeMap;
 {{ end -}}
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::Router;
 
 {{ if .HasEnvConfig -}}
@@ -104,12 +105,14 @@ use crate::runtime::orm::agents::{AgentRunRequest, Agents};
 use crate::runtime::orm::agents::Agents;
 {{ end -}}
 {{ if and $w.Calendar $w.SQLite -}}
-use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};
+use crate::runtime::orm::calendar::sqlite::CalendarTool;
+#[cfg(feature = "server")]
+use crate::runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes};
 use crate::runtime::orm::calendar::CalendarOptions;
 {{ else if $w.Calendar -}}
-use crate::runtime::orm::calendar::{
-    calendar_routes, CalendarOptions, CalendarRoutes, CalendarTool,
-};
+#[cfg(feature = "server")]
+use crate::runtime::orm::calendar::{calendar_routes, CalendarRoutes};
+use crate::runtime::orm::calendar::{CalendarOptions, CalendarTool};
 {{ end -}}
 {{ if and $w.Inbound (.RunsRuntime "runs") -}}
 use crate::runtime::orm::inbound::{Inbound, RunRequest};
@@ -117,36 +120,48 @@ use crate::runtime::orm::inbound::{Inbound, RunRequest};
 use crate::runtime::orm::inbound::Inbound;
 {{ end -}}
 {{ if $w.Notifier -}}
-use crate::runtime::orm::notify::{Notifier, NotifierRoutes};
+use crate::runtime::orm::notify::Notifier;
+#[cfg(feature = "server")]
+use crate::runtime::orm::notify::NotifierRoutes;
 {{ end -}}
 {{ if not $w.SQLite -}}
 use crate::runtime::orm::postgres::Tables;
 {{ end -}}
 {{ if and $w.SQLite (.RunsRuntime "search") -}}
-use crate::runtime::orm::search_tables::sqlite::{
-    index_search, search_routes, SearchRoutes, SearchTool,
-};
+use crate::runtime::orm::search_tables::sqlite::{index_search, SearchTool};
+#[cfg(feature = "server")]
+use crate::runtime::orm::search_tables::sqlite::{search_routes, SearchRoutes};
 use crate::runtime::orm::search_tables::{SearchIndexing, SearchOptions};
 {{ else if and $w.SQLite $w.Search -}}
-use crate::runtime::orm::search_tables::sqlite::{search_routes, SearchRoutes, SearchTool};
+use crate::runtime::orm::search_tables::sqlite::SearchTool;
+#[cfg(feature = "server")]
+use crate::runtime::orm::search_tables::sqlite::{search_routes, SearchRoutes};
 use crate::runtime::orm::search_tables::SearchOptions;
 {{ else if and $w.SearchEnvironment (.RunsRuntime "search") -}}
+#[cfg(feature = "server")]
 use crate::runtime::orm::search_tables::{
-    environment_search_routes, index_environment_search, index_search, search_routes,
-    EnvironmentCopy, EnvironmentIndex, EnvironmentSearchOptions, EnvironmentSearchRoutes,
-    EnvironmentSearchTool, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
+    environment_search_routes, search_routes, EnvironmentSearchRoutes, SearchRoutes,
+};
+use crate::runtime::orm::search_tables::{
+    index_environment_search, index_search, EnvironmentCopy, EnvironmentIndex,
+    EnvironmentSearchOptions, EnvironmentSearchTool, SearchIndexing, SearchOptions, SearchTool,
 };
 {{ else if $w.SearchEnvironment -}}
+#[cfg(feature = "server")]
 use crate::runtime::orm::search_tables::{
-    environment_search_routes, search_routes, EnvironmentSearchOptions, EnvironmentSearchRoutes,
-    EnvironmentSearchTool, SearchOptions, SearchRoutes, SearchTool,
+    environment_search_routes, search_routes, EnvironmentSearchRoutes, SearchRoutes,
+};
+use crate::runtime::orm::search_tables::{
+    EnvironmentSearchOptions, EnvironmentSearchTool, SearchOptions, SearchTool,
 };
 {{ else if .RunsRuntime "search" -}}
-use crate::runtime::orm::search_tables::{
-    index_search, search_routes, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
-};
+use crate::runtime::orm::search_tables::{index_search, SearchIndexing, SearchOptions, SearchTool};
+#[cfg(feature = "server")]
+use crate::runtime::orm::search_tables::{search_routes, SearchRoutes};
 {{ else if $w.Search -}}
-use crate::runtime::orm::search_tables::{search_routes, SearchOptions, SearchRoutes, SearchTool};
+#[cfg(feature = "server")]
+use crate::runtime::orm::search_tables::{search_routes, SearchRoutes};
+use crate::runtime::orm::search_tables::{SearchOptions, SearchTool};
 {{ end -}}
 {{ if $w.SQLite -}}
 use crate::runtime::orm::sqlite::{Database, Tables};
@@ -177,8 +192,11 @@ use crate::runtime::{Authenticator, BoxError, Shutdown};
 use crate::runtime::{Authenticator, BoxError};
 {{ end -}}
 {{ if and .WiringAuthenticates .ChecksEndUsers -}}
-use crate::{Handlers, Implementations};
+use crate::Handlers;
+#[cfg(feature = "server")]
+use crate::Implementations;
 {{- else -}}
+#[cfg(feature = "server")]
 use crate::Implementations;
 {{- end }}
 
@@ -492,6 +510,7 @@ impl Wired {
 
     /// The parts' routes, a router the server merges beside the API's,
     /// which establish their callers as `implementations`' routes do.
+    #[cfg(feature = "server")]
     pub fn routes(&self, implementations: &Implementations) -> Router {
 {{- if eq .RoutesAuthenticator "None" }}
         let _ = implementations;

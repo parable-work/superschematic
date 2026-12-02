@@ -99,8 +99,10 @@ pub use errors::{
     CODE_INVALID_PERMISSION, CODE_NOT_FOUND, CODE_NOT_PENDING, CODE_PENDING_APPROVAL,
     CODE_UNAUTHORIZED,
 };
+#[cfg(feature = "server")]
+pub use handlers::{Cors, CorsLayer};
 pub use handlers::{
-    Cors, CorsLayer, IdentityAuthenticator, Operation, UserAdministration, UserSessions,
+    IdentityAuthenticator, Operation, UserAdministration, UserSessions,
     DEFAULT_USER_ADMINISTRATION_PATH, DEFAULT_USER_SESSIONS_PATH, OPERATIONS,
     OP_APPROVE_OAUTH_REQUEST, OP_APPROVE_ROLE_PROPOSAL, OP_APPROVE_USER, OP_CAPABILITIES,
     OP_CHANGE_PASSWORD, OP_CREATE_API_KEY, OP_CREATE_ROLE, OP_CREATE_USER, OP_DELETE_ROLE,
@@ -118,8 +120,10 @@ pub use oauth::{
     DEFAULT_OAUTH_GRANT_MAX_TTL_SECONDS, DEFAULT_OAUTH_REFRESH_TOKEN_TTL_SECONDS,
     OAUTH_CLIENT_UNUSED_SECONDS, OAUTH_CODE_TTL_SECONDS, OAUTH_REQUEST_TTL_SECONDS,
 };
+#[cfg(feature = "server")]
+pub use oauth_axum::mount_oauth_routes;
 pub use oauth_axum::{
-    consent_page, mount_oauth_routes, oauth_base_of, oauth_challenge, OAUTH_AUTHORIZE_RATE_LIMIT,
+    consent_page, oauth_base_of, oauth_challenge, OAUTH_AUTHORIZE_RATE_LIMIT,
     OAUTH_DISCOVERY_RATE_LIMIT, OAUTH_REGISTER_RATE_LIMIT, OAUTH_REVOKE_RATE_LIMIT,
     OAUTH_TOKEN_RATE_LIMIT,
 };

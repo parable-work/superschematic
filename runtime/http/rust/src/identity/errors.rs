@@ -175,9 +175,23 @@ pub(crate) fn internal(cause: &dyn std::fmt::Display) -> ApiError {
     ApiError::internal("An unexpected error occurred")
 }
 
+/// A database busy/locked failure past its busy timeout (D58/D116): answered
+/// as 503 matching `orm::Error::Busy`.
+pub(crate) fn busy() -> ApiError {
+    ApiError::service_unavailable("The database is busy; try again")
+}
+
+/// An unexpected store error: 503 when the database is busy, 500 otherwise.
+pub(crate) fn store_failure(err: StoreError) -> ApiError {
+    match err {
+        StoreError::Busy(_) => busy(),
+        other => internal(&other),
+    }
+}
+
 /// A store's error as the problem the routes answer: a missing row is 404
 /// naming `what`, a schema without roles or without API keys 404, a taken
-/// role name 409, and anything else a 500.
+/// role name 409, a busy database 503, and anything else a 500.
 pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
     match err {
         StoreError::NotFound => not_found(what),
@@ -190,6 +204,7 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::LoginTaken => ApiError::conflict("The login is taken"),
         StoreError::NotPending => not_pending(),
         StoreError::SelfApproval => ApiError::forbidden(SELF_APPROVAL_MESSAGE),
+        StoreError::Busy(_) => busy(),
         other => internal(&other),
     }
 }
@@ -229,5 +244,31 @@ impl FieldErrors {
             }
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http::StatusCode;
+
+    use super::{store_error, store_failure};
+    use crate::identity::store::StoreError;
+
+    #[test]
+    fn store_busy_maps_to_http_503() {
+        let err = store_error(
+            StoreError::Busy(Box::new(std::io::Error::other("database is locked"))),
+            "User",
+        );
+        assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err.code, "service_unavailable");
+        assert_eq!(err.message, "The database is busy; try again");
+
+        let err = store_failure(StoreError::Busy(Box::new(std::io::Error::other(
+            "database is locked",
+        ))));
+        assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err.code, "service_unavailable");
+        assert_eq!(err.message, "The database is busy; try again");
     }
 }

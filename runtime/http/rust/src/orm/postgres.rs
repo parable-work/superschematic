@@ -445,7 +445,10 @@ impl Tables {
             // anonymous caller's for a route with no principal.
             let mut repositories = Repositories::new(&transaction, (self.definition)()?)?
                 .acting(routes::acting(principal.as_ref()))
-                .with_caller(Caller::of(principal.as_ref()))
+                .with_caller(routes::caller(
+                    principal.as_ref(),
+                    request.service_caller.as_ref(),
+                ))
                 .with_access(AccessCaller::of(principal.as_ref()));
             if let Some(keys) = self.keys.as_deref() {
                 repositories = repositories.with_keys(keys);

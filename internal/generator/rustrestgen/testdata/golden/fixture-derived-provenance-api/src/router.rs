@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -46,6 +64,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -55,6 +74,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -150,7 +170,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -182,6 +202,28 @@ impl ArticleSummariesDerivedFailedDerivationsArgs {
     }
 }
 
+async fn run_article_summaries_derived_failed_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedFailedDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived failedDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::ArticleDerivedFailedDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        "Derived",
+        "failedDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_article_summaries_derived_failed_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -233,19 +275,87 @@ async fn handle_article_summaries_derived_failed_derivations(
     {
         return response;
     }
-    // Article's Derived failedDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::ArticleDerivedFailedDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Article",
-        "Derived",
-        "failedDerivations",
-        &args.input,
+    run_article_summaries_derived_failed_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_failed_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedFailedDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_article_summaries_derived_failed_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/failed-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedFailedDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_failed_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of article-summaries.derivedSettleDerivations in the order the TypeScript
@@ -267,6 +377,28 @@ impl ArticleSummariesDerivedSettleDerivationsArgs {
     }
 }
 
+async fn run_article_summaries_derived_settle_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedSettleDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived settleDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::ArticleDerivedSettleDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        "Derived",
+        "settleDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_article_summaries_derived_settle_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -318,19 +450,87 @@ async fn handle_article_summaries_derived_settle_derivations(
     {
         return response;
     }
-    // Article's Derived settleDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::ArticleDerivedSettleDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Article",
-        "Derived",
-        "settleDerivations",
-        &args.input,
+    run_article_summaries_derived_settle_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_settle_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedSettleDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_article_summaries_derived_settle_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/settle-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedSettleDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_settle_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of article-summaries.derivedStaleDerivations in the order the TypeScript
@@ -352,6 +552,28 @@ impl ArticleSummariesDerivedStaleDerivationsArgs {
     }
 }
 
+async fn run_article_summaries_derived_stale_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedStaleDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived staleDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::ArticleDerivedStaleDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        "Derived",
+        "staleDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_article_summaries_derived_stale_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -403,19 +625,87 @@ async fn handle_article_summaries_derived_stale_derivations(
     {
         return response;
     }
-    // Article's Derived staleDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::ArticleDerivedStaleDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Article",
-        "Derived",
-        "staleDerivations",
-        &args.input,
+    run_article_summaries_derived_stale_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_stale_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedStaleDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_article_summaries_derived_stale_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/derived/stale-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedStaleDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_stale_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of article-summaries.derivedApplyDerived in the order the TypeScript
@@ -439,6 +729,28 @@ impl ArticleSummariesDerivedApplyDerivedArgs {
     }
 }
 
+async fn run_article_summaries_derived_apply_derived(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedApplyDerivedArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived applyDerived, a Derived (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::ArticleDerivedApplyDerivedResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        &args.id,
+        "Derived",
+        "applyDerived",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_article_summaries_derived_apply_derived(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -504,19 +816,91 @@ async fn handle_article_summaries_derived_apply_derived(
     {
         return response;
     }
-    // Article's Derived applyDerived, a Derived (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::ArticleDerivedApplyDerivedResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Article",
-        &args.id,
-        "Derived",
-        "applyDerived",
-        &args.input,
+    run_article_summaries_derived_apply_derived(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_apply_derived(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedApplyDerived"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_article_summaries_derived_apply_derived(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/apply-derived".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedApplyDerived",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_apply_derived(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of article-summaries.derivedRederive in the order the TypeScript
@@ -540,6 +924,28 @@ impl ArticleSummariesDerivedRederiveArgs {
     }
 }
 
+async fn run_article_summaries_derived_rederive(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: ArticleSummariesDerivedRederiveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Article's Derived rederive, a Derived (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::ArticleDerivedRederiveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Article",
+        &args.id,
+        "Derived",
+        "rederive",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_article_summaries_derived_rederive(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -605,19 +1011,91 @@ async fn handle_article_summaries_derived_rederive(
     {
         return response;
     }
-    // Article's Derived rederive, a Derived (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::ArticleDerivedRederiveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Article",
-        &args.id,
-        "Derived",
-        "rederive",
-        &args.input,
+    run_article_summaries_derived_rederive(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_article_summaries_derived_rederive(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedRederive"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_article_summaries_derived_rederive(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/article/{id}/derived/rederive".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "article-summaries.derivedRederive",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_article_summaries_derived_rederive(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.derivedFailedDerivations in the order the TypeScript
@@ -639,6 +1117,28 @@ impl TicketTriageDerivedFailedDerivationsArgs {
     }
 }
 
+async fn run_ticket_triage_derived_failed_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedFailedDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived failedDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketDerivedFailedDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        "Derived",
+        "failedDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_derived_failed_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -690,19 +1190,87 @@ async fn handle_ticket_triage_derived_failed_derivations(
     {
         return response;
     }
-    // Ticket's Derived failedDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketDerivedFailedDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        "Derived",
-        "failedDerivations",
-        &args.input,
+    run_ticket_triage_derived_failed_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_failed_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedFailedDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_derived_failed_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/failed-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedFailedDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_failed_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.derivedSettleDerivations in the order the TypeScript
@@ -724,6 +1292,28 @@ impl TicketTriageDerivedSettleDerivationsArgs {
     }
 }
 
+async fn run_ticket_triage_derived_settle_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedSettleDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived settleDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketDerivedSettleDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        "Derived",
+        "settleDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_derived_settle_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -775,19 +1365,87 @@ async fn handle_ticket_triage_derived_settle_derivations(
     {
         return response;
     }
-    // Ticket's Derived settleDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketDerivedSettleDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        "Derived",
-        "settleDerivations",
-        &args.input,
+    run_ticket_triage_derived_settle_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_settle_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedSettleDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_derived_settle_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/settle-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedSettleDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_settle_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.derivedStaleDerivations in the order the TypeScript
@@ -809,6 +1467,28 @@ impl TicketTriageDerivedStaleDerivationsArgs {
     }
 }
 
+async fn run_ticket_triage_derived_stale_derivations(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedStaleDerivationsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived staleDerivations, a Derived (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketDerivedStaleDerivationsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        "Derived",
+        "staleDerivations",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_derived_stale_derivations(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -860,19 +1540,87 @@ async fn handle_ticket_triage_derived_stale_derivations(
     {
         return response;
     }
-    // Ticket's Derived staleDerivations, a Derived (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketDerivedStaleDerivationsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        "Derived",
-        "staleDerivations",
-        &args.input,
+    run_ticket_triage_derived_stale_derivations(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_stale_derivations(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedStaleDerivations"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_derived_stale_derivations(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/derived/stale-derivations".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedStaleDerivations",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_stale_derivations(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.derivedApplyDerived in the order the TypeScript
@@ -896,6 +1644,28 @@ impl TicketTriageDerivedApplyDerivedArgs {
     }
 }
 
+async fn run_ticket_triage_derived_apply_derived(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedApplyDerivedArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived applyDerived, a Derived (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketDerivedApplyDerivedResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Derived",
+        "applyDerived",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_derived_apply_derived(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -961,19 +1731,91 @@ async fn handle_ticket_triage_derived_apply_derived(
     {
         return response;
     }
-    // Ticket's Derived applyDerived, a Derived (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketDerivedApplyDerivedResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Derived",
-        "applyDerived",
-        &args.input,
+    run_ticket_triage_derived_apply_derived(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_apply_derived(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedApplyDerived"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_derived_apply_derived(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/apply-derived".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedApplyDerived",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_apply_derived(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.derivedRederive in the order the TypeScript
@@ -997,6 +1839,28 @@ impl TicketTriageDerivedRederiveArgs {
     }
 }
 
+async fn run_ticket_triage_derived_rederive(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageDerivedRederiveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Derived rederive, a Derived (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketDerivedRederiveResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Derived",
+        "rederive",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_derived_rederive(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1062,19 +1926,91 @@ async fn handle_ticket_triage_derived_rederive(
     {
         return response;
     }
-    // Ticket's Derived rederive, a Derived (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketDerivedRederiveResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Derived",
-        "rederive",
-        &args.input,
+    run_ticket_triage_derived_rederive(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_derived_rederive(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("derivedRederive"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_derived_rederive(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/derived/rederive".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.derivedRederive",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_derived_rederive(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.provenanceAccept in the order the TypeScript
@@ -1098,6 +2034,28 @@ impl TicketTriageProvenanceAcceptArgs {
     }
 }
 
+async fn run_ticket_triage_provenance_accept(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageProvenanceAcceptArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Provenance accept, a Provenance (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketProvenanceAcceptResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Provenance",
+        "accept",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_provenance_accept(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1163,19 +2121,91 @@ async fn handle_ticket_triage_provenance_accept(
     {
         return response;
     }
-    // Ticket's Provenance accept, a Provenance (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketProvenanceAcceptResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Provenance",
-        "accept",
-        &args.input,
+    run_ticket_triage_provenance_accept(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_provenance_accept(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("provenanceAccept"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_provenance_accept(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/accept".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.provenanceAccept",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_provenance_accept(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.provenanceReject in the order the TypeScript
@@ -1199,6 +2229,28 @@ impl TicketTriageProvenanceRejectArgs {
     }
 }
 
+async fn run_ticket_triage_provenance_reject(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageProvenanceRejectArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Provenance reject, a Provenance (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketProvenanceRejectResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Provenance",
+        "reject",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_provenance_reject(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1264,19 +2316,91 @@ async fn handle_ticket_triage_provenance_reject(
     {
         return response;
     }
-    // Ticket's Provenance reject, a Provenance (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketProvenanceRejectResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Provenance",
-        "reject",
-        &args.input,
+    run_ticket_triage_provenance_reject(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_provenance_reject(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("provenanceReject"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_provenance_reject(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/provenance/reject".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.provenanceReject",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_provenance_reject(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-triage.statusTransition in the order the TypeScript
@@ -1300,6 +2424,28 @@ impl TicketTriageStatusTransitionArgs {
     }
 }
 
+async fn run_ticket_triage_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketTriageStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
+    let result: Result<types::TicketStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_triage_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1365,19 +2511,165 @@ async fn handle_ticket_triage_status_transition(
     {
         return response;
     }
-    // Ticket's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-derived-provenance-db's pool, as the request's caller.
-    let result: Result<types::TicketStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_ticket_triage_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_triage_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_triage_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-triage.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_triage_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/article/derived/failed-derivations", DirectRoute::Op0),
+    ("POST", "/api/article/derived/settle-derivations", DirectRoute::Op1),
+    ("POST", "/api/article/derived/stale-derivations", DirectRoute::Op2),
+    ("POST", "/api/article/{id}/derived/apply-derived", DirectRoute::Op3),
+    ("POST", "/api/article/{id}/derived/rederive", DirectRoute::Op4),
+    ("POST", "/api/ticket/derived/failed-derivations", DirectRoute::Op5),
+    ("POST", "/api/ticket/derived/settle-derivations", DirectRoute::Op6),
+    ("POST", "/api/ticket/derived/stale-derivations", DirectRoute::Op7),
+    ("POST", "/api/ticket/{id}/derived/apply-derived", DirectRoute::Op8),
+    ("POST", "/api/ticket/{id}/derived/rederive", DirectRoute::Op9),
+    ("POST", "/api/ticket/{id}/provenance/accept", DirectRoute::Op10),
+    ("POST", "/api/ticket/{id}/provenance/reject", DirectRoute::Op11),
+    ("POST", "/api/ticket/{id}/status/transition", DirectRoute::Op12),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_article_summaries_derived_failed_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_article_summaries_derived_settle_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_article_summaries_derived_stale_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_article_summaries_derived_apply_derived(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_article_summaries_derived_rederive(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_ticket_triage_derived_failed_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_ticket_triage_derived_settle_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_ticket_triage_derived_stale_derivations(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_ticket_triage_derived_apply_derived(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_ticket_triage_derived_rederive(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_ticket_triage_provenance_accept(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_ticket_triage_provenance_reject(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_ticket_triage_status_transition(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1386,8 +2678,8 @@ async fn handle_ticket_triage_status_transition(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1401,7 +2693,8 @@ async fn handle_ticket_triage_status_transition(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1423,17 +2716,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-derived-provenance-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

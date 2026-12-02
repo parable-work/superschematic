@@ -21,6 +21,7 @@ pub const BOOKING_HOLDS_HOLDS_LIST_HOLDS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -36,6 +37,7 @@ pub const BOOKING_HOLDS_HOLDS_RETAKE_HOLDS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -51,6 +53,7 @@ pub const BOOKING_HOLDS_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -67,6 +70,7 @@ pub const DESK_CALENDAR_CALENDAR_FIND_AVAILABILITY: OperationInfo = OperationInf
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -82,6 +86,7 @@ pub const DESK_CALENDAR_CALENDAR_ADD_CLOSURE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -97,6 +102,7 @@ pub const DESK_CALENDAR_CALENDAR_CHECK_HOLD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -112,6 +118,7 @@ pub const DESK_CALENDAR_CALENDAR_COMMIT_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -127,6 +134,7 @@ pub const DESK_CALENDAR_CALENDAR_HOLD_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -142,6 +150,7 @@ pub const DESK_CALENDAR_CALENDAR_LIST_BOOKINGS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -157,6 +166,7 @@ pub const DESK_CALENDAR_CALENDAR_RELEASE_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -172,6 +182,7 @@ pub const DESK_CALENDAR_CALENDAR_REMOVE_CLOSURE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -187,6 +198,7 @@ pub const DESK_CALENDAR_CALENDAR_SET_OPENING_HOURS: OperationInfo = OperationInf
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

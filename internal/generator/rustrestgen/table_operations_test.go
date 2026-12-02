@@ -1,6 +1,7 @@
 package rustrestgen
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,6 +96,97 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 			}
 		default:
 			t.Errorf("rustrestgen: table operation kind %q (from ir.TableOperationKinds) is neither served nor explicitly left to the implementation", kind)
+		}
+	}
+}
+
+// TestProjectionTableOperationsAreServed verifies that @tableOperation read and
+// list operations over a projection are served in src/tables.rs (with no
+// UnservedTables entry) rather than left to hand-written implementations (D116).
+func TestProjectionTableOperationsAreServed(t *testing.T) {
+	db, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	api, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-finances-api"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-api: %v", err)
+	}
+	// Mark listTransactions as a paginated @tableOperation over the projection
+	// TransactionListRow, and add a read @tableOperation getTransaction.
+	if len(api.OperationSets) == 0 || len(api.OperationSets[0].Operations) == 0 {
+		t.Fatalf("fixture-finances-api missing Transactions operation set")
+	}
+	set := api.OperationSets[0]
+	listOp := set.Operations[0]
+	listOp.Page = &ir.OperationPage{DefaultLimit: 25, MaxLimit: 100}
+	listOp.TableOperation = &ir.TableOperation{
+		Kind:       ir.TableOperationList,
+		Database:   "fixture-finances-db",
+		Type:       "TransactionListRow",
+		Projection: true,
+	}
+	set.Operations = append(set.Operations, &ir.FieldDef{
+		Name:       "getTransaction",
+		HTTPMethod: "GET",
+		RestPath:   "transactions/{id}",
+		Arguments: []*ir.ArgumentDef{
+			{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+		},
+		TypeRef:  ir.TypeRef{Name: "TransactionView"},
+		Required: true,
+		TableOperation: &ir.TableOperation{
+			Kind:       ir.TableOperationRead,
+			Database:   "fixture-finances-db",
+			Type:       "TransactionListRow",
+			Key:        "id",
+			Projection: true,
+		},
+	})
+
+	opts := Options{
+		SchemaName:   "fixture-finances-api",
+		Dependencies: map[string]*ir.Schema{"fixture-finances-db": db},
+		Naming:       naming.Default(),
+		Clock:        codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+	apiOut, err := apiOutputOf(api, apiSource{}, opts)
+	if err != nil {
+		t.Fatalf("apiOutputOf: %v", err)
+	}
+	output, err := Generate(api, apiOut, opts)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(output.UnservedTables) != 0 {
+		t.Fatalf("UnservedTables = %+v, want empty for projection read/list operations", output.UnservedTables)
+	}
+	served := map[string]string{}
+	for _, ep := range output.Endpoints {
+		if ep.Table != nil {
+			served[ep.Name] = ep.Table.Type
+		}
+	}
+	if served["listTransactions"] != "TransactionListRow" || served["getTransaction"] != "TransactionListRow" {
+		t.Fatalf("served table operations = %+v, want listTransactions and getTransaction over TransactionListRow", served)
+	}
+	dir := t.TempDir()
+	if err := WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "src", TablesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tablesRS := string(data)
+	for _, want := range []string{
+		`pub(crate) async fn transactions_list_transactions(`,
+		`pub(crate) async fn transactions_get_transaction(`,
+		`"type":"TransactionListRow"`,
+		`service_caller: Option<ServiceCaller>`,
+	} {
+		if !strings.Contains(tablesRS, want) {
+			t.Errorf("src/tables.rs missing %q:\n%s", want, tablesRS)
 		}
 	}
 }

@@ -28,11 +28,14 @@
 //! it trusts sets [`ClientIp`] from that proxy's header. Without either,
 //! every client of the route shares one bucket.
 
+#[cfg(feature = "server")]
 use axum::extract::ConnectInfo;
 use http::Extensions;
 use std::collections::HashMap;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(feature = "server")]
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,6 +56,7 @@ pub fn client_key(extensions: &Extensions) -> String {
     if let Some(ClientIp(ip)) = extensions.get::<ClientIp>() {
         return ip.to_string();
     }
+    #[cfg(feature = "server")]
     if let Some(ConnectInfo(peer)) = extensions.get::<ConnectInfo<SocketAddr>>() {
         return peer.ip().to_string();
     }
@@ -377,6 +381,7 @@ mod tests {
         require_ownership: false,
         manual: false,
         rate_limit: Some(2),
+        body_limit: None,
         service: None,
     };
 
@@ -537,8 +542,14 @@ mod tests {
     fn the_key_is_the_client_ip_then_the_peer_address() {
         let mut extensions = Extensions::new();
         assert_eq!(client_key(&extensions), "unknown");
-        extensions.insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 7], 5000))));
-        assert_eq!(client_key(&extensions), "10.0.0.7");
+        #[cfg(feature = "server")]
+        {
+            extensions.insert(ConnectInfo(std::net::SocketAddr::from((
+                [10, 0, 0, 7],
+                5000,
+            ))));
+            assert_eq!(client_key(&extensions), "10.0.0.7");
+        }
         extensions.insert(ClientIp(IpAddr::from([203, 0, 113, 9])));
         assert_eq!(client_key(&extensions), "203.0.113.9");
     }

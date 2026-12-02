@@ -3,25 +3,43 @@
 
 use crate::interfaces::*;
 use crate::types;
+#[cfg(feature = "server")]
 use axum::routing::MethodRouter;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
-use superschematic_http_runtime::Authenticator;
 use superschematic_http_runtime::identity;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -49,6 +67,7 @@ pub struct RouterState {
 /// routes are the identity runtime's handlers, behind their routes' rate
 /// limits and that caller; an administration route's handler checks its
 /// permission itself.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -61,6 +80,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// limiters from `options.rate_limits`, so the routers built with one
 /// registry, or a router and a Topcoat app's procedures and pages, count a
 /// client against one budget.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     let limits = options.rate_limits.clone();
     // With no transport under the router (`Api::handle`, D116), each
@@ -233,6 +253,7 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
 ///
 /// When the runtime has no operation `op`: a crate generated for a newer
 /// runtime than the one it is built with.
+#[cfg(feature = "server")]
 fn identity_handler(service: &Arc<identity::Service>, op: &str) -> MethodRouter<Arc<RouterState>> {
     service
         .handler(op)
@@ -250,7 +271,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -263,6 +284,20 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
     out
 }
 
+async fn run_greeting_greet(
+    state: &RouterState,
+    ctx: RequestContext,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .greeting
+        .greet(ctx)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_greeting_greet(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -298,12 +333,1369 @@ async fn handle_greeting_greet(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .greeting
-        .greet(ctx)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_greeting_greet(
+        state.as_ref(),
+        ctx,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_greeting_greet(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("greet"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/greeting".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "greeting.greet",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_greeting_greet(
+            state.as_ref(),
+            ctx,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+async fn dispatch_identity_account_capabilities(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("capabilities"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_CAPABILITIES,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_list_api_keys(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("listApiKeys"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LIST_API_KEYS,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_create_api_key(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("createApiKey"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_CREATE_API_KEY,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_revoke_api_key(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("revokeApiKey"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_REVOKE_API_KEY,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_rotate_api_key(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("rotateApiKey"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_ROTATE_API_KEY,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_login(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LOGIN,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_logout(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("logout"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LOGOUT,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_me(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("me"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_ME,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_change_password(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("changePassword"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_CHANGE_PASSWORD,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_register(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_REGISTER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_list_sessions(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("listSessions"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LIST_SESSIONS,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_revoke_session(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("revokeSession"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_REVOKE_SESSION,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_list_roles(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("listRoles"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LIST_ROLES,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_create_role(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("createRole"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_CREATE_ROLE,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_delete_role(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("deleteRole"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_DELETE_ROLE,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_update_role(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("updateRole"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_UPDATE_ROLE,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_list_users(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("listUsers"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LIST_USERS,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_create_user(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("createUser"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_CREATE_USER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_get_user(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("getUser"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_GET_USER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_approve_user(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("approveUser"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_APPROVE_USER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_disable_user(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("disableUser"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_DISABLE_USER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_enable_user(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("enableUser"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_ENABLE_USER,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_list_user_api_keys(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("listUserApiKeys"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_LIST_USER_API_KEYS,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_revoke_user_api_key(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("revokeUserApiKey"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_REVOKE_USER_API_KEY,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_set_user_password(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("setUserPassword"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_SET_USER_PASSWORD,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_revoke_role(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("revokeRole"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_REVOKE_ROLE,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+async fn dispatch_identity_account_admin_grant_role(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (mut parts, body) = request.into_parts();
+    let (service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("grantRole"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Some(caller) = service_caller {
+        parts.extensions.insert(caller);
+    }
+    if let Some(principal) = principal {
+        parts.extensions.insert(principal);
+    }
+    let path_params = if raw_params.is_empty() {
+        raw_params
+    } else {
+        match decode_path_captures(parts.uri.path(), raw_params) {
+            Ok(params) => params,
+            Err(err) => return error_bytes_response(err),
+        }
+    };
+    let identity_service = Arc::clone(state.implementations.authenticator.service());
+    identity_service
+        .serve_bytes(
+            identity::OP_GRANT_ROLE,
+            http::Request::from_parts(parts, body),
+            path_params,
+        )
+        .await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Identity0,
+    Identity1,
+    Identity2,
+    Identity3,
+    Identity4,
+    Identity5,
+    Identity6,
+    Identity7,
+    Identity8,
+    Identity9,
+    Identity10,
+    Identity11,
+    Identity12,
+    Identity13,
+    Identity14,
+    Identity15,
+    Identity16,
+    Identity17,
+    Identity18,
+    Identity19,
+    Identity20,
+    Identity21,
+    Identity22,
+    Identity23,
+    Identity24,
+    Identity25,
+    Identity26,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("GET", "/api/greeting", DirectRoute::Op0),
+    ("GET", "/api/auth/capabilities", DirectRoute::Identity0),
+    ("GET", "/api/auth/keys", DirectRoute::Identity1),
+    ("POST", "/api/auth/keys", DirectRoute::Identity2),
+    ("DELETE", "/api/auth/keys/{id}", DirectRoute::Identity3),
+    ("POST", "/api/auth/keys/{id}/rotate", DirectRoute::Identity4),
+    ("POST", "/api/auth/login", DirectRoute::Identity5),
+    ("POST", "/api/auth/logout", DirectRoute::Identity6),
+    ("GET", "/api/auth/me", DirectRoute::Identity7),
+    ("POST", "/api/auth/password", DirectRoute::Identity8),
+    ("POST", "/api/auth/register", DirectRoute::Identity9),
+    ("GET", "/api/auth/sessions", DirectRoute::Identity10),
+    ("DELETE", "/api/auth/sessions/{id}", DirectRoute::Identity11),
+    ("GET", "/api/auth/admin/roles", DirectRoute::Identity12),
+    ("POST", "/api/auth/admin/roles", DirectRoute::Identity13),
+    ("DELETE", "/api/auth/admin/roles/{id}", DirectRoute::Identity14),
+    ("PUT", "/api/auth/admin/roles/{id}", DirectRoute::Identity15),
+    ("GET", "/api/auth/admin/users", DirectRoute::Identity16),
+    ("POST", "/api/auth/admin/users", DirectRoute::Identity17),
+    ("GET", "/api/auth/admin/users/{id}", DirectRoute::Identity18),
+    ("POST", "/api/auth/admin/users/{id}/approve", DirectRoute::Identity19),
+    ("POST", "/api/auth/admin/users/{id}/disable", DirectRoute::Identity20),
+    ("POST", "/api/auth/admin/users/{id}/enable", DirectRoute::Identity21),
+    ("GET", "/api/auth/admin/users/{id}/keys", DirectRoute::Identity22),
+    ("DELETE", "/api/auth/admin/users/{id}/keys/{keyId}", DirectRoute::Identity23),
+    ("PUT", "/api/auth/admin/users/{id}/password", DirectRoute::Identity24),
+    ("DELETE", "/api/auth/admin/users/{id}/roles/{roleId}", DirectRoute::Identity25),
+    ("PUT", "/api/auth/admin/users/{id}/roles/{roleId}", DirectRoute::Identity26),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_greeting_greet(Arc::clone(state), request, params).await,
+            DirectRoute::Identity0 => {
+                dispatch_identity_account_capabilities(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity1 => {
+                dispatch_identity_account_list_api_keys(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity2 => {
+                dispatch_identity_account_create_api_key(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity3 => {
+                dispatch_identity_account_revoke_api_key(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity4 => {
+                dispatch_identity_account_rotate_api_key(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity5 => {
+                dispatch_identity_account_login(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity6 => {
+                dispatch_identity_account_logout(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity7 => {
+                dispatch_identity_account_me(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity8 => {
+                dispatch_identity_account_change_password(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity9 => {
+                dispatch_identity_account_register(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity10 => {
+                dispatch_identity_account_list_sessions(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity11 => {
+                dispatch_identity_account_revoke_session(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity12 => {
+                dispatch_identity_account_admin_list_roles(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity13 => {
+                dispatch_identity_account_admin_create_role(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity14 => {
+                dispatch_identity_account_admin_delete_role(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity15 => {
+                dispatch_identity_account_admin_update_role(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity16 => {
+                dispatch_identity_account_admin_list_users(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity17 => {
+                dispatch_identity_account_admin_create_user(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity18 => {
+                dispatch_identity_account_admin_get_user(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity19 => {
+                dispatch_identity_account_admin_approve_user(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity20 => {
+                dispatch_identity_account_admin_disable_user(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity21 => {
+                dispatch_identity_account_admin_enable_user(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity22 => {
+                dispatch_identity_account_admin_list_user_api_keys(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity23 => {
+                dispatch_identity_account_admin_revoke_user_api_key(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity24 => {
+                dispatch_identity_account_admin_set_user_password(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity25 => {
+                dispatch_identity_account_admin_revoke_role(Arc::clone(state), request, params).await
+            }
+            DirectRoute::Identity26 => {
+                dispatch_identity_account_admin_grant_role(Arc::clone(state), request, params).await
+            }
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -312,8 +1704,8 @@ async fn handle_greeting_greet(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -327,7 +1719,8 @@ async fn handle_greeting_greet(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -349,17 +1742,46 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-user-routes-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        let identity_service = Arc::clone(self.state.implementations.authenticator.service());
+        if let Some(preflight) = identity_service.preflight_cors_bytes(&request) {
+            return preflight;
+        }
+        let origin = request
+            .headers()
+            .get(http::header::ORIGIN)
+            .map(|value| value.as_bytes().to_vec())
+            .unwrap_or_default();
+        let mut response = self.handle_inner(request).await;
+        identity_service.apply_cors_bytes(&origin, &mut response);
+        response
     }
 }

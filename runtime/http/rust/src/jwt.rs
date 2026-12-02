@@ -33,7 +33,26 @@ use http::HeaderMap;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+#[cfg(not(any(
+    feature = "server",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+)))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(any(
+    feature = "server",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+))]
 use tokio::sync::Mutex;
 
 /// A JWKS older than this is fetched again.
@@ -222,28 +241,86 @@ impl JwtServiceAuthenticator {
         let Some(cache) = self.jwks.get(url) else {
             return Err(unavailable());
         };
-        let mut cache = cache.lock().await;
-        let held = cache
-            .keys
-            .as_ref()
-            .is_some_and(|keys| keys.contains_key(kid));
-        let stale = now.saturating_sub(cache.fetched_at) >= JWKS_MAX_AGE_SECONDS;
-        let may_fetch = cache
-            .attempted_at
-            .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
-        if (!held || stale) && may_fetch {
-            cache.attempted_at = Some(now);
-            match self.fetch_jwks(url, bearer_token_file.as_deref()).await {
-                Ok(keys) => {
-                    cache.keys = Some(keys);
-                    cache.fetched_at = now;
+        #[cfg(any(
+            feature = "server",
+            feature = "identity",
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "gcs",
+            feature = "memorystore-redis",
+            feature = "otel"
+        ))]
+        {
+            let mut cache = cache.lock().await;
+            let held = cache
+                .keys
+                .as_ref()
+                .is_some_and(|keys| keys.contains_key(kid));
+            let stale = now.saturating_sub(cache.fetched_at) >= JWKS_MAX_AGE_SECONDS;
+            let may_fetch = cache
+                .attempted_at
+                .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
+            if (!held || stale) && may_fetch {
+                cache.attempted_at = Some(now);
+                match self.fetch_jwks(url, bearer_token_file.as_deref()).await {
+                    Ok(keys) => {
+                        cache.keys = Some(keys);
+                        cache.fetched_at = now;
+                    }
+                    Err(err) => {
+                        tracing::warn!(url, error = %err, "service auth: JWKS fetch failed")
+                    }
                 }
-                Err(err) => tracing::warn!(url, error = %err, "service auth: JWKS fetch failed"),
+            }
+            match &cache.keys {
+                None => Err(unavailable()),
+                Some(keys) => keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid")),
             }
         }
-        match &cache.keys {
-            None => Err(unavailable()),
-            Some(keys) => keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid")),
+        #[cfg(not(any(
+            feature = "server",
+            feature = "identity",
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "gcs",
+            feature = "memorystore-redis",
+            feature = "otel"
+        )))]
+        {
+            let should_fetch = {
+                let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = cache
+                    .keys
+                    .as_ref()
+                    .is_some_and(|keys| keys.contains_key(kid));
+                let stale = now.saturating_sub(cache.fetched_at) >= JWKS_MAX_AGE_SECONDS;
+                let may_fetch = cache
+                    .attempted_at
+                    .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
+                if (!held || stale) && may_fetch {
+                    cache.attempted_at = Some(now);
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_fetch {
+                match self.fetch_jwks(url, bearer_token_file.as_deref()).await {
+                    Ok(keys) => {
+                        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                        cache.keys = Some(keys);
+                        cache.fetched_at = now;
+                    }
+                    Err(err) => {
+                        tracing::warn!(url, error = %err, "service auth: JWKS fetch failed")
+                    }
+                }
+            }
+            let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            match &cache.keys {
+                None => Err(unavailable()),
+                Some(keys) => keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid")),
+            }
         }
     }
 

@@ -118,7 +118,7 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 	if !ok || !strings.Contains(pages, signUp) || strings.Contains(log, "no sign-up page") {
 		t.Errorf("pages.identity { signUp: true }: identity pages written %v, sign-up in them %v, log:\n%s", ok, strings.Contains(pages, signUp), log)
 	}
-	own := `const SIGN_UP_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "signUp", method: "POST", path: "/console/sign-up", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(5), service: None };`
+	own := `const SIGN_UP_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "signUp", method: "POST", path: "/console/sign-up", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(5), body_limit: None, service: None };`
 	if !strings.Contains(pages, own) {
 		t.Errorf("sign-up without the API's register route lacks its own limit %s", own)
 	}
@@ -127,8 +127,8 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 	})
 	_, pages, _ = build(noLogin, pagesOutputs())
 	for _, want := range []string{
-		`const SIGN_IN_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "signIn", method: "POST", path: "/console/sign-in", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(10), service: None };`,
-		`const CHANGE_PASSWORD_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "changePassword", method: "POST", path: "/console/account", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(10), service: None };`,
+		`const SIGN_IN_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "signIn", method: "POST", path: "/console/sign-in", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(10), body_limit: None, service: None };`,
+		`const CHANGE_PASSWORD_LIMIT: &OperationInfo = &OperationInfo { namespace: "topcoat", name: "changePassword", method: "POST", path: "/console/account", requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(10), body_limit: None, service: None };`,
 	} {
 		if !strings.Contains(pages, want) {
 			t.Errorf("@userSessions({ login: false }): the pages lack their own limit %s", want)

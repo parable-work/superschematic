@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
@@ -160,12 +161,15 @@ type ORMTable struct {
 	Deadlines bool
 	Uses      []ORMUse
 
-	// ReadOnly is a table the repositories only read (D139): one that holds
-	// a graph member's released rows (ir.TypeDef.ReleasedOf), which the
-	// graph's release owns. Its repository has the reads and no write, and
-	// orm.rs writes no Create and no Update of it. ReleasedOf is that
-	// member, which the repository's doc names.
+	// ReadOnly is a table or projection the repositories only read (D90, D139):
+	// either a projection view (Projection is true, Relation is the view's
+	// relation name), or a table holding a graph member's released rows
+	// (ir.TypeDef.ReleasedOf), which the graph's release owns. Its repository
+	// has the reads and no write, and orm.rs writes no Create and no Update of
+	// it.
 	ReadOnly   bool
+	Projection bool
+	Relation   string
 	ReleasedOf string
 	// LiveRoot is such a table whose graph's root is soft-deletable
 	// (sqlutil.TableModel.LiveRoot): its reads leave out the rows of a
@@ -240,6 +244,7 @@ type ormTable struct {
 	HistoryActor bool                    `json:"historyActor,omitempty"`
 	Fences       []ormFence              `json:"fences,omitempty"`
 	Search       string                  `json:"search,omitempty"`
+	SearchProbe  string                  `json:"searchProbe,omitempty"`
 	UniqueKeys   map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
 	ReferencedBy []ormReference          `json:"referencedBy,omitempty"`
 	Relations    []ormRelation           `json:"relations,omitempty"`
@@ -537,9 +542,9 @@ func named(all []sqlutil.NamedStatement, names []string) orderedStrings {
 }
 
 // rustORM reads the repositories of schema, or nil for a schema with no
-// table. sqlite is whether the DB service lists the sqlite dialect, whose
-// definition orm.rs then carries beside Postgres's.
-func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, error) {
+// table or keyed projection. sqlite is whether the DB service lists the sqlite
+// dialect, whose definition orm.rs then carries beside Postgres's.
+func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections []TypeInfo) (*ORMInfo, error) {
 	tables, err := sqlutil.TablesOf(schema, opts.Dependencies)
 	if err != nil {
 		return nil, err
@@ -826,6 +831,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 		}
 		info.Tables = append(info.Tables, typed)
 	}
+	if err := rustORMViews(schema, opts, info, &postgres, &sqlite, projections, uuidType, keyTypes); err != nil {
+		return nil, err
+	}
 	if postgres.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
 		return nil, err
 	}
@@ -872,6 +880,131 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput) (*ORMInfo, e
 		}
 	}
 	return info, nil
+}
+
+// rustORMViews appends each keyed projection of schema as a read-only table
+// repository in info and the dialect definitions (D90, D116), mirroring
+// tsgen's ormViews.
+func rustORMViews(
+	schema *ir.Schema,
+	opts Options,
+	info *ORMInfo,
+	postgres, sqlite *ormDefinition,
+	projections []TypeInfo,
+	uuidType string,
+	keyTypes map[string]string,
+) error {
+	views, err := sqlutil.ViewsOf(schema, opts.Dependencies)
+	if err != nil {
+		return err
+	}
+	if len(views) == 0 {
+		return nil
+	}
+	projTypes := make(map[string]*TypeInfo, len(projections))
+	for i := range projections {
+		projTypes[projections[i].Name] = &projections[i]
+	}
+	takenTypes := map[string]string{}
+	takenFns := map[string]string{}
+	for _, t := range info.Tables {
+		for _, suffix := range []string{"Row", "Create", "Update", "Filter", "Repository"} {
+			takenTypes[t.Type+suffix] = t.Type
+		}
+		takenFns[t.Fn] = t.Type
+	}
+	policy := sqlutil.DDLPolicyOf(opts.Naming.OrDefault())
+	for i := range views {
+		v := &views[i]
+		fn := codegen.ToSnakeCase(v.Type)
+		for _, name := range []string{v.Type + "Row", v.Type + "Filter", v.Type + "Repository"} {
+			if owner, ok := takenTypes[name]; ok {
+				return fmt.Errorf("rustgen: the projection %s would declare %s, which the table %s's repository declares; rename the projection", v.Type, name, owner)
+			}
+		}
+		if owner, ok := takenFns[fn]; ok {
+			return fmt.Errorf("rustgen: the repository of projection %s would open by %s, which %s's repository takes; rename the projection", v.Type, fn, owner)
+		}
+		if slices.Contains(repositoriesMethods, fn) {
+			return fmt.Errorf("rustgen: the repository of projection %s would open by %s, which the repositories hold themselves; rename the projection", v.Type, fn)
+		}
+		typed := ORMTable{
+			Type:       v.Type,
+			Fn:         fn,
+			ReadOnly:   true,
+			Projection: true,
+		}
+		var pool string
+		if td := schema.Types[v.Type]; td != nil {
+			typed.Doc = codegen.DocText(td.Description, td.Comment)
+			if td.Projection != nil {
+				typed.Relation = td.Projection.Relation()
+				pool = td.Projection.Pool
+			}
+		}
+		table := ormTable{
+			Name:  v.Type,
+			Table: v.Quoted,
+			Key:   v.KeyField,
+		}
+		if a := v.Audience; a != nil {
+			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
+		}
+		if v.Search {
+			table.Search = v.SearchColumn
+			table.SearchProbe = v.SearchProbe
+		}
+		for _, c := range v.Columns {
+			column, member, err := rustORMColumn(c, projTypes[v.Type], uuidType, keyTypes, policy)
+			if err != nil {
+				return fmt.Errorf("rustgen: projection %s: %w", v.Type, err)
+			}
+			if c.Key {
+				typed.KeyType = member.Type
+			}
+			table.Columns = append(table.Columns, column)
+			typed.add(c, column, member)
+		}
+		if v.Search {
+			typed.Filter = append(typed.Filter, ORMMember{
+				Name:     "search_text",
+				Rename:   "searchText",
+				Type:     "String",
+				Doc:      "The rows whose search fields hold each word of the text, in any case (D62).",
+				Optional: true,
+			})
+		}
+		typed.Filter = append(typed.Filter,
+			ORMMember{Name: "all_of", Rename: "allOf", Type: "Vec<" + v.Type + "Filter>", Doc: "The rows every one of the filters finds, beside the other members (D99).", EmptyList: true},
+			ORMMember{Name: "any_of", Rename: "anyOf", Type: "Vec<" + v.Type + "Filter>", Doc: "The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.", EmptyList: true},
+		)
+
+		onPostgres, onSQLite := table, table
+		onPostgres.Statements = tableStatements(sqlutil.TableStatementsOf(v).AllStatements())
+		postgres.Tables = append(postgres.Tables, onPostgres)
+		if opts.SQLite {
+			var reason string
+			if pool != "" {
+				reason = fmt.Sprintf("its view %s sits in schema %s, which SQLite does not hold", typed.Relation, pool)
+			} else {
+				reason = sqlutil.SQLiteTableRefusal(v)
+			}
+			if reason != "" {
+				onSQLite.Unsupported = reason
+				onSQLite.Statements = orderedStrings{}
+				info.SQLiteRefused = append(info.SQLiteRefused, ORMRefusal{Type: v.Type, Reason: reason})
+			} else {
+				onSQLite.Statements = tableStatements(sqlutil.SQLiteTableStatementsOf(v).AllStatements())
+			}
+			sqlite.Tables = append(sqlite.Tables, onSQLite)
+		}
+		for _, suffix := range []string{"Row", "Filter", "Repository"} {
+			takenTypes[v.Type+suffix] = v.Type
+		}
+		takenFns[fn] = v.Type
+		info.Tables = append(info.Tables, typed)
+	}
+	return nil
 }
 
 // definitionLiteral is a definition as the Rust raw string literal a

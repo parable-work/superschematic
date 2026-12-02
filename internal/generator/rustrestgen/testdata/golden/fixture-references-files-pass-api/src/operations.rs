@@ -20,6 +20,7 @@ pub const NOTE_BACKLINKS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -34,6 +35,7 @@ pub const NOTE_ATTACHMENTS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -48,6 +50,7 @@ pub const NOTE_BEGIN_UPLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -62,6 +65,7 @@ pub const NOTE_DOWNLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -76,6 +80,7 @@ pub const NOTE_CAPTION_ATTACHMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -90,6 +95,7 @@ pub const NOTE_COMPLETE_UPLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -104,6 +110,7 @@ pub const NOTE_FILE_ATTACHMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -118,6 +125,7 @@ pub const NOTE_REFERENCES: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -132,6 +140,7 @@ pub const NOTE_ADD_REFERENCE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -146,6 +155,7 @@ pub const NOTE_REMOVE_REFERENCE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -160,6 +170,7 @@ pub const TICKET_BACKLINKS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -174,6 +185,7 @@ pub const TICKET_ATTACHMENTS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -188,6 +200,7 @@ pub const TICKET_BEGIN_UPLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -202,6 +215,7 @@ pub const TICKET_REMOVE_ATTACHMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -216,6 +230,7 @@ pub const TICKET_DOWNLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -230,6 +245,7 @@ pub const TICKET_CAPTION_ATTACHMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -244,6 +260,7 @@ pub const TICKET_COMPLETE_UPLOAD: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -258,6 +275,7 @@ pub const TICKET_FILE_ATTACHMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -272,6 +290,7 @@ pub const TICKET_REFERENCES: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -286,6 +305,7 @@ pub const TICKET_ADD_REFERENCE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -300,6 +320,7 @@ pub const TICKET_REMOVE_REFERENCE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -314,6 +335,7 @@ pub const TICKET_GET_TICKET: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

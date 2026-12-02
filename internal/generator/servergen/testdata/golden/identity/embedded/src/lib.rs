@@ -62,7 +62,7 @@ use superschematic_http_runtime::identity::Store;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};
 use superschematic_http_runtime::stackconfig::Database;
-use superschematic_http_runtime::IdentityAuthenticator;
+use superschematic_http_runtime::{body_limit_for, IdentityAuthenticator, DEFAULT_BODY_LIMIT};
 use superschematic_migrate as migrate;
 
 use schemas_users_admin_api as users_admin_api;
@@ -231,6 +231,29 @@ impl Embedded {
     }
 }
 
+/// The largest request body, in bytes, the binary reads for `method` and
+/// `path`: the matched operation's `@bodyLimit` across each served API, or
+/// [`DEFAULT_BODY_LIMIT`] for any other path (D116).
+pub fn body_limit(method: &Method, path: &str) -> usize {
+    if let Some(subpath) = strip_prefix(path, USERS_ADMIN_PATH) {
+        return body_limit_for(
+            users_admin_api::operations::ALL,
+            method,
+            subpath,
+            DEFAULT_BODY_LIMIT,
+        );
+    }
+    if let Some(subpath) = strip_prefix(path, USERS_API_PATH) {
+        return body_limit_for(
+            users_api_api::operations::ALL,
+            method,
+            subpath,
+            DEFAULT_BODY_LIMIT,
+        );
+    }
+    DEFAULT_BODY_LIMIT
+}
+
 /// Opens the binary, as [`Embedded::open`] says.
 async fn open(options: Options) -> Result<Embedded, Failure> {
     let data = options.data_dir;
@@ -386,10 +409,22 @@ fn open_file(service: &str, field: &str, database: &Database) -> Result<Arc<Sqli
         .map_err(|err| format!("database {service}, from {field}: {err}").into())
 }
 
+/// Strips `base` from `path` when `path` is `base` or sits under it, returning
+/// the inner path starting with `/`.
+fn strip_prefix<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(base)?;
+    if rest.is_empty() {
+        Some("/")
+    } else if rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 /// Whether `path` is `base` or a path under it.
 fn under(path: &str, base: &str) -> bool {
-    path.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    strip_prefix(path, base).is_some()
 }
 
 /// `request` with `base` taken off its path, the query kept, as the API

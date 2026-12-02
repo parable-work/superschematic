@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -56,6 +74,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -65,6 +84,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -180,7 +200,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -214,6 +234,28 @@ impl TicketCommentsCommentsDeleteMessageArgs {
     }
 }
 
+async fn run_ticket_comments_comments_delete_message(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsDeleteMessageArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments deleteMessage, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "deleteMessage",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_delete_message(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -279,19 +321,91 @@ async fn handle_ticket_comments_comments_delete_message(
     {
         return response;
     }
-    // Ticket's Comments deleteMessage, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "deleteMessage",
-        &args.input,
+    run_ticket_comments_comments_delete_message(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_delete_message(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsDeleteMessage"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_delete_message(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/delete-message".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsDeleteMessage",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_delete_message(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsEdit in the order the TypeScript
@@ -315,6 +429,28 @@ impl TicketCommentsCommentsEditArgs {
     }
 }
 
+async fn run_ticket_comments_comments_edit(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsEditArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments edit, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "edit",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_edit(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -380,19 +516,91 @@ async fn handle_ticket_comments_comments_edit(
     {
         return response;
     }
-    // Ticket's Comments edit, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "edit",
-        &args.input,
+    run_ticket_comments_comments_edit(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_edit(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsEdit"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_edit(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/edit".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsEdit",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_edit(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsFollow in the order the TypeScript
@@ -416,6 +624,28 @@ impl TicketCommentsCommentsFollowArgs {
     }
 }
 
+async fn run_ticket_comments_comments_follow(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsFollowArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments follow, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsFollowResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "follow",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_follow(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -481,19 +711,91 @@ async fn handle_ticket_comments_comments_follow(
     {
         return response;
     }
-    // Ticket's Comments follow, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsFollowResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "follow",
-        &args.input,
+    run_ticket_comments_comments_follow(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_follow(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsFollow"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_follow(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/follow".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsFollow",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_follow(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsGetMessage in the order the TypeScript
@@ -517,6 +819,28 @@ impl TicketCommentsCommentsGetMessageArgs {
     }
 }
 
+async fn run_ticket_comments_comments_get_message(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsGetMessageArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments getMessage, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "getMessage",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_get_message(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -582,19 +906,91 @@ async fn handle_ticket_comments_comments_get_message(
     {
         return response;
     }
-    // Ticket's Comments getMessage, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "getMessage",
-        &args.input,
+    run_ticket_comments_comments_get_message(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_get_message(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsGetMessage"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_get_message(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/get-message".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsGetMessage",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_get_message(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsListEdits in the order the TypeScript
@@ -618,6 +1014,28 @@ impl TicketCommentsCommentsListEditsArgs {
     }
 }
 
+async fn run_ticket_comments_comments_list_edits(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsListEditsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments listEdits, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsListEditsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "listEdits",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_list_edits(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -683,19 +1101,91 @@ async fn handle_ticket_comments_comments_list_edits(
     {
         return response;
     }
-    // Ticket's Comments listEdits, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsListEditsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "listEdits",
-        &args.input,
+    run_ticket_comments_comments_list_edits(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_list_edits(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsListEdits"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_list_edits(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-edits".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsListEdits",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_list_edits(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsListMessages in the order the TypeScript
@@ -719,6 +1209,28 @@ impl TicketCommentsCommentsListMessagesArgs {
     }
 }
 
+async fn run_ticket_comments_comments_list_messages(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsListMessagesArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments listMessages, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsListMessagesResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "listMessages",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_list_messages(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -784,19 +1296,91 @@ async fn handle_ticket_comments_comments_list_messages(
     {
         return response;
     }
-    // Ticket's Comments listMessages, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsListMessagesResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "listMessages",
-        &args.input,
+    run_ticket_comments_comments_list_messages(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_list_messages(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsListMessages"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_list_messages(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-messages".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsListMessages",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_list_messages(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsListPinned in the order the TypeScript
@@ -820,6 +1404,28 @@ impl TicketCommentsCommentsListPinnedArgs {
     }
 }
 
+async fn run_ticket_comments_comments_list_pinned(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsListPinnedArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments listPinned, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsListPinnedResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "listPinned",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_list_pinned(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -885,19 +1491,91 @@ async fn handle_ticket_comments_comments_list_pinned(
     {
         return response;
     }
-    // Ticket's Comments listPinned, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsListPinnedResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "listPinned",
-        &args.input,
+    run_ticket_comments_comments_list_pinned(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_list_pinned(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsListPinned"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_list_pinned(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-pinned".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsListPinned",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_list_pinned(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsListReactions in the order the TypeScript
@@ -921,6 +1599,28 @@ impl TicketCommentsCommentsListReactionsArgs {
     }
 }
 
+async fn run_ticket_comments_comments_list_reactions(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsListReactionsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments listReactions, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsListReactionsResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "listReactions",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_list_reactions(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -986,19 +1686,91 @@ async fn handle_ticket_comments_comments_list_reactions(
     {
         return response;
     }
-    // Ticket's Comments listReactions, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsListReactionsResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "listReactions",
-        &args.input,
+    run_ticket_comments_comments_list_reactions(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_list_reactions(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsListReactions"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_list_reactions(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-reactions".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsListReactions",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_list_reactions(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsMarkRead in the order the TypeScript
@@ -1022,6 +1794,28 @@ impl TicketCommentsCommentsMarkReadArgs {
     }
 }
 
+async fn run_ticket_comments_comments_mark_read(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsMarkReadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments markRead, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsMarkReadResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "markRead",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_mark_read(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1087,19 +1881,91 @@ async fn handle_ticket_comments_comments_mark_read(
     {
         return response;
     }
-    // Ticket's Comments markRead, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsMarkReadResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "markRead",
-        &args.input,
+    run_ticket_comments_comments_mark_read(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_mark_read(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsMarkRead"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_mark_read(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/mark-read".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsMarkRead",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_mark_read(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsPin in the order the TypeScript
@@ -1123,6 +1989,28 @@ impl TicketCommentsCommentsPinArgs {
     }
 }
 
+async fn run_ticket_comments_comments_pin(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsPinArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments pin, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "pin",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_pin(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1188,19 +2076,91 @@ async fn handle_ticket_comments_comments_pin(
     {
         return response;
     }
-    // Ticket's Comments pin, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "pin",
-        &args.input,
+    run_ticket_comments_comments_pin(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_pin(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsPin"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_pin(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/pin".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsPin",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_pin(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsPost in the order the TypeScript
@@ -1224,6 +2184,28 @@ impl TicketCommentsCommentsPostArgs {
     }
 }
 
+async fn run_ticket_comments_comments_post(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsPostArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments post, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "post",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_post(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1289,19 +2271,91 @@ async fn handle_ticket_comments_comments_post(
     {
         return response;
     }
-    // Ticket's Comments post, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "post",
-        &args.input,
+    run_ticket_comments_comments_post(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_post(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsPost"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_post(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/post".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsPost",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_post(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsPurge in the order the TypeScript
@@ -1325,6 +2379,28 @@ impl TicketCommentsCommentsPurgeArgs {
     }
 }
 
+async fn run_ticket_comments_comments_purge(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsPurgeArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments purge, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsPurgeResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "purge",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_purge(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1390,19 +2466,91 @@ async fn handle_ticket_comments_comments_purge(
     {
         return response;
     }
-    // Ticket's Comments purge, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsPurgeResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "purge",
-        &args.input,
+    run_ticket_comments_comments_purge(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_purge(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsPurge"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_purge(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/purge".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsPurge",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_purge(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsReact in the order the TypeScript
@@ -1426,6 +2574,28 @@ impl TicketCommentsCommentsReactArgs {
     }
 }
 
+async fn run_ticket_comments_comments_react(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsReactArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments react, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "react",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_react(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1491,19 +2661,91 @@ async fn handle_ticket_comments_comments_react(
     {
         return response;
     }
-    // Ticket's Comments react, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "react",
-        &args.input,
+    run_ticket_comments_comments_react(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_react(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsReact"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_react(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/react".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsReact",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_react(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsReopen in the order the TypeScript
@@ -1527,6 +2769,28 @@ impl TicketCommentsCommentsReopenArgs {
     }
 }
 
+async fn run_ticket_comments_comments_reopen(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsReopenArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments reopen, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "reopen",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_reopen(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1592,19 +2856,91 @@ async fn handle_ticket_comments_comments_reopen(
     {
         return response;
     }
-    // Ticket's Comments reopen, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "reopen",
-        &args.input,
+    run_ticket_comments_comments_reopen(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_reopen(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsReopen"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_reopen(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/reopen".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsReopen",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_reopen(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsResolve in the order the TypeScript
@@ -1628,6 +2964,28 @@ impl TicketCommentsCommentsResolveArgs {
     }
 }
 
+async fn run_ticket_comments_comments_resolve(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsResolveArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments resolve, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "resolve",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_resolve(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1693,19 +3051,91 @@ async fn handle_ticket_comments_comments_resolve(
     {
         return response;
     }
-    // Ticket's Comments resolve, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "resolve",
-        &args.input,
+    run_ticket_comments_comments_resolve(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_resolve(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsResolve"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_resolve(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/resolve".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsResolve",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_resolve(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsUnpin in the order the TypeScript
@@ -1729,6 +3159,28 @@ impl TicketCommentsCommentsUnpinArgs {
     }
 }
 
+async fn run_ticket_comments_comments_unpin(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsUnpinArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments unpin, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "unpin",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_unpin(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1794,19 +3246,91 @@ async fn handle_ticket_comments_comments_unpin(
     {
         return response;
     }
-    // Ticket's Comments unpin, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "unpin",
-        &args.input,
+    run_ticket_comments_comments_unpin(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_unpin(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsUnpin"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_unpin(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unpin".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsUnpin",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_unpin(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket-comments.commentsUnreact in the order the TypeScript
@@ -1830,6 +3354,28 @@ impl TicketCommentsCommentsUnreactArgs {
     }
 }
 
+async fn run_ticket_comments_comments_unreact(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsUnreactArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments unreact, a Comments (D103): the behaviors' core
+    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
+    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+        "unreact",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_comments_comments_unreact(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1895,19 +3441,177 @@ async fn handle_ticket_comments_comments_unreact(
     {
         return response;
     }
-    // Ticket's Comments unreact, a Comments (D103): the behaviors' core
-    // runs it on a transaction of fixture-comments-db's pool, as the request's caller.
-    let result: Result<types::TicketCommentsCommentMessage, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Ticket",
-        &args.id,
-        "Comments",
-        "unreact",
-        &args.input,
+    run_ticket_comments_comments_unreact(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_unreact(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsUnreact"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_comments_comments_unreact(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unreact".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsUnreact",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_unreact(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+    Op13,
+    Op14,
+    Op15,
+    Op16,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/ticket/{id}/comments/delete-message", DirectRoute::Op0),
+    ("POST", "/api/ticket/{id}/comments/edit", DirectRoute::Op1),
+    ("POST", "/api/ticket/{id}/comments/follow", DirectRoute::Op2),
+    ("POST", "/api/ticket/{id}/comments/get-message", DirectRoute::Op3),
+    ("POST", "/api/ticket/{id}/comments/list-edits", DirectRoute::Op4),
+    ("POST", "/api/ticket/{id}/comments/list-messages", DirectRoute::Op5),
+    ("POST", "/api/ticket/{id}/comments/list-pinned", DirectRoute::Op6),
+    ("POST", "/api/ticket/{id}/comments/list-reactions", DirectRoute::Op7),
+    ("POST", "/api/ticket/{id}/comments/mark-read", DirectRoute::Op8),
+    ("POST", "/api/ticket/{id}/comments/pin", DirectRoute::Op9),
+    ("POST", "/api/ticket/{id}/comments/post", DirectRoute::Op10),
+    ("POST", "/api/ticket/{id}/comments/purge", DirectRoute::Op11),
+    ("POST", "/api/ticket/{id}/comments/react", DirectRoute::Op12),
+    ("POST", "/api/ticket/{id}/comments/reopen", DirectRoute::Op13),
+    ("POST", "/api/ticket/{id}/comments/resolve", DirectRoute::Op14),
+    ("POST", "/api/ticket/{id}/comments/unpin", DirectRoute::Op15),
+    ("POST", "/api/ticket/{id}/comments/unreact", DirectRoute::Op16),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_ticket_comments_comments_delete_message(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_ticket_comments_comments_edit(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_ticket_comments_comments_follow(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_ticket_comments_comments_get_message(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_ticket_comments_comments_list_edits(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_ticket_comments_comments_list_messages(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_ticket_comments_comments_list_pinned(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_ticket_comments_comments_list_reactions(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_ticket_comments_comments_mark_read(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_ticket_comments_comments_pin(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_ticket_comments_comments_post(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_ticket_comments_comments_purge(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_ticket_comments_comments_react(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_ticket_comments_comments_reopen(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_ticket_comments_comments_resolve(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_ticket_comments_comments_unpin(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_ticket_comments_comments_unreact(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1916,8 +3620,8 @@ async fn handle_ticket_comments_comments_unreact(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -1931,7 +3635,8 @@ async fn handle_ticket_comments_comments_unreact(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -1953,17 +3658,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-comments-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

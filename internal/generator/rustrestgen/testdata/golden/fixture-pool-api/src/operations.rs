@@ -22,6 +22,7 @@ pub const ACCOUNT_POOL_PICK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -37,6 +38,7 @@ pub const ACCOUNT_BUDGET_CHECK_RESERVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -52,6 +54,7 @@ pub const ACCOUNT_BUDGET_OBSERVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -67,6 +70,7 @@ pub const ACCOUNT_BUDGET_RECORD_USAGE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -82,6 +86,7 @@ pub const ACCOUNT_BUDGET_RECORD_USAGE_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -97,6 +102,7 @@ pub const ACCOUNT_BUDGET_RESERVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -112,6 +118,7 @@ pub const ACCOUNT_BUDGET_RESERVE_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -127,6 +134,7 @@ pub const ACCOUNT_BUDGET_SET_LIMIT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -142,6 +150,7 @@ pub const ACCOUNT_BUDGET_SETTLE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -157,6 +166,7 @@ pub const ACCOUNT_BUDGET_SETTLE_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -172,6 +182,7 @@ pub const ACCOUNT_POOL_MARK_OUT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -187,6 +198,7 @@ pub const ACCOUNT_POOL_REPORT_ROOM: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

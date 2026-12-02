@@ -37,7 +37,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 {{ if .HasBehaviorOperations }}
-use axum::http::StatusCode;
+use http::StatusCode;
 {{- end }}
 {{- if or .HasBehaviorOperations .EmitsEvents }}
 use serde::de::DeserializeOwned;

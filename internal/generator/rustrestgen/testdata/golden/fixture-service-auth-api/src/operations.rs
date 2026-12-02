@@ -21,6 +21,7 @@ pub const LEDGER_LIST_RESERVATIONS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Allow, from: &["fixture-service-caller-api"] }),
 };
 
@@ -35,6 +36,7 @@ pub const STOCK_REINDEX_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Require, from: &[] }),
 };
 
@@ -49,6 +51,7 @@ pub const STOCK_RESERVE_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Require, from: &["fixture-service-caller-api"] }),
 };
 
@@ -63,6 +66,7 @@ pub const STOCK_GET_RESERVATION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -77,6 +81,7 @@ pub const STOCK_RELEASE_RESERVATION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Allow, from: &["fixture-service-caller-api"] }),
 };
 
@@ -91,6 +96,7 @@ pub const SYNC_SYNC_STATUS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -105,6 +111,7 @@ pub const SYNC_SYNC_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Require, from: &["fixture-service-caller-api"] }),
 };
 
@@ -119,6 +126,7 @@ pub const SYNC_SYNC_MY_STOCK: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: Some(ServiceClause { mode: ServiceMode::Allow, from: &[] }),
 };
 

@@ -21,22 +21,31 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
+#[cfg(feature = "server")]
 use axum::extract::{Request, State};
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::any;
+#[cfg(feature = "server")]
 use axum::Router;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
-use super::shared::{self, CalendarHost, Settings};
+#[cfg(feature = "server")]
+use super::shared::Settings;
+use super::shared::{self, CalendarHost};
 use super::{
     calendar_tool_read, Calendar, CalendarFeedOf, CalendarOptions, CalendarRead, IssueCalendarFeed,
     IssuedCalendarFeed,
 };
 use crate::access::{IssueGrant, IssuedGrant};
-use crate::auth::{Authenticator, Principal};
+#[cfg(feature = "server")]
+use crate::auth::Authenticator;
+use crate::auth::Principal;
 use crate::orm::sqlite::{query_rows, Repositories, Tables};
 use crate::orm::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
+#[cfg(feature = "server")]
 use crate::response::error_response;
 use crate::ApiError;
 
@@ -78,6 +87,7 @@ impl CalendarHost for SqliteHost<'_> {
         })
     }
 
+    #[cfg(feature = "server")]
     fn acting_as(&self, principal: &Principal) -> Result<Self, Error> {
         let host = Self::of(&self.repositories)?;
         Ok(Self {
@@ -290,6 +300,7 @@ impl crate::mcp::EndpointTool for CalendarTool {
 
 /// What [`calendar_routes`] serves from: the Postgres `CalendarRoutes`
 /// over a SQLite file.
+#[cfg(feature = "server")]
 #[derive(Clone)]
 pub struct CalendarRoutes {
     /// The file, the database's definition and its fields' keys.
@@ -309,6 +320,7 @@ pub struct CalendarRoutes {
     pub now: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
 }
 
+#[cfg(feature = "server")]
 impl CalendarRoutes {
     /// The routes over `tables`, as `authenticator` establishes each
     /// caller, under `/api/calendar`.
@@ -340,11 +352,13 @@ impl CalendarRoutes {
 /// `calendar_routes`' paths and answers: the caller's read, a feed's
 /// fetch by its token, and the caller's feeds' issue, rotation and
 /// revocation.
+#[cfg(feature = "server")]
 pub fn calendar_routes(routes: CalendarRoutes) -> Router {
     let base = routes.settings().base();
     shared::router(&base, Arc::new(routes), any(serve))
 }
 
+#[cfg(feature = "server")]
 async fn serve(State(routes): State<Arc<CalendarRoutes>>, request: Request) -> Response {
     match answer(routes, request).await {
         Ok(response) => response,
@@ -352,6 +366,7 @@ async fn serve(State(routes): State<Arc<CalendarRoutes>>, request: Request) -> R
     }
 }
 
+#[cfg(feature = "server")]
 async fn answer(routes: Arc<CalendarRoutes>, request: Request) -> Result<Response, ApiError> {
     let call = shared::call_of(&routes.settings(), request).await?;
     if let shared::Call::Answer(response) = call {

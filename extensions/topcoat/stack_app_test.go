@@ -175,7 +175,7 @@ async fn parts(addr: SocketAddr) -> BackofficeParts {
     let deps = Deps { config: env, db, span: tracing::Span::none() };
     let handlers = Handlers { notes: Arc::new(Notes) };
     let implementations = Implementations::new(handlers, Arc::new(IdentityAuthenticator::new(service)));
-    BackofficeParts { deps, implementations, addr }
+    BackofficeParts { deps, implementations, addr, mcp_confirmation_key: None }
 }
 
 struct Reply {

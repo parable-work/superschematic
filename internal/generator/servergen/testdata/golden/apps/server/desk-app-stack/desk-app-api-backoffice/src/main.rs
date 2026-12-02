@@ -132,6 +132,7 @@ async fn run() -> Result<(), Failure> {
         deps: desk_app_api_deps,
         implementations: desk_app_api_implementations,
         addr: SocketAddr::from(([0, 0, 0, 0], port)),
+        mcp_confirmation_key: None,
     };
     tracing::info!(app = APP, api = API, addr = %parts.addr, "app starting");
     let served = desk_app_api_backoffice_app::serve(parts).await;

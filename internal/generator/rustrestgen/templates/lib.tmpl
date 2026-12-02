@@ -84,8 +84,12 @@ pub use {{ .DepsExports }}
 {{ end -}}
 
 pub use interfaces::*;
-pub use router::{build_router, build_router_with, {{ if .ManualEndpoints }}build_router_with_manual_routes, {{ end }}{{ if .WebhookProviders }}webhook_verified, {{ end }}Api, RouterState};
-pub use {{ .RuntimeCrateIdent }}::{request_ids, RouterOptions};
+#[cfg(feature = "server")]
+pub use router::{build_router, build_router_with{{ if .ManualEndpoints }}, build_router_with_manual_routes{{ end }}{{ if .WebhookProviders }}, webhook_verified{{ end }}};
+pub use router::{Api, RouterState};
+#[cfg(feature = "server")]
+pub use {{ .RuntimeCrateIdent }}::request_ids;
+pub use {{ .RuntimeCrateIdent }}::RouterOptions;
 {{- if .HasWiring }}
 pub use wiring::{Wire, Wired, WiringDeps};
 {{- end }}

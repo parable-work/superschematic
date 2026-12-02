@@ -230,6 +230,15 @@ func (e EndpointInfo) RateLimitExpr() string {
 	return fmt.Sprintf("Some(%d)", e.RateLimit)
 }
 
+// BodyLimitExpr is the operation's @bodyLimit in mebibytes as
+// OperationInfo.body_limit states it: Some(n), or None without one.
+func (e EndpointInfo) BodyLimitExpr() string {
+	if e.BodyLimit <= 0 {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%d)", e.BodyLimit)
+}
+
 // ServiceExpr is the operation's effective service clause as
 // OperationInfo.service states it, as its route applies it:
 // Some(ServiceClause { mode: ServiceMode::Require, from: &["shop-orders"] }),
@@ -373,6 +382,34 @@ func (e EndpointInfo) AutonomyModeExpr() string {
 // namespace and its name, as the Go and TypeScript routers name it (D140).
 func (e EndpointInfo) IdempotencyOperation() string {
 	return e.Namespace + "." + e.Name
+}
+
+// RequiredPermsExpr is the Rust slice literal of the endpoint's
+// @requirePermission list, e.g. `&["orders.read"]` or `&[]`.
+func (e EndpointInfo) RequiredPermsExpr() string {
+	perms := make([]string, len(e.RequiredPerms))
+	for i, perm := range e.RequiredPerms {
+		perms[i] = rustString(perm)
+	}
+	return fmt.Sprintf("&[%s]", strings.Join(perms, ", "))
+}
+
+// IdempotencyTTLExpr is the Rust Duration expression for the endpoint's
+// @idempotent TTL.
+func (e EndpointInfo) IdempotencyTTLExpr() string {
+	if e.Idempotent == nil || e.Idempotent.TTL() == 0 {
+		return "idempotency::DEFAULT_TTL"
+	}
+	return fmt.Sprintf("std::time::Duration::from_secs(%d)", e.Idempotent.TTL())
+}
+
+// IdempotencyInFlightExpr is the Rust Duration expression for the endpoint's
+// in-flight idempotency lease (its @timeout, or idempotency::DEFAULT_IN_FLIGHT).
+func (e EndpointInfo) IdempotencyInFlightExpr() string {
+	if e.Timeout > 0 {
+		return fmt.Sprintf("std::time::Duration::from_secs(%d)", e.Timeout)
+	}
+	return "idempotency::DEFAULT_IN_FLIGHT"
 }
 
 // ControlCalls are the RouteControls builder calls of the route, in the

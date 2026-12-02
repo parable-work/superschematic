@@ -22,6 +22,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_LIST_PAYMENT_ACTIONS: OperationInfo = Operatio
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -37,6 +38,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_CAPTURE_PAYMENT: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -52,6 +54,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_OPEN_PAYMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -67,6 +70,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_RECORD_PAYMENT_EVENT: OperationInfo = Operatio
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -82,6 +86,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_REFUND_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -97,6 +102,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_REFUND_PAYMENT: OperationInfo = OperationInfo 
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -112,6 +118,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_SETTLE_REFUND_FOR: OperationInfo = OperationIn
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -127,6 +134,7 @@ pub const ORDER_PAYMENTS_PAYMENTS_VOID_PAYMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -142,6 +150,7 @@ pub const ORDER_PAYMENTS_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -158,6 +167,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_LIST_PAYMENT_ACTIONS: OperationInfo = Operati
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -173,6 +183,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_CAPTURE_PAYMENT: OperationInfo = OperationInf
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -188,6 +199,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_OPEN_PAYMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -203,6 +215,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_RECORD_PAYMENT_EVENT: OperationInfo = Operati
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -218,6 +231,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_REFUND_FOR: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -233,6 +247,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_REFUND_PAYMENT: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -248,6 +263,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_SETTLE_REFUND_FOR: OperationInfo = OperationI
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -263,6 +279,7 @@ pub const REFUND_PAYMENTS_PAYMENTS_VOID_PAYMENT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -278,6 +295,7 @@ pub const REFUND_PAYMENTS_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

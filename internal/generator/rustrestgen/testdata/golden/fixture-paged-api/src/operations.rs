@@ -20,6 +20,7 @@ pub const CATALOG_PLACE_BASKET: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -34,6 +35,7 @@ pub const CATALOG_LIST_ITEMS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -48,6 +50,7 @@ pub const CATALOG_GET_ITEM: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -62,6 +65,7 @@ pub const CATALOG_LIST_PARTS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -76,6 +80,7 @@ pub const CATALOG_LIST_TAGS: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

@@ -9,7 +9,9 @@
 
 use crate::types;
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::response::Response;
 use superschematic_http_runtime::{ApiError, Authenticator, RequestContext};
 use std::collections::HashMap;
@@ -80,6 +82,7 @@ pub trait TenantImplementation: Send + Sync + 'static {
 /// request. It answers with the response the method returns, or an `Err` as
 /// its problem. A stack's server mounts what the implementation's
 /// `create_manual_routes` builds.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait ManualRoutes: Send + Sync + 'static {
     /// Answers tenant.customHandler, `POST /api/tenant/custom-handler`.

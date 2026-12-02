@@ -170,7 +170,7 @@ func TestWriteRustAPIGoldenBehaviorOperations(t *testing.T) {
 	generated := writeGoldenAPI(t, behaviorAPI, output)
 	for file, want := range map[string][]string{
 		"Cargo.toml": {
-			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", features = ["postgres"] }`,
+			`superschematic-http-runtime = { path = "../../../../runtime/http/rust", default-features = false, features = ["postgres"] }`,
 			`superschematic-rules-adapter = { path = "../../../../runtime/engine/rust/rules-adapter", features = ["postgres"] }`,
 			`superschematic-rules-behaviors = { path = "../../../../runtime/engine/rust/rules-behaviors" }`,
 			`serde = "1.0.228"`,

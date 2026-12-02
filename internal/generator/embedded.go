@@ -146,6 +146,12 @@ func (r run) embeddedInput(stackName string, env *ir.ResolvedEnvironment) (serve
 		in.Databases = append(in.Databases, servergen.EmbeddedDatabaseInput{Service: service, File: file})
 	}
 	slices.SortFunc(in.Databases, func(a, b servergen.EmbeddedDatabaseInput) int { return strings.Compare(a.Service, b.Service) })
+	for _, disabled := range env.Disabled {
+		if disabled.Kind == ir.DeployableMemoryStore {
+			in.DisabledMemoryStores = append(in.DisabledMemoryStores, disabled.Name)
+		}
+	}
+	slices.Sort(in.DisabledMemoryStores)
 	return in, nil
 }
 
@@ -213,6 +219,11 @@ func embeddedBound(d *ir.ResolvedDeployable, edges map[string]*ir.Edge) ([]serve
 				continue
 			}
 			if b.CORSOf != "" {
+				continue
+			}
+			// An embedded binary runs memory stores in process
+			// (InProcessMemoryStore) rather than dialing a Redis URL.
+			if edges[b.Edge] != nil && edges[b.Edge].Kind == ir.EdgeMemoryStore {
 				continue
 			}
 			vars, err := ir.DerivedVariables(b.Field, b.Value)

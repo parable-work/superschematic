@@ -121,9 +121,10 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 				}
 			case depSchema.Types[symbol] != nil:
 				typeDef := depSchema.Types[symbol]
-				// Traits are flattened into tables and are not emitted as
-				// Rust types in the dependency crate.
-				if typeDef.IsTrait || typeDef.Role == ir.RoleTrait {
+				// Traits are flattened into tables, and projections are
+				// emitted only as ORM row types, so neither is emitted in
+				// types.rs of the dependency crate.
+				if typeDef.IsTrait || typeDef.Role == ir.RoleTrait || typeDef.Role == ir.RoleProjection {
 					continue
 				}
 				doc = codegen.DocText(typeDef.Description, typeDef.Comment)

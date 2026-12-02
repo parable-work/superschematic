@@ -10,8 +10,12 @@
 #![allow(unused_imports, unused_variables)]
 
 use super::*;
+#[cfg(feature = "server")]
 use superschematic_http_runtime::mcp::{reached, Mount};
-use superschematic_http_runtime::{Authenticator, RouteControls};
+use superschematic_http_runtime::mcp::{reached_bytes, BytesHandler, DirectEndpoint, DirectMount};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::RouteControls;
+use superschematic_http_runtime::Authenticator;
 
 /// The API's tools, as JSON: the table the runtime's `Mount` reads, each
 /// tool naming its operation as `operations::ALL` does.
@@ -452,12 +456,49 @@ pub const TOOLS: &str = r#"[
   }
 ]"#;
 
+/// The direct, hostless MCP endpoint for `Api::handle` (D116): dispatches
+/// tool calls through `handle_routes` without axum.
+///
+/// # Panics
+///
+/// When the runtime refuses the mount.
+pub(super) fn direct_endpoint(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+) -> Arc<DirectEndpoint> {
+    let authenticator: Arc<dyn Authenticator> = state.implementations.authenticator.clone();
+    let route_state = Arc::clone(state);
+    let route_options = options.clone();
+    let routes: BytesHandler = Arc::new(move |request| {
+        let route_state = Arc::clone(&route_state);
+        let route_options = route_options.clone();
+        Box::pin(async move { handle_routes(&route_state, &route_options, request).await })
+    });
+    let mount = DirectMount {
+        api: "fixture-references-api",
+        version: &options.openapi_version,
+        requires_auth: true,
+        tools: TOOLS,
+        operations: crate::operations::ALL,
+        routes,
+        checks: None,
+        manual_routes: false,
+        authenticator: Some(authenticator),
+        service_authenticator: None,
+    };
+    match mount.build(&options.mcp) {
+        Ok(endpoint) => Arc::new(endpoint),
+        Err(message) => panic!("{message}"),
+    }
+}
+
 /// The router of the API's MCP endpoint, over `routes`, the router's own
 /// routes, which a call of a tool is a request to.
 ///
 /// # Panics
 ///
 /// When the runtime refuses the mount.
+#[cfg(feature = "server")]
 pub(super) fn endpoint(
     routes: &Router,
     state: &Arc<RouterState>,

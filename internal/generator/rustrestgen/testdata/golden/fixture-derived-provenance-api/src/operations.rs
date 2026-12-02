@@ -22,6 +22,7 @@ pub const ARTICLE_SUMMARIES_DERIVED_FAILED_DERIVATIONS: OperationInfo = Operatio
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -38,6 +39,7 @@ pub const ARTICLE_SUMMARIES_DERIVED_SETTLE_DERIVATIONS: OperationInfo = Operatio
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -54,6 +56,7 @@ pub const ARTICLE_SUMMARIES_DERIVED_STALE_DERIVATIONS: OperationInfo = Operation
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -69,6 +72,7 @@ pub const ARTICLE_SUMMARIES_DERIVED_APPLY_DERIVED: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -84,6 +88,7 @@ pub const ARTICLE_SUMMARIES_DERIVED_REDERIVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -100,6 +105,7 @@ pub const TICKET_TRIAGE_DERIVED_FAILED_DERIVATIONS: OperationInfo = OperationInf
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -116,6 +122,7 @@ pub const TICKET_TRIAGE_DERIVED_SETTLE_DERIVATIONS: OperationInfo = OperationInf
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -132,6 +139,7 @@ pub const TICKET_TRIAGE_DERIVED_STALE_DERIVATIONS: OperationInfo = OperationInfo
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -147,6 +155,7 @@ pub const TICKET_TRIAGE_DERIVED_APPLY_DERIVED: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -162,6 +171,7 @@ pub const TICKET_TRIAGE_DERIVED_REDERIVE: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -177,6 +187,7 @@ pub const TICKET_TRIAGE_PROVENANCE_ACCEPT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -192,6 +203,7 @@ pub const TICKET_TRIAGE_PROVENANCE_REJECT: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 
@@ -207,6 +219,7 @@ pub const TICKET_TRIAGE_STATUS_TRANSITION: OperationInfo = OperationInfo {
     require_ownership: false,
     manual: false,
     rate_limit: None,
+    body_limit: None,
     service: None,
 };
 

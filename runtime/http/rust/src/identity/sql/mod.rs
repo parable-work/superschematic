@@ -112,7 +112,11 @@ struct Names {
 }
 
 fn db(err: ClientError) -> StoreError {
-    StoreError::Database(Box::new(err))
+    if err.is_busy() {
+        StoreError::Busy(Box::new(err))
+    } else {
+        StoreError::Database(Box::new(err))
+    }
 }
 
 /// A statement runner: the client on its own, or a transaction.

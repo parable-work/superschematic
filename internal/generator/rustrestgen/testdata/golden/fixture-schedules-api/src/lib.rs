@@ -23,5 +23,9 @@ pub use schemas_fixture_schedules_db_types as database_types;
 
 pub use deps::{BoxError, Deps, Handlers, Workers};
 pub use interfaces::*;
-pub use router::{build_router, build_router_with, Api, RouterState};
-pub use superschematic_http_runtime::{request_ids, RouterOptions};
+#[cfg(feature = "server")]
+pub use router::{build_router, build_router_with};
+pub use router::{Api, RouterState};
+#[cfg(feature = "server")]
+pub use superschematic_http_runtime::request_ids;
+pub use superschematic_http_runtime::RouterOptions;

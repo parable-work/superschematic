@@ -56,7 +56,7 @@ func (l identityLimit) Info() string {
 	if l.Operation != "" {
 		return "&crate::api::operations::" + l.Operation
 	}
-	return fmt.Sprintf("&OperationInfo { namespace: \"topcoat\", name: %s, method: \"POST\", path: %s, requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(%d), service: None }", rustString(l.Name), rustString(l.Path), l.Rate)
+	return fmt.Sprintf("&OperationInfo { namespace: \"topcoat\", name: %s, method: \"POST\", path: %s, requires_auth: false, permissions: &[], require_ownership: false, manual: false, rate_limit: Some(%d), body_limit: None, service: None }", rustString(l.Name), rustString(l.Path), l.Rate)
 }
 
 // identityPageWords are the first words below the prefix of the identity

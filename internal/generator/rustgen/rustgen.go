@@ -592,7 +592,11 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if output.StateMachines, err = stateMachines(schema, defaultEnums); err != nil {
 		return nil, err
 	}
-	if output.ORM, err = rustORM(schema, opts, output); err != nil {
+	// A projection's row is the ORM's type alone (D90): its fields' types are
+	// written as a table's are, and types.rs does not emit it.
+	projectionTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, ir.RoleProjection)
+	projections := convertTypes(projectionTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
+	if output.ORM, err = rustORM(schema, opts, output, projections); err != nil {
 		return nil, err
 	}
 	if output.Queues, err = RustQueues(schema, opts.SQLite); err != nil {
@@ -1326,6 +1330,15 @@ func usesScalarLib(output *ModuleOutput) bool {
 			}
 		}
 	}
+	if output.ORM != nil {
+		for _, table := range output.ORM.Tables {
+			for _, member := range table.Row {
+				if strings.Contains(member.Type, marker) {
+					return true
+				}
+			}
+		}
+	}
 	return false
 }
 
@@ -1363,6 +1376,13 @@ func collectExternalCrateDeps(output *ModuleOutput) []ExternalCrateDep {
 	for _, typ := range output.Types {
 		for _, field := range typ.Fields {
 			extractCrateNames(field.RustType, crateNames)
+		}
+	}
+	if output.ORM != nil {
+		for _, table := range output.ORM.Tables {
+			for _, member := range table.Row {
+				extractCrateNames(member.Type, crateNames)
+			}
 		}
 	}
 

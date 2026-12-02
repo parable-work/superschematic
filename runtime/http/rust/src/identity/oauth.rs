@@ -21,7 +21,7 @@ use super::cimd::{default_metadata_fetcher, is_metadata_document_url, ClientMeta
 use super::config::ConfigError;
 use super::errors::{
     conflict, internal, invalid_permissions, no_oauth, not_found, oauth_session_only,
-    unauthenticated,
+    store_failure, unauthenticated,
 };
 use super::json as idjson;
 use super::oauth_protocol::{
@@ -559,7 +559,7 @@ impl OAuthServer {
         let cached = match store.find_client(client_id).await {
             Ok(client) => Some(client),
             Err(StoreError::NotFound) => None,
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         if !is_metadata_document_url(client_id) {
             return Ok(
@@ -592,7 +592,7 @@ impl OAuthServer {
                 fresh_until: Some(now + Duration::from_secs(metadata.ttl_seconds)),
             })
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         Ok(Some(saved))
     }
 
@@ -643,7 +643,7 @@ impl OAuthServer {
         store
             .touch_client(&client.id, now)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let nonce = new_token().map_err(|err| internal(&err))?;
         let request = store
             .create_request(&NewOAuthRequest {
@@ -658,7 +658,7 @@ impl OAuthServer {
                 expires_at: now + Duration::from_secs(OAUTH_REQUEST_TTL_SECONDS),
             })
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         Ok(AuthorizeOutcome::Redirect {
             location: self.consent_url(base, &request.id),
         })
@@ -772,7 +772,7 @@ impl OAuthServer {
         Self::store(service)?
             .prune_ended(cutoff)
             .await
-            .map_err(|err| internal(&err))
+            .map_err(store_failure)
     }
 
     /// Where the browser consents to `id`: the project's page or the runtime's.
@@ -809,7 +809,7 @@ impl OAuthServer {
         let request = match Self::store(service)?.get_request(id).await {
             Ok(req) => req,
             Err(StoreError::NotFound) => return Err(not_found("OAuth request")),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         if request.approved || service.now_time() >= request.expires_at {
             return Err(not_found("OAuth request"));
@@ -829,7 +829,7 @@ impl OAuthServer {
         let client = Self::store(service)?
             .get_client(&request.client_id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let asked =
             Self::asked_permissions(&request).unwrap_or_else(|| self.permission_names(service));
         let held = narrow_permissions(&caller.permissions, &asked);
@@ -942,7 +942,7 @@ impl OAuthServer {
         {
             Ok(grant) => grant,
             Err(StoreError::NotFound) => return Err(not_found("OAuth request")),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         self.record_log(
             service,
@@ -979,7 +979,7 @@ impl OAuthServer {
         match Self::store(service)?.delete_request(id).await {
             Ok(()) => {}
             Err(StoreError::NotFound) => return Err(not_found("OAuth request")),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         }
         Ok(OAuthDecision {
             redirect_to: redirect_with(
@@ -1013,7 +1013,7 @@ impl OAuthServer {
         store
             .touch_client(&grant.client_id, now)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let access = new_oauth_access_token().map_err(|err| internal(&err))?;
         let refresh = new_oauth_refresh_token().map_err(|err| internal(&err))?;
         let refresh_ends =
@@ -1039,7 +1039,7 @@ impl OAuthServer {
                 ],
             )
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let expires_in = access_ends
             .duration_since(now)
             .map_or(0, |d| d.as_secs())
@@ -1067,7 +1067,7 @@ impl OAuthServer {
         let grant = match Self::store(service)?.get_grant(grant_id).await {
             Ok(g) => g,
             Err(StoreError::NotFound) => return Err(invalid_grant("The grant is gone.").into()),
-            Err(err) => return Err(internal(&err).into()),
+            Err(err) => return Err(store_failure(err).into()),
         };
         if grant.revoked_at.is_some() {
             return Err(invalid_grant("The grant is revoked.").into());
@@ -1158,7 +1158,7 @@ impl OAuthServer {
             Err(StoreError::NotFound) => {
                 return Err(invalid_grant("The code is not one this server made.").into())
             }
-            Err(err) => return Err(internal(&err).into()),
+            Err(err) => return Err(store_failure(err).into()),
         };
         if request.used_at.is_some() {
             return Err(self.replay_code(service, &request, now).await?);
@@ -1169,7 +1169,7 @@ impl OAuthServer {
         let client = store
             .get_client(&request.client_id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         if client.client_id != client_id {
             return Err(invalid_grant("The code is another client's.").into());
         }
@@ -1196,7 +1196,7 @@ impl OAuthServer {
             Err(StoreError::NotFound) => {
                 return Err(invalid_grant("The code is not one this server made.").into())
             }
-            Err(err) => return Err(internal(&err).into()),
+            Err(err) => return Err(store_failure(err).into()),
         };
         if redeemed.replay {
             return Err(self.replay_code(service, &request, now).await?);
@@ -1248,7 +1248,7 @@ impl OAuthServer {
             Err(StoreError::NotFound) => {
                 return Err(invalid_grant("The refresh token is not one this server made.").into())
             }
-            Err(err) => return Err(internal(&err).into()),
+            Err(err) => return Err(store_failure(err).into()),
         };
         let row = &record.token;
         let grant = &record.grant;
@@ -1259,7 +1259,7 @@ impl OAuthServer {
         let client = store
             .get_client(&grant.client_id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         if client.client_id != client_id {
             return Err(invalid_grant("The refresh token is another client's.").into());
         }
@@ -1289,7 +1289,7 @@ impl OAuthServer {
         let marked = store
             .use_refresh_token(&row.id, now)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         if !marked {
             self.revoke_grant_row(
                 service,
@@ -1317,7 +1317,7 @@ impl OAuthServer {
         Self::store(service)?
             .revoke_grant(grant_id, at, None)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         self.record_log(
             service,
             AccessLogKind::OAuthRevoke,
@@ -1380,13 +1380,13 @@ impl OAuthServer {
                     body: None,
                 });
             }
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         if let Some(cid) = client_id {
             let client = store
                 .get_client(&record.grant.client_id)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
             if client.client_id != cid {
                 return Ok(OAuthAnswer {
                     status: 200,
@@ -1408,7 +1408,7 @@ impl OAuthServer {
             store
                 .revoke_token(&record.token.id, now)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
         }
         Ok(OAuthAnswer {
             status: 200,
@@ -1439,7 +1439,7 @@ impl OAuthServer {
         store
             .prune_registered_clients(unused_before, now)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let secret = new_token().map_err(|err| internal(&err))?;
         let client = store
             .register_client(&OAuthClientRow {
@@ -1452,7 +1452,7 @@ impl OAuthServer {
                 fresh_until: None,
             })
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let issued_at = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut resp = Map::new();
         resp.insert("client_id".to_owned(), Value::String(client.client_id));
@@ -1490,7 +1490,7 @@ impl OAuthServer {
         let record = match store.find_token(&hash_token(token)).await {
             Ok(rec) => rec,
             Err(StoreError::NotFound) => return Err(unauthenticated()),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         };
         let now = service.now_time();
         let row = &record.token;
@@ -1520,13 +1520,13 @@ impl OAuthServer {
             store
                 .touch_grant(&grant.id, now, stale_before)
                 .await
-                .map_err(|err| internal(&err))?;
+                .map_err(store_failure)?;
         }
         let held = service
             .store()
             .user_roles(&user.id)
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         let roles = match &grant.permissions {
             None => held,
             Some(named) => narrow_roles(&held, named),
@@ -1554,7 +1554,7 @@ impl OAuthServer {
         let records = Self::store(service)?
             .list_grants(user_id, service.now_time())
             .await
-            .map_err(|err| internal(&err))?;
+            .map_err(store_failure)?;
         Ok(records
             .into_iter()
             .map(|rec| ConnectedApp {
@@ -1601,7 +1601,7 @@ impl OAuthServer {
         match service.store().get_user(user_id).await {
             Ok(_) => {}
             Err(StoreError::NotFound) => return Err(not_found("User")),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         }
         self.connected_apps(service, user_id).await
     }
@@ -1633,7 +1633,7 @@ impl OAuthServer {
         {
             Ok(()) => {}
             Err(StoreError::NotFound) => return Err(not_found("OAuth grant")),
-            Err(err) => return Err(internal(&err)),
+            Err(err) => return Err(store_failure(err)),
         }
         self.record_log(
             service,

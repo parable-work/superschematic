@@ -82,9 +82,9 @@ mod dispatcher;
 pub mod plane;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod queue;
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod routes;
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod tools;
 
 pub use actions::{
@@ -108,7 +108,7 @@ pub use plane::{
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use queue::AgentsQueue;
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 pub use routes::{ActionRoutesOptions, AgentRoutes};
 
 use std::collections::BTreeMap;

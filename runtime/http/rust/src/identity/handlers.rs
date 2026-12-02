@@ -3,18 +3,28 @@
 //! that answers the trusted origins' CORS.
 
 use std::collections::HashMap;
+#[cfg(feature = "server")]
 use std::convert::Infallible;
+#[cfg(feature = "server")]
 use std::future::Future;
+#[cfg(feature = "server")]
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "server")]
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::body::Body;
+#[cfg(feature = "server")]
 use axum::extract::{FromRequestParts, Path, Request};
-use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
+use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{on, MethodFilter, MethodRouter};
+#[cfg(feature = "server")]
 use axum::Router;
+use bytes::Bytes;
 use http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
     ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_HEADERS,
@@ -25,8 +35,10 @@ use http::{HeaderValue, Method, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::operation::operation_bytes_response;
+use crate::response::error_bytes_response;
 use crate::{
-    error_response, operation_response, path_is_percent_encoded, request_id_from_headers, ApiError,
+    path_is_percent_encoded, query_values_from_uri, request_id_from_headers, ApiError,
     Authenticator, Principal,
 };
 
@@ -362,6 +374,7 @@ impl Authenticator for IdentityAuthenticator {
     }
 }
 
+#[cfg(feature = "server")]
 fn method_filter(method: &str) -> MethodFilter {
     match method {
         "GET" => MethodFilter::GET,
@@ -389,6 +402,7 @@ impl Service {
     /// schema language has no void result. A refusal is the problem. An API
     /// key operation has its handler whether the operations are turned on
     /// or not; [`Service::routes`] is what leaves it out.
+    #[cfg(feature = "server")]
     pub fn handler<S>(self: &Arc<Self>, op: &str) -> Option<MethodRouter<S>>
     where
         S: Clone + Send + Sync + 'static,
@@ -413,6 +427,7 @@ impl Service {
     /// only when the service turns them on for it
     /// ([`Service::with_api_keys`], [`Service::with_api_key_administration`]).
     /// Paths start with `/`; the caller adds its server's own prefix.
+    #[cfg(feature = "server")]
     pub fn routes<S>(
         self: &Arc<Self>,
         sessions: Option<&UserSessions>,
@@ -470,6 +485,7 @@ impl Service {
     }
 
     /// A router of [`Service::routes`], two operations on one path merged.
+    #[cfg(feature = "server")]
     pub fn router<S>(
         self: &Arc<Self>,
         sessions: Option<&UserSessions>,
@@ -497,37 +513,118 @@ impl Service {
 
     /// The credentialed CORS layer of the config's trusted origins, to wrap
     /// the API's router in.
+    #[cfg(feature = "server")]
     pub fn cors(&self) -> CorsLayer {
         CorsLayer::new(self.config().trusted_origins.clone())
     }
 
-    async fn serve(self: Arc<Self>, op: &'static str, request: Request) -> Response {
-        let (mut parts, body) = request.into_parts();
-        let request_id = request_id_from_headers(&parts.headers);
-        match self
-            .dispatch(op, &mut parts, body, request_id.as_deref())
-            .await
-        {
-            Ok(response) => response,
-            Err(err) => error_response(err),
+    /// Answers a trusted-origin CORS preflight (`OPTIONS` with
+    /// `Access-Control-Request-Method`) without axum, or returns `None` if the
+    /// request is not a trusted preflight.
+    pub fn preflight_cors_bytes(
+        &self,
+        request: &http::Request<Bytes>,
+    ) -> Option<http::Response<Bytes>> {
+        let origin = first(request.headers(), ORIGIN.as_str());
+        let trusted = !origin.is_empty()
+            && self
+                .config()
+                .trusted_origins
+                .iter()
+                .any(|t| t.as_bytes() == origin);
+        let asked_method = first(request.headers(), ACCESS_CONTROL_REQUEST_METHOD.as_str());
+        if trusted && request.method() == Method::OPTIONS && !asked_method.is_empty() {
+            let asked_headers = first(request.headers(), ACCESS_CONTROL_REQUEST_HEADERS.as_str());
+            return Some(preflight_bytes(origin, asked_method, asked_headers));
+        }
+        None
+    }
+
+    /// Adds trusted-origin CORS response headers and `Vary: Origin` to a whole
+    /// `http::Response<Bytes>` without axum.
+    pub fn apply_cors_bytes(&self, origin: &[u8], response: &mut http::Response<Bytes>) {
+        if origin.is_empty() {
+            return;
+        }
+        let trusted = self
+            .config()
+            .trusted_origins
+            .iter()
+            .any(|t| t.as_bytes() == origin);
+        let headers = response.headers_mut();
+        headers.append(VARY, HeaderValue::from_static("Origin"));
+        if trusted {
+            if let Ok(value) = HeaderValue::from_bytes(origin) {
+                headers.entry(ACCESS_CONTROL_ALLOW_ORIGIN).or_insert(value);
+            }
+            headers
+                .entry(ACCESS_CONTROL_ALLOW_CREDENTIALS)
+                .or_insert(HeaderValue::from_static("true"));
         }
     }
 
-    async fn dispatch(
+    /// Serves one identity operation directly over a whole
+    /// `http::Request<Bytes>` and its captured path parameters, with no axum
+    /// router under it (D116).
+    pub async fn serve_bytes(
         &self,
         op: &str,
-        parts: &mut Parts,
-        body: Body,
+        request: http::Request<Bytes>,
+        path_params: HashMap<String, String>,
+    ) -> http::Response<Bytes> {
+        let (parts, body) = request.into_parts();
+        let request_id = request_id_from_headers(&parts.headers);
+        let body = (body.len() <= MAX_BODY_BYTES).then_some(body);
+        match self
+            .dispatch_bytes(
+                op,
+                &parts,
+                body.as_ref(),
+                &path_params,
+                request_id.as_deref(),
+            )
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => error_bytes_response(err),
+        }
+    }
+
+    #[cfg(feature = "server")]
+    async fn serve(self: Arc<Self>, op: &'static str, request: Request) -> Response {
+        let (mut parts, body) = request.into_parts();
+        let request_id = request_id_from_headers(&parts.headers);
+        let params = Path::<HashMap<String, String>>::from_request_parts(&mut parts, &())
+            .await
+            .map(|Path(params)| params)
+            .unwrap_or_default();
+        let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok();
+        let response = match self
+            .dispatch_bytes(op, &parts, bytes.as_ref(), &params, request_id.as_deref())
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => error_bytes_response(err),
+        };
+        response.map(Body::from)
+    }
+
+    async fn dispatch_bytes(
+        &self,
+        op: &str,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         if op == OP_LOGIN {
-            let input: LoginInput = decode(body).await?;
+            let input: LoginInput = decode_bytes(body)?;
             self.check_cookie_login(parts, &input.session)?;
             let issued = self.login(&input).await?;
             return Ok(self.issued(issued, request_id));
         }
         if op == OP_REGISTER {
-            let input: RegisterInput = decode(body).await?;
+            let input: RegisterInput = decode_bytes(body)?;
             self.check_cookie_login(parts, &input.session)?;
             let registered = self.register(&input).await?;
             if !self.registration().approval {
@@ -557,7 +654,7 @@ impl Service {
         match op {
             OP_LOGOUT | OP_ME | OP_CAPABILITIES | OP_CHANGE_PASSWORD | OP_LIST_SESSIONS
             | OP_REVOKE_SESSION => {
-                self.serve_session(op, &caller, parts, body, request_id)
+                self.serve_session(op, &caller, parts, body, params, request_id)
                     .await
             }
             OP_CREATE_API_KEY
@@ -566,7 +663,7 @@ impl Service {
             | OP_REVOKE_API_KEY
             | OP_LIST_USER_API_KEYS
             | OP_REVOKE_USER_API_KEY => {
-                self.serve_api_keys(op, &caller, parts, body, request_id)
+                self.serve_api_keys(op, &caller, parts, body, params, request_id)
                     .await
             }
             OP_GET_OAUTH_REQUEST
@@ -576,13 +673,18 @@ impl Service {
             | OP_REVOKE_OAUTH_GRANT
             | OP_LIST_USER_OAUTH_GRANTS
             | OP_REVOKE_USER_OAUTH_GRANT => {
-                self.serve_oauth(op, &caller, parts, body, request_id).await
+                self.serve_oauth(op, &caller, parts, body, params, request_id)
+                    .await
             }
             OP_CREATE_USER | OP_LIST_USERS | OP_GET_USER | OP_DISABLE_USER | OP_ENABLE_USER
             | OP_APPROVE_USER | OP_SET_USER_PASSWORD => {
-                self.serve_users(op, &caller, parts, body, request_id).await
+                self.serve_users(op, &caller, parts, body, params, request_id)
+                    .await
             }
-            _ => self.serve_roles(op, &caller, parts, body, request_id).await,
+            _ => {
+                self.serve_roles(op, &caller, parts, body, params, request_id)
+                    .await
+            }
         }
     }
 
@@ -591,10 +693,11 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
-        parts: &mut Parts,
-        body: Body,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         match op {
             OP_LOGOUT => {
                 self.logout(caller).await?;
@@ -608,7 +711,7 @@ impl Service {
             OP_CAPABILITIES => Ok(respond(&self.capabilities(caller), request_id)),
             OP_LIST_SESSIONS => Ok(respond(&self.list_sessions(caller).await?, request_id)),
             OP_REVOKE_SESSION => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 self.revoke_session(caller, &id).await?;
                 let mut response = done(request_id);
                 if caller.transport == Transport::Cookie && same_session_id(&id, &caller.session_id)
@@ -618,7 +721,7 @@ impl Service {
                 Ok(response)
             }
             _ => {
-                let input: ChangePasswordInput = decode(body).await?;
+                let input: ChangePasswordInput = decode_bytes(body)?;
                 self.change_password(caller, &input).await?;
                 Ok(done(request_id))
             }
@@ -630,26 +733,27 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
-        parts: &mut Parts,
-        body: Body,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
         match op {
             OP_CREATE_USER => {
-                let input: CreateUserInput = decode(body).await?;
+                let input: CreateUserInput = decode_bytes(body)?;
                 Ok(ok(&self.create_user(caller, &input).await?))
             }
             OP_LIST_USERS => Ok(ok(&self.list_users(caller, pending_param(parts)?).await?)),
             _ => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 match op {
                     OP_GET_USER => Ok(ok(&self.get_user(caller, &id).await?)),
                     OP_DISABLE_USER => Ok(ok(&self.disable_user(caller, &id).await?)),
                     OP_ENABLE_USER => Ok(ok(&self.enable_user(caller, &id).await?)),
                     OP_APPROVE_USER => Ok(ok(&self.approve_user(caller, &id).await?)),
                     _ => {
-                        let input: SetPasswordInput = decode(body).await?;
+                        let input: SetPasswordInput = decode_bytes(body)?;
                         self.set_user_password(caller, &id, &input).await?;
                         Ok(done(request_id))
                     }
@@ -663,32 +767,33 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
-        parts: &mut Parts,
-        body: Body,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
         match op {
             OP_LIST_ROLES => Ok(ok(&self.list_roles(caller).await?)),
             OP_CREATE_ROLE => {
-                let input: RoleInput = decode(body).await?;
+                let input: RoleInput = decode_bytes(body)?;
                 Ok(ok(&self.create_role(caller, &input).await?))
             }
             OP_UPDATE_ROLE | OP_DELETE_ROLE => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 if op == OP_DELETE_ROLE {
                     self.delete_role(caller, &id).await?;
                     return Ok(done(request_id));
                 }
-                let input: RoleInput = decode(body).await?;
+                let input: RoleInput = decode_bytes(body)?;
                 if self.role_review().is_some() {
                     return Ok(ok(&self.propose_role_update(caller, &id, &input).await?));
                 }
                 Ok(ok(&self.update_role(caller, &id, &input).await?))
             }
             OP_GRANT_ROLE | OP_REVOKE_ROLE => {
-                let id = path_param(parts, "id").await?;
-                let role_id = path_param(parts, "roleId").await?;
+                let id = path_param(parts, params, "id")?;
+                let role_id = path_param(parts, params, "roleId")?;
                 if op == OP_GRANT_ROLE && self.role_review().is_some() {
                     return Ok(ok(&self.propose_role_grant(caller, &id, &role_id).await?));
                 }
@@ -706,7 +811,7 @@ impl Service {
                     .await?))
             }
             OP_APPROVE_ROLE_PROPOSAL | OP_DENY_ROLE_PROPOSAL => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 let proposal = if op == OP_APPROVE_ROLE_PROPOSAL {
                     self.approve_role_proposal(caller, &id).await?
                 } else {
@@ -725,19 +830,20 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
-        parts: &mut Parts,
-        body: Body,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
         match op {
             OP_CREATE_API_KEY => {
-                let input: CreateApiKeyInput = decode(body).await?;
+                let input: CreateApiKeyInput = decode_bytes(body)?;
                 Ok(ok(&self.create_api_key(caller, &input).await?))
             }
             OP_LIST_API_KEYS => Ok(ok(&self.list_api_keys(caller).await?)),
             _ => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 match op {
                     OP_ROTATE_API_KEY => return Ok(ok(&self.rotate_api_key(caller, &id).await?)),
                     OP_REVOKE_API_KEY => self.revoke_api_key(caller, &id).await?,
@@ -745,7 +851,7 @@ impl Service {
                         return Ok(ok(&self.list_user_api_keys(caller, &id).await?))
                     }
                     _ => {
-                        let key_id = path_param(parts, "keyId").await?;
+                        let key_id = path_param(parts, params, "keyId")?;
                         self.revoke_user_api_key(caller, &id, &key_id).await?;
                     }
                 }
@@ -759,45 +865,46 @@ impl Service {
         &self,
         op: &str,
         caller: &IdentityPrincipal,
-        parts: &mut Parts,
-        body: Body,
+        parts: &Parts,
+        body: Option<&Bytes>,
+        params: &HashMap<String, String>,
         request_id: Option<&str>,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<http::Response<Bytes>, ApiError> {
         let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
         match op {
             OP_LIST_OAUTH_GRANTS => Ok(ok(&self.list_oauth_grants(caller).await?)),
             OP_GET_OAUTH_REQUEST => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 Ok(ok(&self.get_oauth_request(caller, &id).await?))
             }
             OP_APPROVE_OAUTH_REQUEST => {
-                let id = path_param(parts, "id").await?;
-                let input: ApproveOAuthRequestInput = decode(body).await?;
+                let id = path_param(parts, params, "id")?;
+                let input: ApproveOAuthRequestInput = decode_bytes(body)?;
                 let base = oauth_base_of(self, parts);
                 Ok(ok(&self
                     .approve_oauth_request(caller, &id, &input, &base)
                     .await?))
             }
             OP_DENY_OAUTH_REQUEST => {
-                let id = path_param(parts, "id").await?;
-                let input: DenyOAuthRequestInput = decode(body).await?;
+                let id = path_param(parts, params, "id")?;
+                let input: DenyOAuthRequestInput = decode_bytes(body)?;
                 let base = oauth_base_of(self, parts);
                 Ok(ok(&self
                     .deny_oauth_request(caller, &id, &input, &base)
                     .await?))
             }
             OP_REVOKE_OAUTH_GRANT => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 self.revoke_oauth_grant(caller, &id).await?;
                 Ok(done(request_id))
             }
             OP_LIST_USER_OAUTH_GRANTS => {
-                let id = path_param(parts, "id").await?;
+                let id = path_param(parts, params, "id")?;
                 Ok(ok(&self.list_user_oauth_grants(caller, &id).await?))
             }
             _ => {
-                let id = path_param(parts, "id").await?;
-                let grant_id = path_param(parts, "grantId").await?;
+                let id = path_param(parts, params, "id")?;
+                let grant_id = path_param(parts, params, "grantId")?;
                 self.revoke_user_oauth_grant(caller, &id, &grant_id).await?;
                 Ok(done(request_id))
             }
@@ -816,7 +923,7 @@ impl Service {
 
     /// A login's or register's answer, with the session cookie for a cookie
     /// session.
-    fn issued(&self, issued: IssuedSession, request_id: Option<&str>) -> Response {
+    fn issued(&self, issued: IssuedSession, request_id: Option<&str>) -> http::Response<Bytes> {
         let mut response = respond(&issued.result, request_id);
         if issued.transport == Transport::Cookie {
             let cookie = self
@@ -831,7 +938,7 @@ impl Service {
 /// `listUsers`' `?pending`: `None` when absent, else `true` or `false`, and
 /// 400 for any other value (D81).
 fn pending_param(parts: &Parts) -> Result<Option<bool>, ApiError> {
-    let query = crate::query_values(axum::extract::Query::try_from_uri(&parts.uri))?;
+    let query = query_values_from_uri(&parts.uri)?;
     match query.all("pending").as_slice() {
         [] => Ok(None),
         ["true"] => Ok(Some(true)),
@@ -842,7 +949,7 @@ fn pending_param(parts: &Parts) -> Result<Option<bool>, ApiError> {
 
 /// `listRoleProposals`' optional `?status` query parameter (#625).
 fn status_param(parts: &Parts) -> Result<Option<String>, ApiError> {
-    let query = crate::query_values(axum::extract::Query::try_from_uri(&parts.uri))?;
+    let query = query_values_from_uri(&parts.uri)?;
     match query.all("status").as_slice() {
         [] => Ok(None),
         [value] => Ok(Some((*value).to_owned())),
@@ -863,8 +970,8 @@ impl<T: Serialize> ErasedSerialize for T {
     }
 }
 
-fn respond(data: &dyn ErasedSerialize, request_id: Option<&str>) -> Response {
-    operation_response(
+fn respond(data: &dyn ErasedSerialize, request_id: Option<&str>) -> http::Response<Bytes> {
+    operation_bytes_response(
         data.to_json().map_err(|err| {
             ApiError::internal(format!("The response could not be serialized: {err}"))
         }),
@@ -875,11 +982,11 @@ fn respond(data: &dyn ErasedSerialize, request_id: Option<&str>) -> Response {
 /// The answer of an operation whose result is `true`: `logout`,
 /// `changePassword`, `setUserPassword`, `deleteRole`, `revokeApiKey` and
 /// `revokeUserApiKey`.
-fn done(request_id: Option<&str>) -> Response {
+fn done(request_id: Option<&str>) -> http::Response<Bytes> {
     respond(&true, request_id)
 }
 
-fn append_cookie(response: &mut Response, cookie: &str) {
+fn append_cookie(response: &mut http::Response<Bytes>, cookie: &str) {
     if let Ok(value) = HeaderValue::from_str(cookie) {
         response.headers_mut().append(SET_COOKIE, value);
     }
@@ -888,31 +995,30 @@ fn append_cookie(response: &mut Response, cookie: &str) {
 /// A route's JSON body read into its input, refusing a body over 64 KiB,
 /// one that is not the input's JSON, and an unknown member, with 400
 /// `bad_request`.
-async fn decode<T: Input>(body: Body) -> Result<T, ApiError> {
+fn decode_bytes<T: Input>(body: Option<&Bytes>) -> Result<T, ApiError> {
     let refuse = |reason: &str| {
         ApiError::bad_request(format!(
             "The body is not the operation's JSON input: {reason}"
         ))
     };
-    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
-        .await
-        .map_err(|_| refuse("the body is larger than 64 KiB or could not be read"))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|err| refuse(&err.to_string()))?;
+    let bytes =
+        body.ok_or_else(|| refuse("the body is larger than 64 KiB or could not be read"))?;
+    let value: Value = serde_json::from_slice(bytes).map_err(|err| refuse(&err.to_string()))?;
     T::from_json(&value).map_err(|err| refuse(&err))
 }
 
 /// A path parameter, decoded once: 400 when the path's escapes do not
 /// decode to UTF-8, or the parameter is empty.
-async fn path_param(parts: &mut Parts, name: &str) -> Result<String, ApiError> {
+fn path_param(
+    parts: &Parts,
+    params: &HashMap<String, String>,
+    name: &str,
+) -> Result<String, ApiError> {
     if !path_is_percent_encoded(parts.uri.path()) {
         return Err(ApiError::bad_request(format!(
             "{name} must be percent-encoded UTF-8"
         )));
     }
-    let params = Path::<HashMap<String, String>>::from_request_parts(parts, &())
-        .await
-        .map(|Path(params)| params)
-        .unwrap_or_default();
     params
         .get(name)
         .filter(|value| !value.is_empty())
@@ -929,11 +1035,13 @@ async fn path_param(parts: &mut Parts, name: &str) -> Result<String, ApiError> {
 /// request passes through without CORS headers, so a browser keeps a page
 /// from another origin from reading the answer. Every request with an
 /// `Origin` gets `Vary: Origin`, since the answer depends on it.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct CorsLayer {
     trusted: Arc<[String]>,
 }
 
+#[cfg(feature = "server")]
 impl CorsLayer {
     /// The layer of `trusted_origins`, the config's.
     pub fn new(trusted_origins: Vec<String>) -> Self {
@@ -943,6 +1051,7 @@ impl CorsLayer {
     }
 }
 
+#[cfg(feature = "server")]
 impl<S> tower_layer::Layer<S> for CorsLayer {
     type Service = Cors<S>;
 
@@ -955,12 +1064,14 @@ impl<S> tower_layer::Layer<S> for CorsLayer {
 }
 
 /// The service [`CorsLayer`] wraps a router's in.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug)]
 pub struct Cors<S> {
     inner: S,
     trusted: Arc<[String]>,
 }
 
+#[cfg(feature = "server")]
 impl<S> tower_service::Service<Request> for Cors<S>
 where
     S: tower_service::Service<Request, Response = Response, Error = Infallible>
@@ -985,7 +1096,7 @@ where
         let asked_method = first(request.headers(), ACCESS_CONTROL_REQUEST_METHOD.as_str());
         if trusted && request.method() == Method::OPTIONS && !asked_method.is_empty() {
             let asked_headers = first(request.headers(), ACCESS_CONTROL_REQUEST_HEADERS.as_str());
-            let response = preflight(&origin, asked_method, asked_headers);
+            let response = preflight_bytes(&origin, asked_method, asked_headers).map(Body::from);
             return Box::pin(async move { Ok(response) });
         }
         Box::pin(async move {
@@ -1008,8 +1119,9 @@ where
 }
 
 /// The answer to a trusted origin's preflight.
-fn preflight(origin: &[u8], method: &[u8], asked_headers: &[u8]) -> Response {
-    let mut response = StatusCode::NO_CONTENT.into_response();
+fn preflight_bytes(origin: &[u8], method: &[u8], asked_headers: &[u8]) -> http::Response<Bytes> {
+    let mut response = http::Response::new(Bytes::new());
+    *response.status_mut() = StatusCode::NO_CONTENT;
     let headers = response.headers_mut();
     for vary in [
         "Origin",

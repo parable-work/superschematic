@@ -145,6 +145,11 @@ type EmbeddedInput struct {
 	// service.
 	Databases []EmbeddedDatabaseInput
 
+	// DisabledMemoryStores are the MemoryStore services turned off in the
+	// environment (`enabled: false`), which open as DisabledMemoryStore; all
+	// other memory stores listed by served APIs open as InProcessMemoryStore.
+	DisabledMemoryStores []string
+
 	// Bound are the variables the environment binds for its servers. The
 	// binary sets each the process's environment leaves unset before it
 	// loads an API's configuration, and sets a database field's to its
@@ -186,6 +191,10 @@ type EmbeddedCrate struct {
 
 	// Stores are the databases' files, by service.
 	Stores []*EmbeddedStore
+
+	// MemoryStoreEntries are the memory stores opened in the binary: each runs
+	// as InProcessMemoryStore unless Disabled is true (enabled: false).
+	MemoryStoreEntries []*EmbeddedMemoryStore
 
 	// Workers are the environment's workers, by name.
 	Workers []*EmbeddedWorker
@@ -254,9 +263,12 @@ type EmbeddedAPI struct {
 	// authenticator reads it, the loopback issuers added.
 	CallersVar string
 
-	// Disabled are the memory stores its Deps hold, each off in the
-	// environment (D75).
-	Disabled []RustMemoryStoreUse
+	// MemoryStores are the memory stores its Deps hold (each in-process or
+	// disabled in the environment, D75, D116).
+	MemoryStores []RustMemoryStoreUse
+
+	// HasMCP is whether this API exposes an MCP endpoint (`/mcp`).
+	HasMCP bool
 
 	// WorkerDeps and Workers are the variables of the Deps its workers are
 	// built from and of the implementation's Workers, set when a worker of
@@ -372,7 +384,7 @@ func (a *EmbeddedAPI) DepsLet(name string) string {
 	for _, held := range a.Holds {
 		lines = append(lines, indent+held.Field+": "+held.Client.Var+".clone(),")
 	}
-	for _, store := range a.Disabled {
+	for _, store := range a.MemoryStores {
 		lines = append(lines, indent+store.Field+": Arc::clone(&"+store.Store.Var+"),")
 	}
 	return strings.Join(append(lines, indent+"span: logging::api_span("+rustString(a.Service)+"),", "    };"), "\n")
@@ -441,10 +453,33 @@ type EmbeddedStore struct {
 	Variables []string
 }
 
+// EmbeddedMemoryStore is a memory store opened inside the binary:
+// InProcessMemoryStore by default, or DisabledMemoryStore when the environment
+// sets `enabled: false` (D75, D116).
+type EmbeddedMemoryStore struct {
+	*RustMemoryStore
+
+	Disabled bool
+}
+
+// OpenLet is the statement that instantiates the store in the binary, laid out
+// as rustfmt lays it out.
+func (m *EmbeddedMemoryStore) OpenLet() string {
+	ctor := "InProcessMemoryStore"
+	if m.Disabled {
+		ctor = "DisabledMemoryStore"
+	}
+	rhs := "Arc::new(" + ctor + "::new(" + rustString(m.Service) + "))"
+	lhs := "    let " + m.Var + ": Arc<dyn MemoryStore> ="
+	if line := lhs + " " + rhs + ";"; len(line) <= rustWidth {
+		return line
+	}
+	return lhs + "\n        " + rhs + ";"
+}
+
 // PlanEmbedded plans the crate of an environment's one binary. It refuses
 // by name what the binary does not hold: a database that is no SQLite
-// file, a bucket, a memory store that is on, and two servers that bind one
-// variable to two values.
+// file, a bucket, and two servers that bind one variable to two values.
 func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 	where := fmt.Sprintf("stack %s: environment %s builds as one binary (D116)", in.Stack, in.Environment)
 	if in.Paths.MigrateRust == "" {
@@ -527,18 +562,26 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 			taken[d.Store] = true
 		}
 	}
+	disabledStores := map[string]bool{}
+	for _, name := range in.DisabledMemoryStores {
+		disabledStores[name] = true
+	}
 	for _, m := range server.MemoryStores {
 		taken[m.Var] = true
+		c.MemoryStoreEntries = append(c.MemoryStoreEntries, &EmbeddedMemoryStore{
+			RustMemoryStore: m,
+			Disabled:        disabledStores[m.Service],
+		})
 	}
 	wired := map[string]*EmbeddedAPI{}
 	for i, a := range server.APIs {
-		if a.RateLimitStore != nil {
-			return nil, fmt.Errorf("%s, and %s counts its rate limits in %s, a memory store, which the binary does not reach", where, a.Service, a.RateLimitStore.Service)
+		// When an API's confirmation store is explicitly disabled in the
+		// environment, keep the default in-process confirmation store instead
+		// of failing closed on a DisabledMemoryStore. Enabled memory stores
+		// run InProcessMemoryStore and back MemoryStoreConfirmationStore.
+		if a.MCPConfirmationStore != nil && disabledStores[a.MCPConfirmationStore.Service] {
+			a.MCPConfirmationStore = nil
 		}
-		// Embedded runs in a single desktop process with disabled memory stores,
-		// so MCP confirmations keep their in-process store instead of a fail-closed
-		// disabled store.
-		a.MCPConfirmationStore = nil
 		// A server over a SQLite file builds its database's runtime parts
 		// (#725); the binary builds none of them yet, nor runs their
 		// queues' workers in the process.
@@ -547,12 +590,13 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		}
 		stem := rustStem(a.Service)
 		api := &EmbeddedAPI{
-			RustAPI:  a,
-			Server:   serverOf[a.Service],
-			Slot:     stem,
-			Path:     strings.ToUpper(stem) + "_PATH",
-			Base:     ir.SiteDevAPIPath(a.Service),
-			Disabled: a.MemoryStores,
+			RustAPI:      a,
+			Server:       serverOf[a.Service],
+			Slot:         stem,
+			Path:         strings.ToUpper(stem) + "_PATH",
+			Base:         ir.SiteDevAPIPath(a.Service),
+			MemoryStores: a.MemoryStores,
+			HasMCP:       plan.APIs[i].Output.MCP != nil,
 		}
 		if unrouted := plan.APIs[i].Output.ManualEndpoints; len(unrouted) > 0 {
 			names := make([]string, len(unrouted))
@@ -788,10 +832,20 @@ func (c *EmbeddedCrate) ServiceAuth() bool {
 	return slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.ServiceAuthenticator != "" })
 }
 
-// DisabledStores reports whether an API of the binary holds a memory
-// store, which is off.
+// DisabledStores reports whether any memory store of the binary is disabled.
 func (c *EmbeddedCrate) DisabledStores() bool {
-	return slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return len(a.Disabled) > 0 })
+	return slices.ContainsFunc(c.MemoryStoreEntries, func(m *EmbeddedMemoryStore) bool { return m.Disabled })
+}
+
+// InProcessStores reports whether any memory store of the binary runs in
+// process.
+func (c *EmbeddedCrate) InProcessStores() bool {
+	return slices.ContainsFunc(c.MemoryStoreEntries, func(m *EmbeddedMemoryStore) bool { return !m.Disabled })
+}
+
+// AnyMCP reports whether any API of the binary exposes an MCP endpoint.
+func (c *EmbeddedCrate) AnyMCP() bool {
+	return slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.HasMCP })
 }
 
 // Configured reports whether an API of the binary has an EnvConfig.
@@ -828,11 +882,29 @@ func (c *EmbeddedCrate) LibUses() []string {
 		uses = append(uses, "use "+runtime+"::in_process;")
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	var mcpUses []string
 	if slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.MCPConfirmationKey != "" }) {
-		uses = append(uses, rustutil.UseLine(runtime+"::mcp", []string{"EndpointOptions"}))
+		mcpUses = append(mcpUses, "EndpointOptions")
 	}
-	if c.DisabledStores() {
-		uses = append(uses, rustutil.UseLine(runtime+"::memorystore", []string{"DisabledMemoryStore", "MemoryStore"}))
+	if slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.MCPConfirmationStore != nil }) {
+		mcpUses = append(mcpUses, "MemoryStoreConfirmationStore")
+	}
+	if c.AnyMCP() {
+		mcpUses = append(mcpUses, "MCP_MAX_BODY_BYTES", "MCP_PATH")
+	}
+	if len(mcpUses) > 0 {
+		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
+	}
+	if len(c.MemoryStoreEntries) > 0 {
+		var msUses []string
+		if c.DisabledStores() {
+			msUses = append(msUses, "DisabledMemoryStore")
+		}
+		if c.InProcessStores() {
+			msUses = append(msUses, "InProcessMemoryStore")
+		}
+		msUses = append(msUses, "MemoryStore")
+		uses = append(uses, rustutil.UseLine(runtime+"::memorystore", msUses))
 	}
 	if c.OpensFiles() {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
@@ -865,6 +937,7 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {
 		root = append(root, "block_on")
 	}
+	root = append(root, "body_limit_for")
 	if c.AnyWrapsIdentity() {
 		root = append(root, "Authenticator")
 	}
@@ -877,15 +950,17 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if c.Loopbacks() || c.Calls() {
 		root = append(root, "Loopback")
 	}
+	if slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.RateLimitStore != nil }) {
+		root = append(root, "RateLimits")
+	}
 	if c.ServiceAuth() {
 		root = append(root, "ServiceAuthConfig")
 	}
 	if len(c.Workers) > 0 {
 		root = append(root, "Shutdown")
 	}
-	if len(root) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime, root))
-	}
+	root = append(root, "DEFAULT_BODY_LIMIT")
+	uses = append(uses, rustutil.UseLine(runtime, root))
 	return uses
 }
 
@@ -939,8 +1014,8 @@ func (a *EmbeddedAPI) HoldCall() string {
 }
 
 // ApiLet is the statement that builds an API over its implementations:
-// with its router options when its MCP endpoint confirms a tool, whose
-// confirmations the options' key signs (D93), and with the defaults
+// with its router options when it sets rate limits, MCP options, or
+// minimum client versions (D75, D93, D116, D143), and with the defaults
 // otherwise.
 func (a *EmbeddedAPI) ApiLet() string {
 	if a.RouterOptions != "" {

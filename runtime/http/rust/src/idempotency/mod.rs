@@ -39,12 +39,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use axum::body::Body;
+#[cfg(feature = "server")]
 use axum::extract::Request;
+#[cfg(feature = "server")]
 use axum::middleware::Next;
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
-use http::{HeaderValue, StatusCode};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use ring::digest;
 use serde_json::json;
 
@@ -53,7 +58,10 @@ pub use sql::PostgresStore;
 #[cfg(feature = "sqlite")]
 pub use sql::SqliteStore;
 
-use crate::{error_response, ApiError, BoxError, Principal, ServiceCaller};
+#[cfg(feature = "server")]
+use crate::error_response;
+use crate::response::error_bytes_response;
+use crate::{ApiError, BoxError, Principal, ServiceCaller};
 
 /// The request header that carries the key.
 pub const KEY_HEADER: &str = "Idempotency-Key";
@@ -407,6 +415,7 @@ impl Store for MemoryStore {
 
 /// One route's `@idempotent`, as [`crate::RouteControls::idempotent`] takes
 /// it.
+#[cfg(feature = "server")]
 #[derive(Clone)]
 pub(crate) struct Idempotent {
     pub(crate) store: Arc<dyn Store>,
@@ -467,12 +476,22 @@ fn sweep_due(store: &Arc<dyn Store>, now: i64) -> bool {
     true
 }
 
+#[cfg(feature = "server")]
 fn problem(error: ApiError) -> Response {
     error_response(error).into_response()
 }
 
+fn problem_bytes(error: ApiError) -> http::Response<Bytes> {
+    error_bytes_response(error)
+}
+
+#[cfg(feature = "server")]
 fn internal_error() -> Response {
     problem(ApiError::internal("An unexpected error occurred"))
+}
+
+fn internal_error_bytes() -> http::Response<Bytes> {
+    problem_bytes(ApiError::internal("An unexpected error occurred"))
 }
 
 /// What a request sends of a key.
@@ -484,8 +503,8 @@ enum Sent {
 
 /// The request's key: the header's values joined by a comma and a space, as
 /// a Go server reads a repeated header.
-fn key_of(request: &Request) -> Sent {
-    let mut values = request.headers().get_all(KEY_HEADER).iter().peekable();
+fn key_of_headers(headers: &HeaderMap) -> Sent {
+    let mut values = headers.get_all(KEY_HEADER).iter().peekable();
     if values.peek().is_none() {
         return Sent::None;
     }
@@ -498,13 +517,18 @@ fn key_of(request: &Request) -> Sent {
         .map_or(Sent::Invalid, Sent::Key)
 }
 
+#[cfg(feature = "server")]
+fn key_of(request: &Request) -> Sent {
+    key_of_headers(request.headers())
+}
+
 /// The 409 of a key whose first request still runs, which started at
 /// `started_at`: Retry-After is the seconds until it has run for as long as
 /// the route lets it, at least 1.
-fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
+fn in_flight_bytes(started_at: i64, in_flight_ms: i64, now: i64) -> http::Response<Bytes> {
     let left = started_at.saturating_add(in_flight_ms).saturating_sub(now);
     let retry_after = ((left + 999) / 1000).max(1);
-    problem(
+    problem_bytes(
         ApiError::new(
             StatusCode::CONFLICT,
             CODE_IN_FLIGHT,
@@ -515,6 +539,191 @@ fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
     )
 }
 
+#[cfg(feature = "server")]
+fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
+    in_flight_bytes(started_at, in_flight_ms, now).map(Body::from)
+}
+
+/// Read-only idempotency check for a direct `http::Request<Bytes>` (no axum).
+/// Returns `Some(response)` when the key is missing/invalid, a replay exists,
+/// or the key is reused/in-flight; returns `None` when the check passes.
+#[allow(clippy::too_many_arguments)]
+pub async fn check_bytes(
+    store: &Arc<dyn Store>,
+    operation: &str,
+    ttl: Duration,
+    required: bool,
+    in_flight_limit: Duration,
+    parts: &http::request::Parts,
+    body: &Bytes,
+    principal: Option<&Principal>,
+    service_caller: Option<&ServiceCaller>,
+) -> Option<http::Response<Bytes>> {
+    let key = match key_of_headers(&parts.headers) {
+        Sent::Key(key) => key,
+        Sent::None if required => {
+            return Some(problem_bytes(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_REQUIRED,
+                format!("{operation} needs an {KEY_HEADER} header"),
+            )));
+        }
+        Sent::None => return None,
+        Sent::Invalid => {
+            return Some(problem_bytes(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_INVALID,
+                format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
+            )));
+        }
+    };
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
+    let principal = caller_principal_of(principal, service_caller);
+    let lookup = lookup(operation, &principal, &key);
+    let started_at = now_millis();
+    let in_flight_ms = duration_millis(in_flight_limit);
+    let keep = duration_millis(ttl.max(in_flight_limit));
+    let attempt = Attempt {
+        lookup,
+        operation: operation.to_string(),
+        principal,
+        key,
+        request_hash: request_hash(parts.method.as_str(), &path_and_query, body),
+        now: started_at,
+        expires_at: started_at.saturating_add(keep),
+        take_over_before: started_at.saturating_sub(in_flight_ms),
+    };
+    match store.peek(&attempt).await {
+        Ok(Peek::None) => None,
+        Ok(Peek::Replay { status, body }) => Some(replay_bytes(status, body)),
+        Ok(Peek::Mismatch) => Some(problem_bytes(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_REUSED,
+            format!("This {KEY_HEADER} was used for another request"),
+        ))),
+        Ok(Peek::Running {
+            started_at: running,
+        }) => Some(in_flight_bytes(running, in_flight_ms, started_at)),
+        Err(err) => {
+            tracing::error!(error = %err, operation, "idempotency: peek");
+            Some(internal_error_bytes())
+        }
+    }
+}
+
+/// Runs a direct `http::Request<Bytes>` operation under its idempotency key
+/// (without axum), replaying stored responses and recording new ones.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_bytes<F, Fut>(
+    store: Arc<dyn Store>,
+    operation: &str,
+    ttl: Duration,
+    required: bool,
+    in_flight_limit: Duration,
+    parts: &http::request::Parts,
+    body: &Bytes,
+    principal: Option<&Principal>,
+    service_caller: Option<&ServiceCaller>,
+    run: F,
+) -> http::Response<Bytes>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = http::Response<Bytes>> + Send,
+{
+    let key = match key_of_headers(&parts.headers) {
+        Sent::Key(key) => key,
+        Sent::None if required => {
+            return problem_bytes(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_REQUIRED,
+                format!("{operation} needs an {KEY_HEADER} header"),
+            ));
+        }
+        Sent::None => return run().await,
+        Sent::Invalid => {
+            return problem_bytes(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_INVALID,
+                format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
+            ));
+        }
+    };
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
+    let principal = caller_principal_of(principal, service_caller);
+    let lookup = lookup(operation, &principal, &key);
+    let started_at = now_millis();
+    let in_flight_ms = duration_millis(in_flight_limit);
+    let keep = duration_millis(ttl.max(in_flight_limit));
+    let attempt = Attempt {
+        lookup: lookup.clone(),
+        operation: operation.to_string(),
+        principal,
+        key,
+        request_hash: request_hash(parts.method.as_str(), &path_and_query, body),
+        now: started_at,
+        expires_at: started_at.saturating_add(keep),
+        take_over_before: started_at.saturating_sub(in_flight_ms),
+    };
+    match store.begin(&attempt).await {
+        Ok(Begin::Started) => {}
+        Ok(Begin::Replay { status, body }) => return replay_bytes(status, body),
+        Ok(Begin::Mismatch) => {
+            return problem_bytes(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                CODE_REUSED,
+                format!("This {KEY_HEADER} was used for another request"),
+            ));
+        }
+        Ok(Begin::Running {
+            started_at: running,
+        }) => return in_flight_bytes(running, in_flight_ms, started_at),
+        Err(err) => {
+            tracing::error!(error = %err, operation, "idempotency: begin");
+            return internal_error_bytes();
+        }
+    }
+    if sweep_due(&store, started_at) {
+        let sweeping = Arc::clone(&store);
+        spawn_or_run(async move {
+            let _ = sweeping.sweep(started_at, SWEEP_LIMIT).await;
+        })
+        .await;
+    }
+    let request_id = parts
+        .headers
+        .get(crate::response::REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let response = run().await;
+    let kept = Kept {
+        store: store.as_ref(),
+        lookup: &lookup,
+        started_at,
+        request_id: request_id.as_deref(),
+    };
+    kept.settle_bytes(response).await
+}
+
+fn caller_principal_of(
+    principal: Option<&Principal>,
+    service_caller: Option<&ServiceCaller>,
+) -> String {
+    if let Some(principal) = principal {
+        return principal.subject.clone();
+    }
+    if let Some(caller) = service_caller {
+        return format!("service:{}", caller.deployable);
+    }
+    String::new()
+}
+
+#[cfg(feature = "server")]
 impl Idempotent {
     /// Read-only idempotency check for route checks (D98, #594): validates the
     /// key and peeks the store without inserting or taking over a row. Returns
@@ -729,9 +938,32 @@ struct Kept<'a> {
 }
 
 impl Kept<'_> {
+    async fn settle_bytes(&self, response: http::Response<Bytes>) -> http::Response<Bytes> {
+        let status = response.status();
+        if status.is_server_error() {
+            abandon(self.store, self.lookup, self.started_at).await;
+            return response;
+        }
+        let (mut parts, mut bytes) = response.into_parts();
+        if let Some(named) = self.named_problem(&parts.headers, &bytes) {
+            bytes = Bytes::from(named);
+            parts.headers.remove(http::header::CONTENT_LENGTH);
+        }
+        let body = String::from_utf8_lossy(&bytes);
+        let finished = self
+            .store
+            .finish(self.lookup, self.started_at, status.as_u16(), &body)
+            .await;
+        if let Err(err) = finished {
+            tracing::error!(error = %err, "idempotency: finish");
+        }
+        http::Response::from_parts(parts, bytes)
+    }
+
     /// The handler's answer, settled for its key: one of 500 or more
     /// deletes the row, so a retry runs again; any other is stored as done,
     /// a problem with the request's id, and passed on as it was.
+    #[cfg(feature = "server")]
     async fn settle(&self, response: Response) -> Response {
         let status = response.status();
         if status.is_server_error() {
@@ -793,9 +1025,9 @@ async fn abandon(store: &dyn Store, lookup: &str, started_at: i64) {
     }
 }
 
-/// A stored answer, as a repeat is given it: its status and body, JSON or a
-/// problem by its status, marked with `Idempotent-Replay: true`.
-fn replay(status: u16, body: String) -> Response {
+/// A stored answer as a whole `http::Response<Bytes>`, marked with
+/// `Idempotent-Replay: true`.
+fn replay_bytes(status: u16, body: String) -> http::Response<Bytes> {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let content_type = if status.is_client_error() || status.is_server_error() {
         crate::PROBLEM_CONTENT_TYPE
@@ -803,11 +1035,11 @@ fn replay(status: u16, body: String) -> Response {
         "application/json"
     };
     let body = if status == StatusCode::NO_CONTENT || status == StatusCode::NOT_MODIFIED {
-        Body::empty()
+        Bytes::new()
     } else {
-        Body::from(body)
+        Bytes::from(body)
     };
-    let mut response = Response::new(body);
+    let mut response = http::Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -816,15 +1048,29 @@ fn replay(status: u16, body: String) -> Response {
     response
 }
 
+/// A stored answer, as a repeat is given it: its status and body, JSON or a
+/// problem by its status, marked with `Idempotent-Replay: true`.
+#[cfg(feature = "server")]
+fn replay(status: u16, body: String) -> Response {
+    replay_bytes(status, body).map(Body::from)
+}
+
 /// Runs `work` as a task of its own on tokio, and to its end where it
 /// stands on no runtime.
 async fn spawn_or_run(work: impl std::future::Future<Output = ()> + Send + 'static) {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => {
-            runtime.spawn(work);
-        }
-        Err(_) => work.await,
+    #[cfg(any(
+        feature = "server",
+        feature = "identity",
+        feature = "postgres",
+        feature = "sqlite",
+        feature = "memorystore-redis",
+        feature = "otel"
+    ))]
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(work);
+        return;
     }
+    work.await;
 }
 
 #[cfg(test)]
@@ -850,20 +1096,23 @@ mod tests {
 
     #[test]
     fn a_running_row_holds_its_key_until_its_time_limit() {
-        let response = in_flight(1_000, 60_000, 31_000);
+        let response = in_flight_bytes(1_000, 60_000, 31_000);
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(response.headers()[RETRY_AFTER], "30");
-        assert_eq!(in_flight(0, 60_000, 90_000).headers()[RETRY_AFTER], "1");
+        assert_eq!(
+            in_flight_bytes(0, 60_000, 90_000).headers()[RETRY_AFTER],
+            "1"
+        );
     }
 
     #[test]
     fn a_replay_is_marked_and_typed_by_its_status() {
-        let ok = replay(201, "{\"data\":1}".into());
+        let ok = replay_bytes(201, "{\"data\":1}".into());
         assert_eq!(ok.status(), StatusCode::CREATED);
         assert_eq!(ok.headers()[CONTENT_TYPE], "application/json");
         assert_eq!(ok.headers()[REPLAY_HEADER], "true");
         assert_eq!(ok.headers()[CACHE_CONTROL], "no-store");
-        let refused = replay(404, "{}".into());
+        let refused = replay_bytes(404, "{}".into());
         assert_eq!(refused.headers()[CONTENT_TYPE], crate::PROBLEM_CONTENT_TYPE);
     }
 }

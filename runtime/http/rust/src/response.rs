@@ -4,21 +4,36 @@
 //! write and every SDK reads.
 
 use crate::ApiError;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
+use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::Json;
+use bytes::Bytes;
+use http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{json, Map, Value};
 
 /// The request header that carries a request id, and the response header
 /// the router echoes it in.
-pub(crate) const REQUEST_ID_HEADER: &str = "x-request-id";
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// The media type of a problem body.
 pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 
+#[cfg(feature = "server")]
 pub fn json_response(status: StatusCode, body: Value) -> (StatusCode, Json<Value>) {
     (status, Json(body))
+}
+
+/// A whole JSON response of `status` holding `body`.
+pub fn json_bytes_response(status: StatusCode, body: Value) -> http::Response<Bytes> {
+    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    let mut response = http::Response::new(Bytes::from(bytes));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
 }
 
 /// The status's reason phrase, as Go's `http.StatusText` and the
@@ -89,12 +104,11 @@ pub fn problem_body(err: &ApiError, request_id: Option<&str>) -> Value {
     Value::Object(problem)
 }
 
-/// The response of a refusal: err's problem, `application/problem+json`,
-/// not to be cached, with the headers err carries. The router's request-id
-/// middleware ([`crate::request_ids`]) adds the request's id to the body and
-/// the `x-request-id` header.
-pub fn error_response(err: ApiError) -> Response {
-    let mut response = (err.status, problem_body(&err, None).to_string()).into_response();
+/// The whole response of a refusal: err's problem, `application/problem+json`,
+/// not to be cached, with the headers err carries.
+pub fn error_bytes_response(err: ApiError) -> http::Response<Bytes> {
+    let mut response = http::Response::new(Bytes::from(problem_body(&err, None).to_string()));
+    *response.status_mut() = err.status;
     let headers = response.headers_mut();
     if let Some(carried) = err.headers {
         for (name, value) in carried.iter() {
@@ -106,10 +120,22 @@ pub fn error_response(err: ApiError) -> Response {
     response
 }
 
+/// The response of a refusal: err's problem, `application/problem+json`,
+/// not to be cached, with the headers err carries. The router's request-id
+/// middleware ([`crate::request_ids`]) adds the request's id to the body and
+/// the `x-request-id` header.
+#[cfg(feature = "server")]
+pub fn error_response(err: ApiError) -> Response {
+    error_bytes_response(err).map(axum::body::Body::from)
+}
+
 /// Turns a pre-built RFC 9457 problem JSON object (such as one from
-/// `GateOutcome::problem`) into an `application/problem+json` response,
+/// `GateOutcome::problem`) into a whole `application/problem+json` response,
 /// stamping `requestId` when known.
-pub fn problem_response(mut problem: Value, request_id: Option<&str>) -> Response {
+pub fn problem_bytes_response(
+    mut problem: Value,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
     let status = problem
         .get("status")
         .and_then(Value::as_u64)
@@ -120,11 +146,20 @@ pub fn problem_response(mut problem: Value, request_id: Option<&str>) -> Respons
         obj.entry("requestId".to_owned())
             .or_insert_with(|| Value::from(id));
     }
-    let mut response = (status, problem.to_string()).into_response();
+    let mut response = http::Response::new(Bytes::from(problem.to_string()));
+    *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_CONTENT_TYPE));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// Turns a pre-built RFC 9457 problem JSON object (such as one from
+/// `GateOutcome::problem`) into an `application/problem+json` response,
+/// stamping `requestId` when known.
+#[cfg(feature = "server")]
+pub fn problem_response(problem: Value, request_id: Option<&str>) -> Response {
+    problem_bytes_response(problem, request_id).map(axum::body::Body::from)
 }
 
 /// Wraps a success payload in the success envelope `{data, meta:
@@ -148,7 +183,7 @@ pub fn wrap_envelope(data: Value, request_id: Option<&str>) -> Value {
 
 /// Extract the request id from a request's header map (case-insensitive).
 /// Convenience for router templates that already hold the raw header map.
-pub fn request_id_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+pub fn request_id_from_headers(headers: &HeaderMap) -> Option<String> {
     headers
         .get(REQUEST_ID_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -184,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_problem_json_and_not_cached() {
-        let response = error_response(ApiError::forbidden("Insufficient permissions"));
+        let response = error_bytes_response(ApiError::forbidden("Insufficient permissions"));
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_CONTENT_TYPE);
         assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
@@ -192,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_refusal_carries_its_headers_outside_the_body() {
-        let set_cookie = axum::http::header::SET_COOKIE;
+        let set_cookie = http::header::SET_COOKIE;
         let err = ApiError::unauthorized("Authentication required")
             .with_header(
                 set_cookie.clone(),
@@ -203,7 +238,7 @@ mod tests {
                 HeaderValue::from_static("b=; Max-Age=0"),
             );
         assert!(problem_body(&err, None).get("headers").is_none());
-        let response = error_response(err);
+        let response = error_bytes_response(err);
         let cookies: Vec<_> = response.headers().get_all(set_cookie).iter().collect();
         assert_eq!(cookies, ["a=; Max-Age=0", "b=; Max-Age=0"]);
         assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_CONTENT_TYPE);

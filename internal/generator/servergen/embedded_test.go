@@ -1,7 +1,9 @@
 package servergen_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +13,9 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/mcptools"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
@@ -603,12 +608,15 @@ func TestEmbeddedCrateOverTheUserModelGolden(t *testing.T) {
 // users-db's user model in the runtime's identity store on the file it
 // migrates as it starts, from the plan it carries (D116): an end user
 // registers through users-api under its path on the binary's origin and
-// signs in, the session authenticates the project's route, which the
-// scaffold answers, and me; users-admin, under its own path, over the same
-// store, refuses the user a permission they do not hold; a second user's
-// login taken is a conflict; a signed-out session is refused; and the user
-// and her session outlive the binary, which a second start over the data
-// directory signs in again.
+// signs in with a bearer token, a cookie from the site's origin (without
+// Secure, guarded against cross-origin writes), and an API key; each
+// authenticates the project's route, which the scaffold answers, and me;
+// users-admin, under its own path, over the same store, refuses the user a
+// permission they do not hold; a second user's login taken is a conflict; a
+// signed-out session or revoked API key is refused; per-route @bodyLimit is
+// enforced above and below the 2 MiB default; and the user, her session, and
+// her API key outlive the binary, which a second start over the data
+// directory authenticates again.
 //
 // The test needs cargo, which it skips without, and runs outside -short.
 func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
@@ -622,12 +630,19 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	paths := testpaths.Local(t)
 	repoRoot := testpaths.TempDir(t)
 	f := loadEmbeddedIdentityFixture(t)
+
+	// Load a temporary copy of users-api with apiKeys enabled and two
+	// @bodyLimit operations (1 MiB and 3 MiB) without mutating shared
+	// golden fixtures.
+	f.schemas["users-api"] = loadUsersAPIForEmbeddedBinaryTest(t, f.reg)
+
 	f.build(t, repoRoot, paths, embeddedIdentityOrder...)
 	out := filepath.Join(repoRoot, "schemas", "dist")
 	dir := servergen.EmbeddedDir(out, embeddedIdentityStack, "Desktop")
 
 	// What `stack build` carries: the plan from an empty database to the
-	// schema's model on SQLite, which holds the user model's tables.
+	// schema's model on SQLite, which holds the user model's tables, plus a
+	// site index served on the same origin.
 	outputs, err := registry.ParseOutputs(f.configs["users-db"].Outputs, f.reg)
 	if err != nil {
 		t.Fatal(err)
@@ -647,6 +662,12 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	if err := servergen.WriteEmbeddedCarried(dir, servergen.EmbeddedCarried{
 		Stack: embeddedIdentityStack, Environment: "Desktop",
 		Databases: []servergen.EmbeddedCarriedDatabase{{Service: "users-db", Plans: [][]byte{document}}},
+		Site: []servergen.EmbeddedCarriedFile{{
+			Path:        "index.html",
+			ContentType: servergen.SiteContentType("index.html"),
+			Digest:      "site-v1",
+			Content:     []byte("<html>embedded</html>"),
+		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -662,6 +683,7 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	env := []string{"USERS_API_IDENTITY=" + identityConfig, "USERS_ADMIN_IDENTITY=" + identityConfig}
 	data := filepath.Join(testpaths.TempDir(t), "data")
 	port := freePort(t)
+	origin := "http://127.0.0.1:" + port
 	startBinary := func() (api, admin *started) {
 		t.Helper()
 		log := &syncBuilder{}
@@ -672,7 +694,6 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		origin := "http://127.0.0.1:" + port
 		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			if resp, err := http.Get(origin + "/"); err == nil {
 				_ = resp.Body.Close()
@@ -686,7 +707,36 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 		return &started{cmd: cmd, base: origin + "/api/users-api", out: log}, &started{cmd: cmd, base: origin + "/api/users-admin", out: log}
 	}
 
+	doRequest := func(method, rawURL string, body io.Reader, headers map[string]string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, rawURL, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(raw)
+	}
+
 	api, admin := startBinary()
+
+	// The carried site is served on the binary's own origin.
+	siteResp, siteBody := doRequest(http.MethodGet, origin+"/", nil, nil)
+	if siteResp.StatusCode != http.StatusOK || siteBody != "<html>embedded</html>" {
+		t.Fatalf("GET / = %d %q, want 200 <html>embedded</html>", siteResp.StatusCode, siteBody)
+	}
+
+	// Bearer session authentication and administration permission check.
 	api.expect(t, http.MethodGet, "/api/greeting", http.StatusUnauthorized)
 	api.send(t, http.MethodPost, "/api/auth/register", `{"login": "ada@example.com", "name": "Ada", "password": "ada's password"}`, http.StatusOK, `"token"`)
 	api.send(t, http.MethodPost, "/api/auth/register", `{"login": "ADA@example.com", "name": "Ada too", "password": "another password"}`, http.StatusConflict)
@@ -696,12 +746,377 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 	admin.authorized(t, token, http.MethodGet, "/api/auth/admin/users", http.StatusForbidden, `"code":"forbidden"`)
 	api.authorized(t, token, http.MethodPost, "/api/auth/logout", http.StatusOK, `"data":true`)
 	api.authorized(t, token, http.MethodGet, "/api/auth/me", http.StatusUnauthorized)
+
+	// Cookie sign-in from the site origin on plain loopback HTTP: sets an
+	// HttpOnly non-Secure cookie, authenticates routes, blocks cross-site
+	// mutations, and clears on same-origin logout.
+	cookieLoginResp, cookieLoginBody := doRequest(
+		http.MethodPost,
+		api.base+"/api/auth/login",
+		strings.NewReader(`{"login": "ada@example.com", "password": "ada's password", "session": "cookie"}`),
+		map[string]string{
+			"Content-Type":   "application/json",
+			"Origin":         origin,
+			"Sec-Fetch-Site": "same-origin",
+		},
+	)
+	if cookieLoginResp.StatusCode != http.StatusOK {
+		t.Fatalf("cookie login = %d, want 200: %s", cookieLoginResp.StatusCode, cookieLoginBody)
+	}
+	if strings.Contains(cookieLoginBody, `"token"`) {
+		t.Errorf("cookie login exposed a bearer token: %s", cookieLoginBody)
+	}
+	cookies := cookieLoginResp.Cookies()
+	if len(cookies) == 0 || cookies[0].Value == "" {
+		t.Fatalf("cookie login returned no session cookie: %v", cookieLoginResp.Header.Values("Set-Cookie"))
+	}
+	sessionCookie := cookies[0]
+	if !sessionCookie.HttpOnly || sessionCookie.Secure {
+		t.Errorf("cookie flags = HttpOnly:%v Secure:%v, want HttpOnly:true Secure:false", sessionCookie.HttpOnly, sessionCookie.Secure)
+	}
+	cookieHeader := sessionCookie.Name + "=" + sessionCookie.Value
+
+	meCookieResp, meCookieBody := doRequest(http.MethodGet, api.base+"/api/auth/me", nil, map[string]string{
+		"Cookie": cookieHeader,
+	})
+	if meCookieResp.StatusCode != http.StatusOK || !strings.Contains(meCookieBody, `"login":"ada@example.com"`) {
+		t.Fatalf("cookie GET /api/auth/me = %d %s", meCookieResp.StatusCode, meCookieBody)
+	}
+	greetCookieResp, greetCookieBody := doRequest(http.MethodGet, api.base+"/api/greeting", nil, map[string]string{
+		"Cookie": cookieHeader,
+	})
+	if greetCookieResp.StatusCode != http.StatusNotImplemented || !strings.Contains(greetCookieBody, "greet") {
+		t.Fatalf("cookie GET /api/greeting = %d %s, want 501 greet", greetCookieResp.StatusCode, greetCookieBody)
+	}
+
+	// Cross-origin cookie mutation is refused without revoking the session.
+	crossResp, crossBody := doRequest(http.MethodPost, api.base+"/api/auth/logout", strings.NewReader("{}"), map[string]string{
+		"Content-Type":   "application/json",
+		"Cookie":         cookieHeader,
+		"Origin":         "https://evil.example",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	if crossResp.StatusCode != http.StatusForbidden || !strings.Contains(crossBody, `"code":"cross_origin"`) {
+		t.Fatalf("cross-origin cookie logout = %d %s, want 403 cross_origin", crossResp.StatusCode, crossBody)
+	}
+	stillAliveResp, _ := doRequest(http.MethodGet, api.base+"/api/auth/me", nil, map[string]string{
+		"Cookie": cookieHeader,
+	})
+	if stillAliveResp.StatusCode != http.StatusOK {
+		t.Fatalf("cookie session was revoked by cross-origin request: %d", stillAliveResp.StatusCode)
+	}
+
+	// Same-origin logout revokes the cookie session and clears the cookie.
+	logoutCookieResp, logoutCookieBody := doRequest(http.MethodPost, api.base+"/api/auth/logout", strings.NewReader("{}"), map[string]string{
+		"Content-Type":   "application/json",
+		"Cookie":         cookieHeader,
+		"Origin":         origin,
+		"Sec-Fetch-Site": "same-origin",
+	})
+	if logoutCookieResp.StatusCode != http.StatusOK || !strings.Contains(logoutCookieBody, `"data":true`) {
+		t.Fatalf("same-origin cookie logout = %d %s", logoutCookieResp.StatusCode, logoutCookieBody)
+	}
+	if cleared := logoutCookieResp.Cookies(); len(cleared) == 0 || cleared[0].MaxAge >= 0 {
+		t.Errorf("same-origin cookie logout did not clear cookie: %v", logoutCookieResp.Header.Values("Set-Cookie"))
+	}
+	afterLogoutResp, _ := doRequest(http.MethodGet, api.base+"/api/auth/me", nil, map[string]string{
+		"Cookie": cookieHeader,
+	})
+	if afterLogoutResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked cookie GET /api/auth/me = %d, want 401", afterLogoutResp.StatusCode)
+	}
+
+	// API key authentication: created from a bearer session, accepted on
+	// /api/auth/me and /api/greeting, refused on session-only key routes and
+	// admin routes without the permission.
 	kept := api.login(t, "ada@example.com", "ada's password")
+	createKeyResp, createKeyBody := doRequest(http.MethodPost, api.base+"/api/auth/keys", strings.NewReader(`{"name": "desktop-cli"}`), map[string]string{
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + kept,
+	})
+	if createKeyResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/keys = %d %s", createKeyResp.StatusCode, createKeyBody)
+	}
+	var createdKey struct {
+		Data struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(createKeyBody), &createdKey); err != nil {
+		t.Fatalf("unmarshal created key: %v (%s)", err, createKeyBody)
+	}
+	apiKey, keyID := createdKey.Data.Token, createdKey.Data.ID
+	if apiKey == "" || keyID == "" {
+		t.Fatalf("created key missing token or id: %s", createKeyBody)
+	}
+	api.authorized(t, apiKey, http.MethodGet, "/api/auth/me", http.StatusOK, `"login":"ada@example.com"`)
+	api.authorized(t, apiKey, http.MethodGet, "/api/greeting", http.StatusNotImplemented, "greet")
+	admin.authorized(t, apiKey, http.MethodGet, "/api/auth/admin/users", http.StatusForbidden, `"code":"forbidden"`)
+	apiKeyCreateResp, apiKeyCreateBody := doRequest(http.MethodPost, api.base+"/api/auth/keys", strings.NewReader(`{"name": "nested"}`), map[string]string{
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + apiKey,
+	})
+	if apiKeyCreateResp.StatusCode != http.StatusForbidden || !strings.Contains(apiKeyCreateBody, `"code":"forbidden"`) {
+		t.Fatalf("API key calling session-only POST /api/auth/keys = %d %s, want 403 forbidden", apiKeyCreateResp.StatusCode, apiKeyCreateBody)
+	}
+
+	// Per-route @bodyLimit: 1 MiB route rejects > 1 MiB (both Content-Length
+	// and streamed unknown length); 3 MiB route accepts > 2 MiB and rejects
+	// > 3 MiB.
+	const mib = 1024 * 1024
+	overOneMiB := bytes.Repeat([]byte("a"), mib+1)
+	smallTooBigResp, smallTooBigBody := doRequest(http.MethodPost, api.base+"/api/small", bytes.NewReader(overOneMiB), map[string]string{
+		"Content-Type": "application/json",
+	})
+	if smallTooBigResp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(smallTooBigBody, `"code":"payload_too_large"`) {
+		t.Fatalf("POST /api/small (>1 MiB) = %d %s, want 413 payload_too_large", smallTooBigResp.StatusCode, smallTooBigBody)
+	}
+	// Hide length behind io.NopCloser so http.Client uses chunked encoding and
+	// exercises the streaming to_bytes(body, limit) check.
+	smallStreamResp, smallStreamBody := doRequest(http.MethodPost, api.base+"/api/small", io.NopCloser(bytes.NewReader(overOneMiB)), map[string]string{
+		"Content-Type": "application/json",
+	})
+	if smallStreamResp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(smallStreamBody, `"code":"payload_too_large"`) {
+		t.Fatalf("POST /api/small (streamed >1 MiB) = %d %s, want 413 payload_too_large", smallStreamResp.StatusCode, smallStreamBody)
+	}
+	api.send(t, http.MethodPost, "/api/small", "{}", http.StatusNotImplemented, "small")
+
+	overTwoMiB := bytes.Repeat([]byte("a"), 2*mib+1)
+	largeAcceptedResp, largeAcceptedBody := doRequest(http.MethodPost, api.base+"/api/large", bytes.NewReader(overTwoMiB), map[string]string{
+		"Content-Type": "application/json",
+	})
+	if largeAcceptedResp.StatusCode != http.StatusNotImplemented || !strings.Contains(largeAcceptedBody, "large") {
+		t.Fatalf("POST /api/large (2 MiB + 1 on @bodyLimit(3)) = %d %s, want 501 large", largeAcceptedResp.StatusCode, largeAcceptedBody)
+	}
+	overThreeMiB := bytes.Repeat([]byte("a"), 3*mib+1)
+	largeTooBigResp, largeTooBigBody := doRequest(http.MethodPost, api.base+"/api/large", bytes.NewReader(overThreeMiB), map[string]string{
+		"Content-Type": "application/json",
+	})
+	if largeTooBigResp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(largeTooBigBody, `"code":"payload_too_large"`) {
+		t.Fatalf("POST /api/large (>3 MiB) = %d %s, want 413 payload_too_large", largeTooBigResp.StatusCode, largeTooBigBody)
+	}
+
 	api.stop(t)
 
-	// A second start over the data directory serves what the first wrote.
+	// A second start over the data directory serves what the first wrote:
+	// the bearer session and the API key both outlive the binary, and
+	// revoking the API key refuses it immediately.
 	api, _ = startBinary()
 	api.authorized(t, kept, http.MethodGet, "/api/auth/me", http.StatusOK, `"login":"ada@example.com"`)
+	api.authorized(t, apiKey, http.MethodGet, "/api/auth/me", http.StatusOK, `"login":"ada@example.com"`)
+	api.authorized(t, apiKey, http.MethodGet, "/api/greeting", http.StatusNotImplemented, "greet")
 	api.authorized(t, token, http.MethodGet, "/api/auth/me", http.StatusUnauthorized)
+	api.authorized(t, kept, http.MethodDelete, "/api/auth/keys/"+keyID, http.StatusOK, `"data":true`)
+	api.authorized(t, apiKey, http.MethodGet, "/api/auth/me", http.StatusUnauthorized)
 	api.stop(t)
+}
+
+// loadUsersAPIForEmbeddedBinaryTest copies users-db and users-api into a temp
+// directory, enables apiKeys on Account and adds two @bodyLimit operations
+// (1 MiB and 3 MiB), and loads users-api through the schema loader so route
+// expansion and verification run in full without modifying shared fixtures.
+func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *publicregistry.Registry) *ir.Schema {
+	t.Helper()
+	tmp := t.TempDir()
+	for _, svc := range []string{"users-db", "users-api"} {
+		srcDir := filepath.Join(identityRoot, svc)
+		dstDir := filepath.Join(tmp, svc)
+		if err := filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(srcDir, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dstDir, rel)
+			if info.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, data, 0o644)
+		}); err != nil {
+			t.Fatalf("copy %s: %v", svc, err)
+		}
+	}
+	schemaPath := filepath.Join(tmp, "users-api", "src", "users.schema.yaml")
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(
+		string(raw),
+		"userSessions: { register: true }",
+		"userSessions: { register: true, apiKeys: true }",
+		1,
+	)
+	updated = strings.Replace(
+		updated,
+		"        restPath: greeting\n",
+		"        restPath: greeting\n"+
+			"      - name: small\n"+
+			"        typeRef: { name: Greeting }\n"+
+			"        required: true\n"+
+			"        httpMethod: POST\n"+
+			"        restPath: small\n"+
+			"        middleware: { bodyLimit: 1 }\n"+
+			"      - name: large\n"+
+			"        typeRef: { name: Greeting }\n"+
+			"        required: true\n"+
+			"        httpMethod: POST\n"+
+			"        restPath: large\n"+
+			"        middleware: { bodyLimit: 3 }\n",
+		1,
+	)
+	if err := os.WriteFile(schemaPath, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	schema, _, err := loader.LoadServiceWithConfig(filepath.Join(tmp, "users-api"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load modified users-api: %v", err)
+	}
+	schema.Jobs = nil
+	return schema
+}
+
+// TestEmbeddedCrateWithMemoryStore verifies that an embedded binary wires an
+// enabled memory store with InProcessMemoryStore (no memorystore-redis
+// feature), backs both RateLimits and MemoryStoreConfirmationStore with it,
+// honors MCP_MAX_BODY_BYTES in body_limit, and falls back to
+// DisabledMemoryStore without MemoryStoreConfirmationStore when disabled.
+func TestEmbeddedCrateWithMemoryStore(t *testing.T) {
+	makeInput := func(dir string, disabled []string) servergen.EmbeddedInput {
+		paths := rustFakePaths(dir)
+		paths.MigrateRust = filepath.Join(dir, "runtime", "migrate", "rust")
+		return servergen.EmbeddedInput{
+			Stack:                "shop-stack",
+			Environment:          "Desktop",
+			Dir:                  dir,
+			OutputRoot:           dir,
+			Port:                 4170,
+			DisabledMemoryStores: disabled,
+			Paths:                paths,
+			Servers: []servergen.EmbeddedServerInput{{
+				Name: "Warehouse",
+				APIs: []servergen.RustAPIInput{{
+					Output: &rustrestgen.APIOutput{
+						SchemaName:   "rs-catalog",
+						CrateName:    naming.Default().RustAPICrate("rs-catalog"),
+						HasEnvConfig: true,
+						MCP: &rustrestgen.MCPInfo{
+							Endpoint:        &mcptools.Endpoint{Confirming: []string{"get_entry"}},
+							ConfirmationKey: "MCP_CONFIRMATION_KEY",
+						},
+						Deps: &rustrestgen.DepsInfo{
+							MemoryStores:   []rustrestgen.DepsMemoryStore{{Service: "rs-cache", Field: "rs_cache"}},
+							RateLimitStore: "rs-cache",
+						},
+					},
+					Routes: &apigen.APIOutput{SchemaName: "rs-catalog"},
+					Config: &envgen.ConfigOutput{
+						SchemaName: "rs-catalog",
+						Fields:     []envgen.ConfigField{{Key: "MCP_CONFIRMATION_KEY", Secret: true}},
+						Derived: []envgen.DerivedField{
+							{Key: "RS_CACHE_MEMORY_STORE", Kind: ir.EdgeMemoryStore, Service: "rs-cache"},
+						},
+					},
+					Implementation: servergen.RustImplementation{
+						Crate: "rs-catalog-implementation",
+						Lib:   "rs_catalog_implementation",
+					},
+				}},
+			}},
+		}
+	}
+
+	t.Run("enabled runs InProcessMemoryStore", func(t *testing.T) {
+		dir := t.TempDir()
+		c, err := servergen.PlanEmbedded(makeInput(dir, nil))
+		if err != nil {
+			t.Fatalf("PlanEmbedded: %v", err)
+		}
+		if err := servergen.WriteEmbedded(c, dir); err != nil {
+			t.Fatal(err)
+		}
+		manifestBytes, err := os.ReadFile(filepath.Join(dir, servergen.RustManifestFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(manifestBytes), "memorystore-redis") {
+			t.Errorf("embedded Cargo.toml should not enable memorystore-redis:\n%s", manifestBytes)
+		}
+		libBytes, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(servergen.EmbeddedLibFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lib := string(libBytes)
+		for _, want := range []string{
+			"use superschematic_http_runtime::mcp::{\n    EndpointOptions, MemoryStoreConfirmationStore, MCP_MAX_BODY_BYTES, MCP_PATH,\n};",
+			"use superschematic_http_runtime::memorystore::{InProcessMemoryStore, MemoryStore};",
+			`Arc::new(InProcessMemoryStore::new("rs-cache"));`,
+			`rate_limits: RateLimits::with_store("rs-catalog", Arc::clone(&rs_cache_store)),`,
+			`.with_confirmation_key(rs_catalog_config.mcp_confirmation_key.as_str())`,
+			`.with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(`,
+			`if subpath == MCP_PATH {`,
+			`return MCP_MAX_BODY_BYTES;`,
+			`rs_catalog_api::operations::ALL,`,
+		} {
+			if !strings.Contains(lib, want) {
+				t.Errorf("lib.rs missing %q:\n%s", want, lib)
+			}
+		}
+		if strings.Contains(lib, "DisabledMemoryStore") {
+			t.Errorf("lib.rs should not mention DisabledMemoryStore when store is enabled:\n%s", lib)
+		}
+		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+			for _, file := range []string{servergen.EmbeddedLibFile, servergen.RustMainFile} {
+				source := filepath.Join(dir, filepath.FromSlash(file))
+				if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
+					t.Errorf("rustfmt lays out %s otherwise: %v\n%s", source, err, diff)
+				}
+			}
+		}
+	})
+
+	t.Run("disabled uses DisabledMemoryStore without confirmation store", func(t *testing.T) {
+		dir := t.TempDir()
+		c, err := servergen.PlanEmbedded(makeInput(dir, []string{"rs-cache"}))
+		if err != nil {
+			t.Fatalf("PlanEmbedded: %v", err)
+		}
+		if err := servergen.WriteEmbedded(c, dir); err != nil {
+			t.Fatal(err)
+		}
+		libBytes, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(servergen.EmbeddedLibFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lib := string(libBytes)
+		for _, want := range []string{
+			"use superschematic_http_runtime::memorystore::{DisabledMemoryStore, MemoryStore};",
+			`Arc::new(DisabledMemoryStore::new("rs-cache"));`,
+			`.with_confirmation_key(rs_catalog_config.mcp_confirmation_key.as_str())`,
+		} {
+			if !strings.Contains(lib, want) {
+				t.Errorf("lib.rs missing %q:\n%s", want, lib)
+			}
+		}
+		for _, forbid := range []string{"InProcessMemoryStore", "MemoryStoreConfirmationStore"} {
+			if strings.Contains(lib, forbid) {
+				t.Errorf("lib.rs should not contain %q when store is disabled:\n%s", forbid, lib)
+			}
+		}
+		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
+			for _, file := range []string{servergen.EmbeddedLibFile, servergen.RustMainFile} {
+				source := filepath.Join(dir, filepath.FromSlash(file))
+				if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
+					t.Errorf("rustfmt lays out %s otherwise: %v\n%s", source, err, diff)
+				}
+			}
+		}
+	})
 }

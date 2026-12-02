@@ -27,7 +27,7 @@
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-{{- if or .AnyIdentity .AnyServiceAuth .Buckets $api.Wiring $api.CallerProviders }}
+{{- if or .AnyIdentity .AnyServiceAuth .Buckets .Files .MemoryStores $api.Wiring $api.CallerProviders }}
 use std::sync::Arc;
 {{- end }}
 {{ range .RuntimeUses }}
@@ -103,6 +103,25 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Files }}
+
+    // One open file per database on SQLite (D116): a write waits its turn on
+    // the file's one writing connection.
+{{- range .Files }}
+{{ rustLetCall .Var "open_file" "?" (rustString .Service) (rustString .Field) (printf "&%s" .From) }}
+{{- end }}
+{{- range .Files }}
+{{- if .Store }}
+
+    // The identity store of the user model in {{ .Service }} (D50, D116), on a
+    // connection of its own to the file.
+    let {{ .Store }}: Arc<dyn Store> = Arc::new(
+        {{ .StoreAPI }}::identity::store_on_file(&{{ .Var }})
+            .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+    );
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if .Clients }}
 
     // One client per API called.
@@ -116,6 +135,14 @@ async fn run() -> Result<(), Failure> {
     // connection names (D54). Opening makes no request.
 {{- range .Buckets }}
 {{ rustLetCall .Var "open_bucket" "?" (rustString .Service) (rustString .Field) (printf "&%s" .From) }}
+{{- end }}
+{{- end }}
+{{- if .MemoryStores }}
+
+    // One memory store per MemoryStore service (D75): disabled while its field
+    // is unset or its connection refused, so each call takes its fallback path.
+{{- range .MemoryStores }}
+{{ .OpenLet }}
 {{- end }}
 {{- end }}
 
@@ -138,6 +165,9 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- range $api.Buckets }}
 {{ .Init "        " true }}
+{{- end }}
+{{- range $api.MemoryStores }}
+        {{ .Field }}: Arc::clone(&{{ .Store.Var }}),
 {{- end }}
 {{- range $api.WiredFields }}
 {{ . }}
@@ -189,9 +219,15 @@ async fn run() -> Result<(), Failure> {
         deps: {{ $api.Deps }},
         implementations: {{ $api.Implementations }},
         addr: SocketAddr::from(([0, 0, 0, 0], port)),
+        mcp_confirmation_key: {{ if $api.MCPConfirmationKey }}Some({{ $api.MCPConfirmationKey }}.clone()){{ else }}None{{ end }},
     };
     tracing::info!(app = APP, api = API, addr = %parts.addr, "app starting");
     let served = {{ .App.Alias }}::serve(parts).await;
+{{- range .MemoryStores }}
+    if let Err(err) = {{ .Var }}.close().await {
+        tracing::warn!(error = %err, store = {{ rustString .Service }}, "close memory store");
+    }
+{{- end }}
     if let Err(err) = served {
         return Err(format!("app {APP} of {API}: {err}").into());
     }

@@ -3,22 +3,40 @@
 
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -80,6 +98,7 @@ pub struct RouterState {
 /// (outputs.api.mcp, D81, D116): its visible @mcp tools, behind the routes'
 /// auth gate, each call a request to its operation's route, answered by
 /// these routes as the caller the endpoint's request authenticated.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -92,6 +111,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 ///
 /// The MCP endpoint takes `options.mcp`: its server info, its own rate
 /// limit and timeout, and the key and the store of its confirmations.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -237,7 +257,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -271,6 +291,24 @@ impl NoteBacklinksArgs {
     }
 }
 
+async fn run_note_backlinks(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteBacklinksArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's backlinks (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_backlinks(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_backlinks(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -324,15 +362,83 @@ async fn handle_note_backlinks(
     {
         return response;
     }
-    // Note's backlinks (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_backlinks(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_backlinks(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_backlinks(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("backlinks"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_note_backlinks(&path_params, &query) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/note/{id}/backlinks".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.backlinks",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_backlinks(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.attachments in the order the TypeScript
@@ -354,6 +460,24 @@ impl NoteAttachmentsArgs {
     }
 }
 
+async fn run_note_attachments(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteAttachmentsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's attachments (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_attachments(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_attachments(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -407,15 +531,83 @@ async fn handle_note_attachments(
     {
         return response;
     }
-    // Note's attachments (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_attachments(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_attachments(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_attachments(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("attachments"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_note_attachments(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/note/{id}/files".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.attachments",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_attachments(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.beginUpload in the order the TypeScript
@@ -439,6 +631,24 @@ impl NoteBeginUploadArgs {
     }
 }
 
+async fn run_note_begin_upload(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteBeginUploadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's beginUpload (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_begin_upload(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_begin_upload(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -504,15 +714,91 @@ async fn handle_note_begin_upload(
     {
         return response;
     }
-    // Note's beginUpload (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_begin_upload(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_begin_upload(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_begin_upload(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &["notes.upload"],
+        Some("beginUpload"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_note_begin_upload(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.beginUpload",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_begin_upload(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.download in the order the TypeScript
@@ -536,6 +822,24 @@ impl NoteDownloadArgs {
     }
 }
 
+async fn run_note_download(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteDownloadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's download (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_download(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_download(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -589,15 +893,83 @@ async fn handle_note_download(
     {
         return response;
     }
-    // Note's download (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_download(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_download(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_download(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("download"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_note_download(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/note/{id}/files/{file}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.download",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_download(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.captionAttachment in the order the TypeScript
@@ -623,6 +995,24 @@ impl NoteCaptionAttachmentArgs {
     }
 }
 
+async fn run_note_caption_attachment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteCaptionAttachmentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's captionAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_caption_attachment(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_caption_attachment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -688,15 +1078,91 @@ async fn handle_note_caption_attachment(
     {
         return response;
     }
-    // Note's captionAttachment (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_caption_attachment(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_caption_attachment(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_caption_attachment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("captionAttachment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_note_caption_attachment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("patch"), "/api/note/{id}/files/{file}/caption".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.captionAttachment",
+                method: "PATCH",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_caption_attachment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.completeUpload in the order the TypeScript
@@ -720,6 +1186,24 @@ impl NoteCompleteUploadArgs {
     }
 }
 
+async fn run_note_complete_upload(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteCompleteUploadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's completeUpload (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_complete_upload(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_complete_upload(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -773,15 +1257,83 @@ async fn handle_note_complete_upload(
     {
         return response;
     }
-    // Note's completeUpload (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_complete_upload(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_complete_upload(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_complete_upload(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("completeUpload"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_note_complete_upload(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files/{file}/complete".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.completeUpload",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_complete_upload(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.fileAttachment in the order the TypeScript
@@ -807,6 +1359,24 @@ impl NoteFileAttachmentArgs {
     }
 }
 
+async fn run_note_file_attachment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteFileAttachmentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's fileAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_file_attachment(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_file_attachment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -872,15 +1442,91 @@ async fn handle_note_file_attachment(
     {
         return response;
     }
-    // Note's fileAttachment (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_file_attachment(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_file_attachment(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_file_attachment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("fileAttachment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_note_file_attachment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/files/{file}/file".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.fileAttachment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_file_attachment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.references in the order the TypeScript
@@ -902,6 +1548,24 @@ impl NoteReferencesArgs {
     }
 }
 
+async fn run_note_references(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteReferencesArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's references (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_references(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_references(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -955,15 +1619,83 @@ async fn handle_note_references(
     {
         return response;
     }
-    // Note's references (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_references(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_references(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_references(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("references"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_note_references(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/note/{id}/references".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.references",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_references(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.addReference in the order the TypeScript
@@ -987,6 +1719,24 @@ impl NoteAddReferenceArgs {
     }
 }
 
+async fn run_note_add_reference(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteAddReferenceArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's addReference (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_add_reference(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_add_reference(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1052,15 +1802,91 @@ async fn handle_note_add_reference(
     {
         return response;
     }
-    // Note's addReference (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_add_reference(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_add_reference(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_add_reference(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("addReference"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_note_add_reference(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.addReference",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_add_reference(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of note.removeReference in the order the TypeScript
@@ -1084,6 +1910,24 @@ impl NoteRemoveReferenceArgs {
     }
 }
 
+async fn run_note_remove_reference(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: NoteRemoveReferenceArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Note's removeReference (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::note_remove_reference(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_note_remove_reference(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1149,15 +1993,91 @@ async fn handle_note_remove_reference(
     {
         return response;
     }
-    // Note's removeReference (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::note_remove_reference(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_note_remove_reference(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_note_remove_reference(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("removeReference"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_note_remove_reference(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/note/{id}/references/remove".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "note.removeReference",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_note_remove_reference(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.backlinks in the order the TypeScript
@@ -1181,6 +2101,24 @@ impl TicketBacklinksArgs {
     }
 }
 
+async fn run_ticket_backlinks(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketBacklinksArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's backlinks (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_backlinks(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_backlinks(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1234,15 +2172,83 @@ async fn handle_ticket_backlinks(
     {
         return response;
     }
-    // Ticket's backlinks (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_backlinks(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_backlinks(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_backlinks(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("backlinks"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_backlinks(&path_params, &query) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/backlinks".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.backlinks",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_backlinks(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.attachments in the order the TypeScript
@@ -1264,6 +2270,24 @@ impl TicketAttachmentsArgs {
     }
 }
 
+async fn run_ticket_attachments(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketAttachmentsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's attachments (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_attachments(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_attachments(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1317,15 +2341,83 @@ async fn handle_ticket_attachments(
     {
         return response;
     }
-    // Ticket's attachments (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_attachments(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_attachments(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_attachments(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("attachments"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_attachments(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/files".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.attachments",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_attachments(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.beginUpload in the order the TypeScript
@@ -1349,6 +2441,24 @@ impl TicketBeginUploadArgs {
     }
 }
 
+async fn run_ticket_begin_upload(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketBeginUploadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's beginUpload (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_begin_upload(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_begin_upload(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1414,15 +2524,91 @@ async fn handle_ticket_begin_upload(
     {
         return response;
     }
-    // Ticket's beginUpload (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_begin_upload(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_begin_upload(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_begin_upload(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("beginUpload"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_begin_upload(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.beginUpload",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_begin_upload(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.removeAttachment in the order the TypeScript
@@ -1446,6 +2632,24 @@ impl TicketRemoveAttachmentArgs {
     }
 }
 
+async fn run_ticket_remove_attachment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketRemoveAttachmentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's removeAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_remove_attachment(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_remove_attachment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1499,15 +2703,83 @@ async fn handle_ticket_remove_attachment(
     {
         return response;
     }
-    // Ticket's removeAttachment (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_remove_attachment(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_remove_attachment(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_remove_attachment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("removeAttachment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_remove_attachment(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("delete"), "/api/ticket/{id}/files/{file}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.removeAttachment",
+                method: "DELETE",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_remove_attachment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.download in the order the TypeScript
@@ -1531,6 +2803,24 @@ impl TicketDownloadArgs {
     }
 }
 
+async fn run_ticket_download(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketDownloadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's download (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_download(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_download(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1584,15 +2874,83 @@ async fn handle_ticket_download(
     {
         return response;
     }
-    // Ticket's download (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_download(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_download(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_download(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("download"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_download(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/files/{file}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.download",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_download(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.captionAttachment in the order the TypeScript
@@ -1618,6 +2976,24 @@ impl TicketCaptionAttachmentArgs {
     }
 }
 
+async fn run_ticket_caption_attachment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCaptionAttachmentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's captionAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_caption_attachment(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_caption_attachment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1683,15 +3059,91 @@ async fn handle_ticket_caption_attachment(
     {
         return response;
     }
-    // Ticket's captionAttachment (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_caption_attachment(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_caption_attachment(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_caption_attachment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("captionAttachment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_caption_attachment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("patch"), "/api/ticket/{id}/files/{file}/caption".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.captionAttachment",
+                method: "PATCH",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_caption_attachment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.completeUpload in the order the TypeScript
@@ -1715,6 +3167,24 @@ impl TicketCompleteUploadArgs {
     }
 }
 
+async fn run_ticket_complete_upload(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCompleteUploadArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's completeUpload (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_complete_upload(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_complete_upload(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1768,15 +3238,83 @@ async fn handle_ticket_complete_upload(
     {
         return response;
     }
-    // Ticket's completeUpload (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_complete_upload(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_complete_upload(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_complete_upload(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("completeUpload"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_complete_upload(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files/{file}/complete".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.completeUpload",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_complete_upload(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.fileAttachment in the order the TypeScript
@@ -1802,6 +3340,24 @@ impl TicketFileAttachmentArgs {
     }
 }
 
+async fn run_ticket_file_attachment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketFileAttachmentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's fileAttachment (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_file_attachment(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_file_attachment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1867,15 +3423,91 @@ async fn handle_ticket_file_attachment(
     {
         return response;
     }
-    // Ticket's fileAttachment (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_file_attachment(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_file_attachment(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_file_attachment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("fileAttachment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_file_attachment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/files/{file}/file".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.fileAttachment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_file_attachment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.references in the order the TypeScript
@@ -1897,6 +3529,24 @@ impl TicketReferencesArgs {
     }
 }
 
+async fn run_ticket_references(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketReferencesArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's references (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_references(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_references(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1950,15 +3600,83 @@ async fn handle_ticket_references(
     {
         return response;
     }
-    // Ticket's references (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_references(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_references(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_references(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("references"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_references(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/references".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.references",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_references(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.addReference in the order the TypeScript
@@ -1982,6 +3700,24 @@ impl TicketAddReferenceArgs {
     }
 }
 
+async fn run_ticket_add_reference(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketAddReferenceArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's addReference (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_add_reference(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_add_reference(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2047,15 +3783,91 @@ async fn handle_ticket_add_reference(
     {
         return response;
     }
-    // Ticket's addReference (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_add_reference(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_add_reference(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_add_reference(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("addReference"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_add_reference(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.addReference",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_add_reference(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.removeReference in the order the TypeScript
@@ -2079,6 +3891,24 @@ impl TicketRemoveReferenceArgs {
     }
 }
 
+async fn run_ticket_remove_reference(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketRemoveReferenceArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's removeReference (#723): run through the references and
+    // attachments of fixture-references-db's repositories, as the request's caller.
+    let result = crate::rowfeatures::ticket_remove_reference(
+        &state.implementations.row_features,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_remove_reference(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2144,15 +3974,91 @@ async fn handle_ticket_remove_reference(
     {
         return response;
     }
-    // Ticket's removeReference (#723): run through the references and
-    // attachments of fixture-references-db's repositories, as the request's caller.
-    let result = crate::rowfeatures::ticket_remove_reference(
-        &state.implementations.row_features,
-        ctx.principal.clone(),
+    run_ticket_remove_reference(
+        state.as_ref(),
+        ctx,
         args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_remove_reference(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("removeReference"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_ticket_remove_reference(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/references/remove".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.removeReference",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_remove_reference(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of ticket.getTicket in the order the TypeScript
@@ -2174,6 +4080,21 @@ impl TicketGetTicketArgs {
     }
 }
 
+async fn run_ticket_get_ticket(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketGetTicketArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    let result = state
+        .implementations
+        .ticket
+        .get_ticket(ctx, args)
+        .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_ticket_get_ticket(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -2227,12 +4148,184 @@ async fn handle_ticket_get_ticket(
     {
         return response;
     }
-    let result = state
-        .implementations
-        .ticket
-        .get_ticket(ctx, args)
-        .await;
-    operation_response(result, request_id.as_deref())
+    run_ticket_get_ticket(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_get_ticket(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("getTicket"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_get_ticket(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tickets/{id}".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket.getTicket",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_get_ticket(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+    Op13,
+    Op14,
+    Op15,
+    Op16,
+    Op17,
+    Op18,
+    Op19,
+    Op20,
+    Op21,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("GET", "/api/note/{id}/backlinks", DirectRoute::Op0),
+    ("GET", "/api/note/{id}/files", DirectRoute::Op1),
+    ("POST", "/api/note/{id}/files", DirectRoute::Op2),
+    ("GET", "/api/note/{id}/files/{file}", DirectRoute::Op3),
+    ("PATCH", "/api/note/{id}/files/{file}/caption", DirectRoute::Op4),
+    ("POST", "/api/note/{id}/files/{file}/complete", DirectRoute::Op5),
+    ("POST", "/api/note/{id}/files/{file}/file", DirectRoute::Op6),
+    ("GET", "/api/note/{id}/references", DirectRoute::Op7),
+    ("POST", "/api/note/{id}/references", DirectRoute::Op8),
+    ("POST", "/api/note/{id}/references/remove", DirectRoute::Op9),
+    ("GET", "/api/ticket/{id}/backlinks", DirectRoute::Op10),
+    ("GET", "/api/ticket/{id}/files", DirectRoute::Op11),
+    ("POST", "/api/ticket/{id}/files", DirectRoute::Op12),
+    ("DELETE", "/api/ticket/{id}/files/{file}", DirectRoute::Op13),
+    ("GET", "/api/ticket/{id}/files/{file}", DirectRoute::Op14),
+    ("PATCH", "/api/ticket/{id}/files/{file}/caption", DirectRoute::Op15),
+    ("POST", "/api/ticket/{id}/files/{file}/complete", DirectRoute::Op16),
+    ("POST", "/api/ticket/{id}/files/{file}/file", DirectRoute::Op17),
+    ("GET", "/api/ticket/{id}/references", DirectRoute::Op18),
+    ("POST", "/api/ticket/{id}/references", DirectRoute::Op19),
+    ("POST", "/api/ticket/{id}/references/remove", DirectRoute::Op20),
+    ("GET", "/api/tickets/{id}", DirectRoute::Op21),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_note_backlinks(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_note_attachments(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_note_begin_upload(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_note_download(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_note_caption_attachment(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_note_complete_upload(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_note_file_attachment(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_note_references(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_note_add_reference(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_note_remove_reference(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_ticket_backlinks(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_ticket_attachments(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_ticket_begin_upload(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_ticket_remove_attachment(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_ticket_download(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_ticket_caption_attachment(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_ticket_complete_upload(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_ticket_file_attachment(Arc::clone(state), request, params).await,
+            DirectRoute::Op18 => dispatch_ticket_references(Arc::clone(state), request, params).await,
+            DirectRoute::Op19 => dispatch_ticket_add_reference(Arc::clone(state), request, params).await,
+            DirectRoute::Op20 => dispatch_ticket_remove_reference(Arc::clone(state), request, params).await,
+            DirectRoute::Op21 => dispatch_ticket_get_ticket(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -2241,8 +4334,8 @@ async fn handle_ticket_get_ticket(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -2256,7 +4349,9 @@ async fn handle_ticket_get_ticket(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
+    mcp: Arc<superschematic_http_runtime::mcp::DirectEndpoint>,
 }
 
 impl Api {
@@ -2278,9 +4373,32 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
+        let mcp = mcp::direct_endpoint(&state, &options);
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
+            mcp,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-references-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        if request.uri().path() == superschematic_http_runtime::mcp::MCP_PATH {
+            return self.mcp.handle(request).await;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
@@ -2288,8 +4406,8 @@ impl Api {
     /// endpoint's transport is the stateless one, and its answer is bytes.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

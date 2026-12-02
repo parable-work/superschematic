@@ -28,7 +28,7 @@
 //! the runtime stays free of them: the generated code passes what it read
 //! of them as JSON, and names a refusal by the engine's code of it.
 
-use axum::http::StatusCode;
+use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 

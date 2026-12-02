@@ -145,6 +145,9 @@ pub struct TableRequest {
     pub filter: Values,
     /// A list's page.
     pub page: Option<PageRequest>,
+    /// The calling service, when the route verified one (D37). When no end-user
+    /// principal is present, it stands in for the caller in behavior commands.
+    pub service_caller: Option<crate::ServiceCaller>,
 }
 
 impl TableRequest {
@@ -212,6 +215,16 @@ pub fn acting(principal: Option<&Principal>) -> Option<String> {
         .map(|principal| principal.subject.as_str())
         .filter(|subject| parse_uuid(subject).is_some())
         .map(str::to_owned)
+}
+
+/// The behavior caller a table operation runs as: the route's principal when
+/// present, else a calling service standing in for an end user (D37), else no
+/// one.
+pub fn caller(
+    principal: Option<&Principal>,
+    service_caller: Option<&crate::ServiceCaller>,
+) -> super::Caller {
+    super::Caller::of_request(principal, service_caller)
 }
 
 /// A create's or an update's body as its handler reads it: each member

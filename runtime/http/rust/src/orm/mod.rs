@@ -380,6 +380,10 @@ pub struct Table {
     /// The search column, qualified, of a table with search fields (D62).
     #[serde(default)]
     pub search: Option<String>,
+    /// A projection's search probe over its source table (D99): holds the
+    /// view's rows to those whose source row matches the search words.
+    #[serde(default)]
+    pub search_probe: Option<String>,
     /// The unique keys by name, their fields joined by `,`.
     #[serde(default)]
     pub unique_keys: BTreeMap<String, UniqueKey>,
@@ -1543,6 +1547,31 @@ impl Caller {
             assurance: principal.assurance.clone(),
             channel: None,
         }
+    }
+
+    /// A calling service standing in for an end user (D37), which holds no
+    /// permission.
+    pub fn standing_in(subject: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            stands_in: true,
+            ..Self::default()
+        }
+    }
+
+    /// The caller of a route: the principal when present, else a calling
+    /// service standing in for an end user (D37), else no one.
+    pub fn of_request(
+        principal: Option<&crate::auth::Principal>,
+        service_caller: Option<&crate::ServiceCaller>,
+    ) -> Self {
+        if principal.is_some() {
+            return Self::of(principal);
+        }
+        if let Some(service) = service_caller {
+            return Self::standing_in(service.deployable.clone());
+        }
+        Self::default()
     }
 }
 

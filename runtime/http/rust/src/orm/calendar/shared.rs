@@ -11,24 +11,35 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+#[cfg(feature = "server")]
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+#[cfg(feature = "server")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "server")]
 use axum::Json;
+#[cfg(feature = "server")]
 use http::{header, Method, StatusCode};
-use serde_json::{json, Map, Value};
+#[cfg(feature = "server")]
+use serde_json::Map;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::access::{IssueGrant, IssuedGrant, GRANT_TOKEN_PREFIX};
-use crate::auth::{Authenticator, Credential, CredentialKind, Principal, PrincipalKind};
+#[cfg(feature = "server")]
+use crate::auth::Authenticator;
+use crate::auth::{Credential, CredentialKind, Principal, PrincipalKind};
 use crate::orm::{
     Bound, Definition, Error, FindOptions, Marks, OrderBy, Values, ACCESS_GRANTS, ACCESS_ROLES,
 };
+#[cfg(feature = "server")]
 use crate::response::error_response;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
+#[cfg(feature = "server")]
 use crate::ApiError;
 
+#[cfg(feature = "server")]
 pub(super) const DAY_MILLIS: i64 = 86_400_000;
 
 /// What the calendar reads and writes through: a dialect's repositories,
@@ -44,6 +55,7 @@ pub(super) trait CalendarHost: Sized {
     /// The host kept to what `principal` sees (D156), its session kept.
     fn reading_as(&self, principal: Option<&Principal>) -> Result<Self, Error>;
     /// The host acting as `principal` and kept to what it sees.
+    #[cfg(feature = "server")]
     fn acting_as(&self, principal: &Principal) -> Result<Self, Error>;
     /// The rows of the table type `table` `filter` finds, as the host's
     /// reader sees them, through the table's repository.
@@ -573,6 +585,7 @@ pub(super) async fn feed_of_in<H: CalendarHost>(
 // ---- the routes ----
 
 /// What the routes of either dialect serve with beside their database.
+#[cfg(feature = "server")]
 pub(super) struct Settings<'a> {
     pub(super) authenticator: &'a Arc<dyn Authenticator>,
     pub(super) base: Option<&'a str>,
@@ -582,6 +595,7 @@ pub(super) struct Settings<'a> {
     pub(super) now: Option<&'a Arc<dyn Fn() -> SystemTime + Send + Sync>>,
 }
 
+#[cfg(feature = "server")]
 impl Settings<'_> {
     pub(super) fn base(&self) -> String {
         self.base
@@ -597,6 +611,7 @@ impl Settings<'_> {
 
 /// The router of the calendar's routes under `base`, each request served
 /// by `serve`.
+#[cfg(feature = "server")]
 pub(super) fn router<S: Clone + Send + Sync + 'static>(
     base: &str,
     state: S,
@@ -613,6 +628,7 @@ pub(super) fn router<S: Clone + Send + Sync + 'static>(
         .with_state(state)
 }
 
+#[cfg(feature = "server")]
 fn millis(at: SystemTime) -> i64 {
     match at.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(since) => i64::try_from(since.as_millis()).unwrap_or(i64::MAX),
@@ -620,6 +636,7 @@ fn millis(at: SystemTime) -> i64 {
     }
 }
 
+#[cfg(feature = "server")]
 pub(super) fn problem(status: StatusCode, detail: &str) -> Response {
     error_response(ApiError::new(
         status,
@@ -628,6 +645,7 @@ pub(super) fn problem(status: StatusCode, detail: &str) -> Response {
     ))
 }
 
+#[cfg(feature = "server")]
 fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
     query
         .unwrap_or_default()
@@ -641,6 +659,7 @@ fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
 }
 
 /// A URL component's percent-decoded text, `+` a space.
+#[cfg(feature = "server")]
 fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -667,6 +686,7 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(feature = "server")]
 fn feed_answer(base: &str, issued: &IssuedCalendarFeed) -> Value {
     json!({
         "data": {
@@ -681,6 +701,7 @@ fn feed_answer(base: &str, issued: &IssuedCalendarFeed) -> Value {
 /// What a request of the routes asks, read before the database is: a
 /// feed's fetch, a caller's read or a feed of its own to issue, rotate or
 /// revoke, or the answer of one refused already.
+#[cfg(feature = "server")]
 pub(super) enum Call {
     Feed(String),
     Read(Box<Principal>, CalendarRead),
@@ -690,6 +711,7 @@ pub(super) enum Call {
     Answer(Response),
 }
 
+#[cfg(feature = "server")]
 impl Call {
     /// Whether the call writes: a feed's issue, rotation or revocation.
     #[cfg(feature = "sqlite")]
@@ -701,6 +723,7 @@ impl Call {
 /// The call a request makes of the routes: a feed's token is read from
 /// its path, with no header; any other request is its caller's, whom the
 /// authenticator establishes.
+#[cfg(feature = "server")]
 pub(super) async fn call_of(
     settings: &Settings<'_>,
     request: axum::extract::Request,
@@ -832,6 +855,7 @@ pub(super) async fn call_of(
 
 /// Answers `call` through `host`, the repositories of the database as no
 /// one.
+#[cfg(feature = "server")]
 pub(super) async fn answer<H: CalendarHost>(
     settings: &Settings<'_>,
     host: H,

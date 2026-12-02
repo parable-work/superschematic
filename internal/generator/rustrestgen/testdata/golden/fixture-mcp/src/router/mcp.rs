@@ -15,8 +15,12 @@
 #![allow(unused_imports, unused_variables)]
 
 use super::*;
+#[cfg(feature = "server")]
 use superschematic_http_runtime::mcp::{reached, Mount};
-use superschematic_http_runtime::{Authenticator, RouteControls};
+use superschematic_http_runtime::mcp::{reached_bytes, BytesHandler, DirectEndpoint, DirectMount};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::RouteControls;
+use superschematic_http_runtime::Authenticator;
 
 /// The API's tools, as JSON: the table the runtime's `Mount` reads, each
 /// tool naming its operation as `operations::ALL` does.
@@ -312,6 +316,43 @@ pub const TOOLS: &str = r#"[
   }
 ]"#;
 
+/// The direct, hostless MCP endpoint for `Api::handle` (D116): dispatches
+/// tool calls through `handle_routes` without axum.
+///
+/// # Panics
+///
+/// When the runtime refuses the mount: `options.mcp.confirmation_key` is
+/// absent or shorter than 32 bytes, and update_order
+/// runs only once the person confirms the call (D93).
+pub(super) fn direct_endpoint(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+) -> Arc<DirectEndpoint> {
+    let route_state = Arc::clone(state);
+    let route_options = options.clone();
+    let routes: BytesHandler = Arc::new(move |request| {
+        let route_state = Arc::clone(&route_state);
+        let route_options = route_options.clone();
+        Box::pin(async move { handle_routes(&route_state, &route_options, request).await })
+    });
+    let mount = DirectMount {
+        api: "fixture-mcp",
+        version: &options.openapi_version,
+        requires_auth: false,
+        tools: TOOLS,
+        operations: crate::operations::ALL,
+        routes,
+        checks: Some(direct_checks(Arc::clone(state))),
+        manual_routes: false,
+        authenticator: None,
+        service_authenticator: None,
+    };
+    match mount.build(&options.mcp) {
+        Ok(endpoint) => Arc::new(endpoint),
+        Err(message) => panic!("{message}"),
+    }
+}
+
 /// The router of the API's MCP endpoint, over `routes`, the router's own
 /// routes, which a call of a tool is a request to.
 ///
@@ -320,6 +361,7 @@ pub const TOOLS: &str = r#"[
 /// When the runtime refuses the mount: `options.mcp.confirmation_key` is
 /// absent or shorter than 32 bytes, and update_order
 /// runs only once the person confirms the call (D93).
+#[cfg(feature = "server")]
 pub(super) fn endpoint(
     routes: &Router,
     state: &Arc<RouterState>,
@@ -345,6 +387,160 @@ pub(super) fn endpoint(
     }
 }
 
+fn direct_checks(state: Arc<RouterState>) -> BytesHandler {
+    Arc::new(move |request| {
+        let state = Arc::clone(&state);
+        Box::pin(async move { handle_direct_check(state, request).await })
+    })
+}
+
+async fn handle_direct_check(
+    state: Arc<RouterState>,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => {
+                direct_check_order_list_orders(Arc::clone(&state), request, params).await
+            }
+            DirectRoute::Op1 => {
+                direct_check_order_export_orders(Arc::clone(&state), request, params).await
+            }
+            DirectRoute::Op2 => {
+                direct_check_order_delete_order(Arc::clone(&state), request, params).await
+            }
+            DirectRoute::Op3 => {
+                direct_check_order_get_order(Arc::clone(&state), request, params).await
+            }
+            DirectRoute::Op4 => {
+                direct_check_order_update_order(Arc::clone(&state), request, params).await
+            }
+            DirectRoute::Op5 => {
+                direct_check_order_open_return(Arc::clone(&state), request, params).await
+            }
+        },
+        RouteMatch::MethodNotAllowed { .. } | RouteMatch::NotFound => reached_bytes(),
+    };
+    stamp_request_id(response, &request_id)
+}
+
+async fn direct_check_order_list_orders(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Err(err) = decode_order_list_orders(&query) {
+        return error_bytes_response(err);
+    }
+    reached_bytes()
+}
+
+async fn direct_check_order_export_orders(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    reached_bytes()
+}
+
+async fn direct_check_order_delete_order(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let path_params = match decode_path_captures(parts.uri.path(), raw_params) {
+        Ok(path_params) => path_params,
+        Err(err) => return error_bytes_response(err),
+    };
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Err(err) = decode_order_delete_order(&path_params) {
+        return error_bytes_response(err);
+    }
+    reached_bytes()
+}
+
+async fn direct_check_order_get_order(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let path_params = match decode_path_captures(parts.uri.path(), raw_params) {
+        Ok(path_params) => path_params,
+        Err(err) => return error_bytes_response(err),
+    };
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Err(err) = decode_order_get_order(&path_params) {
+        return error_bytes_response(err);
+    }
+    reached_bytes()
+}
+
+async fn direct_check_order_update_order(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let path_params = match decode_path_captures(parts.uri.path(), raw_params) {
+        Ok(path_params) => path_params,
+        Err(err) => return error_bytes_response(err),
+    };
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    let body = match json_body_bytes(&body) {
+        Ok(body) => body,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Err(err) = decode_order_update_order(&path_params, body) {
+        return error_bytes_response(err);
+    }
+    reached_bytes()
+}
+
+async fn direct_check_order_open_return(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let query = match query_values_from_uri(&parts.uri) {
+        Ok(query) => query,
+        Err(err) => return error_bytes_response(err),
+    };
+    let body = match json_body_bytes(&body) {
+        Ok(body) => body,
+        Err(err) => return error_bytes_response(err),
+    };
+    if let Err(err) = decode_order_open_return(body) {
+        return error_bytes_response(err);
+    }
+    reached_bytes()
+}
+
 /// The routes' checks (D98), on a router of their own that no client
 /// reaches: each route's controls but its rate limit, which counts the
 /// runs alone, then its decoding, and no implementation. The endpoint
@@ -352,6 +548,7 @@ pub(super) fn endpoint(
 /// before it asks the person, so a call its route would refuse answers the
 /// route's refusal at once. A request no route answers leaves nothing to
 /// check.
+#[cfg(feature = "server")]
 fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Router {
     let mut router: Router = Router::new();
     router = router.route("/api/orders", get(check_order_list_orders));
@@ -368,6 +565,7 @@ fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Rou
 /// What the route of order.listOrders refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_list_orders(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
@@ -384,6 +582,7 @@ async fn check_order_list_orders(
 /// What the route of order.exportOrders refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_export_orders(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
@@ -397,6 +596,7 @@ async fn check_order_export_orders(
 /// What the route of order.deleteOrder refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_delete_order(
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
@@ -423,6 +623,7 @@ async fn check_order_delete_order(
 /// What the route of order.getOrder refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_get_order(
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
@@ -449,6 +650,7 @@ async fn check_order_get_order(
 /// What the route of order.updateOrder refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_update_order(
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
@@ -480,6 +682,7 @@ async fn check_order_update_order(
 /// What the route of order.openReturn refuses of a request before its
 /// implementation runs: what its handler reads, decoded as the handler
 /// decodes it.
+#[cfg(feature = "server")]
 async fn check_order_open_return(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,

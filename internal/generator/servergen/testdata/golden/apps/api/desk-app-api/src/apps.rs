@@ -30,4 +30,8 @@ pub struct BackofficeParts {
     /// The address the app listens on: every interface, at the port $PORT
     /// names, 8080 when it is unset.
     pub addr: SocketAddr,
+    /// The secret the API's MCP endpoint signs confirmations with when a tool
+    /// asks the person first (D93, D116), read from the API's config when
+    /// `outputs.api.mcpConfirmationKey` is configured; `None` otherwise.
+    pub mcp_confirmation_key: Option<String>,
 }

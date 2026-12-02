@@ -4,22 +4,40 @@
 use crate::behaviors;
 use crate::interfaces::*;
 use crate::types;
-use axum::body::Bytes;
+#[cfg(feature = "server")]
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+#[cfg(feature = "server")]
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, Uri};
+#[cfg(feature = "server")]
+use axum::http::Uri;
+#[cfg(feature = "server")]
 use axum::response::Response;
+#[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
+#[cfg(feature = "server")]
 use axum::Extension;
+#[cfg(feature = "server")]
 use axum::Router;
+use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    body_fields, check_input, error_response, input, json_body, openapi_router,
-    operation_response, path_is_percent_encoded, query_values, request_id_from_headers,
-    request_ids, required_input, ApiError, ParamKind, ParamLocation, ParamSpec, QueryValues,
-    RequestContext, RouteGate, RouterOptions, ScalarConstraints,
+    error_response, json_body, openapi_router, operation_response, query_values, request_ids,
 };
-use superschematic_http_runtime::{check_route_gate, McpGated, Principal, RouteAutonomy};
+use superschematic_http_runtime::{
+    body_fields, check_input, check_service_and_auth, decode_path_captures, error_bytes_response,
+    handle_openapi, input, json_body_bytes, match_route, method_not_allowed_response,
+    not_found_response, operation_bytes_response, path_is_percent_encoded, query_values_from_uri,
+    request_id_from_headers, request_id_of, required_input, stamp_request_id, ApiError, Bytes,
+    ParamKind, ParamLocation, ParamSpec, QueryValues, RequestContext, RouteGate, RouteMatch,
+    RouterOptions, ScalarConstraints, ServiceClause, ServiceMode, REQUEST_ID_HEADER,
+};
+#[cfg(feature = "server")]
+use superschematic_http_runtime::check_route_gate;
+use superschematic_http_runtime::{
+    check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
+};
+#[cfg(feature = "server")]
 use superschematic_http_runtime::RouteControls;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -55,6 +73,7 @@ pub struct RouterState {
 /// A route's controls run in the order the Go server runs them: the rate
 /// limit, the body limit, the permission check of a route that needs a
 /// caller, then the timeout around the handler.
+#[cfg(feature = "server")]
 pub fn build_router(implementations: Implementations) -> Router {
     build_router_with(implementations, RouterOptions::default())
 }
@@ -64,6 +83,7 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `options.serve_openapi` is off, stating `options.openapi_version` and
 /// `options.openapi_base_url` as the generated Go server states its
 /// `Config`'s.
+#[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     // With no transport under the router (`Api::handle`, D116), each
     // route's rate limit, body limit and timeout are its host's.
@@ -184,7 +204,7 @@ fn method_from_str(method: &str) -> Method {
     }
 }
 
-/// Convert an axum `HeaderMap` to a plain string map for `RequestContext`.
+/// Convert a `HeaderMap` to a plain string map for `RequestContext`.
 /// Header names are lowercased; non-UTF-8 values are dropped (the SDK
 /// only forwards ASCII-safe headers anyway).
 fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
@@ -216,6 +236,28 @@ impl OrderPaymentsPaymentsListPaymentActionsArgs {
     }
 }
 
+async fn run_order_payments_payments_list_payment_actions(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsListPaymentActionsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments listPaymentActions, a Payments (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsListPaymentActionsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        "Payments",
+        "listPaymentActions",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_list_payment_actions(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -267,19 +309,87 @@ async fn handle_order_payments_payments_list_payment_actions(
     {
         return response;
     }
-    // Order's Payments listPaymentActions, a Payments (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsListPaymentActionsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        "Payments",
-        "listPaymentActions",
-        &args.input,
+    run_order_payments_payments_list_payment_actions(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_list_payment_actions(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsListPaymentActions"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_list_payment_actions(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/payments/list-payment-actions".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsListPaymentActions",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_list_payment_actions(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsCapturePayment in the order the TypeScript
@@ -303,6 +413,28 @@ impl OrderPaymentsPaymentsCapturePaymentArgs {
     }
 }
 
+async fn run_order_payments_payments_capture_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsCapturePaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments capturePayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsCapturePaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "capturePayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_capture_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -368,19 +500,91 @@ async fn handle_order_payments_payments_capture_payment(
     {
         return response;
     }
-    // Order's Payments capturePayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsCapturePaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "capturePayment",
-        &args.input,
+    run_order_payments_payments_capture_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_capture_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsCapturePayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_capture_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/capture-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsCapturePayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_capture_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsOpenPayment in the order the TypeScript
@@ -404,6 +608,28 @@ impl OrderPaymentsPaymentsOpenPaymentArgs {
     }
 }
 
+async fn run_order_payments_payments_open_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsOpenPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments openPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsOpenPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "openPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_open_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -469,19 +695,91 @@ async fn handle_order_payments_payments_open_payment(
     {
         return response;
     }
-    // Order's Payments openPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsOpenPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "openPayment",
-        &args.input,
+    run_order_payments_payments_open_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_open_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsOpenPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_open_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/open-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsOpenPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_open_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsRecordPaymentEvent in the order the TypeScript
@@ -505,6 +803,28 @@ impl OrderPaymentsPaymentsRecordPaymentEventArgs {
     }
 }
 
+async fn run_order_payments_payments_record_payment_event(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsRecordPaymentEventArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments recordPaymentEvent, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsRecordPaymentEventResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "recordPaymentEvent",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_record_payment_event(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -570,19 +890,91 @@ async fn handle_order_payments_payments_record_payment_event(
     {
         return response;
     }
-    // Order's Payments recordPaymentEvent, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsRecordPaymentEventResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "recordPaymentEvent",
-        &args.input,
+    run_order_payments_payments_record_payment_event(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_record_payment_event(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRecordPaymentEvent"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_record_payment_event(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/record-payment-event".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsRecordPaymentEvent",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_record_payment_event(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsRefundFor in the order the TypeScript
@@ -606,6 +998,28 @@ impl OrderPaymentsPaymentsRefundForArgs {
     }
 }
 
+async fn run_order_payments_payments_refund_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsRefundForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments refundFor, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsRefundForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "refundFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_refund_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -671,19 +1085,91 @@ async fn handle_order_payments_payments_refund_for(
     {
         return response;
     }
-    // Order's Payments refundFor, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsRefundForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "refundFor",
-        &args.input,
+    run_order_payments_payments_refund_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_refund_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRefundFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_refund_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsRefundFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_refund_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsRefundPayment in the order the TypeScript
@@ -707,6 +1193,28 @@ impl OrderPaymentsPaymentsRefundPaymentArgs {
     }
 }
 
+async fn run_order_payments_payments_refund_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsRefundPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments refundPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsRefundPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "refundPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_refund_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -772,19 +1280,91 @@ async fn handle_order_payments_payments_refund_payment(
     {
         return response;
     }
-    // Order's Payments refundPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsRefundPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "refundPayment",
-        &args.input,
+    run_order_payments_payments_refund_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_refund_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRefundPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_refund_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/refund-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsRefundPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_refund_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsSettleRefundFor in the order the TypeScript
@@ -808,6 +1388,28 @@ impl OrderPaymentsPaymentsSettleRefundForArgs {
     }
 }
 
+async fn run_order_payments_payments_settle_refund_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsSettleRefundForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments settleRefundFor, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsSettleRefundForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "settleRefundFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_settle_refund_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -873,19 +1475,91 @@ async fn handle_order_payments_payments_settle_refund_for(
     {
         return response;
     }
-    // Order's Payments settleRefundFor, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsSettleRefundForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "settleRefundFor",
-        &args.input,
+    run_order_payments_payments_settle_refund_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_settle_refund_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsSettleRefundFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_settle_refund_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/settle-refund-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsSettleRefundFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_settle_refund_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.paymentsVoidPayment in the order the TypeScript
@@ -909,6 +1583,28 @@ impl OrderPaymentsPaymentsVoidPaymentArgs {
     }
 }
 
+async fn run_order_payments_payments_void_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsPaymentsVoidPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's Payments voidPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderPaymentsVoidPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "Payments",
+        "voidPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_payments_void_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -974,19 +1670,91 @@ async fn handle_order_payments_payments_void_payment(
     {
         return response;
     }
-    // Order's Payments voidPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderPaymentsVoidPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "Payments",
-        "voidPayment",
-        &args.input,
+    run_order_payments_payments_void_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_payments_void_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsVoidPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_payments_void_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/payments/void-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.paymentsVoidPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_payments_void_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of order-payments.statusTransition in the order the TypeScript
@@ -1010,6 +1778,28 @@ impl OrderPaymentsStatusTransitionArgs {
     }
 }
 
+async fn run_order_payments_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: OrderPaymentsStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Order's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::OrderStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Order",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_order_payments_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1075,19 +1865,91 @@ async fn handle_order_payments_status_transition(
     {
         return response;
     }
-    // Order's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::OrderStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Order",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_order_payments_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_order_payments_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_order_payments_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "order-payments.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_order_payments_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsListPaymentActions in the order the TypeScript
@@ -1109,6 +1971,28 @@ impl RefundPaymentsPaymentsListPaymentActionsArgs {
     }
 }
 
+async fn run_refund_payments_payments_list_payment_actions(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsListPaymentActionsArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments listPaymentActions, a Payments (D104): the behaviors' core
+    // runs it on the table as a whole, a command without a row, on a
+    // transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsListPaymentActionsResult, ApiError> = behaviors::run_table_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        "Payments",
+        "listPaymentActions",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_list_payment_actions(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1160,19 +2044,87 @@ async fn handle_refund_payments_payments_list_payment_actions(
     {
         return response;
     }
-    // Refund's Payments listPaymentActions, a Payments (D104): the behaviors' core
-    // runs it on the table as a whole, a command without a row, on a
-    // transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsListPaymentActionsResult, ApiError> = behaviors::run_table_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        "Payments",
-        "listPaymentActions",
-        &args.input,
+    run_refund_payments_payments_list_payment_actions(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_list_payment_actions(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsListPaymentActions"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let _ = &raw_params;
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_list_payment_actions(body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/payments/list-payment-actions".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsListPaymentActions",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_list_payment_actions(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsCapturePayment in the order the TypeScript
@@ -1196,6 +2148,28 @@ impl RefundPaymentsPaymentsCapturePaymentArgs {
     }
 }
 
+async fn run_refund_payments_payments_capture_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsCapturePaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments capturePayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsCapturePaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "capturePayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_capture_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1261,19 +2235,91 @@ async fn handle_refund_payments_payments_capture_payment(
     {
         return response;
     }
-    // Refund's Payments capturePayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsCapturePaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "capturePayment",
-        &args.input,
+    run_refund_payments_payments_capture_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_capture_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsCapturePayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_capture_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/capture-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsCapturePayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_capture_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsOpenPayment in the order the TypeScript
@@ -1297,6 +2343,28 @@ impl RefundPaymentsPaymentsOpenPaymentArgs {
     }
 }
 
+async fn run_refund_payments_payments_open_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsOpenPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments openPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsOpenPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "openPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_open_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1362,19 +2430,91 @@ async fn handle_refund_payments_payments_open_payment(
     {
         return response;
     }
-    // Refund's Payments openPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsOpenPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "openPayment",
-        &args.input,
+    run_refund_payments_payments_open_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_open_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsOpenPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_open_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/open-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsOpenPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_open_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsRecordPaymentEvent in the order the TypeScript
@@ -1398,6 +2538,28 @@ impl RefundPaymentsPaymentsRecordPaymentEventArgs {
     }
 }
 
+async fn run_refund_payments_payments_record_payment_event(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsRecordPaymentEventArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments recordPaymentEvent, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsRecordPaymentEventResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "recordPaymentEvent",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_record_payment_event(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1463,19 +2625,91 @@ async fn handle_refund_payments_payments_record_payment_event(
     {
         return response;
     }
-    // Refund's Payments recordPaymentEvent, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsRecordPaymentEventResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "recordPaymentEvent",
-        &args.input,
+    run_refund_payments_payments_record_payment_event(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_record_payment_event(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRecordPaymentEvent"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_record_payment_event(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/record-payment-event".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsRecordPaymentEvent",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_record_payment_event(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsRefundFor in the order the TypeScript
@@ -1499,6 +2733,28 @@ impl RefundPaymentsPaymentsRefundForArgs {
     }
 }
 
+async fn run_refund_payments_payments_refund_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsRefundForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments refundFor, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsRefundForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "refundFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_refund_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1564,19 +2820,91 @@ async fn handle_refund_payments_payments_refund_for(
     {
         return response;
     }
-    // Refund's Payments refundFor, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsRefundForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "refundFor",
-        &args.input,
+    run_refund_payments_payments_refund_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_refund_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRefundFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_refund_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsRefundFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_refund_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsRefundPayment in the order the TypeScript
@@ -1600,6 +2928,28 @@ impl RefundPaymentsPaymentsRefundPaymentArgs {
     }
 }
 
+async fn run_refund_payments_payments_refund_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsRefundPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments refundPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsRefundPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "refundPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_refund_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1665,19 +3015,91 @@ async fn handle_refund_payments_payments_refund_payment(
     {
         return response;
     }
-    // Refund's Payments refundPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsRefundPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "refundPayment",
-        &args.input,
+    run_refund_payments_payments_refund_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_refund_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsRefundPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_refund_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/refund-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsRefundPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_refund_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsSettleRefundFor in the order the TypeScript
@@ -1701,6 +3123,28 @@ impl RefundPaymentsPaymentsSettleRefundForArgs {
     }
 }
 
+async fn run_refund_payments_payments_settle_refund_for(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsSettleRefundForArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments settleRefundFor, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsSettleRefundForResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "settleRefundFor",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_settle_refund_for(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1766,19 +3210,91 @@ async fn handle_refund_payments_payments_settle_refund_for(
     {
         return response;
     }
-    // Refund's Payments settleRefundFor, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsSettleRefundForResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "settleRefundFor",
-        &args.input,
+    run_refund_payments_payments_settle_refund_for(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_settle_refund_for(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsSettleRefundFor"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_settle_refund_for(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/settle-refund-for".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsSettleRefundFor",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_settle_refund_for(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.paymentsVoidPayment in the order the TypeScript
@@ -1802,6 +3318,28 @@ impl RefundPaymentsPaymentsVoidPaymentArgs {
     }
 }
 
+async fn run_refund_payments_payments_void_payment(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsPaymentsVoidPaymentArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's Payments voidPayment, a Payments (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundPaymentsVoidPaymentResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "Payments",
+        "voidPayment",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_payments_void_payment(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1867,19 +3405,91 @@ async fn handle_refund_payments_payments_void_payment(
     {
         return response;
     }
-    // Refund's Payments voidPayment, a Payments (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundPaymentsVoidPaymentResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "Payments",
-        "voidPayment",
-        &args.input,
+    run_refund_payments_payments_void_payment(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_payments_void_payment(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("paymentsVoidPayment"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_payments_void_payment(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/payments/void-payment".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.paymentsVoidPayment",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_payments_void_payment(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of refund-payments.statusTransition in the order the TypeScript
@@ -1903,6 +3513,28 @@ impl RefundPaymentsStatusTransitionArgs {
     }
 }
 
+async fn run_refund_payments_status_transition(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: RefundPaymentsStatusTransitionArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Refund's status transition, a Workflow (D103): the behaviors' core
+    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
+    let result: Result<types::RefundStatusTransitionResult, ApiError> = behaviors::run_operation(
+        &state.implementations.behaviors,
+        &ctx,
+        "Refund",
+        &args.id,
+        "status",
+        "transition",
+        &args.input,
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
 async fn handle_refund_payments_status_transition(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
@@ -1968,19 +3600,180 @@ async fn handle_refund_payments_status_transition(
     {
         return response;
     }
-    // Refund's status transition, a Workflow (D103): the behaviors' core
-    // runs it on a transaction of fixture-payments-db's pool, as the request's caller.
-    let result: Result<types::RefundStatusTransitionResult, ApiError> = behaviors::run_operation(
-        &state.implementations.behaviors,
-        &ctx,
-        "Refund",
-        &args.id,
-        "status",
-        "transition",
-        &args.input,
+    run_refund_payments_status_transition(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
     )
-    .await;
-    operation_response(result, request_id.as_deref())
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_refund_payments_status_transition(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("statusTransition"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let body = match json_body_bytes(&body) {
+            Ok(body) => body,
+            Err(err) => return error_bytes_response(err),
+        };
+        let gate_body = if state.route_gate.is_some() {
+            body.clone()
+        } else {
+            None
+        };
+        let args = match decode_refund_payments_status_transition(&path_params, body) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("post"), "/api/refund/{id}/status/transition".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "refund-payments.statusTransition",
+                method: "POST",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            gate_body.as_ref(),
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_refund_payments_status_transition(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectRoute {
+    Op0,
+    Op1,
+    Op2,
+    Op3,
+    Op4,
+    Op5,
+    Op6,
+    Op7,
+    Op8,
+    Op9,
+    Op10,
+    Op11,
+    Op12,
+    Op13,
+    Op14,
+    Op15,
+    Op16,
+    Op17,
+}
+
+pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
+    ("POST", "/api/order/payments/list-payment-actions", DirectRoute::Op0),
+    ("POST", "/api/order/{id}/payments/capture-payment", DirectRoute::Op1),
+    ("POST", "/api/order/{id}/payments/open-payment", DirectRoute::Op2),
+    ("POST", "/api/order/{id}/payments/record-payment-event", DirectRoute::Op3),
+    ("POST", "/api/order/{id}/payments/refund-for", DirectRoute::Op4),
+    ("POST", "/api/order/{id}/payments/refund-payment", DirectRoute::Op5),
+    ("POST", "/api/order/{id}/payments/settle-refund-for", DirectRoute::Op6),
+    ("POST", "/api/order/{id}/payments/void-payment", DirectRoute::Op7),
+    ("POST", "/api/order/{id}/status/transition", DirectRoute::Op8),
+    ("POST", "/api/refund/payments/list-payment-actions", DirectRoute::Op9),
+    ("POST", "/api/refund/{id}/payments/capture-payment", DirectRoute::Op10),
+    ("POST", "/api/refund/{id}/payments/open-payment", DirectRoute::Op11),
+    ("POST", "/api/refund/{id}/payments/record-payment-event", DirectRoute::Op12),
+    ("POST", "/api/refund/{id}/payments/refund-for", DirectRoute::Op13),
+    ("POST", "/api/refund/{id}/payments/refund-payment", DirectRoute::Op14),
+    ("POST", "/api/refund/{id}/payments/settle-refund-for", DirectRoute::Op15),
+    ("POST", "/api/refund/{id}/payments/void-payment", DirectRoute::Op16),
+    ("POST", "/api/refund/{id}/status/transition", DirectRoute::Op17),
+];
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_order_payments_payments_list_payment_actions(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_order_payments_payments_capture_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_order_payments_payments_open_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_order_payments_payments_record_payment_event(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_order_payments_payments_refund_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_order_payments_payments_refund_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_order_payments_payments_settle_refund_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op7 => dispatch_order_payments_payments_void_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op8 => dispatch_order_payments_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_refund_payments_payments_list_payment_actions(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_refund_payments_payments_capture_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_refund_payments_payments_open_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_refund_payments_payments_record_payment_event(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_refund_payments_payments_refund_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_refund_payments_payments_refund_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_refund_payments_payments_settle_refund_for(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_refund_payments_payments_void_payment(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_refund_payments_status_transition(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    };
+    let mut response = stamp_request_id(response, &request_id);
+    if is_head {
+        *response.body_mut() = Bytes::new();
+    }
+    response
 }
 
 /// The API with no transport under it (D116): a request in and a response
@@ -1989,8 +3782,8 @@ async fn handle_refund_payments_status_transition(
 /// router does for a request it holds whole: it finds the route,
 /// authenticates the caller through the implementation's authenticator,
 /// admits by the route's rule, decodes and checks each argument, runs the
-/// operation and writes the envelope or the problem, through the handlers
-/// `build_router`'s routes run.
+/// operation and writes the envelope or the problem, through the same
+/// decoders and operation runners `build_router` uses.
 ///
 /// What needs a socket, a clock or a store shared between requests stays
 /// the host's: the listener, TLS, the body's limit (`handle` takes a body
@@ -2004,7 +3797,8 @@ async fn handle_refund_payments_status_transition(
 /// calls no other server, awaits nothing that needs a reactor.
 #[derive(Clone)]
 pub struct Api {
-    router: Router,
+    state: Arc<RouterState>,
+    options: RouterOptions,
 }
 
 impl Api {
@@ -2026,17 +3820,35 @@ impl Api {
             transport: false,
             ..options
         };
+        let state = Arc::new(RouterState {
+            implementations,
+            route_gate: options.route_gate.clone(),
+        });
         Self {
-            router: build_router_with(implementations, options),
+            state,
+            options,
         }
+    }
+
+    async fn handle_inner(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        if let Some(response) = handle_openapi(
+            crate::openapi::OPENAPI_JSON,
+            "fixture-payments-api",
+            &self.options,
+            request.method(),
+            request.uri().path(),
+        ) {
+            return response;
+        }
+        handle_routes(&self.state, &self.options, request).await
     }
 
     /// Answers `request`, whose body is read already, with a response
     /// whose body is whole.
     pub async fn handle(
         &self,
-        request: axum::http::Request<axum::body::Bytes>,
-    ) -> axum::http::Response<axum::body::Bytes> {
-        superschematic_http_runtime::handle(&self.router, request).await
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+        self.handle_inner(request).await
     }
 }

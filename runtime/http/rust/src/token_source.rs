@@ -23,7 +23,26 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(not(any(
+    feature = "server",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+)))]
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
+#[cfg(any(
+    feature = "server",
+    feature = "identity",
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "gcs",
+    feature = "memorystore-redis",
+    feature = "otel"
+))]
 use tokio::sync::Mutex;
 
 /// What a [`TokenSource`] returns.
@@ -143,26 +162,75 @@ struct GoogleState {
 
 impl GoogleState {
     async fn token(&self, fresh: bool) -> Result<String, String> {
-        let mut cached = self.cached.lock().await;
-        let now = unix_seconds(&self.clock);
-        if let Some((token, exp)) = cached.as_ref() {
-            if !fresh && now + GOOGLE_REFRESH_MARGIN_SECONDS < *exp {
-                return Ok(token.clone());
+        #[cfg(any(
+            feature = "server",
+            feature = "identity",
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "gcs",
+            feature = "memorystore-redis",
+            feature = "otel"
+        ))]
+        {
+            let mut cached = self.cached.lock().await;
+            let now = unix_seconds(&self.clock);
+            if let Some((token, exp)) = cached.as_ref() {
+                if !fresh && now + GOOGLE_REFRESH_MARGIN_SECONDS < *exp {
+                    return Ok(token.clone());
+                }
             }
+            let body = self
+                .getter
+                .get(&self.url, &[("Metadata-Flavor", "Google")])
+                .await
+                .map_err(|err| format!("Google ID token: {err}"))?;
+            let token = String::from_utf8(body)
+                .map_err(|_| "Google ID token: the answer is not text".to_string())?
+                .trim()
+                .to_string();
+            let exp = token_expiry(&token).ok_or_else(|| {
+                "Google ID token: the answer is not a JWT with an exp".to_string()
+            })?;
+            *cached = Some((token.clone(), exp));
+            Ok(token)
         }
-        let body = self
-            .getter
-            .get(&self.url, &[("Metadata-Flavor", "Google")])
-            .await
-            .map_err(|err| format!("Google ID token: {err}"))?;
-        let token = String::from_utf8(body)
-            .map_err(|_| "Google ID token: the answer is not text".to_string())?
-            .trim()
-            .to_string();
-        let exp = token_expiry(&token)
-            .ok_or_else(|| "Google ID token: the answer is not a JWT with an exp".to_string())?;
-        *cached = Some((token.clone(), exp));
-        Ok(token)
+        #[cfg(not(any(
+            feature = "server",
+            feature = "identity",
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "gcs",
+            feature = "memorystore-redis",
+            feature = "otel"
+        )))]
+        {
+            let now = unix_seconds(&self.clock);
+            if let Some((token, exp)) = self
+                .cached
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            {
+                if !fresh && now + GOOGLE_REFRESH_MARGIN_SECONDS < *exp {
+                    return Ok(token.clone());
+                }
+            }
+            let body = self
+                .getter
+                .get(&self.url, &[("Metadata-Flavor", "Google")])
+                .await
+                .map_err(|err| format!("Google ID token: {err}"))?;
+            let token = String::from_utf8(body)
+                .map_err(|_| "Google ID token: the answer is not text".to_string())?
+                .trim()
+                .to_string();
+            let exp = token_expiry(&token).ok_or_else(|| {
+                "Google ID token: the answer is not a JWT with an exp".to_string()
+            })?;
+            *self.cached.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((token.clone(), exp));
+            Ok(token)
+        }
     }
 }
 

@@ -32,6 +32,7 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "server")]
 use axum::Router;
 
 use crate::config::EnvConfig;
@@ -39,10 +40,12 @@ use crate::database_types;
 use crate::runtime::mcp::{CallGate, EndpointTool};
 use crate::runtime::orm::agents::{AgentRunRequest, Agents};
 use crate::runtime::orm::inbound::{Inbound, RunRequest};
-use crate::runtime::orm::notify::{Notifier, NotifierRoutes};
-use crate::runtime::orm::search_tables::sqlite::{
-    index_search, search_routes, SearchRoutes, SearchTool,
-};
+use crate::runtime::orm::notify::Notifier;
+#[cfg(feature = "server")]
+use crate::runtime::orm::notify::NotifierRoutes;
+use crate::runtime::orm::search_tables::sqlite::{index_search, SearchTool};
+#[cfg(feature = "server")]
+use crate::runtime::orm::search_tables::sqlite::{search_routes, SearchRoutes};
 use crate::runtime::orm::search_tables::{SearchIndexing, SearchOptions};
 use crate::runtime::orm::sqlite::{Database, Tables};
 use crate::runtime::orm::store::{PartQueue, Store};
@@ -50,7 +53,9 @@ use crate::runtime::providers::Providers;
 use crate::runtime::queue::{QueueDefinition, QueueError};
 use crate::runtime::worker::{run_worker, Options};
 use crate::runtime::{Authenticator, BoxError, Shutdown};
-use crate::{Handlers, Implementations};
+use crate::Handlers;
+#[cfg(feature = "server")]
+use crate::Implementations;
 
 /// What the runtime parts are built over: the API's database, and its
 /// config and runtime providers when it has them.
@@ -210,6 +215,7 @@ impl Wired {
 
     /// The parts' routes, a router the server merges beside the API's,
     /// which establish their callers as `implementations`' routes do.
+    #[cfg(feature = "server")]
     pub fn routes(&self, implementations: &Implementations) -> Router {
         let authenticator: Option<Arc<dyn Authenticator>> =
             Some(implementations.authenticator.clone());
