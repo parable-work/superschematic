@@ -1293,6 +1293,12 @@
           "name": "ck_agent_run_lease_token"
         },
         {
+          "column": "lease_ttl_ms",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_agent_run_lease_ttl_ms"
+        },
+        {
           "column": "messages_sent",
           "max": 9007199254740991,
           "min": -9007199254740991,
@@ -1371,6 +1377,12 @@
           "nullable": true,
           "origin": "AgentRun.leaseExpiresAt",
           "type": "TEXT"
+        },
+        {
+          "name": "lease_ttl_ms",
+          "nullable": true,
+          "origin": "AgentRun.leaseTtlMs",
+          "type": "INTEGER"
         },
         {
           "name": "lease_expiries",
