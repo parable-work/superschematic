@@ -475,7 +475,7 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 | Service credential | `ServiceCredential` | `serviceCredential` | `service_credential` | `service_credential` |
 | Client name and version | `Client` | `client` | `client` | `client` |
 | Forward the end user | `AuthConfig.GetToken`, from the call's context | `{ forward: ctx }`, a method's last argument | no | `RequestOptions::forward` |
-| Retries a 429 | up to 3 times, after `Retry-After` (`MaxRateLimitRetries`) | no | up to 3 times, after `Retry-After` (`max_rate_limit_retries`) | no |
+| Retries a 429 | up to 3 times, after `Retry-After` (`MaxRateLimitRetries`) | no | up to 3 times, after `Retry-After` (`max_rate_limit_retries`) | up to 3 times, after `Retry-After` (`max_rate_limit_retries`, `with_max_rate_limit_retries`) |
 | Keeps an idle connection | half of the server's `Keep-Alive` timeout, 30 s at most | as the runtime's `fetch` does | never: a connection per request | half of the server's `Keep-Alive` timeout, 30 s at most |
 | Edit each request | `RequestInterceptor`, `Transport` | `requestInterceptor`, `fetch` | `request_interceptor`, `default_headers` | `request_interceptor` |
 
