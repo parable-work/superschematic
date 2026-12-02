@@ -266,6 +266,15 @@ type Naming struct {
 	// line to the next block tag or the end of the comment.
 	PrivateRemarks string `toml:"private_remarks"`
 
+	// ValuesSchemaWithoutEnvVars is "write" (default) or "skip": whether
+	// a service that declares no @envVars class still writes
+	// values-schema.json when it has variables to list, the fields its
+	// edges derive, its callers field or its client versions. "skip"
+	// writes the file only for a service with an @envVars class of its
+	// own, and removes one an earlier build left. The loaders do not
+	// change.
+	ValuesSchemaWithoutEnvVars string `toml:"values_schema_without_env_vars"`
+
 	// Behaviors is the directory of the project's own behaviors (D103's
 	// step 5), relative to the schemas root: the classes of its
 	// *.behavior.ts files, read by the TypeScript reader through the
@@ -386,6 +395,19 @@ const (
 	PrivateRemarksKeep   = "keep"
 	PrivateRemarksDrop   = "drop"
 )
+
+// The values of values_schema_without_env_vars.
+const (
+	ValuesSchemaWrite = "write"
+	ValuesSchemaSkip  = "skip"
+)
+
+// WritesValuesSchemaWithoutEnvVars reports whether a service that declares
+// no @envVars class writes values-schema.json (values_schema_without_env_vars
+// is not "skip").
+func (n Naming) WritesValuesSchemaWithoutEnvVars() bool {
+	return n.ValuesSchemaWithoutEnvVars != ValuesSchemaSkip
+}
 
 // SQLConfig is the [sql] table of superschematic.toml. Its defaults are
 // the core's DDL (D83, D88, D118). A project whose databases another
@@ -1019,6 +1041,8 @@ func Default() Naming {
 		},
 		TypeComments:   TypeCommentsAttached,
 		PrivateRemarks: PrivateRemarksKeep,
+
+		ValuesSchemaWithoutEnvVars: ValuesSchemaWrite,
 		SQL: SQLConfig{
 			ColumnChecks:       SQLOn,
 			ColumnDefaults:     SQLOn,
@@ -1093,6 +1117,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.ImplementationPaths.RustApp, d.ImplementationPaths.RustApp)
 	fill(&n.TypeComments, d.TypeComments)
 	fill(&n.PrivateRemarks, d.PrivateRemarks)
+	fill(&n.ValuesSchemaWithoutEnvVars, d.ValuesSchemaWithoutEnvVars)
 	fill(&n.SQL.ColumnChecks, d.SQL.ColumnChecks)
 	fill(&n.SQL.ColumnDefaults, d.SQL.ColumnDefaults)
 	fill(&n.SQL.NowDefaults, d.SQL.NowDefaults)
@@ -1522,6 +1547,9 @@ func Parse(data []byte, name string) (Naming, error) {
 	}
 	if n.PrivateRemarks != PrivateRemarksKeep && n.PrivateRemarks != PrivateRemarksDrop {
 		return Naming{}, fmt.Errorf("naming: %s: private_remarks is %q: use %q or %q", name, n.PrivateRemarks, PrivateRemarksKeep, PrivateRemarksDrop)
+	}
+	if n.ValuesSchemaWithoutEnvVars != ValuesSchemaWrite && n.ValuesSchemaWithoutEnvVars != ValuesSchemaSkip {
+		return Naming{}, fmt.Errorf("naming: %s: values_schema_without_env_vars is %q: use %q or %q", name, n.ValuesSchemaWithoutEnvVars, ValuesSchemaWrite, ValuesSchemaSkip)
 	}
 	if b := n.Behaviors; b != "" && (filepath.IsAbs(b) || strings.Contains(b, `\`) || filepath.ToSlash(filepath.Clean(b)) != b) {
 		return Naming{}, fmt.Errorf("naming: %s: behaviors is %q: a clean slash-separated directory relative to the schemas root", name, b)

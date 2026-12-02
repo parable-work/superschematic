@@ -447,9 +447,18 @@ func typedDefault(field ConfigField, primitive, raw string) any {
 
 // WriteValuesSchema writes the generated values-schema.json to outputDir.
 // This is safe to call alongside WriteConfig / WriteRustConfig; the two
-// files do not collide.
+// files do not collide. A service that declares no @envVars class writes
+// none under the naming file's values_schema_without_env_vars = "skip",
+// and the one an earlier build wrote is removed.
 func WriteValuesSchema(output *ConfigOutput, outputDir string) error {
 	if output == nil {
+		return nil
+	}
+	target := filepath.Join(outputDir, valuesSchemaFileName)
+	if output.TypeName == "" && !output.Naming.WritesValuesSchemaWithoutEnvVars() {
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to remove values schema %s: %w", target, err)
+		}
 		return nil
 	}
 
@@ -467,7 +476,6 @@ func WriteValuesSchema(output *ConfigOutput, outputDir string) error {
 		return fmt.Errorf("failed to encode values schema: %w", err)
 	}
 
-	target := filepath.Join(outputDir, valuesSchemaFileName)
 	if err := os.WriteFile(target, buf.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("failed to write values schema to %s: %w", target, err)
 	}

@@ -372,6 +372,29 @@ comment, and the empty lines it leaves at the end go with it. `keep`
 reads the section as the rest of the comment. Any other value fails the
 load.
 
+### `values_schema_without_env_vars`
+
+Default: `write`
+
+Whether a service that declares no `@envVars` class writes
+`values-schema.json`. Such a service can still have variables to list:
+the fields its edges derive, such as its database connection, its
+callers field, or its client versions. `write` lists them, for a
+deployment outside a stack to set.
+
+`skip` writes `values-schema.json` only for a service with an `@envVars`
+class of its own, and a build removes the one an earlier build wrote. A
+project whose deployment tooling reads the file as the service's
+`@envVars` schema sets it.
+
+```toml
+values_schema_without_env_vars = "skip"
+```
+
+The generated loaders, `config.go`, `config.rs` and `config.ts`, are the
+same under either value and still read every derived field. Any other
+value fails the load.
+
 ### `behaviors`
 
 Default: unset

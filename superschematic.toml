@@ -91,6 +91,12 @@ auth_provider = "session"
 type_comments = "attached"
 private_remarks = "keep"
 
+# Whether a service that declares no @envVars class still writes
+# values-schema.json, listing the fields its edges derive, its callers
+# field or its client versions ("write"), or writes it only for a service
+# with an @envVars class of its own ("skip").
+values_schema_without_env_vars = "write"
+
 # The directory of the project's own behaviors (D103's step 5), relative to
 # the schemas root: the classes of its *.behavior.ts files and the
 # declarations its *.behavior.json and *.behavior.yaml files hold, which
