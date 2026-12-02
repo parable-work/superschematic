@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
 )
 
 // TestAScaffoldWarnsOfADependencyItsPackageLacks (D100): every build
@@ -200,4 +201,285 @@ which type-checks the site, and the SDKs it calls, before it bundles them (D101)
 	if warnings := build(); len(warnings) != 0 {
 		t.Errorf("a build script of the author's own draws warnings: %q", warnings)
 	}
+}
+
+// TestMissingImplementationReplacesParsing exercises single-line replace,
+// replace (...) blocks, comments, quotes, pinned replaces, self-module skips,
+// and relative path resolution from an enclosing moduleDir (D100).
+func TestMissingImplementationReplacesParsing(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goMod := `module example.com/project
+
+go 1.27.3
+
+replace example.com/single => ./schemas/dist/api/single // trailing comment
+replace "example.com/quoted" v0.0.0-00010101000000-000000000000 => "./schemas/dist/quoted"
+replace (
+	// example.com/commented => ./schemas/dist/commented
+	` + "`example.com/backtick`" + ` => ` + "`./schemas/dist/backtick`" + `
+	example.com/pinned-present => example.com/pinned-present v0.1.0 // ok
+)
+replace ( example.com/inline => ./schemas/dist/inline )
+`
+	if err := os.WriteFile(filepath.Join(modDir, servergen.ModFile), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	modules := []servergen.Module{
+		{Path: "example.com/project", Dir: modDir}, // self: must be skipped
+		{Path: "example.com/single", Dir: filepath.Join(modDir, "schemas", "dist", "api", "single")},
+		{Path: "example.com/quoted", Dir: filepath.Join(modDir, "schemas", "dist", "quoted")},
+		{Path: "example.com/backtick", Dir: filepath.Join(modDir, "schemas", "dist", "backtick")},
+		{Path: "example.com/inline", Dir: filepath.Join(modDir, "schemas", "dist", "inline")},
+		{Path: "example.com/pinned-present", Version: "v0.1.0", Pinned: true},
+		{Path: "example.com/commented", Dir: filepath.Join(modDir, "schemas", "dist", "commented")},
+		{Path: "example.com/missing-local", Dir: filepath.Join(modDir, "schemas", "dist", "api", "orders")},
+		{Path: "example.com/missing-pinned", Version: "v0.2.0", Pinned: true},
+		{Path: "example.com/unreplaced"}, // Dir == "" and !Pinned: ignored
+	}
+	got, err := servergen.MissingImplementationReplaces(modDir, "example.com/project", modules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []servergen.Replace{
+		{Path: "example.com/commented", Dir: "./schemas/dist/commented"},
+		{Path: "example.com/missing-local", Dir: "./schemas/dist/api/orders"},
+		{Path: "example.com/missing-pinned", Version: "v0.2.0"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("MissingImplementationReplaces =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// TestAGoScaffoldWarnsOfMissingModuleReplaces (D100): a stack build warns
+// once when an existing Go implementation's per-API go.mod or enclosing
+// project go.mod lacks replace directives for the API's modules, without
+// editing go.mod or failing the build.
+func TestAGoScaffoldWarnsOfMissingModuleReplaces(t *testing.T) {
+	t.Run("per-API go.mod", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadFixture(t, servicesRoot)
+		paths := fakePaths(repoRoot)
+		f.build(t, repoRoot, paths, order...)
+
+		result, err := generator.Run(f.schemas["shop-stack"], f.configs["shop-stack"], f.options(repoRoot, paths))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Warnings) != 0 {
+			t.Fatalf("fresh Go scaffold warned: %q", result.Warnings)
+		}
+
+		modPath := filepath.Join(naming.Default().GoImplementationDir(repoRoot, "shop-orders"), servergen.ModFile)
+		data, err := os.ReadFile(modPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept, dropped []string
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "example.com/schemas/types/go/shop-cache => ") ||
+				strings.HasPrefix(trimmed, "example.com/schemas/sdk/go/shop-api => ") {
+				dropped = append(dropped, "    "+trimmed)
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if len(dropped) != 2 {
+			t.Fatalf("expected shop-api SDK and shop-cache types replaces in %s:\n%s", modPath, data)
+		}
+		edited := strings.Join(kept, "\n")
+		if err := os.WriteFile(modPath, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		result, err = generator.Run(f.schemas["shop-stack"], f.configs["shop-stack"], f.options(repoRoot, paths))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"stack shop-stack: the implementation of shop-orders, whose go.mod is at go/shop-orders/go.mod, has no replace for example.com/schemas/sdk/go/shop-api and example.com/schemas/types/go/shop-cache, which its module needs to build on its own; the build does not edit go.mod, so add\n\n" +
+			strings.Join(dropped, "\n") + "\n\nto its replace directives (D100)"}
+		if !reflect.DeepEqual(result.Warnings, want) {
+			t.Errorf("stack warnings =\n%q\nwant\n%q", result.Warnings, want)
+		}
+		if again, err := os.ReadFile(modPath); err != nil || string(again) != edited {
+			t.Errorf("build modified %s: %v\n%s", modPath, err, again)
+		}
+	})
+
+	t.Run("enclosing project go.mod", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadFixture(t, servicesRoot)
+		paths := fakePaths(repoRoot)
+		rootMod := filepath.Join(repoRoot, servergen.ModFile)
+		rootModContent := "module example.com/myproject\n\ngo 1.27.3\n"
+		if err := os.WriteFile(rootMod, []byte(rootModContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// First build scaffolds implementation.go files under the enclosing go.mod.
+		f.build(t, repoRoot, paths, order...)
+		// Second build sees existing implementations and warns with relative
+		// paths computed from the enclosing repo-root go.mod.
+		result, err := generator.Run(f.schemas["shop-stack"], f.configs["shop-stack"], f.options(repoRoot, paths))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Warnings) == 0 {
+			t.Fatalf("expected warnings for enclosing go.mod missing replaces")
+		}
+		joined := strings.Join(result.Warnings, "\n---\n")
+		for _, wantSub := range []string{
+			"stack shop-stack: the implementation of shop-orders, whose go.mod is at go.mod, has no replace for",
+			"    example.com/schemas/api/shop-orders => ./schemas/dist/api/shop-orders",
+			"    example.com/schemas/types/go/shop-cache => ./schemas/dist/types/go/shop-cache",
+		} {
+			if !strings.Contains(joined, wantSub) {
+				t.Errorf("missing %q in warnings:\n%s", wantSub, joined)
+			}
+		}
+		if again, err := os.ReadFile(rootMod); err != nil || string(again) != rootModContent {
+			t.Errorf("build modified enclosing %s: %v\n%s", rootMod, err, again)
+		}
+	})
+}
+
+// TestStandaloneBuildScaffoldWarnsOnExistingImplementations (D100): running a
+// single API build with ImplementationRoot set (as `build --scaffold` does)
+// warns when an existing TypeScript, Rust or Go implementation lacks required
+// dependencies or go.mod replaces, without modifying the manifest, even when
+// RepositoryRoot is empty.
+func TestStandaloneBuildScaffoldWarnsOnExistingImplementations(t *testing.T) {
+	t.Run("TypeScript", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadTypeScriptFixture(t)
+		paths := tsFakePaths(repoRoot)
+		f.build(t, repoRoot, paths, tsOrder[:len(tsOrder)-1]...)
+		f.build(t, repoRoot, paths, "ts-stack")
+
+		shopDir := naming.Default().TypeScriptImplementationDir(repoRoot, "ts-shop")
+		pkgPath := filepath.Join(shopDir, "package.json")
+		data, err := os.ReadFile(pkgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := strings.Replace(string(data), "\n    \"@schemas/ts-cache-types\": \"workspace:*\",", "", 1)
+		if edited == string(data) {
+			t.Fatalf("expected @schemas/ts-cache-types in %s:\n%s", pkgPath, data)
+		}
+		if err := os.WriteFile(pkgPath, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		opts := f.options(repoRoot, paths)
+		opts.RepositoryRoot = ""
+		opts.ImplementationRoot = repoRoot
+		result, err := generator.Run(f.schemas["ts-shop"], f.configs["ts-shop"], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{`the implementation of ts-shop, at typescript/ts-shop, does not depend on @schemas/ts-cache-types, which its scaffold depends on now; the build wrote the package's package.json once and does not write it again, so add
+
+    "@schemas/ts-cache-types": "workspace:*"
+
+to its dependencies (D100)`}
+		if !reflect.DeepEqual(result.Warnings, want) {
+			t.Errorf("standalone TS scaffold warnings =\n%q\nwant\n%q", result.Warnings, want)
+		}
+		if again, err := os.ReadFile(pkgPath); err != nil || string(again) != edited {
+			t.Errorf("standalone build modified %s", pkgPath)
+		}
+	})
+
+	t.Run("Rust", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadRustFixture(t)
+		paths := rustFakePaths(repoRoot)
+		f.build(t, repoRoot, paths, rustOrder[:len(rustOrder)-1]...)
+
+		manifestPath := filepath.Join(naming.Default().RustImplementationDir(repoRoot, "rs-stock"), "Cargo.toml")
+		data, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept, dropped []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "axum = ") {
+				dropped = append(dropped, "    "+line)
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if len(dropped) != 1 {
+			t.Fatalf("expected axum in %s:\n%s", manifestPath, data)
+		}
+		edited := strings.Join(kept, "\n")
+		if err := os.WriteFile(manifestPath, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		opts := f.options(repoRoot, paths)
+		opts.RepositoryRoot = ""
+		opts.ImplementationRoot = repoRoot
+		result, err := generator.Run(f.schemas["rs-stock"], f.configs["rs-stock"], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"the implementation of rs-stock, at rust/rs-stock, does not depend on axum, which its scaffold depends on now; the build wrote the crate's Cargo.toml once and does not write it again, so add\n\n" +
+			strings.Join(dropped, "\n") + "\n\nto its [dependencies] (D100)"}
+		if !reflect.DeepEqual(result.Warnings, want) {
+			t.Errorf("standalone Rust scaffold warnings =\n%q\nwant\n%q", result.Warnings, want)
+		}
+		if again, err := os.ReadFile(manifestPath); err != nil || string(again) != edited {
+			t.Errorf("standalone build modified %s", manifestPath)
+		}
+	})
+
+	t.Run("Go", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		f := loadFixture(t, servicesRoot)
+		paths := fakePaths(repoRoot)
+		f.build(t, repoRoot, paths, order...)
+
+		modPath := filepath.Join(naming.Default().GoImplementationDir(repoRoot, "shop-orders"), servergen.ModFile)
+		data, err := os.ReadFile(modPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept, dropped []string
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "example.com/schemas/types/go/shop-cache => ") {
+				dropped = append(dropped, "    "+trimmed)
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if len(dropped) != 1 {
+			t.Fatalf("expected shop-cache replace in %s:\n%s", modPath, data)
+		}
+		edited := strings.Join(kept, "\n")
+		if err := os.WriteFile(modPath, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		opts := f.options(repoRoot, paths)
+		opts.RepositoryRoot = ""
+		opts.ImplementationRoot = repoRoot
+		result, err := generator.Run(f.schemas["shop-orders"], f.configs["shop-orders"], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"the implementation of shop-orders, whose go.mod is at go/shop-orders/go.mod, has no replace for example.com/schemas/types/go/shop-cache, which its module needs to build on its own; the build does not edit go.mod, so add\n\n" +
+			strings.Join(dropped, "\n") + "\n\nto its replace directives (D100)"}
+		if !reflect.DeepEqual(result.Warnings, want) {
+			t.Errorf("standalone Go scaffold warnings =\n%q\nwant\n%q", result.Warnings, want)
+		}
+		if again, err := os.ReadFile(modPath); err != nil || string(again) != edited {
+			t.Errorf("standalone build modified %s", modPath)
+		}
+	})
 }

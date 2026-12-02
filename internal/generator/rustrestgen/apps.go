@@ -90,6 +90,44 @@ type AppScaffold struct {
 	APIPath string
 }
 
+// Dependencies are the [dependencies] the app scaffold's Cargo.toml writes:
+// the generated API crate by its path, and tokio for the scaffold's serve.
+func (s AppScaffold) Dependencies() []CargoDependency {
+	return []CargoDependency{
+		{Crate: s.CrateName, Value: pathDependency(s.APIPath)},
+		{Crate: "tokio", Value: `{ version = "1.52.2", features = ["io-util", "net", "rt"] }`},
+	}
+}
+
+// appScaffold builds the template view of the scaffold of app of the API at
+// dir: its crate's name and the path from dir of the API crate at apiDir.
+func appScaffold(output *APIOutput, app, dir, apiDir string, names naming.Naming) (AppScaffold, error) {
+	if output == nil {
+		return AppScaffold{}, fmt.Errorf("rustrestgen: app %s has no API output", app)
+	}
+	info := output.App(app)
+	if info == nil || !output.HasApps() {
+		return AppScaffold{}, fmt.Errorf("rustrestgen: %s declares no app %s whose parts its crate holds", output.SchemaName, app)
+	}
+	view := AppScaffold{APIOutput: output, App: *info, Crate: names.OrDefault().RustAppImplementationCrate(output.SchemaName, app)}
+	var err error
+	if view.APIPath, err = naming.RelPath(dir, apiDir); err != nil {
+		return view, fmt.Errorf("rustrestgen: the API crate's path from app %s of %s: %w", app, output.SchemaName, err)
+	}
+	return view, nil
+}
+
+// AppDependencies are what the scaffold of app of the API at dir depends on
+// now, by the entries its Cargo.toml writes (Dependencies). A stack's build
+// and check warn of one an app crate they no longer write lacks (D78, D100).
+func AppDependencies(output *APIOutput, app, dir, apiDir string, names naming.Naming) ([]CargoDependency, error) {
+	view, err := appScaffold(output, app, dir, apiDir, names)
+	if err != nil {
+		return nil, err
+	}
+	return view.Dependencies(), nil
+}
+
 // WriteAppScaffold writes the crate of the app named app of the API at dir
 // when no crate is there yet, reporting whether it wrote one: Cargo.toml,
 // which depends on the API crate at apiDir by its path relative to dir,
@@ -100,17 +138,20 @@ type AppScaffold struct {
 // against the crate's mirror under its output root, whose Cargo.toml names
 // that root's API crate (D65, D78).
 func WriteAppScaffold(output *APIOutput, app, dir, apiDir string, names naming.Naming) (bool, error) {
-	info := output.App(app)
-	if info == nil || !output.HasApps() {
-		return false, fmt.Errorf("rustrestgen: %s declares no app %s whose parts its crate holds", output.SchemaName, app)
+	if output == nil || output.App(app) == nil || !output.HasApps() {
+		schema := ""
+		if output != nil {
+			schema = output.SchemaName
+		}
+		return false, fmt.Errorf("rustrestgen: %s declares no app %s whose parts its crate holds", schema, app)
 	}
 	exists, err := ImplementationExists(dir)
 	if err != nil || exists {
 		return false, err
 	}
-	view := AppScaffold{APIOutput: output, App: *info, Crate: names.OrDefault().RustAppImplementationCrate(output.SchemaName, app)}
-	if view.APIPath, err = naming.RelPath(dir, apiDir); err != nil {
-		return false, fmt.Errorf("rustrestgen: the API crate's path from app %s of %s: %w", app, output.SchemaName, err)
+	view, err := appScaffold(output, app, dir, apiDir, names)
+	if err != nil {
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return false, fmt.Errorf("create the crate of app %s: %w", app, err)

@@ -920,9 +920,20 @@ func (e *emitter) localSourceTarget(target string) (string, bool) {
 	return "", false
 }
 
-// comment writes an IR comment as '//' lines at the given indent.
+// commentRuleRunes are the characters tsreader's undecorated treats as a
+// rule or a banner's runs (internal/loader/tsreader/jsdoc.go).
+const commentRuleRunes = "-=*#~_+/"
+
+// comment writes an IR comment as '//' lines at the given indent, refusing
+// a comment that tsreader would strip lines from on reread under the
+// default attached comment rules (D100): a leading rule or banner, a
+// rule-framed head title, or a trailing rule.
 func (e *emitter) comment(indent, text string) {
 	if text == "" {
+		return
+	}
+	if losesDecorationOnReread(text) {
+		e.failf("comment %q has no TypeScript authoring form: the reader strips leading rules or banners, rule-framed titles, and trailing rules under attached comments (D100)", text)
 		return
 	}
 	for _, line := range strings.Split(text, "\n") {
@@ -936,6 +947,72 @@ func (e *emitter) comment(indent, text string) {
 		e.body.WriteString(line)
 		e.body.WriteString("\n")
 	}
+}
+
+// losesDecorationOnReread reports whether emitting text as '//' lines would
+// lose lines when tsreader reads it back under the default attached comment
+// rules (D100): a leading rule or banner, a rule-framed head title, or a
+// trailing rule. It mirrors tsreader's undecorated over the trimmed lines
+// commentLine produces.
+func losesDecorationOnReread(text string) bool {
+	raw := strings.Split(text, "\n")
+	lines := make([]string, len(raw))
+	for i, line := range raw {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return len(undecoratedLines(lines)) != len(lines)
+}
+
+// undecoratedLines mirrors tsreader's undecorated (jsdoc.go) so the writer
+// refuses any comment that would lose lines on reread.
+func undecoratedLines(lines []string) []string {
+	start := 0
+head:
+	for start < len(lines) {
+		switch line := lines[start]; {
+		case isCommentRule(line) || isCommentBanner(line):
+			start++
+		case start > 0 && line == "":
+			start++
+		case start > 0 && start+1 < len(lines) && isCommentRule(lines[start-1]) && isCommentRule(lines[start+1]):
+			start += 2
+		default:
+			break head
+		}
+	}
+	end := len(lines)
+	for end > start && isCommentRule(lines[end-1]) {
+		end--
+		for end > start && lines[end-1] == "" {
+			end--
+		}
+	}
+	return lines[start:end]
+}
+
+// isCommentRule mirrors tsreader's isRule (jsdoc.go).
+func isCommentRule(line string) bool {
+	n := 0
+	for _, r := range line {
+		switch {
+		case strings.ContainsRune(commentRuleRunes, r):
+			n++
+		case r != ' ' && r != '\t':
+			return false
+		}
+	}
+	return n >= 3
+}
+
+// isCommentBanner mirrors tsreader's isBanner (jsdoc.go).
+func isCommentBanner(line string) bool {
+	left := len(line) - len(strings.TrimLeft(line, commentRuleRunes))
+	right := len(line) - len(strings.TrimRight(line, commentRuleRunes))
+	if left < 3 || right < 3 || left+right >= len(line) {
+		return false
+	}
+	title := line[left : len(line)-right]
+	return strings.HasPrefix(title, " ") && strings.HasSuffix(title, " ") && strings.TrimSpace(title) != ""
 }
 
 var identifierRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)

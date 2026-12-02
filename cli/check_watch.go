@@ -14,8 +14,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/queryverify"
+	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sentinel"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // settledRuns bounds the runs runSettled makes: each run after the first
@@ -59,6 +65,9 @@ func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
 	if err := writeCheckReport(w, c.runSettled(nil), flags.json, true); err != nil {
 		return err
 	}
+	// Record existing scaffold manifests discovered by the initial run so the
+	// first poll does not treat them as newly added files.
+	c.stampScaffoldManifests(seen)
 	if !flags.json {
 		_, _ = fmt.Fprintf(w, "Watching %s for edits (Ctrl-C to stop)\n", diagnosticPath(c.servicesRoot))
 	}
@@ -77,6 +86,15 @@ func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
 			continue
 		}
 		report := c.runSettled(c.servicesOf(files))
+		// Record any newly relevant scaffold manifests (e.g. a newly declared
+		// @app whose crate already exists) without firing an extra tick.
+		fresh := map[string]fileStamp{}
+		c.stampScaffoldManifests(fresh)
+		for path, st := range fresh {
+			if _, ok := seen[path]; !ok {
+				seen[path] = st
+			}
+		}
 		for _, file := range files {
 			report.Changed = append(report.Changed, diagnosticPath(file))
 		}
@@ -146,7 +164,66 @@ func (c *checker) snapshot() map[string]fileStamp {
 		}
 		return nil
 	})
+	c.stampScaffoldManifests(files)
 	return files
+}
+
+// stampScaffoldManifests records stamps for existing scaffold manifests
+// inspected by check (sites, API implementations and Rust app crates) so
+// check --watch re-checks their owning services on edit.
+func (c *checker) stampScaffoldManifests(files map[string]fileStamp) {
+	for path := range c.scaffoldManifests() {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			files[path] = fileStamp{modified: info.ModTime(), size: info.Size()}
+		}
+	}
+}
+
+// scaffoldManifests maps each candidate scaffold manifest path under the
+// repository root to the names of the services whose check reads it.
+func (c *checker) scaffoldManifests() map[string][]string {
+	out := map[string][]string{}
+	if len(c.services) == 0 || c.reg == nil {
+		return out
+	}
+	add := func(path, service string) {
+		if !slices.Contains(out[path], service) {
+			out[path] = append(out[path], service)
+		}
+	}
+	repoRoot := filepath.Dir(c.schemasRoot)
+	for _, service := range c.services {
+		switch service.Config.Kind {
+		case ir.SchemaKindSite:
+			add(filepath.Join(c.names.SiteImplementationDir(repoRoot, service.Name), tsutil.ManifestFile), service.Name)
+		case ir.SchemaKindAPI:
+			outputs, err := registry.ParseOutputs(service.Config.Outputs, c.reg)
+			if err != nil || !outputs.APIEnabled() {
+				continue
+			}
+			switch outputs.API.Language {
+			case registry.APILanguageTypeScript:
+				add(filepath.Join(c.names.TypeScriptImplementationDir(repoRoot, service.Name), tsutil.ManifestFile), service.Name)
+			case registry.APILanguageRust:
+				add(filepath.Join(c.names.RustImplementationDir(repoRoot, service.Name), rustrestgen.ImplementationManifest), service.Name)
+				if schema := c.schemas[service.Name]; schema != nil {
+					for _, app := range schema.Apps {
+						if app != nil {
+							add(filepath.Join(c.names.RustAppDir(repoRoot, service.Name, app.Name), rustrestgen.ImplementationManifest), service.Name)
+						}
+					}
+				}
+			case registry.APILanguageGo:
+				dir := c.names.GoImplementationDir(repoRoot, service.Name)
+				if exists, err := apigen.ImplementationExists(dir); err == nil && exists {
+					if _, moduleDir, found, err := servergen.FindModule(dir, repoRoot); err == nil && found {
+						add(filepath.Join(moduleDir, servergen.ModFile), service.Name)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // changedFiles lists the files added, removed or changed between two
@@ -174,7 +251,16 @@ func changedFiles(before, after map[string]fileStamp) []string {
 // rename a service, move an edge or change how it loads.
 func (c *checker) servicesOf(files []string) []string {
 	var names []string
+	manifests := c.scaffoldManifests()
 	for _, file := range files {
+		if owners := manifests[file]; len(owners) > 0 {
+			for _, owner := range owners {
+				if !slices.Contains(names, owner) {
+					names = append(names, owner)
+				}
+			}
+			continue
+		}
 		base := filepath.Base(file)
 		if strings.HasPrefix(base, "schema.config.") || base == "package.json" || base == "tsconfig.json" {
 			return nil

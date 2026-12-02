@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -329,5 +330,58 @@ func TestAppImageContextHoldsItsCrates(t *testing.T) {
 	server, err := os.ReadFile(filepath.Join(servergen.ServerDir(filepath.Join(repoRoot, "schemas", "dist"), appStack, "desk-app-api"), servergen.DockerIgnoreFile))
 	if err == nil && strings.Contains(string(server), "topcoat") {
 		t.Errorf("the server's ignore file takes in the app's crates:\n%s", server)
+	}
+}
+
+// TestAppScaffoldWarnsOfMissingCrateDependencies (D78, D100): a freshly
+// scaffolded app crate draws no warning on rebuild; removing an entry from
+// its Cargo.toml draws one naming the entry to add, without rewriting the
+// manifest.
+func TestAppScaffoldWarnsOfMissingCrateDependencies(t *testing.T) {
+	repoRoot := t.TempDir()
+	f := loadAppFixture(t)
+	paths := rustFakePaths(repoRoot)
+	f.build(t, repoRoot, paths, appOrder...)
+
+	result, err := generator.Run(f.schemas[appStack], f.configs[appStack], f.options(repoRoot, paths))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 0 {
+		t.Fatalf("fresh app scaffold warned: %q", result.Warnings)
+	}
+
+	manifestPath := filepath.Join(naming.Default().RustAppDir(repoRoot, appAPI, "Backoffice"), rustrestgen.ImplementationManifest)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept, dropped []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "tokio = ") {
+			dropped = append(dropped, "    "+line)
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(dropped) != 1 {
+		t.Fatalf("expected tokio dependency in %s:\n%s", manifestPath, data)
+	}
+	edited := strings.Join(kept, "\n")
+	if err := os.WriteFile(manifestPath, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err = generator.Run(f.schemas[appStack], f.configs[appStack], f.options(repoRoot, paths))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"stack desk-app-stack: app Backoffice of desk-app-api, at apps/backoffice, does not depend on tokio, which its scaffold depends on now; the build wrote the crate's Cargo.toml once and does not write it again, so add\n\n" +
+		strings.Join(dropped, "\n") + "\n\nto its [dependencies] (D100)"}
+	if !reflect.DeepEqual(result.Warnings, want) {
+		t.Errorf("app warnings =\n%q\nwant\n%q", result.Warnings, want)
+	}
+	if again, err := os.ReadFile(manifestPath); err != nil || string(again) != edited {
+		t.Errorf("build modified %s: %v\n%s", manifestPath, err, again)
 	}
 }

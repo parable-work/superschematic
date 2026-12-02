@@ -55,6 +55,9 @@ func (r run) planRustApp(stackName string, a *ir.ResolvedDeployable, dir string)
 		return nil, nil, err
 	}
 	if impl.Manifest != nil {
+		if deps, err := rustrestgen.AppDependencies(output, a.App.Name, dir, APIDir(r.Options.OutputRoot, a.App.API), r.Options.Naming); err == nil {
+			r.warnCrateDependencies(fmt.Sprintf("stack %s: app %s of %s", stackName, a.App.Name, a.App.API), dir, deps, "its scaffold depends on now")
+		}
 		return server, nil, nil
 	}
 	return server, &appScaffold{output: output, app: a.App.Name, dir: dir}, nil

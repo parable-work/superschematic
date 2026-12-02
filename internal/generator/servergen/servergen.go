@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"text/template"
@@ -507,6 +508,14 @@ type Replace struct {
 	Path    string
 	Dir     string
 	Version string
+}
+
+// Line is the replace entry as go.mod writes it.
+func (r Replace) Line() string {
+	if r.Version != "" {
+		return r.Path + " => " + r.Path + " " + r.Version
+	}
+	return r.Path + " => " + r.Dir
 }
 
 // API is a served API in main.go.
@@ -1585,7 +1594,7 @@ func WriteImplementationModule(n naming.Naming, service string, impl Implementat
 	m := ImplementationModule{Service: service, Path: impl.Module}
 	seen := map[string]bool{}
 	for _, mod := range modules {
-		if seen[mod.Path] {
+		if seen[mod.Path] || (impl.Module != "" && mod.Path == impl.Module) {
 			continue
 		}
 		seen[mod.Path] = true
@@ -1598,21 +1607,12 @@ func WriteImplementationModule(n naming.Naming, service string, impl Implementat
 		} else {
 			m.Indirect = append(m.Indirect, Require{mod.Path, version})
 		}
-		if mod.Pinned {
-			m.Replaces = append(m.Replaces, Replace{Path: mod.Path, Version: version})
-			continue
-		}
-		if mod.Dir == "" {
-			continue
-		}
-		rel, err := naming.RelPath(impl.Dir, mod.Dir)
-		if err != nil {
-			return err
-		}
-		m.Replaces = append(m.Replaces, Replace{Path: mod.Path, Dir: rel})
+	}
+	var err error
+	if m.Replaces, err = implementationReplaces(impl.Dir, impl.Module, modules); err != nil {
+		return err
 	}
 	slices.SortFunc(m.Indirect, func(a, b Require) int { return strings.Compare(a.Path, b.Path) })
-	slices.SortFunc(m.Replaces, func(a, b Replace) int { return strings.Compare(a.Path, b.Path) })
 	gen := codegen.NewFileGenerator(templatesFS, templateFuncs())
 	cfg := codegen.NewFileConfig(templatesFS, "implementation.go.mod.tmpl", filepath.Join(impl.Dir, ModFile), struct {
 		ImplementationModule
@@ -1622,6 +1622,200 @@ func WriteImplementationModule(n naming.Naming, service string, impl Implementat
 		return fmt.Errorf("servergen: implementation module of %s: %w", service, err)
 	}
 	return nil
+}
+
+// implementationReplaces computes the sorted replace directives for an
+// implementation module at moduleDir (named implModule) from modules, using
+// the same local and pinned rules as WriteImplementationModule and skipping
+// implModule itself.
+func implementationReplaces(moduleDir, implModule string, modules []Module) ([]Replace, error) {
+	seen := map[string]bool{}
+	var replaces []Replace
+	for _, mod := range modules {
+		if seen[mod.Path] || (implModule != "" && mod.Path == implModule) {
+			continue
+		}
+		seen[mod.Path] = true
+		if mod.Pinned {
+			version := mod.Version
+			if version == "" {
+				version = ZeroVersion
+			}
+			replaces = append(replaces, Replace{Path: mod.Path, Version: version})
+			continue
+		}
+		if mod.Dir == "" {
+			continue
+		}
+		rel, err := replaceDir(moduleDir, mod.Dir)
+		if err != nil {
+			return nil, err
+		}
+		replaces = append(replaces, Replace{Path: mod.Path, Dir: rel})
+	}
+	slices.SortFunc(replaces, func(a, b Replace) int { return strings.Compare(a.Path, b.Path) })
+	return replaces, nil
+}
+
+// replaceDir returns targetDir relative to moduleDir as a go.mod local
+// replace path: slash-separated and prefixed with "./" when it does not
+// already begin with "./", "../", or an absolute path.
+func replaceDir(moduleDir, targetDir string) (string, error) {
+	rel, err := naming.RelPath(moduleDir, targetDir)
+	if err != nil {
+		return "", err
+	}
+	if rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel) {
+		rel = "./" + rel
+	}
+	return rel, nil
+}
+
+// MissingImplementationReplaces returns each replace directive that
+// WriteImplementationModule writes for modules (skipping implModule itself)
+// that the go.mod in moduleDir does not list, sorted by module path (D100).
+// Relative replace paths are computed from moduleDir, which may be an
+// enclosing project go.mod found by FindModule rather than the
+// implementation package directory itself.
+func MissingImplementationReplaces(moduleDir, implModule string, modules []Module) ([]Replace, error) {
+	path := filepath.Join(moduleDir, ModFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	want, err := implementationReplaces(moduleDir, implModule, modules)
+	if err != nil {
+		return nil, err
+	}
+	replaced := parseGoModReplaces(data)
+	var missing []Replace
+	for _, rep := range want {
+		if !replaced[rep.Path] {
+			missing = append(missing, rep)
+		}
+	}
+	return missing, nil
+}
+
+// parseGoModReplaces returns the set of module paths that have a replace
+// directive in a go.mod file's bytes, covering both single-line replace
+// directives and replace ( ... ) blocks.
+func parseGoModReplaces(data []byte) map[string]bool {
+	replaced := map[string]bool{}
+	record := func(tokens []string) {
+		arrow := slices.Index(tokens, "=>")
+		if arrow != 1 && arrow != 2 {
+			return
+		}
+		right := len(tokens) - arrow - 1
+		if right != 1 && right != 2 {
+			return
+		}
+		if tokens[0] != "" {
+			replaced[tokens[0]] = true
+		}
+	}
+	inReplace := false
+	for _, line := range strings.Split(string(data), "\n") {
+		tokens := tokenizeGoModLine(line)
+		if len(tokens) == 0 {
+			continue
+		}
+		if inReplace {
+			if end := slices.Index(tokens, ")"); end >= 0 {
+				if end > 0 {
+					record(tokens[:end])
+				}
+				inReplace = false
+				continue
+			}
+			record(tokens)
+			continue
+		}
+		if tokens[0] != "replace" {
+			continue
+		}
+		rest := tokens[1:]
+		if len(rest) == 0 {
+			continue
+		}
+		if rest[0] == "(" {
+			rest = rest[1:]
+			if end := slices.Index(rest, ")"); end >= 0 {
+				if end > 0 {
+					record(rest[:end])
+				}
+				continue
+			}
+			inReplace = true
+			if len(rest) > 0 {
+				record(rest)
+			}
+			continue
+		}
+		record(rest)
+	}
+	return replaced
+}
+
+// tokenizeGoModLine splits one line of a go.mod file into tokens, stripping
+// trailing // comments outside string literals, breaking out '(' and ')' as
+// standalone tokens, and unquoting double-quoted and backtick-quoted strings.
+func tokenizeGoModLine(line string) []string {
+	var tokens []string
+	for i := 0; i < len(line); {
+		switch c := line[i]; {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == '/' && i+1 < len(line) && line[i+1] == '/':
+			return tokens
+		case c == '(' || c == ')':
+			tokens = append(tokens, string(c))
+			i++
+		case c == '"':
+			start := i
+			i++
+			for i < len(line) && line[i] != '"' {
+				if line[i] == '\\' && i+1 < len(line) {
+					i++
+				}
+				i++
+			}
+			if i < len(line) {
+				i++
+			}
+			raw := line[start:i]
+			if unquoted, err := strconv.Unquote(raw); err == nil {
+				tokens = append(tokens, unquoted)
+			} else {
+				tokens = append(tokens, strings.Trim(raw, `"`))
+			}
+		case c == '`':
+			start := i + 1
+			i++
+			for i < len(line) && line[i] != '`' {
+				i++
+			}
+			tokens = append(tokens, line[start:i])
+			if i < len(line) {
+				i++
+			}
+		default:
+			start := i
+			for i < len(line) {
+				ch := line[i]
+				if ch == ' ' || ch == '\t' || ch == '\r' || ch == '(' || ch == ')' || ch == '"' || ch == '`' {
+					break
+				}
+				if ch == '/' && i+1 < len(line) && line[i+1] == '/' {
+					break
+				}
+				i++
+			}
+			tokens = append(tokens, line[start:i])
+		}
+	}
+	return tokens
 }
 
 // moduleLine reads a go.mod's module path.

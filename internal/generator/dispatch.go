@@ -21,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/rustsdkgen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
@@ -1007,7 +1008,8 @@ func (r run) typeScriptQueuesPackage(db string) (string, error) {
 // scaffoldTypeScriptImplementation writes the scaffold of the API's
 // TypeScript implementation under repoRoot, at the naming file's
 // [implementation_paths] typescript template, when that package is
-// missing (D51).
+// missing (D51), and warns of dependencies an existing implementation's
+// package.json lacks (D100).
 func (r run) scaffoldTypeScriptImplementation(output *tsrestgen.APIOutput, repoRoot string) error {
 	dir := r.Options.Naming.TypeScriptImplementationDir(repoRoot, output.SchemaName)
 	written, err := tsrestgen.WriteImplementationScaffold(output, dir)
@@ -1016,7 +1018,9 @@ func (r run) scaffoldTypeScriptImplementation(output *tsrestgen.APIOutput, repoR
 	}
 	if written {
 		r.Logf("  + implementation scaffold of %s written to %s\n", output.SchemaName, dir)
+		return nil
 	}
+	r.warnScaffoldDependencies(fmt.Sprintf("the implementation of %s", output.SchemaName), dir, output.ImplementationDependencies(), "its scaffold depends on now")
 	return nil
 }
 
@@ -1597,16 +1601,30 @@ func checkWorkerQueues(api *ir.Schema, db string, dbSchema *ir.Schema) error {
 
 // scaffoldGoImplementation writes the scaffold of the API's Go
 // implementation under Options.ImplementationRoot, at the naming file's
-// [implementation_paths] go template, when that package is missing.
+// [implementation_paths] go template, when that package is missing, and
+// warns when an existing implementation's go.mod lacks replace directives
+// for the modules the API needs (D100).
 func (r run) scaffoldGoImplementation(output *apigen.APIOutput) error {
-	dir := r.Options.Naming.GoImplementationDir(r.Options.ImplementationRoot, r.Config.Name)
+	root := r.Options.ImplementationRoot
+	dir := r.Options.Naming.GoImplementationDir(root, r.Config.Name)
 	written, err := apigen.WriteImplementationScaffold(output, dir)
 	if err != nil {
 		return fmt.Errorf("generator: implementation scaffold for %s: %w", r.Config.Name, err)
 	}
 	if written {
 		r.Logf("  + implementation scaffold written to %s\n", dir)
+		return nil
 	}
+	module, moduleDir, found, err := servergen.FindModule(dir, root)
+	if err != nil {
+		r.Warnf("the implementation of %s, at %s: reading its go.mod: %v", output.SchemaName, r.repositoryPath(dir), err)
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	impl := servergen.Implementation{Dir: dir, Module: module, ModuleDir: moduleDir}
+	r.warnGoModuleReplaces(fmt.Sprintf("the implementation of %s", output.SchemaName), impl, r.goServerModules(output, false), "its module needs to build on its own")
 	return nil
 }
 
@@ -1974,15 +1992,21 @@ func (r run) generateRustAPI() error {
 
 // scaffoldRustImplementation writes the scaffold of the API's Rust
 // implementation crate under repoRoot, at the naming file's
-// [implementation_paths] rust template, when that crate is missing (D57).
+// [implementation_paths] rust template, when that crate is missing (D57),
+// and warns of dependencies an existing crate's Cargo.toml lacks (D100).
 func (r run) scaffoldRustImplementation(output *rustrestgen.APIOutput, repoRoot string) error {
 	dir := r.Options.Naming.RustImplementationDir(repoRoot, output.SchemaName)
-	written, err := rustrestgen.WriteImplementationScaffold(output, dir, APIDir(r.Options.OutputRoot, output.SchemaName), r.Options.Paths, r.Options.Naming)
+	apiDir := APIDir(r.Options.OutputRoot, output.SchemaName)
+	written, err := rustrestgen.WriteImplementationScaffold(output, dir, apiDir, r.Options.Paths, r.Options.Naming)
 	if err != nil {
 		return fmt.Errorf("generator: implementation scaffold for %s: %w", output.SchemaName, err)
 	}
 	if written {
 		r.Logf("  + implementation scaffold of %s written to %s\n", output.SchemaName, dir)
+		return nil
+	}
+	if deps, err := rustrestgen.ImplementationDependencies(output, dir, apiDir, r.Options.Paths, r.Options.Naming); err == nil {
+		r.warnCrateDependencies(fmt.Sprintf("the implementation of %s", output.SchemaName), dir, deps, "its scaffold depends on now")
 	}
 	return nil
 }

@@ -1296,6 +1296,9 @@ func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		if !exists {
 			scaffolds = append(scaffolds, scaffold{output: output, impl: impl, newModule: newModule, modules: apiModules})
 		} else {
+			// The build does not edit an existing go.mod, whose replace
+			// directives may predate modules the API gained since (D100).
+			r.warnGoModuleReplaces(fmt.Sprintf("stack %s: the implementation of %s", stackName, ref.Name), impl, apiModules, "its module needs to build on its own")
 			if s.Kind == ir.DeployableServer && output.HasManualRoutes() {
 				if err := r.checkGoManualRoutes(stackName, output, impl.Dir); err != nil {
 					return nil, nil, err

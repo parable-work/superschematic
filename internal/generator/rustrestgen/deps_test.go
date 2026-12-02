@@ -158,3 +158,47 @@ func TestDeclaresFunc(t *testing.T) {
 		}
 	}
 }
+
+// TestAppDependenciesMatchScaffold: AppDependencies returns the exact
+// [dependencies] entries WriteAppScaffold writes into Cargo.toml (the API
+// crate by relative path and tokio) and refuses an unknown app or an output
+// without Deps (D78, D100).
+func TestAppDependenciesMatchScaffold(t *testing.T) {
+	output := generateMultiwordAPIRust(t)
+	output.Apps = []AppInfo{{Name: "Backoffice", Parts: "BackofficeParts"}}
+	if _, err := AppDependencies(output, "Backoffice", t.TempDir(), t.TempDir(), naming.Default()); err == nil {
+		t.Fatalf("expected error when output has no Deps")
+	}
+	if err := output.SetDeps(DepsInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppDependencies(output, "Unknown", t.TempDir(), t.TempDir(), naming.Default()); err == nil {
+		t.Fatalf("expected error for unknown app")
+	}
+	if _, err := AppDependencies(nil, "Backoffice", t.TempDir(), t.TempDir(), naming.Default()); err == nil {
+		t.Fatalf("expected error for nil output")
+	}
+
+	root := t.TempDir()
+	appDir := filepath.Join(root, "apps", "backoffice")
+	apiDir := filepath.Join(root, "schemas", "dist", "api", output.SchemaName)
+	deps, err := AppDependencies(output, "Backoffice", appDir, apiDir, naming.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []CargoDependency{
+		{Crate: output.CrateName, Value: `{ path = "../../schemas/dist/api/` + output.SchemaName + `" }`},
+		{Crate: "tokio", Value: `{ version = "1.52.2", features = ["io-util", "net", "rt"] }`},
+	}
+	if !slices.Equal(deps, want) {
+		t.Fatalf("AppDependencies = %+v, want %+v", deps, want)
+	}
+	written, err := WriteAppScaffold(output, "Backoffice", appDir, apiDir, naming.Default())
+	if err != nil || !written {
+		t.Fatalf("WriteAppScaffold = %v, %v", written, err)
+	}
+	missing, err := MissingCargoDependencies(appDir, deps)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("MissingCargoDependencies on fresh scaffold = %+v, %v", missing, err)
+	}
+}

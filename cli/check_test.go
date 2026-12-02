@@ -568,3 +568,240 @@ func TestCheckCatchesGeneratorOnlyMistakes(t *testing.T) {
 		assertCheckFails(t, servicesRoot, "shop-api", "enable outputs.types.typescript in shop-db's config")
 	})
 }
+
+// TestCheckReportsScaffoldWarningsWithoutFailingOrWriting (D100, D101):
+// `check` and `check --json` inspect existing scaffold manifests (site and
+// TypeScript package.json, Rust implementation and app Cargo.toml, Go
+// per-API and enclosing go.mod) and emit warnings pointing at each manifest
+// while leaving report.OK true, exiting 0, and writing nothing under dist/
+// or into the manifests.
+func TestCheckReportsScaffoldWarningsWithoutFailingOrWriting(t *testing.T) {
+	simpleOp := `{
+		"operationSets": [{
+			"name": "OrderQueries",
+			"operations": [{
+				"name": "ping",
+				"typeRef": {"name": "string"},
+				"required": true,
+				"httpMethod": "GET",
+				"restPath": "ping"
+			}]
+		}]
+	}`
+
+	t.Run("site missing SDK dependency and unchecked build", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"typescript": {"enabled": true}}, "sdk": {"typescript": {"enabled": true}}}}`,
+			simpleOp)
+		siteDir := filepath.Join(servicesRoot, "shop-web")
+		require.NoError(t, os.MkdirAll(siteDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(siteDir, "schema.config.json"),
+			[]byte(`{"name": "shop-web", "kind": "Site", "calls": [{"name": "shop-api", "kind": "API"}]}`), 0o644))
+
+		// Before any site scaffold exists, check emits no warnings.
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 0, report.Warnings)
+		assert.NoDirExists(t, filepath.Join(repoRoot, "schemas", "dist"))
+
+		manifest := filepath.Join(repoRoot, "web", "shop-web", "package.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(manifest), 0o755))
+		content := `{
+  "name": "@schemas/shop-web-site",
+  "private": true,
+  "scripts": {
+    "build": "rm -rf dist && bun build ./index.html --outdir=dist --public-path=/ --minify"
+  },
+  "dependencies": {}
+}
+`
+		require.NoError(t, os.WriteFile(manifest, []byte(content), 0o644))
+
+		report, err = checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 0, report.Errors)
+		assert.Equal(t, 2, report.Warnings)
+		require.Len(t, report.Diagnostics, 2)
+		for _, d := range report.Diagnostics {
+			assert.Equal(t, "shop-web", d.Service)
+			assert.Equal(t, "warning", d.Severity)
+			assert.Equal(t, manifest, d.File)
+		}
+		assert.Contains(t, report.Diagnostics[0].Message, "@schemas/shop-api-sdk")
+		assert.Contains(t, report.Diagnostics[1].Message, "D101")
+		assert.NoDirExists(t, filepath.Join(repoRoot, "schemas", "dist"))
+		assert.Equal(t, content, string(mustRead(t, manifest)))
+
+		out, err := runCheckCommand(t, servicesRoot)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, manifest+": warning:")
+		assert.Contains(t, out, "ok, 2 warnings")
+	})
+
+	t.Run("TypeScript implementation package.json", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"typescript": {"enabled": true}}, "api": {"enabled": true, "language": "TYPESCRIPT"}}}`,
+			simpleOp)
+
+		manifest := filepath.Join(repoRoot, "typescript", "shop-api", "package.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(manifest), 0o755))
+		content := `{"name": "@schemas/shop-api-implementation", "dependencies": {}}` + "\n"
+		require.NoError(t, os.WriteFile(manifest, []byte(content), 0o644))
+
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 1, report.Warnings)
+		require.Len(t, report.Diagnostics, 1)
+		assert.Equal(t, "shop-api", report.Diagnostics[0].Service)
+		assert.Equal(t, "warning", report.Diagnostics[0].Severity)
+		assert.Equal(t, manifest, report.Diagnostics[0].File)
+		assert.Contains(t, report.Diagnostics[0].Message, "@schemas/shop-api-api")
+		assert.NoDirExists(t, filepath.Join(repoRoot, "schemas", "dist"))
+		assert.Equal(t, content, string(mustRead(t, manifest)))
+	})
+
+	t.Run("Rust implementation and app Cargo.toml", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		require.NoError(t, os.MkdirAll(filepath.Join(repoRoot, "schemas"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repoRoot, "schemas", "superschematic.toml"),
+			[]byte("[paths]\nhttp_runtime_rust = \"runtime/http/rust\"\n"), 0o644))
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"rust": {"enabled": true}}, "api": {"enabled": true, "language": "RUST"}}}`,
+			`{
+				"operationSets": [{
+					"name": "OrderQueries",
+					"operations": [{
+						"name": "ping",
+						"typeRef": {"name": "string"},
+						"required": true,
+						"httpMethod": "GET",
+						"restPath": "ping"
+					}]
+				}],
+				"apps": [{"name": "Backoffice"}]
+			}`)
+
+		implManifest := filepath.Join(repoRoot, "rust", "shop-api", "Cargo.toml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(implManifest), 0o755))
+		require.NoError(t, os.WriteFile(implManifest, []byte("[package]\nname = \"schemas-shop-api-implementation\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"), 0o644))
+
+		appManifest := filepath.Join(repoRoot, "apps", "backoffice", "Cargo.toml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(appManifest), 0o755))
+		require.NoError(t, os.WriteFile(appManifest, []byte("[package]\nname = \"schemas-shop-api-backoffice-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"), 0o644))
+
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 2, report.Warnings)
+		require.Len(t, report.Diagnostics, 2)
+		byFile := map[string]checkDiagnostic{}
+		for _, d := range report.Diagnostics {
+			assert.Equal(t, "shop-api", d.Service)
+			assert.Equal(t, "warning", d.Severity)
+			byFile[d.File] = d
+		}
+		assert.Contains(t, byFile[implManifest].Message, "async-trait")
+		assert.Contains(t, byFile[appManifest].Message, "tokio")
+		assert.Contains(t, byFile[appManifest].Message, "schemas-shop-api-api")
+		assert.NoDirExists(t, filepath.Join(repoRoot, "schemas", "dist"))
+	})
+
+	t.Run("Go per-API and enclosing go.mod", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true, "language": "GO"}}}`,
+			simpleOp)
+
+		// An enclosing go.mod without an existing Go implementation draws no warning.
+		rootMod := filepath.Join(repoRoot, "go.mod")
+		rootModContent := "module example.com/myproject\n\ngo 1.27.3\n"
+		require.NoError(t, os.WriteFile(rootMod, []byte(rootModContent), 0o644))
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 0, report.Warnings)
+
+		// Once go/shop-api holds a Go file, check inspects the enclosing go.mod.
+		implDir := filepath.Join(repoRoot, "go", "shop-api")
+		require.NoError(t, os.MkdirAll(implDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(implDir, "implementation.go"), []byte("package shopapi\n"), 0o644))
+
+		report, err = checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 1, report.Warnings)
+		require.Len(t, report.Diagnostics, 1)
+		assert.Equal(t, "shop-api", report.Diagnostics[0].Service)
+		assert.Equal(t, "warning", report.Diagnostics[0].Severity)
+		assert.Equal(t, rootMod, report.Diagnostics[0].File)
+		assert.Contains(t, report.Diagnostics[0].Message, "example.com/schemas/api/shop-api => ./schemas/dist/api/shop-api")
+		assert.NoDirExists(t, filepath.Join(repoRoot, "schemas", "dist"))
+		assert.Equal(t, rootModContent, string(mustRead(t, rootMod)))
+
+		// Adding a per-API go.mod checks that manifest instead.
+		implMod := filepath.Join(implDir, "go.mod")
+		require.NoError(t, os.WriteFile(implMod, []byte("module example.com/schemas/implementation/shop-api\n\ngo 1.27.3\n"), 0o644))
+		report, err = checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.Equal(t, 1, report.Warnings)
+		require.Len(t, report.Diagnostics, 1)
+		assert.Equal(t, implMod, report.Diagnostics[0].File)
+		assert.Contains(t, report.Diagnostics[0].Message, "example.com/schemas/api/shop-api => ../../schemas/dist/api/shop-api")
+	})
+
+	t.Run("watch re-checks when a scaffold manifest is edited", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		writeJSONService(t, servicesRoot, "shop-api",
+			`{"name": "shop-api", "kind": "API", "outputs": {"types": {"typescript": {"enabled": true}}, "sdk": {"typescript": {"enabled": true}}}}`,
+			simpleOp)
+		siteDir := filepath.Join(servicesRoot, "shop-web")
+		require.NoError(t, os.MkdirAll(siteDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(siteDir, "schema.config.json"),
+			[]byte(`{"name": "shop-web", "kind": "Site", "calls": [{"name": "shop-api", "kind": "API"}]}`), 0o644))
+
+		manifest := filepath.Join(repoRoot, "web", "shop-web", "package.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(manifest), 0o755))
+		require.NoError(t, os.WriteFile(manifest, []byte(`{"name": "@schemas/shop-web-site", "dependencies": {}}`+"\n"), 0o644))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		out := &lockedBuffer{}
+		root := New(Config{})
+		root.SetOut(out)
+		root.SetErr(new(bytes.Buffer))
+		root.SetArgs([]string{"check", "--watch", "--json", "--interval", "20ms", servicesRoot})
+		done := make(chan error, 1)
+		go func() { done <- root.ExecuteContext(ctx) }()
+
+		next := watchReports(t, out)
+		first := next()
+		assert.True(t, first.OK)
+		assert.Equal(t, 1, first.Warnings)
+
+		writeByRename(t, manifest, []byte(`{"name": "@schemas/shop-web-site", "dependencies": {"@schemas/shop-api-sdk": "workspace:*"}}`+"\n"))
+		updated := next()
+		assert.True(t, updated.OK)
+		assert.Equal(t, 0, updated.Warnings)
+		assert.Equal(t, []string{"shop-web"}, updated.Checked)
+		assert.Equal(t, []string{manifest}, updated.Changed)
+
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("check --watch did not stop when its context ended")
+		}
+	})
+}

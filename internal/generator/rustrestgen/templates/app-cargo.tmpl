@@ -15,8 +15,9 @@ publish = false
 # The generated API crate, whose apps::{{ .App.Parts }} `serve` takes, and
 # the runtime the scaffold's `serve` listens on.
 [dependencies]
-{{ .CrateName }} = { path = "{{ .APIPath }}" }
-tokio = { version = "1.52.2", features = ["io-util", "net", "rt"] }
+{{- range .Dependencies }}
+{{ .Line }}
+{{- end }}
 
 # Its own workspace, so no Cargo.toml above this directory claims it.
 [workspace]

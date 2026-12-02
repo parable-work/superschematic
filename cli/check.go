@@ -76,9 +76,10 @@ re-checks the services the edited files belong to and every service that
 depends on them, and prints each result as it lands; with --json, one
 document per line. It runs until interrupted and never exits on errors.
 
-Check covers schema verification, query and projection locks, and
-cross-service output-language switches without writing under dist/.
-Checks that inspect generated scaffolds or stack-level implementation
+Check covers schema verification, query and projection locks,
+cross-service output-language switches, and existing scaffold manifests
+(site and API package.json, Cargo.toml and go.mod, as warnings) without
+writing under dist/. Checks that inspect stack-level implementation
 files still surface in build.
 
 Examples:
@@ -626,6 +627,12 @@ func (l *checkLoad) check(service buildplan.Service) {
 		if err := c.checkProjectionStamps(service.Dir, schema, cfg); err != nil {
 			findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, generator.ProjectionsLockFile), Severity: string(verify.SeverityError), Message: err.Error()})
 		}
+		// Existing scaffold manifests (sites, API implementations and Rust
+		// apps) whose dependencies or go.mod replaces lag behind the schema,
+		// checked read-only without writing any files (D100, D101).
+		for _, w := range l.checkScaffoldDependencies(schema, cfg) {
+			findings = append(findings, checkDiagnostic{File: w.File, Severity: string(verify.SeverityWarning), Message: w.Message})
+		}
 		// Cross-service output-language switches (outputs.types and
 		// outputs.sdk) that generators depend on, checked without writing
 		// any files under dist/ (#649).
@@ -663,6 +670,34 @@ func (l *checkLoad) check(service buildplan.Service) {
 		d.Service = owner
 		c.results[owner].add(d)
 	}
+}
+
+// checkScaffoldDependencies inspects existing scaffold manifests for schema
+// under the repository root without writing any files, returning warnings for
+// missing dependencies, unchecked site builds, or missing Go module replaces.
+func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) []generator.ScaffoldWarning {
+	c := l.checker
+	repoRoot := filepath.Dir(c.schemasRoot)
+	return generator.CheckScaffoldDependencies(schema, cfg, generator.Options{
+		OutputRoot:     filepath.Join(c.schemasRoot, "dist"),
+		SchemasRoot:    c.schemasRoot,
+		RepositoryRoot: repoRoot,
+		Paths:          c.names.LocalPaths(repoRoot),
+		Naming:         c.names,
+		Registry:       c.reg,
+		LoadDependency: l.dependency,
+		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+			depCfg, ok := l.configs[name]
+			return depCfg, ok
+		},
+		LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
+			depCfg, ok := l.configs[name]
+			if !ok {
+				return nil, fmt.Errorf("schema service %s not found", name)
+			}
+			return depCfg, nil
+		},
+	})
 }
 
 // checkDependencyOutputs verifies cross-service outputs.types and outputs.sdk

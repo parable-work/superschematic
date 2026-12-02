@@ -159,3 +159,73 @@ func TestScaffoldWritesEachMissingTypeScriptImplementation(t *testing.T) {
 	assert.Contains(t, out, "OK: deps-ts-shop (up to date")
 	assert.Contains(t, out, "OK: deps-ts-pricing (built")
 }
+
+// TestBuildScaffoldAndCheckWarnOnExistingManifests: standalone `build
+// --scaffold` warns when an existing TypeScript or Go implementation lacks
+// required dependencies or go.mod replaces, without modifying the manifest,
+// and `check` / `check --json` surface the same warnings without failing or
+// writing under dist/.
+func TestBuildScaffoldAndCheckWarnOnExistingManifests(t *testing.T) {
+	t.Run("TypeScript", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		servicesRoot := filepath.Join(repoRoot, "schemas", "services")
+		for _, fixture := range []string{"deps-db", "deps-ts-pricing", "deps-ts-shop"} {
+			copyDir(t, filepath.Join("../internal/generator/testdata/services", fixture), filepath.Join(servicesRoot, fixture))
+		}
+		outDir := filepath.Join(repoRoot, "schemas", "dist")
+		runCLI(t, "build-all", servicesRoot, "--out", outDir, "--scaffold")
+
+		manifest := filepath.Join(repoRoot, "typescript", "deps-ts-shop", "package.json")
+		edited := `{"name": "@schemas/deps-ts-shop-implementation", "dependencies": {}}` + "\n"
+		require.NoError(t, os.WriteFile(manifest, []byte(edited), 0o644))
+
+		out := runCLI(t, "build", filepath.Join(servicesRoot, "deps-ts-shop"), "--out", outDir, "--scaffold")
+		assert.Contains(t, out, "warning: the implementation of deps-ts-shop, at typescript/deps-ts-shop, does not depend on")
+		assert.Contains(t, out, "@schemas/deps-ts-shop-api")
+		assert.Equal(t, edited, string(mustRead(t, manifest)))
+
+		// Remove dist/ so check proves it writes nothing under dist/.
+		require.NoError(t, os.RemoveAll(outDir))
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.GreaterOrEqual(t, report.Warnings, 1)
+		assert.NoDirExists(t, outDir)
+		found := false
+		for _, d := range report.Diagnostics {
+			if d.Service == "deps-ts-shop" && d.Severity == "warning" && d.File == manifest {
+				found = true
+			}
+		}
+		assert.True(t, found, "expected warning pointing at %s in %+v", manifest, report.Diagnostics)
+	})
+
+	t.Run("Go", func(t *testing.T) {
+		repoRoot, servicesRoot := prepareDepsServicesRoot(t)
+		outDir := filepath.Join(repoRoot, "schemas", "dist")
+		runCLI(t, "build-all", servicesRoot, "--out", outDir, "--scaffold")
+
+		modPath := filepath.Join(repoRoot, "go", "deps-orders", "go.mod")
+		edited := "module example.com/schemas/implementation/deps-orders\n\ngo 1.27.3\n"
+		require.NoError(t, os.WriteFile(modPath, []byte(edited), 0o644))
+
+		out := runCLI(t, "build", filepath.Join(servicesRoot, "deps-orders"), "--out", outDir, "--scaffold")
+		assert.Contains(t, out, "warning: the implementation of deps-orders, whose go.mod is at go/deps-orders/go.mod, has no replace for")
+		assert.Contains(t, out, "example.com/schemas/api/deps-orders => ../../schemas/dist/api/deps-orders")
+		assert.Equal(t, edited, string(mustRead(t, modPath)))
+
+		require.NoError(t, os.RemoveAll(outDir))
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err)
+		assert.True(t, report.OK)
+		assert.GreaterOrEqual(t, report.Warnings, 1)
+		assert.NoDirExists(t, outDir)
+		found := false
+		for _, d := range report.Diagnostics {
+			if d.Service == "deps-orders" && d.Severity == "warning" && d.File == modPath {
+				found = true
+			}
+		}
+		assert.True(t, found, "expected warning pointing at %s in %+v", modPath, report.Diagnostics)
+	})
+}
