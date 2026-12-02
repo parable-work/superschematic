@@ -22,6 +22,12 @@ func planMCP(api *API, o *apigen.APIOutput, s *Server) {
 	if o.MCP == nil || s.Background() {
 		return
 	}
+	if s.App != nil {
+		if o.MCP.ConfirmationKey != "" && api.Config {
+			api.MCPConfirmationKey = api.Var + "Config." + o.MCP.ConfirmationKey
+		}
+		return
+	}
 	api.MCP = true
 	if o.MCP.ConfirmationKey != "" && api.Config {
 		api.MCPConfirmationKey = api.Var + "Config." + o.MCP.ConfirmationKey

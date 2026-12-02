@@ -109,6 +109,8 @@ mod service_auth;
 mod shutdown;
 // The readers of the config fields an API's edges derive in a stack (D57).
 pub mod stackconfig;
+// SSE subscriptions for @subscribable GET read operations (#696).
+pub mod subscribe;
 // A stack deployable's trace export over OTLP (D67), with the `otel`
 // feature.
 #[cfg(feature = "otel")]

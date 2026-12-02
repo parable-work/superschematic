@@ -223,6 +223,14 @@ impl RuntimeStore {
         }
     }
 
+    /// The live models currently served by this runtime store.
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub(crate) fn live_models(
+        &self,
+    ) -> impl Iterator<Item = &superschematic_rules_handler::document::Model> {
+        self.types.models.values()
+    }
+
     /// The record's service, its model, and the runner's state of it.
     fn state(&mut self) -> Result<Option<State>, Refusal> {
         if !self.has_record_table()? {

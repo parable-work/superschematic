@@ -3,11 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Whether a ticket was raised to a manager, and heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Escalation {
-    #[serde(rename = "raised")]
     Raised,
-    #[serde(rename = "acknowledged")]
     Acknowledged,
 }
 
@@ -22,6 +20,44 @@ impl Escalation {
     }
 }
 
+impl Serialize for Escalation {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Escalation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["raised", "acknowledged"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = Escalation;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for Escalation")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "raised" => Ok(Escalation::Raised),
+                    "acknowledged" => Ok(Escalation::Acknowledged),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 impl std::fmt::Display for Escalation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
@@ -30,13 +66,10 @@ impl std::fmt::Display for Escalation {
 
 /// What a review of a ticket's answer found. Each member's value is its
 /// name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReviewOutcome {
-    #[serde(rename = "RETRY")]
     Retry,
-    #[serde(rename = "APPROVED")]
     Approved,
-    #[serde(rename = "REJECTED")]
     Rejected,
 }
 
@@ -52,6 +85,45 @@ impl ReviewOutcome {
     }
 }
 
+impl Serialize for ReviewOutcome {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ReviewOutcome {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["RETRY", "APPROVED", "REJECTED"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = ReviewOutcome;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for ReviewOutcome")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "RETRY" => Ok(ReviewOutcome::Retry),
+                    "APPROVED" => Ok(ReviewOutcome::Approved),
+                    "REJECTED" => Ok(ReviewOutcome::Rejected),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 impl std::fmt::Display for ReviewOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
@@ -59,13 +131,10 @@ impl std::fmt::Display for ReviewOutcome {
 }
 
 /// A step of a refund's sign-off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SignOffStep {
-    #[serde(rename = "requested")]
     Requested,
-    #[serde(rename = "granted")]
     Granted,
-    #[serde(rename = "refused")]
     Refused,
 }
 
@@ -81,6 +150,45 @@ impl SignOffStep {
     }
 }
 
+impl Serialize for SignOffStep {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SignOffStep {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["requested", "granted", "refused"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = SignOffStep;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for SignOffStep")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "requested" => Ok(SignOffStep::Requested),
+                    "granted" => Ok(SignOffStep::Granted),
+                    "refused" => Ok(SignOffStep::Refused),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
+    }
+}
+
 impl std::fmt::Display for SignOffStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
@@ -89,15 +197,11 @@ impl std::fmt::Display for SignOffStep {
 
 /// Where a ticket stands. A member's value is not its name: the database
 /// holds the value, and a language's types name the member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TicketState {
-    #[serde(rename = "open")]
     Open,
-    #[serde(rename = "in_progress")]
     Inprogress,
-    #[serde(rename = "resolved")]
     Resolved,
-    #[serde(rename = "closed")]
     Closed,
 }
 
@@ -111,6 +215,46 @@ impl TicketState {
             Self::Resolved => "resolved",
             Self::Closed => "closed",
         }
+    }
+}
+
+impl Serialize for TicketState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TicketState {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const VARIANTS: &[&str] = &["open", "in_progress", "resolved", "closed"];
+        struct EnumVisitor;
+        impl<'de> serde::de::Visitor<'de> for EnumVisitor {
+            type Value = TicketState;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("variant identifier for TicketState")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "open" => Ok(TicketState::Open),
+                    "in_progress" => Ok(TicketState::Inprogress),
+                    "resolved" => Ok(TicketState::Resolved),
+                    "closed" => Ok(TicketState::Closed),
+                    _ => Err(E::unknown_variant(value, VARIANTS)),
+                }
+            }
+        }
+        deserializer.deserialize_str(EnumVisitor)
     }
 }
 

@@ -58,6 +58,12 @@ export interface SqliteDatabase extends SqlDatabase {
   readonly beginsTransactions: true;
   /** The file it opened. */
   readonly path: string;
+  /**
+   * Registers a listener invoked after committed SQLite writes with the list
+   * of mutated SQL table names (or `['*']` when a commit affected tables that
+   * could not be inferred statically). Returns an unsubscribe function (#696).
+   */
+  onCommit(listener: (tables: readonly string[]) => void): () => void;
   /** Closes the connection; the database answers no statement after. */
   close(): void;
 }
@@ -171,11 +177,42 @@ class SqliteStatement implements SqlPreparedStatement {
   }
 }
 
+/**
+ * Extracts target table names mutated by a SQLite DML statement (INSERT,
+ * REPLACE, UPDATE, DELETE) for in-process subscription delivery (#696).
+ */
+export function extractSqliteDmlTables(sql: string): string[] {
+  const cleaned = sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ');
+  const tables = new Set<string>();
+  const ident = '(?:"([^"]+)"|`([^`]+)`|\\[([^\\]]+)\\]|([A-Za-z_][A-Za-z0-9_$]*))';
+  const qualified = `(?:${ident}\\s*\\.\\s*)?${ident}`;
+  const patterns = [
+    new RegExp(`\\bINSERT\\s+(?:OR\\s+[A-Z]+\\s+)?INTO\\s+${qualified}`, 'gi'),
+    new RegExp(`\\bREPLACE\\s+INTO\\s+${qualified}`, 'gi'),
+    new RegExp(`\\bUPDATE\\s+(?:OR\\s+[A-Z]+\\s+)?${qualified}`, 'gi'),
+    new RegExp(`\\bDELETE\\s+FROM\\s+${qualified}`, 'gi'),
+  ];
+  for (const re of patterns) {
+    for (const match of cleaned.matchAll(re)) {
+      const table = match[5] ?? match[6] ?? match[7] ?? match[8];
+      if (table) tables.add(table);
+    }
+  }
+  return [...tables];
+}
+
+const SQLITE_COMMIT_RE = /^\s*(?:COMMIT|END)(?:\s+TRANSACTION)?\s*;?\s*$/i;
+const SQLITE_ROLLBACK_RE = /^\s*ROLLBACK(?:\s+TRANSACTION)?\s*;?\s*$/i;
+
 class SqliteConnection implements SqliteDatabase {
   // It runs BEGIN and SAVEPOINT, so the repositories run their transactions
   // on it (sqliteOrmPool, D182).
   readonly beginsTransactions = true as const;
   private readonly statements = new Map<string, SqliteDriverStatement>();
+  private readonly commitListeners = new Set<(tables: readonly string[]) => void>();
+  private readonly pendingTables = new Set<string>();
   private closed = false;
   /** How many batches are open in savepoints, which names each one. */
   private depth = 0;
@@ -184,6 +221,35 @@ class SqliteConnection implements SqliteDatabase {
     private readonly driver: SqliteDriver,
     readonly path: string
   ) {}
+
+  onCommit(listener: (tables: readonly string[]) => void): () => void {
+    this.commitListeners.add(listener);
+    return () => {
+      this.commitListeners.delete(listener);
+    };
+  }
+
+  private recordMutation(sql: string): void {
+    const tables = extractSqliteDmlTables(sql);
+    if (tables.length === 0) {
+      this.pendingTables.add('*');
+    } else {
+      for (const table of tables) this.pendingTables.add(table);
+    }
+  }
+
+  private flushCommit(): void {
+    if (this.pendingTables.size === 0) return;
+    const tables = [...this.pendingTables];
+    this.pendingTables.clear();
+    for (const listener of [...this.commitListeners]) {
+      try {
+        listener(tables);
+      } catch {
+        // Isolate subscriber listener errors from database commits.
+      }
+    }
+  }
 
   /** The prepared statement of sql, prepared once. */
   statement(sql: string): SqliteDriverStatement {
@@ -207,8 +273,17 @@ class SqliteConnection implements SqliteDatabase {
     // which leaves out a trigger's writes, once total_changes() says the
     // statement wrote at all (changes() still holds the last write's count
     // after a read).
-    const changes = this.totalChanges() === before ? 0 : Number((this.statement('SELECT changes() AS n').get() as { n: number | bigint }).n);
+    const changed = this.totalChanges() !== before;
+    const changes = !changed ? 0 : Number((this.statement('SELECT changes() AS n').get() as { n: number | bigint }).n);
     const { id } = this.statement('SELECT last_insert_rowid() AS id').get() as { id: number | bigint };
+    if (SQLITE_ROLLBACK_RE.test(statement.sql)) {
+      this.pendingTables.clear();
+    } else if (SQLITE_COMMIT_RE.test(statement.sql)) {
+      if (!this.inTransaction()) this.flushCommit();
+    } else if (changed) {
+      this.recordMutation(statement.sql);
+      if (!this.inTransaction()) this.flushCommit();
+    }
     const meta: SqlMeta = { duration: performance.now() - started, changes, last_row_id: Number(id), changed_db: changes > 0 };
     return { results, success: true, meta };
   }
@@ -244,14 +319,18 @@ class SqliteConnection implements SqliteDatabase {
     try {
       const results = own.map(statement => this.execute<T>(statement));
       this.driver.exec(nested ? `RELEASE ${savepoint}` : 'COMMIT');
+      if (!nested) this.flushCommit();
       return results;
     } catch (error) {
       try {
         if (nested) {
           this.driver.exec(`ROLLBACK TO ${savepoint}`);
           this.driver.exec(`RELEASE ${savepoint}`);
-        } else if (this.inTransaction()) {
-          this.driver.exec('ROLLBACK');
+        } else {
+          this.pendingTables.clear();
+          if (this.inTransaction()) {
+            this.driver.exec('ROLLBACK');
+          }
         }
       } catch {
         // The error that failed the batch is the one thrown.
@@ -267,9 +346,19 @@ class SqliteConnection implements SqliteDatabase {
     const started = performance.now();
     let count = 0;
     for (const line of sql.split('\n')) {
-      if (line.trim() === '') continue;
+      const trimmed = line.trim();
+      if (trimmed === '') continue;
+      const before = this.totalChanges();
       this.driver.exec(line);
       count++;
+      if (SQLITE_ROLLBACK_RE.test(trimmed)) {
+        this.pendingTables.clear();
+      } else if (SQLITE_COMMIT_RE.test(trimmed)) {
+        if (!this.inTransaction()) this.flushCommit();
+      } else if (this.totalChanges() !== before) {
+        this.recordMutation(trimmed);
+        if (!this.inTransaction()) this.flushCommit();
+      }
     }
     return { count, duration: performance.now() - started };
   }
@@ -277,6 +366,8 @@ class SqliteConnection implements SqliteDatabase {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.commitListeners.clear();
+    this.pendingTables.clear();
     this.statements.clear();
     this.driver.close();
   }

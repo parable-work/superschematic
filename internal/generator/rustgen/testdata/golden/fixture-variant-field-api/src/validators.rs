@@ -23,15 +23,8 @@ pub mod scalars {
 
     static IDENTITY_UUID_PATTERN: rt::Pattern = rt::Pattern::new("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$");
 
-    /// Validates a `Identity.UUID` value.
-    pub fn validate_identity_uuid(value: Option<&Value>) -> rt::ScalarResult {
-        let value = match value {
-            None | Some(Value::Null) => return Ok(()),
-            Some(value) => value,
-        };
-        let Some(text) = value.as_str() else {
-            return Err(vec![ValidationError::new("type", "expected string value")]);
-        };
+    /// Validates a `Identity.UUID` string directly without a DOM value.
+    pub fn validate_identity_uuid_str(text: &str) -> rt::ScalarResult {
         let mut errors = Vec::new();
         if !IDENTITY_UUID_PATTERN.is_match(text) {
             errors.push(ValidationError::new("pattern", "invalid format"));
@@ -41,6 +34,18 @@ pub mod scalars {
         } else {
             Err(errors)
         }
+    }
+
+    /// Validates a `Identity.UUID` value.
+    pub fn validate_identity_uuid(value: Option<&Value>) -> rt::ScalarResult {
+        let value = match value {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => value,
+        };
+        let Some(text) = value.as_str() else {
+            return Err(vec![ValidationError::new("type", "expected string value")]);
+        };
+        validate_identity_uuid_str(text)
     }
 
     /// Validates a `Identity.UUID` value that must be present.
@@ -139,6 +144,12 @@ pub fn parse_create_step_input(value: Value, unknown_fields: rt::UnknownFields) 
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
+/// Parses raw JSON bytes as `CreateStepInput`.
+pub fn parse_create_step_input_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::CreateStepInput, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_create_step_input(value, unknown_fields)
+}
+
 /// The fields `StepView` declares, by their wire names.
 pub const STEP_VIEW_FIELDS: &[&str] = &["id", "title", "kind", "result"];
 
@@ -203,4 +214,10 @@ pub fn prepare_step_view(value: Value, unknown_fields: rt::UnknownFields) -> Res
 pub fn parse_step_view(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::StepView, rt::ParseError> {
     let value = prepare_step_view(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `StepView`.
+pub fn parse_step_view_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::StepView, rt::ParseError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_step_view(value, unknown_fields)
 }

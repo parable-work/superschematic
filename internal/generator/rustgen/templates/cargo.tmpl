@@ -7,7 +7,7 @@ description = "Generated Rust types for {{.SchemaName}} schema"
 license = "UNLICENSED"
 
 [dependencies]
-serde = { version = "1.0.228", features = ["derive"] }
+serde = "1.0.228"
 {{- if .UsesScalarLib}}
 {{- if .ScalarLibDepPath}}
 {{.Naming.ScalarRustCrate}} = { path = "{{.ScalarLibDepPath}}" }

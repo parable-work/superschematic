@@ -142,8 +142,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // (D186).
   const ticketsDbDatabase = d1Database('TICKETS_DB_DATABASE', ticketsApiConfig.TICKETS_DB_DATABASE);
 
-  // tickets-api's Workers, built from its Deps, whose methods take the
-  // events of Duty's behaviors (D104).
+  // tickets-api's Deps, with the notifier wired (D104, #713).
   const ticketsApiDepsBase: ticketsApiApi.DepsBase = {
     config: ticketsApiConfig,
     db: ticketsDbDatabase,
@@ -159,12 +158,11 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }): Pr
   // builds them with none.
   const ticketsApiRuntimeOptions = await construct('tickets-api', 'runtime options', () => ticketsApiApi.runtimeOptionsOf(ticketsApiImpl)(ticketsApiDepsBase));
   const ticketsApiDeps: ticketsApiApi.Deps = await construct('tickets-api', 'runtime', () => ticketsApiApi.withRuntime(ticketsApiDepsBase, ticketsApiRuntimeOptions));
-  const workers = await construct('tickets-api', 'workers', () => ticketsApiImpl.createWorkers(ticketsApiDeps));
 
   // tickets-api's behavior worker DutyDeadlines: Duty's queues, run
   // through tickets-db's repositories.
   const orm = createTicketsDbOrm(ticketsDbDatabase);
-  const queues = ticketsApiApi.dutyDeadlinesQueues(ticketsDbDatabase, orm, workers, logger.child({ api: 'tickets-api' }));
+  const queues = ticketsApiApi.dutyDeadlinesQueues(ticketsDbDatabase, orm, ticketsApiDeps.notifier, logger.child({ api: 'tickets-api' }));
   logger.info('worker started', { api: 'tickets-api', class: 'DutyDeadlines', queues: queues.map(queue => queue.name), concurrency, drainSeconds, ...on });
   await runFiring(
     queues.map(queue => ({

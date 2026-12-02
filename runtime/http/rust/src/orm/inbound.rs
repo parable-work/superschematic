@@ -161,6 +161,10 @@ pub struct RunRequest {
     /// Whether this inbound message arrived in a group chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_group: bool,
+    /// The channel kind the inbound message came on (`sms`, `email`), carried
+    /// onto the agent run's behavior caller (`via`) when its tools run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 /// A key read from a queue's `UUID` column, hyphenated there, in the form
@@ -1271,6 +1275,7 @@ impl Inbound {
             grant: grant_id.clone(),
             thread_id: input.thread_id.clone(),
             is_group: input.is_group,
+            channel: (!input.channel.is_empty()).then(|| input.channel.clone()),
         };
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
@@ -2193,6 +2198,7 @@ impl Inbound {
                     grant: grant_key.clone(),
                     thread_id: None,
                     is_group: false,
+                    channel: opt(row, "via"),
                 };
                 tx.db()
                     .enqueue(&self.inner.runs, &request, Duration::ZERO)
@@ -2554,5 +2560,32 @@ mod tests {
         assert!(is_code("AB12"));
         assert!(!is_code("123"));
         assert!(!is_code("Gate fixed"));
+    }
+
+    #[test]
+    fn run_request_carries_optional_channel() {
+        let with_channel = RunRequest {
+            trigger: "inbound".to_owned(),
+            party: PartyRef {
+                table: "Party".to_owned(),
+                key: "party-1".to_owned(),
+            },
+            grant: "grant-1".to_owned(),
+            message: "msg-1".to_owned(),
+            thread_id: None,
+            is_group: false,
+            channel: Some("sms".to_owned()),
+        };
+        let encoded = serde_json::to_value(&with_channel).unwrap();
+        assert_eq!(encoded["channel"], Value::String("sms".to_owned()));
+        let decoded: RunRequest = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.channel.as_deref(), Some("sms"));
+
+        let without_channel = RunRequest {
+            channel: None,
+            ..with_channel
+        };
+        let encoded_none = serde_json::to_value(&without_channel).unwrap();
+        assert!(encoded_none.get("channel").is_none());
     }
 }

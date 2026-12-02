@@ -250,8 +250,8 @@ func (e Extension) Register(r *registry.Registry) error {
 			Name:      CloudRunApp,
 			Extension: Name,
 			Kind:      ir.DeployableApp,
-			// An app runs on a Rust API (D78).
-			Languages:        []string{registry.APILanguageRust},
+			// An app runs in its API's language: Go, TypeScript or Rust (D78, #654).
+			Languages:        []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust},
 			NetworkModes:     sidecarModes,
 			WorkloadIdentity: gcpWorkloadIdentity,
 			// A Cloud Run service's, as a server's.

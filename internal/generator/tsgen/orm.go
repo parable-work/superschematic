@@ -508,6 +508,12 @@ func ormMerge(schema *ir.Schema, models []sqlutil.TableModel, tables []ORMTable,
 	if err != nil {
 		return nil, err
 	}
+	return ormMergeOf(plan, tables), nil
+}
+
+// ormMergeOf turns a sqlutil MergePlan (Postgres or SQLite) into an ORMMerge,
+// resolving each statement's actor column format from tables.
+func ormMergeOf(plan *sqlutil.MergePlan, tables []ORMTable) *ORMMerge {
 	statement := func(table string, st sqlutil.MergeStatement) ORMMergeStatement {
 		out := ORMMergeStatement{SQL: st.SQL}
 		if st.Actor == "" {
@@ -537,7 +543,7 @@ func ormMerge(schema *ir.Schema, models []sqlutil.TableModel, tables []ORMTable,
 		}
 		out.Steps = append(out.Steps, s)
 	}
-	return out, nil
+	return out
 }
 
 // RepositoryMember is the member of a database's repositories that holds
@@ -763,13 +769,6 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			})
 		}
 		out.Tables = append(out.Tables, table)
-		if out.SQLite != nil {
-			if onSQLite, reason := sqliteORMTable(t, table); reason != "" {
-				out.SQLite.LeftOut = append(out.SQLite.LeftOut, ORMRefusal{Type: t.Type, Reason: reason})
-			} else {
-				out.SQLite.Tables = append(out.SQLite.Tables, onSQLite)
-			}
-		}
 	}
 	// A table that implements Mergeable merges through the statements
 	// sqlutil writes from every table's relations and unique keys (D147).
@@ -780,6 +779,23 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		}
 		if table.Merge, err = ormMerge(schema, tables, out.Tables, table.Type); err != nil {
 			return nil, err
+		}
+	}
+	if out.SQLite != nil {
+		modelByType := map[string]*sqlutil.TableModel{}
+		for i := range tables {
+			modelByType[tables[i].Type] = &tables[i]
+		}
+		for _, table := range out.Tables {
+			onSQLite, reason, err := sqliteORMTable(schema, tables, modelByType[table.Type], out.Tables, table)
+			if err != nil {
+				return nil, err
+			}
+			if reason != "" {
+				out.SQLite.LeftOut = append(out.SQLite.LeftOut, ORMRefusal{Type: table.Type, Reason: reason})
+			} else {
+				out.SQLite.Tables = append(out.SQLite.Tables, onSQLite)
+			}
 		}
 	}
 	views, err := ormViews(schema, opts, out, projections, known)

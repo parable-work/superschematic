@@ -35,8 +35,10 @@ transaction, the file in write-ahead logging, and exec running a script
 one line per statement.
 */
 
-export { configureSqlite, sqliteDatabaseOf, sqliteFile } from './sqlite-database.js';
+export { configureSqlite, extractSqliteDmlTables, sqliteDatabaseOf, sqliteFile } from './sqlite-database.js';
 export type { OpenSqliteOptions, SqliteDatabase, SqliteDriver, SqliteDriverStatement } from './sqlite-database.js';
+export { attachSqliteSubscriptions } from './subscribe.js';
+export type { SqliteCommitObservable } from './subscribe.js';
 
 /**
  * Opens the SQLite file at path through bun:sqlite, creating it when

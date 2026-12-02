@@ -845,6 +845,98 @@ func (n *{{$.Namespace.StructName}}) {{.AllMethodName}}(
 	})
 }
 {{- end}}
+{{- if .Subscribable}}
+
+// {{.SubscribeMethodName}} subscribes to live updates of {{.MethodName}} over
+// Server-Sent Events (#696). It yields the initial result and every subsequent
+// changed result, reconnecting automatically with Last-Event-ID. Stop the
+// stream by cancelling ctx or breaking out of the range loop.
+func (n *{{$.Namespace.StructName}}) {{.SubscribeMethodName}}(
+	{{- template "parameters" .}}
+	opts ...*runtime.SubscribeOptions,
+) iter.Seq2[{{.OutputGoType}}, error] {
+	return func(yield func({{.OutputGoType}}, error) bool) {
+		var subOpts *runtime.SubscribeOptions
+		if len(opts) > 0 {
+			subOpts = opts[0]
+		}
+		{{- if .PathArgs}}
+		path := fmt.Sprintf("{{.PathFormat}}", {{range $i, $arg := .PathArgs}}{{if $i}}, {{end}}pathSegment({{$arg}}){{end}})
+		{{- else}}
+		path := "{{.PathFormat}}"
+		{{- end}}
+		{{- if or .HasQueryParams .Page (and (not .HasInput) (eq .HTTPMethod "GET") .HasScalarArgs)}}
+		queryValues := url.Values{}
+		{{- if .HasQueryParams}}
+		if query != nil {
+			{{- range .QueryParams}}
+			{{- if .IsArray}}
+			runtime.AddQueryList(queryValues, "{{.Name}}", query.{{.GoName}})
+			{{- else if .Pointer}}
+			if query.{{.GoName}} != nil {
+				runtime.AddQueryParam(queryValues, "{{.Name}}", *query.{{.GoName}})
+			}
+			{{- else}}
+			runtime.AddQueryParam(queryValues, "{{.Name}}", query.{{.GoName}})
+			{{- end}}
+			{{- end}}
+			{{- if .Sort}}
+			if len(query.{{.SortGoName}}) > 0 {
+				runtime.AddQueryParam(queryValues, "{{.Sort.Param}}", query.{{.SortGoName}}.String())
+			}
+			{{- end}}
+			{{- if .Filter}}
+			filters := query.{{.FilterGoName}}.Filters()
+			if err := filterparse.Check(filters); err != nil {
+				var zero {{.OutputGoType}}
+				yield(zero, filterError(err))
+				return
+			}
+			for name, values := range filterparse.Query(filters) {
+				queryValues[name] = values
+			}
+			{{- end}}
+		}
+		{{- end}}
+		{{- if .Page}}
+		runtime.AddPageRequest(queryValues, page)
+		{{- end}}
+		{{- if and (not .HasInput) (eq .HTTPMethod "GET") .HasScalarArgs}}
+		{{- range .ScalarArgs}}
+		{{- if .IsArray}}
+		if len(input.{{.GoName}}) > 0 {
+			strs := make([]string, len(input.{{.GoName}}))
+			for i, v := range input.{{.GoName}} {
+				strs[i] = fmt.Sprintf("%v", v)
+			}
+			queryValues.Set("{{.Name}}", strings.Join(strs, ","))
+		}
+		{{- else if .Pointer}}
+		if input.{{.GoName}} != nil {
+			runtime.AddQueryParam(queryValues, "{{.Name}}", *input.{{.GoName}})
+		}
+		{{- else}}
+		runtime.AddQueryParam(queryValues, "{{.Name}}", input.{{.GoName}})
+		{{- end}}
+		{{- end}}
+		{{- end}}
+		{{- end}}
+		err := n.client.DoSubscribe(ctx, path, {{if or .HasQueryParams .Page (and (not .HasInput) (eq .HTTPMethod "GET") .HasScalarArgs)}}queryValues{{else}}nil{{end}}, subOpts, func(raw []byte) bool {
+			var out {{.OutputGoType}}
+			if err := json.Unmarshal(raw, &out); err != nil {
+				var zero {{.OutputGoType}}
+				yield(zero, fmt.Errorf("decode {{.SubscribeMethodName}} event: %w", err))
+				return false
+			}
+			return yield(out, nil)
+		})
+		if err != nil {
+			var zero {{.OutputGoType}}
+			yield(zero, err)
+		}
+	}
+}
+{{- end}}
 
 {{- end}}
 {{- end}}

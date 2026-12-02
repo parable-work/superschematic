@@ -189,10 +189,12 @@ func run(logger *zap.Logger) error {
 	// Deps (D104){{ end }}.
 {{- if .EventWorker }}
 {{- template "deps" $api }}
+{{- if .Worker.Behavior.NeedsWorkers }}
 	workers, err := {{ $api.Impl }}.NewWorkers({{ $api.Var }}Deps)
 	if err != nil {
 		return fmt.Errorf("workers of {{ $api.Service }}: %w", err)
 	}
+{{- end }}
 {{- end }}
 	concurrency, err := worker.Concurrency({{ .Worker.Concurrency }})
 	if err != nil {
@@ -204,7 +206,7 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
-	queues := {{ $api.Package }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, {{ if .EventWorker }}workers, {{ end }}logger)
+	queues := {{ $api.Package }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, {{ if .EventWorker }}{{ if .Worker.Behavior.NeedsWorkers }}workers, {{ end }}{{ if .Worker.Behavior.Notifies }}{{ $api.Var }}Deps.Notifier, {{ end }}{{ end }}logger)
 	names := make([]string, len(queues))
 	for i, q := range queues {
 		names[i] = q.Name

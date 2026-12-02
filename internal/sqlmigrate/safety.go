@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
 // SafetyVerdict is the aggregate migration safety outcome produced by
@@ -140,11 +142,16 @@ func AnalyzePlan(plan *Plan, opts SafetyOptions) (*SafetyReport, error) {
 		}
 		// Inspect raw SQL statements inside raw-sql steps so destructive DDL
 		// embedded in custom SQL cannot slip past the destructive gate.
+		// Compiler-managed SQLite FTS5 virtual tables hold derived index
+		// entries rebuilt from their source tables and are not destructive.
 		if hasRawSQL {
 			for _, rawStmt := range step.Statements {
 				for _, sub := range splitSQLStatements(rawStmt) {
 					for _, finding := range classifySQLStatement(sub) {
 						if finding.Severity != SeverityDestructive {
+							continue
+						}
+						if plan.Dialect == SQLite && isCompilerManagedFTSDrop(finding) {
 							continue
 						}
 						report.HasDestructive = true
@@ -281,6 +288,14 @@ var (
 	reNotNullClause  = regexp.MustCompile(`(?is)\bNOT\s+NULL\b`)
 	reDefaultClause  = regexp.MustCompile(`(?is)\bDEFAULT\b`)
 )
+
+func isCompilerManagedFTSDrop(f SafetyFinding) bool {
+	if f.Rule != "drop_table" {
+		return false
+	}
+	table := strings.TrimPrefix(f.Subject, "table/")
+	return table == SearchFTSPiece || strings.HasSuffix(table, sqlutil.SearchTextFTSSuffix)
+}
 
 func unquoteSQLIdent(raw string) string {
 	return strings.Trim(strings.TrimSpace(raw), `"`)

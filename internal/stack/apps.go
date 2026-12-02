@@ -17,20 +17,15 @@ import (
 // deployable runs code (ir.DeployableKind.RunsCode), and as a server
 // where one serves requests, so it is exposed as a server is and binds
 // its API's identity and callers fields. What is its own is decided here:
-// the extensions its build needs, and whether it runs. An app runs on a
-// Rust API.
-
-// AppLanguages says which languages an app runs in (D78), for the refusals
-// of a Go or TypeScript API's app.
-const AppLanguages = "an app runs on a Rust API; Go and TypeScript follow"
+// the extensions its build needs, and whether it runs. An app runs in its
+// API's language: Go, TypeScript or Rust.
 
 // Apps returns the apps of in.Stack, which no environment changes: an app
 // per `@app` of every API service the stack reaches, sorted by name. Each
 // has its Name, Services (its API), Calls and Buckets (its API's),
 // Language and App's API, Name and Extensions; the rest is the
 // environment's to resolve. in.Environment is not read. The error is an
-// *Errors with every failure found among the checks that decide the apps,
-// a Go or TypeScript API's app among them.
+// *Errors with every failure found among the checks that decide the apps.
 func Apps(in Input) ([]*ir.ResolvedDeployable, error) {
 	if in.Stack == nil {
 		return nil, &Errors{List: []Error{{Code: CodeInvalidStack, Message: "no stack to read apps from"}}}
@@ -199,8 +194,7 @@ func (r *resolver) applyAppSettings(where, env string, d *deployable, entry *ir.
 }
 
 // runApps decides what each app runs in the environment (D78): it checks
-// the declaration, refuses a Go or TypeScript API's app, and runs the app
-// unless the settings turn it off.
+// the declaration and runs the app unless the settings turn it off.
 func (r *resolver) runApps() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
@@ -210,13 +204,6 @@ func (r *resolver) runApps() {
 		run := d.res.App
 		if err := registry.CheckApp(d.app); err != nil {
 			r.fail(CodeInvalidStack, "app %s of %s: %v", d.app.Name, run.API, err)
-			continue
-		}
-		if lang := r.services[run.API].Language; lang != registry.APILanguageRust {
-			if lang == "" {
-				lang = registry.APILanguageGo
-			}
-			r.fail(CodeUnrealizable, "app %s of %s: %s is a %s API, and %s; write the API in Rust", d.app.Name, run.API, run.API, lang, AppLanguages)
 			continue
 		}
 		run.Enabled = d.settings.enabled == nil || *d.settings.enabled

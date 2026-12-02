@@ -57,6 +57,16 @@ const GoVersion = "1.27.3"
 // the server with it, and its crate states it as its rust-version (D57).
 const RustVersion = "1.99.0"
 
+// TopcoatCLIVersion is the topcoat-cli release a Topcoat Rust app's
+// Dockerfile installs to bundle static assets beside the release binary:
+// tools.env's TOPCOAT_CLI_VERSION (#654).
+const TopcoatCLIVersion = "0.12.1"
+
+// RustCraneliftNightly is the opt-in nightly toolchain pinned in tools.env
+// (RUST_CRANELIFT_NIGHTLY) for local rustc_codegen_cranelift dev builds.
+// Production images and release builds always remain on stable RustVersion.
+const RustCraneliftNightly = "nightly-2026-12-01"
+
 // The files of an entrypoint module.
 const (
 	MainFile         = "main.go"
@@ -226,6 +236,9 @@ type Input struct {
 	// Deriver, when set, plans the entrypoint of a deriver of tables of the
 	// one API in APIs (D146): Server is then the deriver's deployable.
 	Deriver *DeriverInput
+	// App, when set, plans the entrypoint of an app of the one API in APIs
+	// (D78, #654): Server is then the app's deployable.
+	App *GoAppInput
 
 	// EnvironmentSearch, when set, names the stack's search database and
 	// source databases for environment-wide search (@stack({ search }), #740).
@@ -272,6 +285,25 @@ type AppInput struct {
 	Implementation RustImplementation
 }
 
+// GoAppInput is the app a Go app's entrypoint runs (D78, #654).
+type GoAppInput struct {
+	// Name is the app's @app class.
+	Name string
+
+	// Implementation is the app's Go package, the program the project
+	// writes at the naming file's [implementation_paths] go_app template.
+	Implementation Implementation
+}
+
+// GoApp is the app a Go app's entrypoint runs (D78, #654): its @app class,
+// its Parts type in the API package, and the app package its main imports
+// and calls Serve on.
+type GoApp struct {
+	apigen.AppInfo
+	Package string
+	Import  string
+}
+
 // ServerDir is where the entrypoint of server in stack is written; a job's
 // is beside the servers', under the job's deployable name.
 func ServerDir(outputRoot, stack, server string) string {
@@ -311,6 +343,9 @@ type Server struct {
 	// Deriver is what a deriver's entrypoint runs, nil for every other
 	// (D146).
 	Deriver *Deriver
+
+	// App is what a Go app's entrypoint runs, nil for every other (D78, #654).
+	App *GoApp
 
 	// GoVersion and RustVersion are the toolchain pins.
 	GoVersion   string
@@ -644,6 +679,11 @@ type API struct {
 	MCP                  bool
 	MCPConfirmationKey   string
 	MCPConfirmationStore *MemoryStore
+
+	// Subscriptions is the variable of the subscribe.Hub passed as
+	// Config.Subscriptions when this API serves @subscribable operations
+	// (#696). Empty when none or for a background entrypoint.
+	Subscriptions string
 }
 
 // ConfigDB is the database passed to Config.DB and the API's identity store:
@@ -760,6 +800,14 @@ type Database struct {
 	// stackconfig.Database directly via stackconfig.LoadDatabase(Field) rather
 	// than from an API's EnvConfig (used for the stack's search database, #740).
 	LoadFromEnv bool
+
+	// SubscriptionsHub and SubscriptionsListener are the subscribe.Hub and
+	// Postgres LISTEN listener variables created when at least one served API
+	// on this database has @subscribable operations (#696). For SQLite
+	// databases, SubscriptionsHub is populated and SubscriptionsListener is
+	// empty (in-process SQLite commit hooks feed SubscriptionsHub).
+	SubscriptionsHub      string
+	SubscriptionsListener string
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -865,7 +913,7 @@ var reserved = []string{
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
 	"isConnectionError", "redis", "maintnotifications", "memorystore", "runtimemcp", "tls", "strconv",
-	"wiredIdentityCORS", "crosstable",
+	"wiredIdentityCORS", "crosstable", "addr", "parts", "port", "defaultPort",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -976,6 +1024,17 @@ func Plan(in Input) (*Server, error) {
 		}
 		s.Kind, s.Binary = "deriver", "deriver"
 		s.Deriver = &Deriver{GoDeriver: *d}
+	case in.App != nil:
+		if len(in.APIs) != 1 {
+			return nil, fmt.Errorf("stack %s: app %s runs an app of %d APIs; an app belongs to one", in.Stack, in.Server, len(in.APIs))
+		}
+		o := in.APIs[0].Output
+		info := o.App(in.App.Name)
+		if info == nil {
+			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such @app", in.Stack, in.Server, in.App.Name, o.SchemaName)
+		}
+		s.Kind, s.Binary = "app", "app"
+		s.App = &GoApp{AppInfo: *info, Import: in.App.Implementation.Import}
 	case len(in.APIs) == 0:
 		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
 	default:
@@ -1002,35 +1061,39 @@ func Plan(in Input) (*Server, error) {
 			Providers: o.Deps.Providers != nil && o.HasEnvConfig(),
 		}
 		if !s.Background() {
-			// A job or a worker serves no request: it mounts no routes, a
-			// manual one included, verifies no end user or caller, and
-			// decrypts no payload. So it
-			// builds no identity service either, though its API's authDb
-			// holds the user model (D50): its Deps reach the tables through
-			// the ORM.
+			// A job, worker or deriver serves no request: it mounts no routes,
+			// verifies no end user or caller, and builds no identity service.
+			// An app serves its own routes over the API's auth and handlers,
+			// so it receives Identity/AuthMiddleware and ServiceAuthenticator
+			// but does not mount the API's generated router.
 			apis[i].Public = o.IsPublic
-			apis[i].CustomAuth = o.ScaffoldsAuthMiddleware()
-			apis[i].Encrypted = o.HasEncryptedEndpoints
 			apis[i].ServiceAuth = o.HasServiceCallers
 			apis[i].Identity = o.Auth.Identity
-			apis[i].Idempotent = o.HasIdempotent()
-			apis[i].ManualRoutes = o.HasManualRoutes()
-			apis[i].Behaviors = o.HasBehaviorEndpoints()
-			apis[i].Tables = o.HasTableEndpoints()
-			apis[i].Graphs = o.HasGraphEndpoints()
-			apis[i].RowFeatures = o.HasRowFeatureEndpoints()
-			apis[i].AccessGrants = o.HasAccessGrantEndpoints()
-			apis[i].Triage = o.HasTriageEndpoints()
-			apis[i].Attachments = o.RowFeatureBucket() != ""
-			// A provider that calls the app with its key runs as itself on
-			// the API's routes (#744), whether the API authenticates with
-			// its own middleware or the identity service.
-			apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys
-			if a.CORS {
-				apis[i].CORS = true
-				apis[i].CORSMethods = endpointMethods(o)
+			if s.App == nil {
+				apis[i].CustomAuth = o.ScaffoldsAuthMiddleware()
+				apis[i].Encrypted = o.HasEncryptedEndpoints
+				apis[i].Idempotent = o.HasIdempotent()
+				apis[i].ManualRoutes = o.HasManualRoutes()
+				apis[i].Behaviors = o.HasBehaviorEndpoints()
+				apis[i].Tables = o.HasTableEndpoints()
+				apis[i].Graphs = o.HasGraphEndpoints()
+				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
+				apis[i].AccessGrants = o.HasAccessGrantEndpoints()
+				apis[i].Triage = o.HasTriageEndpoints()
+				apis[i].Attachments = o.RowFeatureBucket() != ""
+				// A provider that calls the app with its key runs as itself on
+				// the API's routes (#744), whether the API authenticates with
+				// its own middleware or the identity service.
+				apis[i].CallerKeys = apis[i].Providers && o.Deps.Providers.CallerKeys
+				if a.CORS {
+					apis[i].CORS = true
+					apis[i].CORSMethods = endpointMethods(o)
+				}
 			}
 		}
+	}
+	if s.App != nil {
+		s.App.Package = taken.take(apigen.AppPackageName(s.App.Name))
 	}
 	databases := map[string]*Database{}
 	clients := map[string]*Client{}
@@ -1141,6 +1204,15 @@ func Plan(in Input) (*Server, error) {
 			}
 			api.Database.Idempotency = true
 		}
+		if o.HasSubscribableEndpoints() && !s.Background() && s.App == nil && api.Database != nil {
+			if api.Database.SubscriptionsHub == "" {
+				api.Database.SubscriptionsHub = taken.take(varStem(api.Database.Service) + "Subscriptions")
+				if !api.Database.SQLite {
+					api.Database.SubscriptionsListener = taken.take(varStem(api.Database.Service) + "SubscriptionListener")
+				}
+			}
+			api.Subscriptions = api.Database.SubscriptionsHub
+		}
 		if api.Identity {
 			d := api.ConfigDB()
 			if d == nil {
@@ -1214,12 +1286,12 @@ func Plan(in Input) (*Server, error) {
 				s.MemoryStores = append(s.MemoryStores, h)
 			}
 			api.MemoryStores = append(api.MemoryStores, MemoryStoreUse{Field: m.Field, Store: h})
-			if m.Service == o.Deps.RateLimitStore && !s.Background() {
+			if m.Service == o.Deps.RateLimitStore && !s.Background() && s.App == nil {
 				api.RateLimitStore = h
 			}
 		}
-		// A job or a worker serves no request, so it turns no client away.
-		api.ClientVersions = o.HasEnvConfig() && o.EnvConfig.ClientVersions && !s.Background()
+		// A job, worker, deriver or app does not mount the API's generated router.
+		api.ClientVersions = o.HasEnvConfig() && o.EnvConfig.ClientVersions && !s.Background() && s.App == nil
 		planMCP(api, o, s)
 	}
 	s.APIs = apis
@@ -1267,7 +1339,7 @@ func Plan(in Input) (*Server, error) {
 // has none: an API it calls is served by another deployable, whose
 // connector gives the call its credential.
 func (s *Server) planLoopback(taken names) {
-	if s.Background() {
+	if s.Background() || s.App != nil {
 		return
 	}
 	var sends []bool
@@ -1282,7 +1354,7 @@ func (s *Server) planLoopback(taken names) {
 // and buckets.go import, then in.Modules, each replaced by its directory.
 func (s *Server) planModule(in Input, dir string) error {
 	direct := []Require{{"go.uber.org/zap", zapVersion}}
-	if !s.Background() {
+	if !s.Background() && s.App == nil {
 		direct = append(direct, Require{"github.com/go-chi/chi/v5", chiVersion})
 	}
 	if len(s.Databases) > 0 {
@@ -1516,6 +1588,8 @@ func Write(s *Server, dir string) error {
 		main = "worker.go.tmpl"
 	case s.Deriver != nil:
 		main = "deriver.go.tmpl"
+	case s.App != nil:
+		main = "app_main.go.tmpl"
 	}
 	files := []struct{ template, name string }{
 		{main, MainFile},
@@ -1590,6 +1664,19 @@ type ImplementationModule struct {
 // service when its scaffold writes its module.
 func ImplementationModulePath(n naming.Naming, service string) string {
 	return n.OrDefault().GoModuleRoot + "/implementation/" + service
+}
+
+// AppModulePath is the module path of app of service when its scaffold writes
+// its module (D78, #654).
+func AppModulePath(n naming.Naming, service, app string) string {
+	return n.OrDefault().GoModuleRoot + "/apps/" + ir.AppDeployableName(service, app)
+}
+
+// WriteAppModule writes go.mod into the Go app package impl.Dir, making it a
+// module of its own whose requires and replaces are modules, its API module
+// the direct one, so the package builds and tests on its own (D78, #654).
+func WriteAppModule(n naming.Naming, service, app string, impl Implementation, apiModule string, modules []Module) error {
+	return WriteImplementationModule(n, fmt.Sprintf("app %s of %s", app, service), impl, apiModule, modules)
 }
 
 // WriteImplementationModule writes go.mod into the implementation package
@@ -1916,6 +2003,12 @@ func templateFuncs() template.FuncMap {
 		},
 		"anySQLite": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SQLite })
+		},
+		"anyPlainSQLite": func(databases []*Database) bool {
+			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SQLite && d.SubscriptionsHub == "" })
+		},
+		"anySubscriptions": func(databases []*Database) bool {
+			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SubscriptionsHub != "" })
 		},
 		"anyPostgresHandle": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return !d.SQLite && (d.Identity || d.Idempotency) })

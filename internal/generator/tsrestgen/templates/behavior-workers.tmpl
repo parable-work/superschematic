@@ -45,17 +45,19 @@ mode holds while it runs, its first queue's for them all (runWorkers).{{ end }}{
 */
 {{ if .DepsSQLite }}
 import type { Logger } from '{{ .RuntimePackage }}';
-import { claimsOver, type CoreCaller, type SqlDatabase } from '{{ .RuntimePackage }}/d1';
+import { claimsOver, type CoreCaller,{{ if .HasNotifierBehaviorEvents }} type Notifier,{{ end }} type SqlDatabase } from '{{ .RuntimePackage }}/d1';
 {{- else }}
 import type { Pool } from 'pg';
 import type { Logger } from '{{ .RuntimePackage }}';
-import { postgresQueue, type CoreCaller } from '{{ .RuntimePackage }}/postgres';
+import { postgresQueue, type CoreCaller{{ if .HasNotifierBehaviorEvents }}, type Notifier{{ end }} } from '{{ .RuntimePackage }}/postgres';
 {{- end }}
 import type { WorkerQueue } from '{{ .RuntimePackage }}/worker';
 import { {{ join .BehaviorQueueConsts ", " }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .QueuesEntry }}';
 import type { {{ .Deps.ORM }}{{ if .EmittingWorkers }}, {{ .DepsTx }}{{ end }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .ORMEntry }}';
 {{- if .EmittingWorkers }}
 import type { {{ join .BehaviorEventMessages ", " }} } from '{{ .Deps.DatabaseTypesPackage }}';
+{{- end }}
+{{- if .HasWorkerBehaviorEvents }}
 import type { {{ join .BehaviorEventTypes ", " }} } from '{{ .TypesPackage }}/types';
 import type { Workers } from './deps';
 {{- end }}
@@ -80,7 +82,7 @@ const {{ .CallerConst }}: CoreCaller = { subject: {{ tsString .Behavior.Subject 
  * {{ .CallerConst }}. The worker's main runs them with runWorkers.
 {{- end }}
  */
-export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .Emits }}workers: Workers, {{ end }}logger?: Logger): WorkerQueue[] {
+export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}logger?: Logger): WorkerQueue[] {
 {{- if .DeadlineQueueConst }}
   const deadlines = {{ if $.DepsSQLite }}claimsOver(db, {{ .DeadlineQueueConst }}){{ else }}postgresQueue(pool, {{ .DeadlineQueueConst }}){{ end }};
 {{- end }}
@@ -152,10 +154,10 @@ export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}
           id: claim.id,
           token: claim.token,
           attempt: claim.attempt,
-          handle: async (signal: AbortSignal) => {
+          handle: async ({{ if .NeedsWorkers }}signal: AbortSignal{{ end }}) => {
             const run = await orm
               .withBehaviorCaller({{ .CallerConst }})
-              .transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}(workers, tx as {{ $.DepsTx }}, claim.message, signal)));
+              .transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .NeedsWorkers }}, signal{{ end }})));
             if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
           },
         })),
@@ -182,7 +184,18 @@ export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}
  * as the method's types say. An event no method takes rejects, failing its
  * message, which is dead after its retries, for an operator.
  */
-async function {{ .EventFunc }}(workers: Workers, tx: {{ $.DepsTx }}, message: {{ .Behavior.EventQueue }}, signal: AbortSignal): Promise<void> {
+async function {{ .EventFunc }}({{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}tx: {{ $.DepsTx }}, message: {{ .Behavior.EventQueue }}{{ if .NeedsWorkers }}, signal: AbortSignal{{ end }}): Promise<void> {
+{{- range .NotifierEvents }}
+  if (message.useId === {{ tsString .Use }} && message.kind === {{ tsString .Kind }}) {
+    await notifier.fromBehaviorEvent(tx, {{ tsString .Table }}, {{ tsString .Member }}, {
+      kind: message.kind,
+      key: String(message.rowKey),
+      at: Number(message.at),
+      payload: message.payload,
+    });
+    return;
+  }
+{{- end }}
 {{- range .Events }}
   if (message.useId === {{ tsString .Use }} && message.kind === {{ tsString .Kind }}) {
     return workers.{{ .TSMethod }}({ key: message.rowKey, at: Number(message.at), payload: message.payload as unknown as {{ .Payload }} }, tx, signal);

@@ -324,7 +324,7 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 {{- define "ts-background-connections" }}
   // Trace export, on when the environment names an OTLP endpoint (D67); main
   // flushes the spans as it ends the pools.
-  const telemetry = startTelemetry({ service: {{ tsQuote .Name }}, stack: {{ tsQuote .Stack }}, kind: {{ tsQuote .Kind }}, logger });
+  const telemetry = startTelemetry({ service: {{ tsQuote .Name }}, stack: {{ tsQuote .Stack }}, kind: {{ if .App }}'server'{{ else }}{{ tsQuote .Kind }}{{ end }}, logger });
   pools.push({ end: () => telemetry.shutdown() });
 {{- range .APIs }}
 {{- if .Config }}

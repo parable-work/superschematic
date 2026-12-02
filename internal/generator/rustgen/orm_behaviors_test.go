@@ -455,16 +455,19 @@ func TestOptionalNullableBehaviorParamsUseOptionOption(t *testing.T) {
 			fixture: "fixture-pool-db",
 			wants: []string{
 				"fn deserialize_optional_nullable",
-				`#[serde(default, deserialize_with = "deserialize_optional_nullable", skip_serializing_if = "Option::is_none")]`,
+				"deserialize_optional_nullable(deserializer)",
 				"pub rank: Option<Option<i64>>,",
 				"pub vendor: Option<Option<String>>,",
+				"if let Some(ref value) = self.rank {\n            state.serialize_field(\"rank\", value)?;\n        }",
 			},
 		},
 		{
 			fixture: "fixture-calendar-db",
 			wants: []string{
 				"fn deserialize_optional_nullable",
-				`#[serde(default, rename = "timeZone", deserialize_with = "deserialize_optional_nullable", skip_serializing_if = "Option::is_none")]`,
+				"deserialize_optional_nullable(deserializer)",
+				"if let Some(ref value) = self.time_zone {\n            state.serialize_field(\"timeZone\", value)?;\n        }",
+				"\"timeZone\" => Ok(Field::F",
 				"pub hours: Option<Option<DeskCalendarSetOpeningHoursParamsHours>>,",
 				"pub time_zone: Option<Option<String>>,",
 			},

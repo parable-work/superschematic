@@ -381,7 +381,7 @@ export type {
   SignedUrlMethod,
   SignedUrlOptions,
 } from './bucket.js';
-export { MAX_SEARCH_TERMS, foldText, likePattern, searchMatches, searchTerms } from './search.js';
+export { MAX_SEARCH_TERMS, foldText, ftsTrigramQuery, likePattern, searchMatches, searchTerms, searchTextFtsTable, unescapeLikePattern } from './search.js';
 export {
   ENVIRONMENT_OBJECT_ROW,
   SEARCH_ENVIRONMENT_SEQUENCE,
@@ -410,6 +410,7 @@ export {
   DEFAULT_MIN_INTERVAL_MS,
   SUBSCRIPTION_NOTIFY_CHANNEL,
   acceptsEventStream,
+  attachSqliteSubscriptions,
   canonicalJson,
   createSubscriptionHub,
   formatSseEvent,
@@ -423,6 +424,7 @@ export {
 export type {
   OperationSubscribable,
   ServeSubscriptionParams,
+  SqliteCommitObservable,
   SubscriptionErrorEvent,
   SubscriptionHub,
   SubscriptionNotice,

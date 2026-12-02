@@ -81,6 +81,11 @@ func (o *APIOutput) NeedsOptionalAuthHelper() bool {
 			return true
 		}
 	}
+	for _, ep := range o.SubscribableEndpoints() {
+		if ep.RequiresAuth {
+			return true
+		}
+	}
 	if o.MCP != nil {
 		for _, tool := range o.MCP.Tools {
 			if !tool.Endpoint.RequiresAuth {

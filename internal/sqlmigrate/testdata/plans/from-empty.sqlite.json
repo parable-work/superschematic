@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
   "from": "",
-  "hash": "bf68917520e0553ef228b7cd9d46e6c30a284d6a4a9537034eae5968c416596b",
+  "hash": "f158f24ea514ff52ddd31e9b15e1c8528a9bce8f7da452cf72dce5ffb13ddd97",
   "service": "shop-db",
   "steps": [
     {
@@ -75,9 +75,27 @@
       ],
       "subject": "table/order/index/idx_order_customer_placed_at",
       "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "runRawSQL",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
+        "CREATE VIRTUAL TABLE \"product_search_fts\" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"product_search_fts_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"product_search_fts\" (\"product_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql/product_search_fts",
+      "transactional": true
     }
   ],
-  "to": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "to": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
   "toModel": null,
   "version": 1
 }

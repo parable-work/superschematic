@@ -62,6 +62,7 @@ static TICKET_COMMENTS_COMMENTS_REOPEN_ID: ParamSpec = ParamSpec::new("id", Para
 static TICKET_COMMENTS_COMMENTS_RESOLVE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_COMMENTS_COMMENTS_UNPIN_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_COMMENTS_COMMENTS_UNREACT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static TICKET_COMMENTS_COMMENTS_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 
 #[derive(Clone)]
 pub struct RouterState {
@@ -179,6 +180,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("commentsUnreact")
         .apply(post(handle_ticket_comments_comments_unreact));
     router = router.route("/api/ticket/{id}/comments/unreact", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("commentsView")
+        .apply(get(handle_ticket_comments_comments_view));
+    router = router.route("/api/ticket/{id}/comments/view", route);
     router
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
@@ -3528,6 +3534,178 @@ async fn dispatch_ticket_comments_comments_unreact(
     execute().await
 }
 
+/// Decodes the arguments of ticket-comments.commentsView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_ticket_comments_comments_view(captures: &HashMap<String, String>) -> Result<TicketCommentsCommentsViewArgs, ApiError> {
+    Ok(TicketCommentsCommentsViewArgs {
+        id: TICKET_COMMENTS_COMMENTS_VIEW_ID.path(captures)?,
+    })
+}
+
+impl TicketCommentsCommentsViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        TICKET_COMMENTS_COMMENTS_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_ticket_comments_comments_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: TicketCommentsCommentsViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Ticket's Comments view, a Comments (#713): the behaviors' core
+    // reads the caller's per-reader fields on a transaction of fixture-comments-db's
+    // pool, as the request's caller.
+    let result: Result<types::TicketCommentsViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Ticket",
+        &args.id,
+        "Comments",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_ticket_comments_comments_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/comments/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "ticket-comments.commentsView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_ticket_comments_comments_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_ticket_comments_comments_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("commentsView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_ticket_comments_comments_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/comments/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "ticket-comments.commentsView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_ticket_comments_comments_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum DirectRoute {
     Op0,
@@ -3547,6 +3725,7 @@ pub(super) enum DirectRoute {
     Op14,
     Op15,
     Op16,
+    Op17,
 }
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
@@ -3567,6 +3746,7 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/ticket/{id}/comments/resolve", DirectRoute::Op14),
     ("POST", "/api/ticket/{id}/comments/unpin", DirectRoute::Op15),
     ("POST", "/api/ticket/{id}/comments/unreact", DirectRoute::Op16),
+    ("GET", "/api/ticket/{id}/comments/view", DirectRoute::Op17),
 ];
 
 /// Dispatches an API route directly without axum, applying request IDs and
@@ -3603,6 +3783,7 @@ pub(super) async fn handle_routes(
             DirectRoute::Op14 => dispatch_ticket_comments_comments_resolve(Arc::clone(state), request, params).await,
             DirectRoute::Op15 => dispatch_ticket_comments_comments_unpin(Arc::clone(state), request, params).await,
             DirectRoute::Op16 => dispatch_ticket_comments_comments_unreact(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_ticket_comments_comments_view(Arc::clone(state), request, params).await,
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),

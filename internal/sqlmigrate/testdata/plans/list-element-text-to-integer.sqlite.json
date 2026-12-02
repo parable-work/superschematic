@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "658c12cedd2e9c8e2ad615bc52ea66730b4cdb31b36e35c97d47f56d310d3891",
-  "hash": "57e9adc536c45f820ec4cc7f9533f1ef62bf3a0b9c627f70484040b3cc43ad52",
+  "from": "45be5057087ca5ba57ccd1952af8a663b6a349c88f349d3992927d6782acdf5a",
+  "hash": "cf8a24f8e4fb502cab45e9a316547f3d829a3684f214ebd89d26e101858dff5b",
   "service": "shop-db",
   "steps": [
     {
@@ -43,9 +43,35 @@
       ],
       "subject": "table/product",
       "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql",
+          "reason": "The phase rebuilds product, which drops what raw SQL made on them, so the step runs the raw SQL again: product_search_fts; the planner cannot judge what it does.",
+          "subject": "rawSql"
+        }
+      ],
+      "index": 2,
+      "op": "rerunRawSQL",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
+        "CREATE VIRTUAL TABLE \"product_search_fts\" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"product_search_fts_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"product_search_fts\" (\"product_search_fts\") VALUES ('rebuild')"
+      ],
+      "subject": "rawSql",
+      "transactional": true
     }
   ],
-  "to": "95817569296aed5d0f9ebf8aed9b3c70a86fa9035efcd3443b74daa9fa37e5c4",
+  "to": "ab3af6d84db7bb428967dcb265fc24a22a53d9d882ab35f2bce479ea31875d29",
   "toModel": null,
   "version": 1
 }

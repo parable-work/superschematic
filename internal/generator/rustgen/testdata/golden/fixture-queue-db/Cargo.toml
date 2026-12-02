@@ -7,7 +7,7 @@ description = "Generated Rust types for fixture-queue-db schema"
 license = "UNLICENSED"
 
 [dependencies]
-serde = { version = "1.0.228", features = ["derive"] }
+serde = "1.0.228"
 superscalar = "0.1.0"
 serde_json = { version = "1.0" }
 superschematic-schema-runtime = "0.0.0"

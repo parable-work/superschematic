@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
 // steps orders the changes, renders them through the dialect and numbers
@@ -84,24 +87,76 @@ func (d *differ) steps() ([]*Step, error) {
 	return steps, nil
 }
 
+// compilerManagedFTSOwner returns the single table a compiler-managed SQLite
+// FTS5 raw SQL piece indexes (search_index_fts or <table>_search_fts), or
+// ("", false) for user-declared @rawSql pieces.
+func compilerManagedFTSOwner(p *RawSQL) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	if p.ID == SearchFTSPiece {
+		return "search_index", true
+	}
+	if tbl, ok := strings.CutSuffix(p.ID, sqlutil.SearchTextFTSSuffix); ok && tbl != "" {
+		if len(p.Reads) == 1 && p.Reads[0].Table == tbl && p.Reads[0].Column == sqlgen.SearchTextColumn {
+			return tbl, true
+		}
+	}
+	return "", false
+}
+
 // rawSQLAfterRebuilds is the step that ends a phase that rebuilds tables
 // by copying them, when the new model has raw SQL: it runs every piece
 // again, in order, since dropping the old table dropped the indexes and
 // triggers raw SQL made on it, and each piece can run again over what it
-// made (D83). It is nil for a phase that rebuilds nothing.
+// made (D83). Compiler-managed FTS5 pieces only rerun when the table they
+// index was rebuilt (and not when opRunRawSQL already runs them in the same
+// phase). It is nil when no piece needs rerunning.
 func (d *differ) rawSQLAfterRebuilds(phase Phase, rebuilds map[string]*tableRebuild) *Step {
-	if len(rebuilds) == 0 || len(d.to.RawSQL) == 0 {
+	if len(rebuilds) == 0 {
 		return nil
 	}
-	var tables, ids, statements []string
+	ranInPhase := map[string]bool{}
+	undoInContract := map[string]bool{}
+	for _, c := range d.changes {
+		if c.phase == phase && c.op == opRunRawSQL && c.raw != nil {
+			ranInPhase[c.raw.ID] = true
+		}
+		if c.phase == Contract && c.op == opUndoRawSQL && c.oldRaw != nil {
+			undoInContract[c.oldRaw.ID] = true
+		}
+	}
+	var ids, statements []string
+	seen := map[string]bool{}
+	for _, p := range d.to.RawSQL {
+		if owner, managed := compilerManagedFTSOwner(p); managed {
+			if rebuilds[owner] == nil || ranInPhase[p.ID] {
+				continue
+			}
+		}
+		seen[p.ID] = true
+		ids = append(ids, p.ID)
+		statements = append(statements, p.Statements...)
+	}
+	if phase == Expand {
+		for _, p := range d.from.RawSQL {
+			if seen[p.ID] || !undoInContract[p.ID] {
+				continue
+			}
+			if owner, managed := compilerManagedFTSOwner(p); managed && rebuilds[owner] != nil {
+				ids = append(ids, p.ID)
+				statements = append(statements, p.Statements...)
+			}
+		}
+	}
+	if len(statements) == 0 {
+		return nil
+	}
+	var tables []string
 	for name := range rebuilds {
 		tables = append(tables, name)
 	}
 	sort.Strings(tables)
-	for _, p := range d.to.RawSQL {
-		ids = append(ids, p.ID)
-		statements = append(statements, p.Statements...)
-	}
 	step := &Step{Op: "rerunRawSQL", Phase: phase, Subject: "rawSql", Statements: statements, Transactional: true}
 	step.Hazards = []*Hazard{{
 		ID: HazardID(HazardRawSQL, step.Subject, ""), Class: HazardRawSQL, Subject: step.Subject,

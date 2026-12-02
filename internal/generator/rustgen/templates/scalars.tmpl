@@ -5,8 +5,10 @@
 {{.}}
 {{- end}}
 {{- if isStructDef .RustType}}
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub {{formatStructDef .RustType}}
+
+{{emitInlineStructSerde .RustType}}
 {{- else}}
 pub type {{.Name}} = {{.RustType}};
 {{- end}}

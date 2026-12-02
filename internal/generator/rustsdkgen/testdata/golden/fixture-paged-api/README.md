@@ -80,26 +80,6 @@ let query = ListIssuesQueryParams {
 let page = sdk.issues.list_issues(Some(&query), None).await?;
 ```
 
-## Encrypted Endpoints
-
-For encrypted endpoints, pass `EncryptedRequestOptions` with a `PublicEncryptionKey`.
-
-```rust
-use your_sdk_crate::{EncryptedRequestOptions, PublicEncryptionKey, RequestOptions};
-
-let encrypted_options = EncryptedRequestOptions {
-    public_encryption_key: Some(PublicEncryptionKey {
-        public_key: "-----BEGIN PUBLIC KEY-----...".to_string(),
-        algorithm: "AES_256_GCM_RSA_OAEP_256".to_string(),
-        key_id: "server-key-id".to_string(),
-    }),
-    request_options: Some(RequestOptions {
-        timeout_ms: Some(10_000),
-        ..Default::default()
-    }),
-};
-```
-
 ## Multipart Uploads
 
 Generated upload methods include a typed helper and a `_raw` variant for advanced multipart use cases.
@@ -202,7 +182,7 @@ path value with `runtime::path_segment`.
 - `src/lib.rs` - module exports
 - `src/client.rs` - HTTP client implementation
 - `src/errors.rs` - typed SDK errors
-- `src/runtime.rs` - multipart + encryption + validation helpers
+- `src/runtime.rs` - multipart + validation helpers
 - `src/sdk.rs` - main SDK entrypoint
 - `src/namespaces/*.rs` - namespace endpoint clients
 - `tools/*.json` - tool-calling metadata (when enabled)

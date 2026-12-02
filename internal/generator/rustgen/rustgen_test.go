@@ -373,19 +373,30 @@ func TestGenerateUnionsAndDefaults(t *testing.T) {
 		"fn default_settings_limit() -> f64 {\n    25_f64\n}",
 		"fn default_settings_label() -> String {\n    \"pending\".to_string()\n}",
 		"fn default_card_payment_kind() -> String {\n    \"card\".to_string()\n}",
-		"#[serde(default = \"default_settings_enabled\")]",
+		"unwrap_or_else(default_settings_enabled)",
 		"pub payment: Option<Payment>,",
 		"impl Default for Settings {",
-		// Discriminator fields on union members must not serialize: serde's
-		// internally tagged enum already writes the tag key, so a member
+		// Discriminator fields on union members must not serialize: the
+		// internally tagged union already writes the tag key, so a member
 		// serializing its own copy would emit a duplicate key. On the way in
-		// serde consumes the tag, so the member fills it from the default.
-		"#[serde(default = \"default_card_payment_kind\", skip_serializing)]",
-		"#[serde(default = \"default_wire_payment_kind\", skip_serializing)]",
+		// the member fills it from the default when absent.
+		"unwrap_or_else(default_card_payment_kind)",
+		"unwrap_or_else(default_wire_payment_kind)",
 	} {
 		if !strings.Contains(string(typesRs), want) {
 			t.Errorf("types.rs missing %q:\n%s", want, typesRs)
 		}
+	}
+	if strings.Contains(string(typesRs), `state.serialize_field("kind"`) {
+		t.Errorf("types.rs unexpectedly serialized discriminator field kind:\n%s", typesRs)
+	}
+
+	cargoToml, err := os.ReadFile(filepath.Join(outDir, "Cargo.toml"))
+	if err != nil {
+		t.Fatalf("read Cargo.toml: %v", err)
+	}
+	if strings.Contains(string(cargoToml), `features = ["derive"]`) {
+		t.Errorf("Cargo.toml must not enable serde derive proc-macro:\n%s", cargoToml)
 	}
 
 	unionsRs, err := os.ReadFile(filepath.Join(outDir, "src", "unions.rs"))
@@ -393,10 +404,9 @@ func TestGenerateUnionsAndDefaults(t *testing.T) {
 		t.Fatalf("read unions.rs: %v", err)
 	}
 	for _, want := range []string{
-		"#[serde(tag = \"kind\")]",
-		"#[serde(rename = \"card\")]",
+		`serialize_tagged(serializer, "kind", "card", value)`,
 		"CardPayment(CardPayment),",
-		"#[serde(rename = \"wire\")]",
+		`serialize_tagged(serializer, "kind", "wire", value)`,
 		"WirePayment(WirePayment),",
 	} {
 		if !strings.Contains(string(unionsRs), want) {
@@ -618,12 +628,15 @@ func TestGenerateUnionDiscriminatorDefaultFromImportedEnum(t *testing.T) {
 	for _, want := range []string{
 		"fn default_focus_sample_kind() -> SampleKindEnum {\n    SampleKindEnum::FocusSegment\n}",
 		"fn default_gap_sample_kind() -> SampleKindEnum {\n    SampleKindEnum::CoverageGap\n}",
-		"#[serde(default = \"default_focus_sample_kind\", skip_serializing)]",
-		"#[serde(default = \"default_gap_sample_kind\", skip_serializing)]",
+		"unwrap_or_else(default_focus_sample_kind)",
+		"unwrap_or_else(default_gap_sample_kind)",
 	} {
 		if !strings.Contains(string(typesRs), want) {
 			t.Errorf("types.rs missing %q:\n%s", want, typesRs)
 		}
+	}
+	if strings.Contains(string(typesRs), `state.serialize_field("kind"`) {
+		t.Errorf("types.rs unexpectedly serialized discriminator field kind:\n%s", typesRs)
 	}
 }
 
@@ -671,7 +684,9 @@ func TestGeneratedEnumsExposeAllAndStableNames(t *testing.T) {
 	}
 	source := string(generated)
 	for _, want := range []string{
-		"#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]",
+		"#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]",
+		"impl Serialize for EntityKind {",
+		"impl<'de> Deserialize<'de> for EntityKind {",
 		"pub const ALL: &'static [Self] = &[Self::Page, Self::PerceptionPiece, ];",
 		"pub const fn as_str(&self) -> &'static str",
 		"Self::PerceptionPiece => \"perception_piece\"",
@@ -721,8 +736,8 @@ func TestDenyUnknownFieldsEmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(string(data), "#[serde(deny_unknown_fields)]"); got != deny {
-			t.Fatalf("DenyUnknownFields=%v: emitted attribute=%v", deny, got)
+		if got := strings.Contains(string(data), "E::unknown_field(value, FIELDS)"); got != deny {
+			t.Fatalf("DenyUnknownFields=%v: emitted unknown_field rejection=%v", deny, got)
 		}
 	}
 }
@@ -757,8 +772,8 @@ func TestDenyUnknownFieldsDecoratorRejectsUnknownKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(typesRs), "#[serde(deny_unknown_fields)]"); n != 1 {
-		t.Fatalf("want the attribute on StrictPayload only, found %d:\n%s", n, typesRs)
+	if n := strings.Count(string(typesRs), "E::unknown_field(value, FIELDS)"); n != 1 {
+		t.Fatalf("want unknown_field rejection on StrictPayload only, found %d:\n%s", n, typesRs)
 	}
 
 	if testing.Short() {

@@ -23,15 +23,8 @@ pub mod scalars {
 
     static NETWORK_URL_PATTERN: rt::Pattern = rt::Pattern::new("^https?://[\\w\\-\\{\\}]+(\\.[\\w\\-\\{\\}]+)+([:/?#][\\w\\-\\._~:/?#\\[\\]@!\\$&'\\(\\)\\*\\+,;=\\{\\}%]*)?$");
 
-    /// Validates a `Generic.Int64` value.
-    pub fn validate_generic_int64(value: Option<&Value>) -> rt::ScalarResult {
-        let value = match value {
-            None | Some(Value::Null) => return Ok(()),
-            Some(value) => value,
-        };
-        let Some(number) = value.as_number().and_then(rt::integer_value) else {
-            return Err(vec![ValidationError::new("type", "must be an integer")]);
-        };
+    /// Validates a `Generic.Int64` number directly without a DOM value.
+    pub fn validate_generic_int64_num(number: f64) -> rt::ScalarResult {
         let mut errors = Vec::new();
         if number < -9007199254740991_f64 {
             errors.push(ValidationError::new("min", "must be at least -9007199254740991"));
@@ -46,6 +39,18 @@ pub mod scalars {
         }
     }
 
+    /// Validates a `Generic.Int64` value.
+    pub fn validate_generic_int64(value: Option<&Value>) -> rt::ScalarResult {
+        let value = match value {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => value,
+        };
+        let Some(number) = value.as_number().and_then(rt::integer_value) else {
+            return Err(vec![ValidationError::new("type", "must be an integer")]);
+        };
+        validate_generic_int64_num(number)
+    }
+
     /// Validates a `Generic.Int64` value that must be present.
     pub fn validate_generic_int64_required(value: Option<&Value>) -> rt::ScalarResult {
         match value {
@@ -54,15 +59,8 @@ pub mod scalars {
         }
     }
 
-    /// Validates a `Identity.Name` value.
-    pub fn validate_identity_name(value: Option<&Value>) -> rt::ScalarResult {
-        let value = match value {
-            None | Some(Value::Null) => return Ok(()),
-            Some(value) => value,
-        };
-        let Some(text) = value.as_str() else {
-            return Err(vec![ValidationError::new("type", "expected string value")]);
-        };
+    /// Validates a `Identity.Name` string directly without a DOM value.
+    pub fn validate_identity_name_str(text: &str) -> rt::ScalarResult {
         let mut errors = Vec::new();
         let length = rt::code_points(text);
         if length < 2 {
@@ -78,6 +76,18 @@ pub mod scalars {
         }
     }
 
+    /// Validates a `Identity.Name` value.
+    pub fn validate_identity_name(value: Option<&Value>) -> rt::ScalarResult {
+        let value = match value {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => value,
+        };
+        let Some(text) = value.as_str() else {
+            return Err(vec![ValidationError::new("type", "expected string value")]);
+        };
+        validate_identity_name_str(text)
+    }
+
     /// Validates a `Identity.Name` value that must be present.
     pub fn validate_identity_name_required(value: Option<&Value>) -> rt::ScalarResult {
         match value {
@@ -87,15 +97,8 @@ pub mod scalars {
         }
     }
 
-    /// Validates a `Network.Url` value.
-    pub fn validate_network_url(value: Option<&Value>) -> rt::ScalarResult {
-        let value = match value {
-            None | Some(Value::Null) => return Ok(()),
-            Some(value) => value,
-        };
-        let Some(text) = value.as_str() else {
-            return Err(vec![ValidationError::new("type", "expected string value")]);
-        };
+    /// Validates a `Network.Url` string directly without a DOM value.
+    pub fn validate_network_url_str(text: &str) -> rt::ScalarResult {
         let mut errors = Vec::new();
         let length = rt::code_points(text);
         if length > 2048 {
@@ -109,6 +112,18 @@ pub mod scalars {
         } else {
             Err(errors)
         }
+    }
+
+    /// Validates a `Network.Url` value.
+    pub fn validate_network_url(value: Option<&Value>) -> rt::ScalarResult {
+        let value = match value {
+            None | Some(Value::Null) => return Ok(()),
+            Some(value) => value,
+        };
+        let Some(text) = value.as_str() else {
+            return Err(vec![ValidationError::new("type", "expected string value")]);
+        };
+        validate_network_url_str(text)
     }
 
     /// Validates a `Network.Url` value that must be present.
@@ -208,6 +223,107 @@ pub fn prepare_fixture_config(value: Value, unknown_fields: rt::UnknownFields) -
 pub fn parse_fixture_config(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::FixtureConfig, rt::ParseError> {
     let value = prepare_fixture_config(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `FixtureConfig` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
+pub fn parse_fixture_config_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::FixtureConfig, rt::ParseError> {
+    #[derive(Default)]
+    struct RawFields {
+        f_0: rt::stream::StringVal,
+        f_1: rt::stream::StringVal,
+        f_2: rt::stream::FloatVal,
+        f_3: rt::stream::EnumVal<crate::enums::FixtureEnvironment>,
+        unknown: Vec<String>,
+    }
+
+    struct ObjectVisitor {
+        track_unknown: bool,
+    }
+    impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+        type Value = rt::stream::RawObject<RawFields>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            rt::stream::drain_seq_not_object(seq)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut raw = RawFields::default();
+            while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                match key.as_str() {
+                    "DATABASE_URL" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
+                    "JWT_SECRET" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
+                    "PORT" => raw.f_2 = map.next_value_seed(rt::stream::FloatSlot)?,
+                    "ENVIRONMENT" => raw.f_3 = map.next_value_seed(rt::stream::EnumSlot::new(|s| crate::enums::FixtureEnvironment::ALL.iter().copied().find(|m| m.as_str() == s)))?,
+                    _ => {
+                        if self.track_unknown {
+                            rt::stream::record_unknown(&mut raw.unknown, key);
+                        }
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(rt::stream::RawObject::Object(raw))
+        }
+    }
+
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let mut raw = rt::stream::parse_object_bytes(bytes, ObjectVisitor { track_unknown })?;
+    if raw.f_2.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::FloatSlot, &mut serde_json::Deserializer::from_str("8080")) {
+            raw.f_2 = def_val;
+        }
+    }
+    if raw.f_3.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::EnumSlot::new(|s| crate::enums::FixtureEnvironment::ALL.iter().copied().find(|m| m.as_str() == s)), &mut serde_json::Deserializer::from_str("\"development\"")) {
+            raw.f_3 = def_val;
+        }
+    }
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let mut errors = ValidationErrors::new();
+    match &raw.f_0 {
+        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("DATABASE_URL", vec![ValidationError::required()]),
+        rt::stream::StringVal::WrongType => errors.set("DATABASE_URL", vec![ValidationError::new("type", "expected string value")]),
+        rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("DATABASE_URL", vec![ValidationError::required()]),
+        rt::stream::StringVal::Value(text) => errors.set_result("DATABASE_URL", scalars::validate_network_url_str(text)),
+    }
+    match &raw.f_1 {
+        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("JWT_SECRET", ValidationError::required()),
+        rt::stream::StringVal::WrongType => errors.add("JWT_SECRET", "type", "expected a string"),
+        _ => {}
+    }
+    match &raw.f_2 {
+        rt::stream::FloatVal::Absent | rt::stream::FloatVal::Null => errors.push("PORT", ValidationError::required()),
+        rt::stream::FloatVal::WrongType => errors.add("PORT", "type", "expected a number"),
+        _ => {}
+    }
+    match &raw.f_3 {
+        rt::stream::EnumVal::Absent | rt::stream::EnumVal::Null => errors.set("ENVIRONMENT", vec![ValidationError::required()]),
+        rt::stream::EnumVal::WrongType => errors.set("ENVIRONMENT", vec![ValidationError::new("type", "expected a string")]),
+        rt::stream::EnumVal::InvalidEnum => errors.set("ENVIRONMENT", vec![ValidationError::new("enum", "must be a valid FixtureEnvironment value")]),
+        rt::stream::EnumVal::Value(_) => {}
+    }
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(crate::types::FixtureConfig {
+        database_url: match raw.f_0 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("DATABASE_URL"))) },
+        jwt_secret: match raw.f_1 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("JWT_SECRET"))) },
+        port: match raw.f_2 { rt::stream::FloatVal::Value(n) => n, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("PORT"))) },
+        environment: match raw.f_3 { rt::stream::EnumVal::Value(v) => v, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("ENVIRONMENT"))) },
+    })
 }
 
 /// The fields `FixtureFilter` declares, by their wire names.
@@ -312,6 +428,140 @@ pub fn parse_fixture_filter(value: Value, unknown_fields: rt::UnknownFields) -> 
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
+/// Parses raw JSON bytes as `FixtureFilter` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
+pub fn parse_fixture_filter_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::FixtureFilter, rt::ParseError> {
+    #[derive(Default)]
+    struct RawFields {
+        f_0: rt::stream::StringVal,
+        f_1: rt::stream::ListVal<rt::stream::StringVal>,
+        f_2: rt::stream::IntVal,
+        f_3: rt::stream::ListVal<rt::stream::StringVal>,
+        unknown: Vec<String>,
+    }
+
+    struct ObjectVisitor {
+        track_unknown: bool,
+    }
+    impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+        type Value = rt::stream::RawObject<RawFields>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            rt::stream::drain_seq_not_object(seq)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut raw = RawFields::default();
+            while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                match key.as_str() {
+                    "kind" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
+                    "values" => raw.f_1 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                    "minCents" => raw.f_2 = map.next_value_seed(rt::stream::IntSlot)?,
+                    "labels" => raw.f_3 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                    _ => {
+                        if self.track_unknown {
+                            rt::stream::record_unknown(&mut raw.unknown, key);
+                        }
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(rt::stream::RawObject::Object(raw))
+        }
+    }
+
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let raw = rt::stream::parse_object_bytes(bytes, ObjectVisitor { track_unknown })?;
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let mut errors = ValidationErrors::new();
+    match &raw.f_0 {
+        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("kind", ValidationError::required()),
+        rt::stream::StringVal::WrongType => errors.add("kind", "type", "expected a string"),
+        _ => {}
+    }
+    if let rt::stream::StringVal::Value(text) = &raw.f_0 {
+        rt::stream::check_str_rules(&mut errors, "kind", text, FIXTURE_FILTER_KIND_RULES);
+    }
+    match &raw.f_1 {
+        rt::stream::ListVal::WrongType => errors.add("values", "type", "expected an array"),
+        rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+        rt::stream::ListVal::Items(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let path = rt::index_path("values", index);
+                if matches!(item, rt::stream::StringVal::WrongType) {
+                    errors.add(path, "type", "expected a string");
+                }
+            }
+            rt::check_list_rules(&mut errors, "values", items.len(), FIXTURE_FILTER_VALUES_RULES);
+            for (index, item) in items.iter().enumerate() {
+                if let rt::stream::StringVal::Value(text) = item {
+                    rt::stream::check_str_rules(&mut errors, &rt::index_path("values", index), text, FIXTURE_FILTER_VALUES_RULES);
+                }
+            }
+            for (index, item) in items.iter().enumerate() {
+                if item.is_null() {
+                    errors.set(rt::index_path("values", index), vec![ValidationError::required()]);
+                }
+            }
+        }
+    }
+    match &raw.f_2 {
+        rt::stream::IntVal::Absent | rt::stream::IntVal::Null => errors.set("minCents", vec![ValidationError::required()]),
+        rt::stream::IntVal::WrongType => errors.set("minCents", vec![ValidationError::new("type", "must be an integer")]),
+        rt::stream::IntVal::Int(n) => errors.set_result("minCents", scalars::validate_generic_int64_num(*n as f64)),
+        rt::stream::IntVal::DecodeFail(n) => errors.set_result("minCents", scalars::validate_generic_int64_num(*n)),
+    }
+    if let Some(n) = (&raw.f_2).as_validation_f64() {
+        rt::stream::check_num_rules(&mut errors, "minCents", n, FIXTURE_FILTER_MIN_CENTS_RULES);
+    }
+    match &raw.f_3 {
+        rt::stream::ListVal::WrongType => errors.add("labels", "type", "expected an array"),
+        rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+        rt::stream::ListVal::Items(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let path = rt::index_path("labels", index);
+                match item {
+                    rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+                    rt::stream::StringVal::WrongType => errors.set(path, vec![ValidationError::new("type", "expected string value")]),
+                    rt::stream::StringVal::Value(text) => errors.set_result(path, scalars::validate_identity_name_str(text)),
+                }
+            }
+            rt::check_list_rules(&mut errors, "labels", items.len(), FIXTURE_FILTER_LABELS_RULES);
+            for (index, item) in items.iter().enumerate() {
+                if let rt::stream::StringVal::Value(text) = item {
+                    rt::stream::check_str_rules(&mut errors, &rt::index_path("labels", index), text, FIXTURE_FILTER_LABELS_RULES);
+                }
+            }
+            for (index, item) in items.iter().enumerate() {
+                if item.is_null() {
+                    errors.set(rt::index_path("labels", index), vec![ValidationError::required()]);
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(crate::types::FixtureFilter {
+        kind: match raw.f_0 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("kind"))) },
+        values: match raw.f_1 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("values"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), _ => None },
+        min_cents: match raw.f_2 { rt::stream::IntVal::Int(n) => n, rt::stream::IntVal::DecodeFail(n) => return rt::stream::decode_int_fail(n), _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("minCents"))) },
+        labels: match raw.f_3 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("labels"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), _ => None },
+    })
+}
+
 /// The fields `RetryPolicy` declares, by their wire names.
 pub const RETRY_POLICY_FIELDS: &[&str] = &["maxAttempts", "backoffSeconds"];
 
@@ -362,4 +612,75 @@ pub fn prepare_retry_policy(value: Value, unknown_fields: rt::UnknownFields) -> 
 pub fn parse_retry_policy(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::RetryPolicy, rt::ParseError> {
     let value = prepare_retry_policy(value, unknown_fields)?;
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+/// Parses raw JSON bytes as `RetryPolicy` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
+pub fn parse_retry_policy_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::RetryPolicy, rt::ParseError> {
+    #[derive(Default)]
+    struct RawFields {
+        f_0: rt::stream::FloatVal,
+        f_1: rt::stream::FloatVal,
+        unknown: Vec<String>,
+    }
+
+    struct ObjectVisitor {
+        track_unknown: bool,
+    }
+    impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+        type Value = rt::stream::RawObject<RawFields>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::RawObject::NotAnObject) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            rt::stream::drain_seq_not_object(seq)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut raw = RawFields::default();
+            while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                match key.as_str() {
+                    "maxAttempts" => raw.f_0 = map.next_value_seed(rt::stream::FloatSlot)?,
+                    "backoffSeconds" => raw.f_1 = map.next_value_seed(rt::stream::FloatSlot)?,
+                    _ => {
+                        if self.track_unknown {
+                            rt::stream::record_unknown(&mut raw.unknown, key);
+                        }
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(rt::stream::RawObject::Object(raw))
+        }
+    }
+
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let raw = rt::stream::parse_object_bytes(bytes, ObjectVisitor { track_unknown })?;
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let mut errors = ValidationErrors::new();
+    match &raw.f_0 {
+        rt::stream::FloatVal::Absent | rt::stream::FloatVal::Null => errors.push("maxAttempts", ValidationError::required()),
+        rt::stream::FloatVal::WrongType => errors.add("maxAttempts", "type", "expected a number"),
+        _ => {}
+    }
+    if matches!(&raw.f_1, rt::stream::FloatVal::WrongType) {
+        errors.add("backoffSeconds", "type", "expected a number");
+    }
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(crate::types::RetryPolicy {
+        max_attempts: match raw.f_0 { rt::stream::FloatVal::Value(n) => n, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("maxAttempts"))) },
+        backoff_seconds: match raw.f_1 { rt::stream::FloatVal::Value(n) => Some(n), _ => None },
+    })
 }

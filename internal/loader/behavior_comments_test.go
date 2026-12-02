@@ -138,6 +138,7 @@ func TestCommentsAPIFixtureLoads(t *testing.T) {
 		"TicketComments.commentsListEdits ticket/{id}/comments/list-edits ticket_comments_list_edits Comments",
 		"TicketComments.commentsListReactions ticket/{id}/comments/list-reactions ticket_comments_list_reactions Comments",
 		"TicketComments.commentsListPinned ticket/{id}/comments/list-pinned ticket_comments_list_pinned Comments",
+		"TicketComments.commentsView ticket/{id}/comments/view ticket_comments_view Comments",
 	}; !slices.Equal(operations, want) {
 		t.Errorf("the behavior operations =\n%s\nwant\n%s", strings.Join(operations, "\n"), strings.Join(want, "\n"))
 	}

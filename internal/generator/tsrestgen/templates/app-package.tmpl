@@ -1,0 +1,21 @@
+{
+  "name": "{{ .AppPackage }}",
+  "version": "0.0.0",
+  "description": "The program of app {{ .App.Name }} of the {{ .SchemaName }} API.",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+{{- range $i, $dep := .Dependencies }}{{ if $i }},{{ end }}
+    "{{ $dep.Name }}": "{{ $dep.Spec }}"
+{{- end }}
+  },
+  "devDependencies": {
+    "@types/node": "{{ .NodeTypesVersion }}",
+    "typescript": "{{ .TSVersion }}"
+  }
+}

@@ -292,6 +292,15 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 		if site := path.Join(rel, n.SiteImplementationGlob()); !slices.Contains(manifest.Workspaces, site) {
 			manifest.Workspaces = append(manifest.Workspaces, site)
 		}
+		// TypeScript apps sit in the workspace when at least one app package
+		// exists under the typescript_app template (D78, #654).
+		if appGlob := n.TypeScriptAppGlob(); appGlob != "" {
+			if matches, err := filepath.Glob(filepath.Join(w.RepositoryRoot, filepath.FromSlash(appGlob), "package.json")); err == nil && len(matches) > 0 {
+				if apps := path.Join(rel, appGlob); !slices.Contains(manifest.Workspaces, apps) {
+					manifest.Workspaces = append(manifest.Workspaces, apps)
+				}
+			}
+		}
 		leftOut, err := w.leftOut(rel, n)
 		if err != nil {
 			return "", fmt.Errorf("workspace root: %w", err)
@@ -576,7 +585,10 @@ func (w WorkspaceRoot) leftOut(rel string, n naming.Naming) ([]string, error) {
 		}
 	}
 	var candidates []workspacePackage
-	for _, glob := range []string{n.TypeScriptImplementationGlob(), n.SiteImplementationGlob()} {
+	for _, glob := range []string{n.TypeScriptImplementationGlob(), n.SiteImplementationGlob(), n.TypeScriptAppGlob()} {
+		if glob == "" {
+			continue
+		}
 		matches, err := filepath.Glob(filepath.Join(w.RepositoryRoot, filepath.FromSlash(glob), "package.json"))
 		if err != nil {
 			return nil, err

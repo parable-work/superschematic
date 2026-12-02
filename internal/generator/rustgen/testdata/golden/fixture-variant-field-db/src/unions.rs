@@ -7,14 +7,25 @@ use crate::types::*;
 /// A step's result in the shape its kind gives it (D149): a VerifyResult
 /// while the step's kind is verify, a ReviewResult while it is review, and
 /// none while it is note.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StepResult {
     VerifyResult(VerifyResult),
     ReviewResult(ReviewResult),
 }
 
-// A member's derived Deserialize ignores keys the member does not declare, so
+impl Serialize for StepResult {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::VerifyResult(value) => value.serialize(serializer),
+            Self::ReviewResult(value) => value.serialize(serializer),
+        }
+    }
+}
+
+// A member's Deserialize ignores keys the member does not declare, so
 // serde's untagged derive, which tries each member in turn, let the first
 // member whose required fields are present take every payload. The variant
 // is the member the structural predicate picks (validators::pick_union_member,

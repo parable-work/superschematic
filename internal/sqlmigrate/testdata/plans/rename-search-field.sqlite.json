@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
-  "hash": "a2b8bd9f1a67ed9074eb6b5208c5d800f1128798350f2f928140ff867f627039",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "e11d15b39bc42f56e0c758f1f7a789765faac1540dc0b46c964b6f87ee31854f",
   "renames": [
     "product.title=product.heading"
   ],
@@ -26,18 +26,39 @@
       "transactional": true
     },
     {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:table/product/column/search_text",
+          "reason": "The alteration takes down and reruns dependent raw SQL: product_search_fts; the planner cannot judge what it does.",
+          "subject": "table/product/column/search_text"
+        }
+      ],
       "index": 2,
       "op": "regenerateColumn",
       "phase": "expand",
       "statements": [
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
         "ALTER TABLE \"product\" DROP COLUMN \"search_text\"",
-        "ALTER TABLE \"product\" ADD COLUMN \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"heading\", '')) VIRTUAL"
+        "ALTER TABLE \"product\" ADD COLUMN \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"heading\", '')) VIRTUAL",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"product_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"product_search_fts\"",
+        "CREATE VIRTUAL TABLE \"product_search_fts\" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')",
+        "CREATE TRIGGER \"product_search_fts_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\n  INSERT INTO \"product_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\");\nEND",
+        "CREATE TRIGGER \"product_search_fts_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  -- Keep the search_text FTS5 trigram index in sync (D62).\n  INSERT INTO \"product_search_fts\" (\"product_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\");\nEND",
+        "INSERT INTO \"product_search_fts\" (\"product_search_fts\") VALUES ('rebuild')"
       ],
       "subject": "table/product/column/search_text",
       "transactional": true
     }
   ],
-  "to": "e869e6cd45512642b8297dd55559a842fc39512534282dd6b94b0abc3ad6fc79",
+  "to": "7dcbd710b5ef40aad01cb136891bfafa04a6f24f22f6d3e4c3b3693e679503f4",
   "toModel": null,
   "version": 1
 }

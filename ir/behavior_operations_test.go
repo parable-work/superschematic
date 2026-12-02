@@ -133,4 +133,43 @@ func TestBehaviorOperationsMarshal(t *testing.T) {
 	if !reflect.DeepEqual(&mcpYAMLBack, withMCP) {
 		t.Errorf("withMCP YAML round-trip = %+v, want %+v\n%s", mcpYAMLBack.BehaviorOperations, withMCP.BehaviorOperations, mcpYAML)
 	}
+
+	viewOp := &FieldDef{
+		Name:       "commentsView",
+		TypeRef:    TypeRef{Name: "TicketCommentsViewResult"},
+		HTTPMethod: "GET",
+		Origin:     OriginBehavior,
+		BehaviorOperation: &BehaviorOperation{
+			Database: "comments-db", Type: "Ticket", Key: "id", Use: "Comments", Behavior: "Comments",
+			Operation: "view", View: true,
+		},
+	}
+	viewJSON, err := json.Marshal(viewOp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"view":true`; !strings.Contains(string(viewJSON), want) {
+		t.Errorf("view operation JSON %s lacks %s", viewJSON, want)
+	}
+	if strings.Contains(string(data), `"view"`) {
+		t.Errorf("non-view operation JSON %s writes view", data)
+	}
+	var viewBack FieldDef
+	if err := json.Unmarshal(viewJSON, &viewBack); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(viewBack.BehaviorOperation, viewOp.BehaviorOperation) {
+		t.Errorf("view operation JSON round-trip = %+v, want %+v", viewBack.BehaviorOperation, viewOp.BehaviorOperation)
+	}
+	viewYAML, err := yaml.Marshal(viewOp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var viewYAMLBack FieldDef
+	if err := yaml.Unmarshal(viewYAML, &viewYAMLBack); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(viewYAMLBack.BehaviorOperation, viewOp.BehaviorOperation) {
+		t.Errorf("view operation YAML round-trip = %+v, want %+v\n%s", viewYAMLBack.BehaviorOperation, viewOp.BehaviorOperation, viewYAML)
+	}
 }

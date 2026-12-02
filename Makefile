@@ -49,7 +49,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 .PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
-        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rules-rust \
+        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
@@ -290,6 +290,14 @@ rust:
 		&& cargo clippy --all-targets --features sqlite,logging,otel -- -D warnings
 	cd runtime/schema/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test \
 		&& cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+	cd runtime/dataplane/rust && cargo fmt --check \
+		&& cargo clippy --all-targets -- -D warnings \
+		&& cargo clippy --all-targets --no-default-features -- -D warnings \
+		&& cargo clippy --all-targets --no-default-features --features arrow -- -D warnings \
+		&& cargo clippy --all-targets --no-default-features --features aot -- -D warnings \
+		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
+		&& cargo test && cargo test --no-default-features \
+		&& cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
 	cd runtime/migrate/go && CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -o $(CURDIR)/bin/superschematic-migrate ./cmd/superschematic-migrate
 	cd runtime/migrate/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
 		&& SUPERSCHEMATIC_MIGRATE_BIN=$(CURDIR)/bin/superschematic-migrate cargo test
@@ -336,6 +344,17 @@ rules-rust:
 		&& cargo clippy --workspace --all-targets --features superschematic-rules-adapter/postgres,superschematic-rules-dev/postgres,superschematic-rules-runtime/postgres -- -D warnings \
 		&& cargo clippy --workspace --all-targets --features superschematic-rules-dev/server -- -D warnings \
 		&& cargo test --workspace --all-features
+
+# Opt-in fast Rust dev/test loop using rustc_codegen_cranelift (cg_clif) via
+# scripts/cargo-cranelift.sh across the native crates without catch_unwind
+# suites (schema, dataplane, migrate, and the behaviors' core workspace).
+# Install the toolchain once with `scripts/cargo-cranelift.sh --install`, or
+# override RUST_CRANELIFT_TOOLCHAIN=nightly.
+rust-fast-dev:
+	cd runtime/schema/rust && $(CURDIR)/scripts/cargo-cranelift.sh test
+	cd runtime/dataplane/rust && $(CURDIR)/scripts/cargo-cranelift.sh test
+	cd runtime/migrate/rust && $(CURDIR)/scripts/cargo-cranelift.sh test
+	cd runtime/engine/rust && $(CURDIR)/scripts/cargo-cranelift.sh test --workspace --all-features --exclude superschematic-rules-wasm --exclude superschematic-rules-handler-wasm
 
 # The behaviors' core's static archive (D103), superschematic-rules-wasm's
 # native build, staged where its Go binding links it
@@ -527,6 +546,8 @@ vet: go-vet
 fmt:
 	gofmt -w $$(git ls-files '*.go')
 	cd runtime/http/rust && cargo fmt
+	cd runtime/schema/rust && cargo fmt
+	cd runtime/dataplane/rust && cargo fmt
 	cd runtime/versiongraph/rust && cargo fmt
 	cd runtime/versiongraph/rust-engine && cargo fmt
 	cd runtime/versiongraph/python && cargo fmt

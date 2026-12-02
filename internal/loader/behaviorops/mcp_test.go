@@ -59,6 +59,7 @@ func TestBehaviorOperationsMCPControls(t *testing.T) {
 		},
 		Operations: map[string]*ir.BehaviorOperationMCP{
 			"comments.listMessages": {},
+			"comments.view":         {},
 			"comments.post":         {InvocationPolicy: "auto"},
 		},
 	}
@@ -85,6 +86,10 @@ func TestBehaviorOperationsMCPControls(t *testing.T) {
 	// comments.listMessages was explicitly unhidden and is a read -> visible, "auto".
 	if op := byName["commentsListMessages"]; op == nil || op.MCP.Hidden || op.MCP.Invocation.Value != "auto" {
 		t.Errorf("commentsListMessages MCP = %+v, want visible auto", op.MCP)
+	}
+	// comments.view was explicitly unhidden and is a read-only view -> visible, "auto".
+	if op := byName["commentsView"]; op == nil || op.BehaviorOperation == nil || !op.BehaviorOperation.View || op.MCP.Hidden || op.MCP.Invocation.Value != "auto" {
+		t.Errorf("commentsView = %+v, want visible auto view operation", op)
 	}
 	// comments.post was explicitly unhidden with invocationPolicy: "auto" -> overrides set writeInvocationPolicy: "ask".
 	if op := byName["commentsPost"]; op == nil || op.MCP.Hidden || op.MCP.Invocation.Value != "auto" {

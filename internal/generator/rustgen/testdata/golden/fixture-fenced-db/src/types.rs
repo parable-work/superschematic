@@ -4,11 +4,119 @@ use serde::{Deserialize, Serialize};
 use crate::scalars::*;
 
 /// Who carries a delivery. It has no fence: a write of it advances nothing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Courier {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub name: String,
+}
+
+impl Serialize for Courier {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Courier", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Courier {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "name"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "name" => Ok(Field::F1),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Courier;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Courier")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                Ok(Courier {
+                    id: f_0,
+                    name: f_1,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Courier", FIELDS, StructVisitor)
+    }
 }
 
 fn default_delivery_plan_version() -> GenericInt64 {
@@ -34,25 +142,225 @@ fn default_delivery_run_version() -> GenericInt64 {
 /// delivery names is not deleted. A SET NULL would have the database clear
 /// the column itself, an update that advances no fence, and the build
 /// refuses a fence that covers such a relation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub address: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub courier: Option<Courier>,
-    #[serde(default = "default_delivery_plan_version", rename = "planVersion")]
     pub plan_version: GenericInt64,
-    #[serde(default = "default_delivery_attempts")]
     pub attempts: GenericInt64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<String>,
-    #[serde(default = "default_delivery_run_version", rename = "runVersion")]
     pub run_version: GenericInt64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    #[serde(rename = "updatedAt")]
     pub updated_at: TemporalDateTime,
+}
+
+impl Serialize for Delivery {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 5_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.courier.is_some() {
+            len += 1;
+        }
+        if self.proof.is_some() {
+            len += 1;
+        }
+        if self.note.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Delivery", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("address", &self.address)?;
+        if let Some(ref value) = self.courier {
+            state.serialize_field("courier", value)?;
+        }
+        state.serialize_field("planVersion", &self.plan_version)?;
+        state.serialize_field("attempts", &self.attempts)?;
+        if let Some(ref value) = self.proof {
+            state.serialize_field("proof", value)?;
+        }
+        state.serialize_field("runVersion", &self.run_version)?;
+        if let Some(ref value) = self.note {
+            state.serialize_field("note", value)?;
+        }
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Delivery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "address", "courier", "planVersion", "attempts", "proof", "runVersion", "note", "updatedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "address" => Ok(Field::F1),
+                    "courier" => Ok(Field::F2),
+                    "planVersion" => Ok(Field::F3),
+                    "attempts" => Ok(Field::F4),
+                    "proof" => Ok(Field::F5),
+                    "runVersion" => Ok(Field::F6),
+                    "note" => Ok(Field::F7),
+                    "updatedAt" => Ok(Field::F8),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Delivery;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Delivery")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<Option<Courier>> = None;
+                let mut f_3: Option<GenericInt64> = None;
+                let mut f_4: Option<GenericInt64> = None;
+                let mut f_5: Option<Option<String>> = None;
+                let mut f_6: Option<GenericInt64> = None;
+                let mut f_7: Option<Option<String>> = None;
+                let mut f_8: Option<TemporalDateTime> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("address"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("courier"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("planVersion"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("attempts"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("proof"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("runVersion"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("note"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("address"))?;
+                let f_2 = f_2.unwrap_or_default();
+                let f_3 = f_3.unwrap_or_else(default_delivery_plan_version);
+                let f_4 = f_4.unwrap_or_else(default_delivery_attempts);
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_else(default_delivery_run_version);
+                let f_7 = f_7.unwrap_or_default();
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("updatedAt"))?;
+                Ok(Delivery {
+                    id: f_0,
+                    address: f_1,
+                    courier: f_2,
+                    plan_version: f_3,
+                    attempts: f_4,
+                    proof: f_5,
+                    run_version: f_6,
+                    note: f_7,
+                    updated_at: f_8,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Delivery", FIELDS, StructVisitor)
+    }
 }
 
 fn default_depot_revision() -> GenericInt64 {
@@ -62,16 +370,163 @@ fn default_depot_revision() -> GenericInt64 {
 /// A depot parcels wait in. A delete sets deletedAt, which the fence
 /// covers, so the delete advances revision as a rename does; a write of
 /// capacity alone does not.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Depot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     pub name: String,
     pub capacity: GenericInt64,
-    #[serde(default = "default_depot_revision")]
     pub revision: GenericInt64,
-    #[serde(default, rename = "deletedAt", skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<TemporalDateTime>,
+}
+
+impl Serialize for Depot {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.deleted_at.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Depot", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("capacity", &self.capacity)?;
+        state.serialize_field("revision", &self.revision)?;
+        if let Some(ref value) = self.deleted_at {
+            state.serialize_field("deletedAt", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Depot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "name", "capacity", "revision", "deletedAt"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "name" => Ok(Field::F1),
+                    "capacity" => Ok(Field::F2),
+                    "revision" => Ok(Field::F3),
+                    "deletedAt" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Depot;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Depot")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<GenericInt64> = None;
+                let mut f_3: Option<GenericInt64> = None;
+                let mut f_4: Option<Option<TemporalDateTime>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("capacity"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("revision"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedAt"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("capacity"))?;
+                let f_3 = f_3.unwrap_or_else(default_depot_revision);
+                let f_4 = f_4.unwrap_or_default();
+                Ok(Depot {
+                    id: f_0,
+                    name: f_1,
+                    capacity: f_2,
+                    revision: f_3,
+                    deleted_at: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Depot", FIELDS, StructVisitor)
+    }
 }
 
 fn default_parcel_version() -> GenericInt64 {
@@ -82,16 +537,161 @@ fn default_parcel_version() -> GenericInt64 {
 /// a row advances version by one, whatever it writes: a writer that read
 /// version 4 writes where version is 4, and knows no other write came
 /// between. An upsert by trackingCode updates a row the same way.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Parcel {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "trackingCode")]
     pub tracking_code: String,
-    #[serde(rename = "weightGrams")]
     pub weight_grams: GenericInt64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    #[serde(default = "default_parcel_version")]
     pub version: GenericInt64,
+}
+
+impl Serialize for Parcel {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.note.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Parcel", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("trackingCode", &self.tracking_code)?;
+        state.serialize_field("weightGrams", &self.weight_grams)?;
+        if let Some(ref value) = self.note {
+            state.serialize_field("note", value)?;
+        }
+        state.serialize_field("version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Parcel {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "trackingCode", "weightGrams", "note", "version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "trackingCode" => Ok(Field::F1),
+                    "weightGrams" => Ok(Field::F2),
+                    "note" => Ok(Field::F3),
+                    "version" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Parcel;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Parcel")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<GenericInt64> = None;
+                let mut f_3: Option<Option<String>> = None;
+                let mut f_4: Option<GenericInt64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("trackingCode"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("weightGrams"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("note"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("version"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("trackingCode"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("weightGrams"))?;
+                let f_3 = f_3.unwrap_or_default();
+                let f_4 = f_4.unwrap_or_else(default_parcel_version);
+                Ok(Parcel {
+                    id: f_0,
+                    tracking_code: f_1,
+                    weight_grams: f_2,
+                    note: f_3,
+                    version: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Parcel", FIELDS, StructVisitor)
+    }
 }

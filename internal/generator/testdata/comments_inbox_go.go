@@ -2,21 +2,26 @@
 // runtime's notify package (#713, D153, D154, D157), run by
 // TestGoCommentsInboxEndToEnd: tickets, some private to their owner, whose
 // Comments emits its mentions and replies, and the notifier's tables and
-// dispatch queue. The generated create.sql is applied in a schema of the
-// test's own on Postgres, and the cases are the TypeScript repositories'
-// (tsgen's comments_inbox.test.ts): each event the core writes to the
-// ticket's event queue is claimed and handed to the notifier in the
-// transaction that spends its claim, as a behavior worker's Workers
-// method does, and the notifier's routes reach the subjects each event
-// names who may read the ticket.
+// dispatch queue. Each case runs on a SQLite file with the build's SQLite
+// DDL applied and, when COMMENTS_TEST_DATABASE_URL is set, on Postgres in
+// a schema of its own with create.sql applied, holding both answers equal.
+// The cases are the TypeScript repositories' (tsgen's
+// comments_inbox.test.ts): each event the core writes to the ticket's
+// event queue is claimed and handed to the notifier in the transaction
+// that spends its claim, and the notifier's routes reach the subjects each
+// event names who may read the ticket.
 package orm_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +29,8 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
+	_ "modernc.org/sqlite"
 
 	orm "example.com/schemas/orm/fixture-comments-inbox-db"
 	types "example.com/schemas/types/go/fixture-comments-inbox-db"
@@ -45,24 +52,61 @@ func check(t *testing.T, err error) {
 	}
 }
 
-// world is a schema of its own holding fixture-comments-inbox-db's
-// tables, the notifier over it, three people and two tickets of Ann's:
-// open, which everyone reads, and closed, which she alone reads.
-type world struct {
-	t             *testing.T
-	pool          *pgxpool.Pool
-	db            *orm.Database
-	notifier      *notify.Notifier
-	ann, ben, cal types.IdentityUUID
-	open, closed  types.IdentityUUID
+// database is the ORM's Postgres database or its SQLite one, and its
+// notifier's host.
+type database interface {
+	orm.DatabaseInterface
+	Notifications() notifications.Host
 }
 
-func newWorld(t *testing.T) *world {
+type eventQueue interface {
+	Claim(ctx context.Context, n int, lease time.Duration) ([]orm.TicketEventClaim, error)
+}
+
+type dialect struct {
+	name     string
+	db       database
+	events   eventQueue
+	exec     func(ctx context.Context, text string, args ...any) error
+	queryRow func(ctx context.Context, text string, args []any, dest ...any) error
+}
+
+func sqliteWords(text string) string {
+	text = strings.ReplaceAll(text, "now()", "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+	text = strings.ReplaceAll(text, "::jsonb", "")
+	for i := 9; i >= 1; i-- {
+		text = strings.ReplaceAll(text, fmt.Sprintf("$%d", i), fmt.Sprintf("?%d", i))
+	}
+	return text
+}
+
+func openSQLite(t *testing.T) dialect {
+	t.Helper()
+	ctx := context.Background()
+	ddl := must(os.ReadFile("testdata/sqlite.sql"))
+	raw := must(sql.Open("sqlite", orm.SQLiteDSN(filepath.Join(t.TempDir(), "comments_inbox.sqlite"))))
+	if _, err := raw.ExecContext(ctx, string(ddl)); err != nil {
+		t.Fatalf("apply the SQLite DDL: %v", err)
+	}
+	db := must(orm.OpenSQLite(ctx, raw))
+	t.Cleanup(db.Close)
+	return dialect{
+		name:   "sqlite",
+		db:     db,
+		events: orm.NewTicketEventSQLiteQueue(raw),
+		exec: func(ctx context.Context, text string, args ...any) error {
+			_, err := raw.ExecContext(ctx, sqliteWords(text), args...)
+			return err
+		},
+		queryRow: func(ctx context.Context, text string, args []any, dest ...any) error {
+			return raw.QueryRowContext(ctx, sqliteWords(text), args...).Scan(dest...)
+		},
+	}
+}
+
+func openPostgres(t *testing.T) dialect {
 	t.Helper()
 	target := os.Getenv("COMMENTS_TEST_DATABASE_URL")
-	if target == "" {
-		t.Skip("set COMMENTS_TEST_DATABASE_URL")
-	}
 	ctx := context.Background()
 	admin := must(pgxpool.New(ctx, target))
 	t.Cleanup(admin.Close)
@@ -77,7 +121,37 @@ func newWorld(t *testing.T) *world {
 		t.Fatalf("apply create.sql: %v", err)
 	}
 	db := must(orm.ConnectWithPool(pool))
-	w := &world{t: t, pool: pool, db: db, notifier: must(notify.New(db.Notifications(), notify.Options{}))}
+	return dialect{
+		name:   "postgres",
+		db:     db,
+		events: db.TicketEventQueue(),
+		exec: func(ctx context.Context, text string, args ...any) error {
+			_, err := pool.Exec(ctx, text, args...)
+			return err
+		},
+		queryRow: func(ctx context.Context, text string, args []any, dest ...any) error {
+			return pool.QueryRow(ctx, text, args...).Scan(dest...)
+		},
+	}
+}
+
+// world is a database holding fixture-comments-inbox-db's tables, the
+// notifier over it, three people and two tickets of Ann's: open, which
+// everyone reads, and closed, which she alone reads.
+type world struct {
+	t             *testing.T
+	d             dialect
+	db            database
+	notifier      *notify.Notifier
+	ann, ben, cal types.IdentityUUID
+	open, closed  types.IdentityUUID
+}
+
+func newWorld(t *testing.T, open func(*testing.T) dialect) *world {
+	t.Helper()
+	d := open(t)
+	db := d.db
+	w := &world{t: t, d: d, db: db, notifier: must(notify.New(db.Notifications(), notify.Options{}))}
 	account := func(email string) types.IdentityUUID {
 		return *must(db.GetAccountRepository().CreateOne(system, &types.Account{Email: types.ContactEmail(email)})).Id
 	}
@@ -93,10 +167,17 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-func (w *world) exec(sql string, args ...any) {
+func (w *world) exec(text string, args ...any) {
 	w.t.Helper()
-	if _, err := w.pool.Exec(context.Background(), sql, args...); err != nil {
-		w.t.Fatalf("%s: %v", sql, err)
+	if err := w.d.exec(context.Background(), text, args...); err != nil {
+		w.t.Fatalf("%s on %s: %v", text, w.d.name, err)
+	}
+}
+
+func (w *world) queryRow(text string, args []any, dest ...any) {
+	w.t.Helper()
+	if err := w.d.queryRow(context.Background(), text, args, dest...); err != nil {
+		w.t.Fatalf("%s on %s: %v", text, w.d.name, err)
 	}
 }
 
@@ -126,7 +207,7 @@ func (w *world) deliver() []string {
 	behaviors := orm.WithBehaviorCaller(system, rules.Caller{Subject: "behavior-worker"})
 	var kinds []string
 	for round := 0; round < 20; round++ {
-		claims := must(w.db.TicketEventQueue().Claim(ctx, 20, time.Minute))
+		claims := must(w.d.events.Claim(ctx, 20, time.Minute))
 		if len(claims) == 0 {
 			break
 		}
@@ -168,11 +249,32 @@ func (w *world) noticesOf(user types.IdentityUUID) []notify.Notice {
 	return notices
 }
 
+// label replaces the world's random UUIDs with stable names so answers on
+// SQLite and Postgres compare equal.
+func (w *world) label(s string) string {
+	r := strings.NewReplacer(
+		w.ann.String(), "ann",
+		w.ben.String(), "ben",
+		w.cal.String(), "cal",
+		w.open.String(), "open",
+		w.closed.String(), "closed",
+	)
+	return r.Replace(s)
+}
+
 // summary is each notice's kind, ticket and message.
 func summary(notices []notify.Notice) []string {
 	out := []string{}
 	for _, n := range notices {
 		out = append(out, fmt.Sprintf("%s %s %v", n.EventKind, n.SubjectKey, n.Payload["message"]))
+	}
+	return out
+}
+
+func (w *world) labeledSummary(notices []notify.Notice) []string {
+	out := summary(notices)
+	for i := range out {
+		out[i] = w.label(out[i])
 	}
 	return out
 }
@@ -183,13 +285,16 @@ func notice(kind string, ticket types.IdentityUUID, message int64) string {
 
 func ptr[T any](v T) *T { return &v }
 
-func TestCommentsInbox(t *testing.T) {
+func commentsInboxCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
+	answers := map[string]any{}
+
 	t.Run("a mention reaches the mentioned principal's inbox, and a principal who cannot read the row is not notified", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, open)
 		posted := w.post(w.ann, w.open, orm.TicketCommentsPostParams{Body: "Can you look at the gauge?", Mentions: []string{w.ben.String(), w.cal.String(), w.ann.String()}})
 		// Ben may not read the closed ticket: mentioned there, he hears nothing.
 		w.post(w.ann, w.closed, orm.TicketCommentsPostParams{Body: "Notes for the review", Mentions: []string{w.ben.String()}})
-		if kinds := w.deliver(); !slices.Equal(kinds, []string{"mentioned", "mentioned"}) {
+		kinds := w.deliver()
+		if !slices.Equal(kinds, []string{"mentioned", "mentioned"}) {
 			t.Fatalf("the events: %v", kinds)
 		}
 		want := []string{notice("comments.mentioned", w.open, posted.Id)}
@@ -206,18 +311,26 @@ func TestCommentsInbox(t *testing.T) {
 			t.Fatalf("the notice's payload: %v", payload)
 		}
 		var held int
-		check(t, w.pool.QueryRow(context.Background(), `SELECT count(*) FROM notice WHERE subject_key = $1`, w.closed.String()).Scan(&held))
+		w.queryRow(`SELECT count(*) FROM notice WHERE subject_key = $1`, []any{w.closed.String()}, &held)
 		if held != 0 {
 			t.Fatalf("the closed ticket has %d notices", held)
+		}
+		answers["mentions"] = map[string]any{
+			"kinds": kinds,
+			"ben":   w.labeledSummary(w.noticesOf(w.ben)),
+			"cal":   w.labeledSummary(w.noticesOf(w.cal)),
+			"ann":   w.labeledSummary(w.noticesOf(w.ann)),
+			"held":  held,
 		}
 	})
 
 	t.Run("a reply reaches the thread's followers, a follower it mentions once, and never its author", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, open)
 		top := w.post(w.ben, w.open, orm.TicketCommentsPostParams{Body: "The pump hums."})
 		second := w.post(w.ann, w.open, orm.TicketCommentsPostParams{Body: "Since when?", Thread: ptr(top.Id)})
 		third := w.post(w.cal, w.open, orm.TicketCommentsPostParams{Body: "Since Monday.", Thread: ptr(top.Id), Mentions: []string{w.ann.String()}})
-		if kinds := w.deliver(); !slices.Equal(kinds, []string{"replied", "mentioned", "replied"}) {
+		kinds := w.deliver()
+		if !slices.Equal(kinds, []string{"replied", "mentioned", "replied"}) {
 			t.Fatalf("the events: %v", kinds)
 		}
 		if got, want := summary(w.noticesOf(w.ben)), []string{notice("comments.replied", w.open, second.Id), notice("comments.replied", w.open, third.Id)}; !slices.Equal(got, want) {
@@ -229,13 +342,21 @@ func TestCommentsInbox(t *testing.T) {
 		if got := w.noticesOf(w.cal); len(got) != 0 {
 			t.Fatalf("Cal's notices = %v", summary(got))
 		}
-		if replied := w.noticesOf(w.ben)[0]; replied.Urgency != "digest" {
+		replied := w.noticesOf(w.ben)[0]
+		if replied.Urgency != "digest" {
 			t.Fatalf("a reply's urgency = %q", replied.Urgency)
+		}
+		answers["replies"] = map[string]any{
+			"kinds":   kinds,
+			"ben":     w.labeledSummary(w.noticesOf(w.ben)),
+			"ann":     w.labeledSummary(w.noticesOf(w.ann)),
+			"cal":     w.labeledSummary(w.noticesOf(w.cal)),
+			"urgency": replied.Urgency,
 		}
 	})
 
 	t.Run("markRead clears a reader's unread, and follow turns a thread's replies on and off", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, open)
 		unread := func(user types.IdentityUUID) string {
 			t.Helper()
 			view := must(w.comments().View(as(user), w.open))
@@ -285,10 +406,14 @@ func TestCommentsInbox(t *testing.T) {
 		if got, want := summary(w.noticesOf(w.ann)), []string{notice("comments.replied", w.open, reply.Id), notice("comments.replied", w.open, later.Id)}; !slices.Equal(got, want) {
 			t.Fatalf("Ann's notices = %v, want %v", got, want)
 		}
+		answers["read_follow"] = map[string]any{
+			"cal": w.labeledSummary(w.noticesOf(w.cal)),
+			"ann": w.labeledSummary(w.noticesOf(w.ann)),
+		}
 	})
 
 	t.Run("a message posted for a sender over a channel records its via and its for", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, open)
 		// An agent run writes in Ben's name a text Ben sent over SMS.
 		agent := orm.WithBehaviorCaller(as(w.ann), rules.Caller{Subject: "run-1", Kind: "agent", ActingFor: w.ben.String(), Channel: "sms"})
 		posted := must(w.comments().Post(agent, w.open, orm.TicketCommentsPostParams{Body: "Running late, there by 4.", Mentions: []string{w.cal.String(), w.ben.String()}}))
@@ -300,7 +425,7 @@ func TestCommentsInbox(t *testing.T) {
 			t.Fatalf("the message read back: %+v", read)
 		}
 		var author, forSubject, via string
-		check(t, w.pool.QueryRow(context.Background(), `SELECT author, for_subject, via FROM ticket_comments_messages`).Scan(&author, &forSubject, &via))
+		w.queryRow(`SELECT author, for_subject, via FROM ticket_comments_messages`, nil, &author, &forSubject, &via)
 		if author != "run-1" || forSubject != w.ben.String() || via != "sms" {
 			t.Fatalf("the stored row: %s %s %s", author, forSubject, via)
 		}
@@ -315,5 +440,48 @@ func TestCommentsInbox(t *testing.T) {
 		if payload["author"] != "run-1" || payload["forSubject"] != w.ben.String() || payload["via"] != "sms" || fmt.Sprint(payload["subjects"]) != fmt.Sprint([]any{w.cal.String()}) {
 			t.Fatalf("Cal's notice's payload: %v", payload)
 		}
+		answers["via_for"] = map[string]any{
+			"stored": []string{author, w.label(forSubject), via},
+			"ben":    w.labeledSummary(w.noticesOf(w.ben)),
+			"cal":    w.labeledSummary(w.noticesOf(w.cal)),
+			"via":    payload["via"],
+		}
 	})
+
+	return answers
+}
+
+// TestCommentsInbox runs the cases on SQLite and, with a Postgres, on
+// Postgres, and holds each case's answers on the two equal.
+func TestCommentsInbox(t *testing.T) {
+	var answers [2]map[string]any
+	t.Run("sqlite", func(t *testing.T) { answers[0] = commentsInboxCases(t, openSQLite) })
+	if os.Getenv("COMMENTS_TEST_DATABASE_URL") == "" {
+		t.Log("set COMMENTS_TEST_DATABASE_URL to run the same cases on Postgres")
+		return
+	}
+	t.Run("postgres", func(t *testing.T) { answers[1] = commentsInboxCases(t, openPostgres) })
+	compareAnswers(t, answers)
+}
+
+func compareAnswers(t *testing.T, answers [2]map[string]any) {
+	t.Helper()
+	names := make([]string, 0, len(answers[0]))
+	for name := range answers[0] {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 || len(answers[1]) != len(names) {
+		t.Fatalf("the cases answered %d times on SQLite and %d on Postgres", len(names), len(answers[1]))
+	}
+	for _, name := range names {
+		sqlite, _ := json.MarshalIndent(answers[0][name], "", " ")
+		postgres, _ := json.MarshalIndent(answers[1][name], "", " ")
+		if string(sqlite) != string(postgres) {
+			t.Errorf("%s: SQLite and Postgres differ\nsqlite:   %s\npostgres: %s", name, sqlite, postgres)
+		}
+	}
+	if !t.Failed() {
+		t.Logf("SQLite and Postgres answered %d cases alike", len(names))
+	}
 }

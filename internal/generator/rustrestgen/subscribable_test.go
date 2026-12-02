@@ -1,0 +1,300 @@
+package rustrestgen
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parable-work/superschematic/internal/loader"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+func withSubscribableGetTenant(schema *ir.Schema) {
+	maxStreams := 2
+	minInterval := 15
+	maxLifetime := 30
+	for _, set := range schema.OperationSets {
+		for _, op := range set.Operations {
+			if op.Name == "getTenant" {
+				op.Subscribable = &ir.SubscribableConfig{
+					Watches:             []string{"Tenant"},
+					MaxStreamsPerCaller: &maxStreams,
+					MinIntervalMs:       &minInterval,
+					MaxLifetimeSeconds:  &maxLifetime,
+					ResolvedWatches: []ir.SubscriptionWatch{
+						{Table: "Tenant", SQLTable: "tenant", Key: "id"},
+					},
+				}
+			}
+		}
+	}
+}
+
+func TestSubscribableRustRoutesGeneration(t *testing.T) {
+	dbSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-db"))
+	if err != nil {
+		t.Fatalf("load fixture-db: %v", err)
+	}
+	output := generateRustAPI(t, "fixture-api", true, "fixture-db", dbSchema, withoutEncryption, withSubscribableGetTenant)
+	if !output.HasSubscribableEndpoints() {
+		t.Fatal("expected HasSubscribableEndpoints() == true")
+	}
+
+	outDir := t.TempDir()
+	output.RuntimeDepPath = "../runtime"
+	if err := WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	routerBytes, err := os.ReadFile(filepath.Join(outDir, "src", "router.rs"))
+	if err != nil {
+		t.Fatalf("read router.rs: %v", err)
+	}
+	routerSrc := string(routerBytes)
+	for _, want := range []string{
+		"SUBSCRIBABLE_TENANT_GET_TENANT",
+		`sql_table: "tenant"`,
+		`key: Some("id")`,
+		"max_streams_per_caller: 2",
+		"pub subscriptions: SubscriptionHub",
+		"if accepts_event_stream(&headers)",
+		"serve_subscription(ServeSubscriptionParams",
+		"extract_subscription_payload(resp)",
+	} {
+		if !strings.Contains(routerSrc, want) {
+			t.Errorf("router.rs missing %q", want)
+		}
+	}
+}
+
+func TestSubscribableRustAPICrateLiveSSE(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-api"))
+	if err != nil {
+		t.Fatalf("load fixture-api: %v", err)
+	}
+	withoutEncryption(schema)
+	withSubscribableGetTenant(schema)
+	cargoTestAPICrate(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest)
+}
+
+const subscribableRouterTest = `use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use API_CRATE::{
+    build_router_with, types, Implementations, RouterOptions, SessionImplementation,
+    TenantCreateTenantArgs, TenantGetTenantArgs, TenantImplementation, TenantListTenantsArgs,
+    TenantUpdateSecretArgs,
+};
+use RUNTIME_CRATE::subscribe::SubscriptionHub;
+use RUNTIME_CRATE::{bearer_token, ApiError, Authenticator, Principal, RequestContext};
+use async_trait::async_trait;
+use axum::body::{Body, HttpBody};
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode};
+use serde_json::json;
+use tower::ServiceExt;
+
+struct RevocableAuth {
+    allowed: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Authenticator for RevocableAuth {
+    async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
+        if !self.allowed.load(Ordering::Acquire) {
+            return Err(ApiError::unauthorized("session revoked"));
+        }
+        Ok(bearer_token(&request.headers).map(|token| {
+            let (subject, permissions) = token.split_once(':').unwrap_or((token, ""));
+            Principal::new(subject, permissions.split(',').filter(|p| !p.is_empty()))
+        }))
+    }
+}
+
+struct StubTenants {
+    name: Arc<Mutex<String>>,
+}
+
+fn uuid(text: &str) -> types::IdentityUUID {
+    serde_json::from_value(json!(text)).unwrap()
+}
+
+fn view(id: types::IdentityUUID, name: &str) -> types::TenantView {
+    types::TenantView {
+        id,
+        name: name.to_string(),
+        user_count: 3.0,
+        internal_debug_label: String::new(),
+    }
+}
+
+#[async_trait]
+impl SessionImplementation for StubTenants {
+    async fn current_tenant(&self, _ctx: RequestContext) -> Result<types::TenantView, ApiError> {
+        Ok(view(uuid("0"), "me"))
+    }
+}
+
+#[async_trait]
+impl TenantImplementation for StubTenants {
+    async fn list_tenants(
+        &self,
+        _ctx: RequestContext,
+        _args: TenantListTenantsArgs,
+    ) -> Result<Vec<types::TenantView>, ApiError> {
+        Ok(vec![])
+    }
+    async fn create_tenant(
+        &self,
+        _ctx: RequestContext,
+        args: TenantCreateTenantArgs,
+    ) -> Result<types::TenantView, ApiError> {
+        Ok(view(uuid("1"), &args.input.name))
+    }
+    async fn get_tenant(
+        &self,
+        _ctx: RequestContext,
+        args: TenantGetTenantArgs,
+    ) -> Result<types::TenantView, ApiError> {
+        let name = self.name.lock().unwrap().clone();
+        Ok(view(args.id, &name))
+    }
+    async fn update_secret(
+        &self,
+        _ctx: RequestContext,
+        args: TenantUpdateSecretArgs,
+    ) -> Result<types::TenantView, ApiError> {
+        Ok(view(args.id, &args.secret))
+    }
+}
+
+async fn next_chunk(body: &mut Body) -> Option<String> {
+    let mut pinned = std::pin::Pin::new(body);
+    let frame = tokio::time::timeout(
+        Duration::from_secs(2),
+        std::future::poll_fn(|cx| pinned.as_mut().poll_frame(cx)),
+    )
+    .await
+    .ok()??
+    .ok()?;
+    let bytes = frame.into_data().ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn generated_rust_subscribable_route_end_to_end() {
+    let tenant_id = "11111111-1111-4111-8111-111111111111";
+    let name = Arc::new(Mutex::new("Acme Alpha".to_string()));
+    let allowed = Arc::new(AtomicBool::new(true));
+    let hub = SubscriptionHub::new();
+
+    let tenants = Arc::new(StubTenants {
+        name: Arc::clone(&name),
+    });
+    let impls = Implementations {
+        session: tenants.clone(),
+        tenant: tenants,
+        authenticator: Arc::new(RevocableAuth {
+            allowed: Arc::clone(&allowed),
+        }),
+    };
+    let options = RouterOptions {
+        subscriptions: hub.clone(),
+        ..RouterOptions::default()
+    };
+    let app = build_router_with(impls, options);
+
+    // 1. Plain GET without Accept: text/event-stream returns JSON envelope.
+    let json_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/tenants/{tenant_id}?includeArchived=false"))
+                .header("authorization", "Bearer u1:tenants.read")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json_resp.status(), StatusCode::OK);
+    let ct = json_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ct.contains("application/json"), "got {ct}");
+
+    // 2. Open SSE stream, verify initial data frame and live update.
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/tenants/{tenant_id}?includeArchived=false"))
+                .header("authorization", "Bearer u1:tenants.read")
+                .header("accept", "text/event-stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_ct = sse_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(sse_ct.starts_with("text/event-stream"), "got {sse_ct}");
+
+    let mut body = sse_resp.into_body();
+    let first = next_chunk(&mut body).await.expect("first SSE frame");
+    assert!(first.contains("event: data"), "first: {first}");
+    assert!(first.contains("Acme Alpha"), "first: {first}");
+
+    *name.lock().unwrap() = "Acme Beta".to_string();
+    hub.notify_table("tenant", tenant_id);
+    let second = next_chunk(&mut body).await.expect("second SSE frame");
+    assert!(second.contains("event: data"), "second: {second}");
+    assert!(second.contains("Acme Beta"), "second: {second}");
+
+    // 3. Second stream opens (cap=2), third returns 429.
+    let sse2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/tenants/{tenant_id}?includeArchived=false"))
+                .header("authorization", "Bearer u1:tenants.read")
+                .header("accept", "text/event-stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse2.status(), StatusCode::OK);
+
+    let sse3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/tenants/{tenant_id}?includeArchived=false"))
+                .header("authorization", "Bearer u1:tenants.read")
+                .header("accept", "text/event-stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse3.status(), StatusCode::TOO_MANY_REQUESTS);
+    drop(sse2);
+
+    // 4. Revoke auth and notify -> emits terminal event: error with 401.
+    allowed.store(false, Ordering::Release);
+    hub.notify_table("tenant", tenant_id);
+    let err_chunk = next_chunk(&mut body).await.expect("error SSE frame");
+    assert!(err_chunk.contains("event: error"), "err: {err_chunk}");
+    assert!(err_chunk.contains(r#""status":401"#), "err: {err_chunk}");
+    hub.close();
+}
+`

@@ -611,6 +611,106 @@ impl HttpClient {
             }
         }
     }
+{{- if .HasSubscribableEndpoints}}
+
+    /// Opens a streaming SSE GET request without a total request timeout so
+    /// long-lived `@subscribable` streams stay open (#696).
+    pub(crate) async fn open_subscription_response(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        last_event_id: Option<&str>,
+        request_options: Option<&RequestOptions>,
+        fresh_service_token: bool,
+    ) -> Result<reqwest::Response, SDKError> {
+        let mut url = self.base_url.clone();
+        let base_path = self.base_url.path().trim_end_matches('/');
+        let endpoint_path = path.strip_prefix('/').unwrap_or(path);
+        url.set_path(&format!("{base_path}/{endpoint_path}"));
+
+        let redirects = if self.follow_redirects {
+            reqwest::redirect::Policy::default()
+        } else {
+            reqwest::redirect::Policy::none()
+        };
+        let stream_client = reqwest::Client::builder()
+            .connect_timeout(self.timeout)
+            .redirect(redirects)
+            .build()
+            .map_err(SDKError::from)?;
+
+        let mut request = stream_client
+            .request(Method::GET, url)
+            .header(ACCEPT, "text/event-stream, application/problem+json")
+            .header("cache-control", "no-cache");
+        if let Some(id) = last_event_id {
+            if !id.is_empty() {
+                if let Ok(val) = HeaderValue::from_str(id) {
+                    request = request.header("last-event-id", val);
+                }
+            }
+        }
+        if !query.is_empty() {
+            request = request.query(query);
+        }
+        if let Some(client_version) = &self.client_version {
+            request = request.header("x-client-version", client_version.clone());
+        }
+        match request_options.and_then(|options| options.forward.as_ref()) {
+            Some(forward) => {
+                if let Some(token) = forward.bearer_token.as_deref() {
+                    if !token.trim().is_empty() {
+                        request =
+                            request.header(AUTHORIZATION, bearer_value("Authorization", token)?);
+                    }
+                }
+            }
+            None => {
+                if let Some(token) = self.resolve_auth_token().await? {
+                    request = self.apply_auth_header(request, &token)?;
+                }
+            }
+        }
+        request = self.apply_service_credential(request, fresh_service_token).await?;
+        if let Some(interceptor) = &self.request_interceptor {
+            request = interceptor(request);
+        }
+        if let Some(options) = request_options {
+            if let Some(request_hook) = &options.request_hook {
+                request = request_hook(request);
+            }
+        }
+        self.send(request).await
+    }
+
+    pub(crate) async fn try_refresh_subscription_auth(
+        &self,
+        status: reqwest::StatusCode,
+        body: &str,
+        user_refreshed: &mut bool,
+        service_retried: &mut bool,
+        fresh_service_token: &mut bool,
+        request_options: Option<&RequestOptions>,
+    ) -> Result<bool, SDKError> {
+        if status != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(false);
+        }
+        if problem_code(body).as_deref() == Some("service_unauthorized") {
+            if self.service.is_none() || *service_retried {
+                return Ok(false);
+            }
+            *service_retried = true;
+            *fresh_service_token = true;
+            return Ok(true);
+        }
+        let forwards = request_options.is_some_and(|options| options.forward.is_some());
+        if forwards || *user_refreshed {
+            return Ok(false);
+        }
+        *user_refreshed = true;
+        self.refresh_token().await
+    }
+{{- end}}
 
     pub async fn request_multipart<T>(
         &self,

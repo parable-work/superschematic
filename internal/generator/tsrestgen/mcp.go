@@ -58,12 +58,12 @@ func writeServedDocuments(output *APIOutput, outputDir string) error {
 		if err := os.Remove(filepath.Join(outputDir, MCPFile)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove stale %s: %w", MCPFile, err)
 		}
-		return nil
+	} else {
+		if err := generateFile("mcp.tmpl", filepath.Join(outputDir, MCPFile), output); err != nil {
+			return fmt.Errorf("generate %s: %w", MCPFile, err)
+		}
 	}
-	if err := generateFile("mcp.tmpl", filepath.Join(outputDir, MCPFile), output); err != nil {
-		return fmt.Errorf("generate %s: %w", MCPFile, err)
-	}
-	return nil
+	return writeApps(output, outputDir)
 }
 
 // jsonLiteral encodes value as JSON without HTML escapes, indented by two

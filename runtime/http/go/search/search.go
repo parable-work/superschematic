@@ -20,6 +20,7 @@ package search
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // MaxTerms is how many words of a search count: the first eight, so a
@@ -89,4 +90,52 @@ func Matches(text string, terms []string) bool {
 		}
 	}
 	return true
+}
+
+// FTSTrigramTable is the SQLite FTS5 trigram virtual table name for a
+// @searchField table's search_text column (D62, #642).
+func FTSTrigramTable(table string) string {
+	return table + "_search_fts"
+}
+
+// FTSTrigramQuery returns the FTS5 phrase-quoted MATCH query for term when
+// SQLite's trigram tokenizer can index it (at least 3 Unicode code points
+// and no NUL byte), or ("", false) when the caller must fall back to LIKE.
+func FTSTrigramQuery(term string) (string, bool) {
+	if utf8.RuneCountInString(term) < 3 || strings.ContainsRune(term, 0) {
+		return "", false
+	}
+	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`, true
+}
+
+// UnescapeLikePattern reverses LikePattern, returning the original term and
+// true, or ("", false) when pattern is not a LikePattern output.
+func UnescapeLikePattern(pattern string) (string, bool) {
+	if len(pattern) < 2 || pattern[0] != '%' {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(pattern) - 2)
+	for i := 1; i < len(pattern); i++ {
+		ch := pattern[i]
+		if ch == '\\' {
+			if i+1 >= len(pattern) {
+				return "", false
+			}
+			i++
+			b.WriteByte(pattern[i])
+			continue
+		}
+		if ch == '%' {
+			if i == len(pattern)-1 {
+				return b.String(), true
+			}
+			return "", false
+		}
+		if ch == '_' {
+			return "", false
+		}
+		b.WriteByte(ch)
+	}
+	return "", false
 }

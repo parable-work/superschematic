@@ -47,27 +47,45 @@ func TestWireRulesRenderInRust(t *testing.T) {
 	types := writtenCrate(t, wireRulesOutput(t))["types.rs"]
 	for _, want := range []string{
 		"use serde::{Deserialize, Serialize};\nuse std::collections::BTreeMap;\nuse std::collections::HashMap;\n",
-		"    #[serde(default)]\n    pub note: Option<String>,\n",
-		"    #[serde(default)]\n    pub weight: Option<f64>,\n",
-		"    #[serde(default)]\n    pub tags: Option<Vec<String>>,\n",
-		"    #[serde(default)]\n    pub entry: Option<ManifestEntry>,\n",
-		"    #[serde(default = \"default_manifest_entries\", skip_serializing_if = \"Vec::is_empty\")]\n    pub entries: Vec<ManifestEntry>,\n",
-		"    #[serde(default = \"default_manifest_names\", skip_serializing_if = \"Vec::is_empty\")]\n    pub names: Vec<String>,\n",
-		"    #[serde(default = \"default_manifest_extensions\", skip_serializing_if = \"BTreeMap::is_empty\")]\n" +
-			"    #[serde(deserialize_with = \"deserialize_ordered_generic_json\")]\n    pub extensions: BTreeMap<String, GenericJSON>,\n",
+		// @writeNull optional fields are always serialized (no Option::is_none skip).
+		"    pub note: Option<String>,\n",
+		"    pub weight: Option<f64>,\n",
+		"    pub tags: Option<Vec<String>>,\n",
+		"    pub entry: Option<ManifestEntry>,\n",
+		"    pub codes: Option<BTreeMap<String, Option<GenericInt64>>>,\n",
+		"        state.serialize_field(\"note\", &self.note)?;\n",
+		"        state.serialize_field(\"weight\", &self.weight)?;\n",
+		"        state.serialize_field(\"tags\", &self.tags)?;\n",
+		"        state.serialize_field(\"entry\", &self.entry)?;\n",
+		"        state.serialize_field(\"codes\", &self.codes)?;\n",
+		// @omitEmpty required lists/maps skip serialization when empty and default on deserialize.
+		"    pub entries: Vec<ManifestEntry>,\n",
+		"    pub names: Vec<String>,\n",
+		"    pub extensions: BTreeMap<String, GenericJSON>,\n",
+		"        if !self.entries.is_empty() {\n            state.serialize_field(\"entries\", &self.entries)?;\n        }\n",
+		"        if !self.names.is_empty() {\n            state.serialize_field(\"names\", &self.names)?;\n        }\n",
+		"        if !self.extensions.is_empty() {\n            state.serialize_field(\"extensions\", &self.extensions)?;\n        }\n",
+		"unwrap_or_else(default_manifest_entries);\n",
+		"unwrap_or_else(default_manifest_names);\n",
+		"unwrap_or_else(default_manifest_extensions);\n",
 		"    pub digests: BTreeMap<String, String>,\n",
-		"    #[serde(default = \"default_manifest_payloads\")]\n" +
-			"    #[serde(deserialize_with = \"deserialize_ordered_generic_json\")]\n    pub payloads: BTreeMap<String, GenericJSON>,\n",
-		"    #[serde(default, rename = \"entriesByName\", skip_serializing_if = \"Option::is_none\")]\n    pub entries_by_name: Option<BTreeMap<String, Option<ManifestEntry>>>,\n",
-		"    #[serde(default)]\n    pub codes: Option<BTreeMap<String, Option<GenericInt64>>>,\n",
+		"    pub payloads: BTreeMap<String, GenericJSON>,\n",
+		"unwrap_or_else(default_manifest_payloads);\n",
+		"deserialize_ordered_generic_json(deserializer)\n",
+		// Optional field without @writeNull skips when None.
+		"    pub entries_by_name: Option<BTreeMap<String, Option<ManifestEntry>>>,\n",
+		"        if let Some(ref value) = self.entries_by_name {\n            state.serialize_field(\"entriesByName\", value)?;\n        }\n",
 		"fn default_manifest_extensions() -> BTreeMap<String, GenericJSON> {\n    BTreeMap::new()\n}\n",
 		"trait OrderedJsonMap: Sized {\n",
 		"    superscalar::scalars::json_scalar::serde::deserialize::<D, T::Unordered>(deserializer).map(T::from_unordered)\n",
 		// The input type's list and map, and its optional text with no rule.
-		"    #[serde(default = \"default_dispatch_input_labels\", skip_serializing_if = \"BTreeMap::is_empty\")]\n    pub labels: BTreeMap<String, String>,\n",
-		"    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub note: Option<String>,\n",
+		"    pub labels: BTreeMap<String, String>,\n",
+		"        if !self.labels.is_empty() {\n            state.serialize_field(\"labels\", &self.labels)?;\n        }\n",
+		"unwrap_or_else(default_dispatch_input_labels);\n",
+		"        if let Some(ref value) = self.note {\n            state.serialize_field(\"note\", value)?;\n        }\n",
 		// A map with no rule stays a HashMap.
-		"    #[serde(rename = \"byDock\")]\n    pub by_dock: HashMap<String, Manifest>,\n",
+		"    pub by_dock: HashMap<String, Manifest>,\n",
+		"        state.serialize_field(\"byDock\", &self.by_dock)?;\n",
 	} {
 		if !strings.Contains(types, want) {
 			t.Errorf("src/types.rs misses:\n%s\ngot:\n%s", want, types)
@@ -98,8 +116,14 @@ func TestWireRulesNameOnlyTheMapsTheyUse(t *testing.T) {
 	if !strings.Contains(text, "use std::collections::BTreeMap;\n") || strings.Contains(text, "HashMap") || strings.Contains(text, "OrderedJsonMap") {
 		t.Errorf("a crate of ordered text maps names more than a BTreeMap:\n%s", text)
 	}
-	if !strings.Contains(text, "    #[serde(default = \"default_ledger_totals\", skip_serializing_if = \"BTreeMap::is_empty\")]\n    pub totals: BTreeMap<String, String>,\n") {
-		t.Errorf("totals is not an ordered map left out when empty:\n%s", text)
+	for _, want := range []string{
+		"    pub totals: BTreeMap<String, String>,\n",
+		"        if !self.totals.is_empty() {\n            state.serialize_field(\"totals\", &self.totals)?;\n        }\n",
+		"unwrap_or_else(default_ledger_totals);\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("totals is not an ordered map left out when empty (missing %q):\n%s", want, text)
+		}
 	}
 	json := generate("Generic.JSON")
 	for _, want := range []string{"use std::collections::BTreeMap;\nuse std::collections::HashMap;\n", "trait OrderedJsonMap: Sized {\n", "    type Unordered = HashMap<String, V>;\n"} {

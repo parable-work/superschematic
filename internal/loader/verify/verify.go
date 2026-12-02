@@ -213,6 +213,12 @@ type Input struct {
 	// an API with any of those and leaves it nil otherwise.
 	Database *ir.Schema
 
+	// DatabaseQueryTables maps declared @query names of Database to the
+	// watched DB table schema type names recorded in its queries.lock
+	// (#696). Nil when queries.lock is absent or carries no table entries,
+	// in which case checkSubscribable derives them from the query's SQL.
+	DatabaseQueryTables map[string][]string
+
 	// DependencySchemas holds the loaded schemas of the dependencies whose
 	// types a RefersTo names (D61), or a SortBy or FilterBy operation
 	// lists (D60, amended; D106), or a MemoryStore schema's payloads and

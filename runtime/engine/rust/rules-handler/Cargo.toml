@@ -11,6 +11,12 @@ publish.workspace = true
 # Nothing here does I/O (D103): no database driver, no runtime, no clock and
 # no id source, as the core it embeds. A host answers the reads it asks of
 # the development layout and applies the units it returns.
+[features]
+default = []
+# Opt-in Cranelift JIT acceleration for dynamic schema validation and list
+# filter evaluation on native hosts (excluded automatically on wasm32).
+jit = ["dep:superschematic-dataplane-jit"]
+
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
 # The engine's JSON features (D58): a number keeps its text, an object its
@@ -20,6 +26,9 @@ superschematic-rules = { path = "../rules" }
 # The declaration files of the behaviors ported onto the core, which give
 # each owned field its type and say which may hold no value.
 superschematic-rules-behaviors = { path = "../rules-behaviors" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+superschematic-dataplane-jit = { path = "../../../dataplane/rust", default-features = false, optional = true }
 
 [lints]
 workspace = true

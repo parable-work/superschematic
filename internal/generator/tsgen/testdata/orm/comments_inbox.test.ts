@@ -3,10 +3,12 @@
 // replies for the notifier, and the notifier's tables and dispatch queue.
 // TestCommentsInboxEndToEnd generates the package, type-checks it, applies
 // the generated create.sql in a schema of its own on Postgres and runs
-// these cases through the generated repositories: each event the core
+// these cases through the generated repositories; TestCommentsInboxEndToEndOnSQLite
+// runs the same cases with ORM_DIALECT sqlite (D189) over ./orm-sqlite on
+// a file the package's sqlite/create.sql made. Each event the core
 // writes to the ticket's event queue is claimed and handed to the
 // notifier in the transaction that spends its claim, as a behavior
-// worker's Workers method does, and the notifier's routes reach the
+// worker's event handler does, and the notifier's routes reach the
 // subjects each event names who may read the ticket.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createNotifier, type Notifier } from '@superschematic/http-runtime/postgres';

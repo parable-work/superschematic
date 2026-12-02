@@ -343,6 +343,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 				return nil, nil, err
 			}
 			vin.DatabaseDialects = databaseDialects(servicePath, schema, vin.Database, vin.TypeScriptServer, reg)
+			vin.DatabaseQueryTables = databaseQueryTables(servicePath, schema, vin.Database)
 			if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
 				return nil, nil, err
 			}
@@ -491,6 +492,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		return nil, nil, err
 	}
 	vin.DatabaseDialects = databaseDialects(servicePath, schema, vin.Database, vin.TypeScriptServer, reg)
+	vin.DatabaseQueryTables = databaseQueryTables(servicePath, schema, vin.Database)
 	if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
 		return nil, nil, err
 	}

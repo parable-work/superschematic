@@ -256,3 +256,32 @@ func TestSearchRules(t *testing.T) {
 		t.Error("Matches")
 	}
 }
+
+func TestFTSTrigramHelpers(t *testing.T) {
+	if got := FTSTrigramTable("product"); got != "product_search_fts" {
+		t.Errorf("FTSTrigramTable(product) = %q", got)
+	}
+	for _, v := range parityCorpus().Patterns {
+		got, ok := UnescapeLikePattern(v.Pattern)
+		if !ok || got != v.Term {
+			t.Errorf("UnescapeLikePattern(%q) = (%q, %v), want (%q, true)", v.Pattern, got, ok, v.Term)
+		}
+	}
+	for _, short := range []string{"", "a", "go", "OR", "%x", "\U0001F528\U0001F528", "\U0001F44D\U0001F3FD", "a\x00bc"} {
+		if got, ok := FTSTrigramQuery(short); ok {
+			t.Errorf("FTSTrigramQuery(%q) = (%q, true), want (_, false)", short, got)
+		}
+	}
+	for term, want := range map[string]string{
+		"abc":                            `"abc"`,
+		"AND":                            `"AND"`,
+		"50%":                            `"50%"`,
+		`a"b`:                            `"a""b"`,
+		`"""`:                            `""""""""`,
+		"\U0001F528\U0001F528\U0001F528": "\"\U0001F528\U0001F528\U0001F528\"",
+	} {
+		if got, ok := FTSTrigramQuery(term); !ok || got != want {
+			t.Errorf("FTSTrigramQuery(%q) = (%q, %v), want (%q, true)", term, got, ok, want)
+		}
+	}
+}

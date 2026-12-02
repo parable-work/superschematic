@@ -150,14 +150,4 @@ func checkGoOperations(schema *ir.Schema, where string, r *Result) {
 			r.errorf(schema.Name, "%s cannot link runtime provider %s (%s): its directory holds no Go module; a Go server imports a provider's Go module, whose go.mod names it and whose root package exports Definition() (D159, D184), so add one, or serve the API in TypeScript (outputs.api.language: \"TYPESCRIPT\")", where, p.Name, p.Path)
 		}
 	}
-	for _, set := range schema.OperationSets {
-		if set == nil {
-			continue
-		}
-		for _, op := range set.Operations {
-			if op != nil && op.Subscribable != nil {
-				r.errorf(schema.Name, "%s does not serve @subscribable on %s.%s yet (#696); serve the API in TypeScript (outputs.api.language: \"TYPESCRIPT\") or remove @subscribable", where, set.Name, op.Name)
-			}
-		}
-	}
 }

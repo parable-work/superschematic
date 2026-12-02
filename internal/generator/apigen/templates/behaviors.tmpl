@@ -28,7 +28,7 @@ import (
 {{- if or .HasBehaviorEndpoints .HasWorkerEvents }}
 	"encoding/json"
 {{- end }}
-{{- if .HasWorkerEvents }}
+{{- if .HasAnyWorkerEvents }}
 	"fmt"
 {{- end }}
 {{- if .HasBehaviorEndpoints }}
@@ -39,6 +39,9 @@ import (
 	"time"
 {{- end }}
 {{ "" }}
+{{- if .HasNotifierWorkerEvents }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/notify"
+{{- end }}
 {{- if .HasBehaviorEndpoints }}
 	runtimeresponse "{{ $.Naming.HTTPRuntimeGoModule }}/response"
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
@@ -51,6 +54,8 @@ import (
 	orm "{{ .Deps.ORMModule }}"
 {{- if .HasWorkerEvents }}
 	types "{{ .TypesModule }}"
+{{- end }}
+{{- if .HasAnyWorkerEvents }}
 	{{ .Deps.DatabaseTypesAlias }} "{{ .Deps.DatabaseTypes }}"
 {{- end }}
 {{- if .HasBehaviorWorkers }}
@@ -104,6 +109,22 @@ func runBehaviorOperation[K, P, R any](ctx context.Context, op func(context.Cont
 	}
 	return convertBehaviorJSON(out, result)
 }
+
+{{- if .HasViewBehaviorEndpoints }}
+
+// runBehaviorView runs view, a behavior's per-reader view on a table of
+// {{ .Deps.Database }} as its ORM declares it (#713), on the row key names,
+// as the request's caller, and decodes its result into result, as
+// runBehaviorOperation runs a command.
+func runBehaviorView[K, R any](ctx context.Context, view func(context.Context, K) (R, error), key K, result any) error {
+	ctx = orm.WithBehaviorCaller(callerContext(ctx), behaviorCaller(ctx))
+	out, err := view(ctx, key)
+	if err != nil {
+		return err
+	}
+	return convertBehaviorJSON(out, result)
+}
+{{- end }}
 
 {{- if .HasTableBehaviorEndpoints }}
 
@@ -214,7 +235,7 @@ func respondBehaviorError(w gohttp.ResponseWriter, r *gohttp.Request, err error)
 {{- $w := . }}
 
 {{ .QueuesDoc $.Deps.Database }}
-func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{ if .Behavior.Emits }}workers Workers, {{ end }}logger *zap.Logger) []worker.Queue {
+func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{ if .Behavior.NeedsWorkers }}workers Workers, {{ end }}{{ if .Behavior.Notifies }}notifier *notify.Notifier, {{ end }}logger *zap.Logger) []worker.Queue {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
@@ -341,7 +362,7 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 					Attempt: claim.Attempt,
 					Handle: func(ctx context.Context) error {
 						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
-							return {{ $w.EventFunc }}(ctx, workers, tx, claim.Message)
+							return {{ $w.EventFunc }}(ctx, {{ if $w.Behavior.NeedsWorkers }}workers, {{ end }}{{ if $w.Behavior.Notifies }}notifier, {{ end }}tx, claim.Message)
 						})
 						if err != nil {
 							return err
@@ -373,9 +394,22 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 {{- if .Behavior.Emits }}
 
 {{ .EventFuncDoc }}
-func {{ .EventFunc }}(ctx context.Context, workers Workers, tx orm.TxInterface, message {{ $.Deps.DatabaseTypesAlias }}.{{ .Behavior.EventQueue }}) error {
+func {{ .EventFunc }}(ctx context.Context, {{ if .Behavior.NeedsWorkers }}workers Workers, {{ end }}{{ if .Behavior.Notifies }}notifier *notify.Notifier, {{ end }}tx orm.TxInterface, message {{ $.Deps.DatabaseTypesAlias }}.{{ .Behavior.EventQueue }}) error {
 	switch {
-{{- range .Behavior.Events }}
+{{- range .Behavior.NotifierEvents }}
+	case message.{{ $w.EventField "useId" }} == {{ printf "%q" .Use }} && message.{{ $w.EventField "kind" }} == {{ printf "%q" .Kind }}:
+		var payload any
+		if message.{{ $w.EventField "payload" }} != nil {
+			payload = *message.{{ $w.EventField "payload" }}
+		}
+		_, err := notifier.FromBehaviorEvent(ctx, tx, {{ printf "%q" $w.Behavior.Table }}, {{ printf "%q" .Member }}, notify.BehaviorEvent{
+			Kind:    message.{{ $w.EventField "kind" }},
+			Key:     fmt.Sprint(message.{{ $w.EventField "rowKey" }}),
+			Payload: payload,
+		})
+		return err
+{{- end }}
+{{- range .Behavior.WorkerEvents }}
 	case message.{{ $w.EventField "useId" }} == {{ printf "%q" .Use }} && message.{{ $w.EventField "kind" }} == {{ printf "%q" .Kind }}:
 		event, err := behaviorEventOf[types.{{ .Event }}](message.{{ $w.EventField "rowKey" }}, message.{{ $w.EventField "at" }}, message.{{ $w.EventField "payload" }})
 		if err != nil {

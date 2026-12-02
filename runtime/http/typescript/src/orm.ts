@@ -2,7 +2,7 @@ import { accessCallerOf, currentAccess, currentCaller, type AccessCaller, type C
 import type { GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
-import type { FieldCell, FieldKeyring, FieldKeys } from './fieldcrypt.js';
+import { isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition } from './queries.js';
 import { HOLDS } from './row-rule.js';
@@ -1543,12 +1543,13 @@ export function fill(format: string, ...args: readonly unknown[]): string {
  * What a dialect's entry gives the repositories' runtime beside a pool
  * (D182): the pg types each statement reads with on Postgres (./postgres's
  * ormOf), none on SQLite, and how a field keys secret is read into a
- * keyring, which ./fieldcrypt does with node:crypto. An entry with none (./d1,
- * whose Worker has no node:crypto) takes a FieldKeyring already read.
+ * keyring, which ./fieldcrypt does with node:crypto on Postgres; an entry
+ * without one (./d1 and ./sqlite) falls back to ./fieldcrypt-web over
+ * WebCrypto so Encrypted<T> works on both Bun and Cloudflare Workers.
  */
 export interface OrmRuntime {
   readonly types?: unknown;
-  readonly parseFieldKeys?: (keys: FieldKeys) => FieldKeyring;
+  readonly parseFieldKeys?: (keys: FieldKeys) => FieldKeyringLike;
 }
 
 /** Runs a repository's statements: on a pool, or on the connection of a transaction. */
@@ -1740,7 +1741,7 @@ class TableRepository implements PlainRepository<Values> {
     readonly def: TableDefinition,
     private readonly runner: Runner,
     private readonly acting: Acting,
-    private readonly keys: FieldKeyring | undefined,
+    private readonly keys: FieldKeyringLike | undefined,
     private readonly rules: RulesCore | undefined = undefined,
     private readonly behaviorCaller: CoreCaller | undefined = undefined,
     private readonly viewer: Viewer = CALLER
@@ -2007,7 +2008,7 @@ class TableRepository implements PlainRepository<Values> {
     const where = this.liveWhere(this.whereOf(this.conditions(filter, args, 0)), false);
     const s = this.def.statements;
     const { rows } = await run(this.runner, fill(s.findMany, this.selectText(selection), where, '', fill(this.clauses.limit, limit)), args);
-    const decoded = rows.map(row => this.decode(row));
+    const decoded = await Promise.all(rows.map(row => this.decode(row)));
     await this.hydrate(decoded, spec.include);
     return { rows: decoded, selection };
   }
@@ -2075,12 +2076,12 @@ class TableRepository implements PlainRepository<Values> {
     return this.def.columns.find(c => c.audit === name);
   }
 
-  private decode(row: Record<string, unknown>): Values {
+  private async decode(row: Record<string, unknown>): Promise<Values> {
     return this.open(decodeRow<Values>(row, this.def.columns));
   }
 
   /** A row a raw query read, as the repository reads one: its columns decoded and its encrypted ones opened (D89). */
-  read(row: Record<string, unknown>): Values {
+  read(row: Record<string, unknown>): Promise<Values> {
     return this.decode(row);
   }
 
@@ -2114,29 +2115,29 @@ class TableRepository implements PlainRepository<Values> {
     return { table: this.def.name, field: column.field, row: keyColumn.uuid ? uuidToDb(key) : String(key) };
   }
 
-  private ring(column: TableColumn): FieldKeyring {
+  private ring(column: TableColumn): FieldKeyringLike {
     if (!this.keys) throw new FieldEncryptionError('no-keys', { table: this.def.name, field: column.field });
     return this.keys;
   }
 
   /** row with each encrypted member opened into a SecretValue, under the row's key. */
-  private open(row: Values): Values {
+  private async open(row: Values): Promise<Values> {
     for (const column of this.encrypted) {
       const value = row[column.name];
       if (value === null || value === undefined) continue;
-      row[column.name] = new SecretValue(this.ring(column).open(this.cell(column, row[this.def.key]), String(value)));
+      row[column.name] = new SecretValue(await this.ring(column).open(this.cell(column, row[this.def.key]), String(value)));
     }
     return row;
   }
 
   /** The envelope of an encrypted member's value, a string or a SecretValue of one, in the row whose key is key. */
-  private seal(column: TableColumn, value: unknown, key: unknown, what: string): string {
+  private async seal(column: TableColumn, value: unknown, key: unknown, what: string): Promise<string> {
     const plaintext = revealed(value);
     if (typeof plaintext !== 'string') throw new Error(`orm: ${what} ${this.def.name}: ${column.name} is Encrypted<string>, and takes a string or a SecretValue of one`);
     if (key === undefined || key === null || key === '') {
       throw new Error(`orm: ${what} ${this.def.name}: ${this.def.key} is required, since ${column.name}'s envelope is bound to it`);
     }
-    return this.ring(column).seal(this.cell(column, key), plaintext);
+    return await this.ring(column).seal(this.cell(column, key), plaintext);
   }
 
   /**
@@ -2144,7 +2145,7 @@ class TableRepository implements PlainRepository<Values> {
    * when input leaves a UUID key unset (D85), and each encrypted member
    * sealed under it; input itself for any other table.
    */
-  private sealed(input: Values, what: string): Values {
+  private async sealed(input: Values, what: string): Promise<Values> {
     if (this.encrypted.length === 0) return input;
     const out = { ...input };
     const key = this.keyColumn();
@@ -2153,19 +2154,19 @@ class TableRepository implements PlainRepository<Values> {
     for (const column of this.encrypted) {
       const value = out[column.name];
       if (value === undefined || value === null) continue;
-      out[column.name] = this.seal(column, value, out[key.name], what);
+      out[column.name] = await this.seal(column, value, out[key.name], what);
     }
     return out;
   }
 
   /** update with each encrypted member it sets sealed for the row whose key is id. */
-  private sealedUpdate(update: Values, id: unknown, what: string): Values {
+  private async sealedUpdate(update: Values, id: unknown, what: string): Promise<Values> {
     if (this.encrypted.length === 0 || !update) return update;
     const out = { ...update };
     for (const column of this.encrypted) {
       const value = out[column.name];
       if (value === undefined || value === null) continue;
-      out[column.name] = this.seal(column, value, id, what);
+      out[column.name] = await this.seal(column, value, id, what);
     }
     return out;
   }
@@ -2416,7 +2417,7 @@ class TableRepository implements PlainRepository<Values> {
 
   /** rows decoded, with the relations options include, and only the members it selects. */
   private async loaded(rows: readonly Record<string, unknown>[], options: ReadSpec, selection: Selection | undefined): Promise<Values[]> {
-    const decoded = rows.map(row => this.decode(row));
+    const decoded = await Promise.all(rows.map(row => this.decode(row)));
     await this.hydrate(decoded, options.include);
     if (selection) this.strip(decoded, selection);
     return decoded;
@@ -2443,7 +2444,7 @@ class TableRepository implements PlainRepository<Values> {
     const s = this.def.statements;
     const { rows } = await run(this.runner, fill(s.getMany, placeholders) + s.live, values);
     for (const row of rows) {
-      const decoded = this.decode(row);
+      const decoded = await this.decode(row);
       out.set(decoded[this.def.key], decoded);
     }
     return out;
@@ -2602,7 +2603,7 @@ class TableRepository implements PlainRepository<Values> {
     // The relations load for every row read, the one past the page among
     // them, as the Go ORM's FindPage loads them; the next key is read
     // before the members the caller did not select leave the rows.
-    const decoded = rows.map(row => this.decode(row));
+    const decoded = await Promise.all(rows.map(row => this.decode(row)));
     await this.hydrate(decoded, options.include);
     const kept = decoded.slice(0, limit);
     const next = decoded.length > limit ? { [this.def.key]: kept[limit - 1]![this.def.key] } : null;
@@ -2647,7 +2648,7 @@ class TableRepository implements PlainRepository<Values> {
     const read = async (repo: TableRepository): Promise<Neighbour<Values>[]> => {
       if (settings) await run(repo.runner, settings.text, settings.values);
       const { rows } = await run(repo.runner, text, args);
-      return rows.map(row => ({ row: repo.decode(row), distance: Number(row._distance) }));
+      return Promise.all(rows.map(async row => ({ row: await repo.decode(row), distance: Number(row._distance) })));
     };
     return settings ? this.atomically(read) : read(this);
   }
@@ -2747,10 +2748,10 @@ class TableRepository implements PlainRepository<Values> {
     const given = Object.keys(options?.behaviors ?? {});
     if (given.length > 0) throw new Error(`orm: createOne of ${this.def.name} gives behaviors ${given.join(', ')}, and ${this.def.name} composes none (#729)`);
     const args: unknown[] = [];
-    const { columns, placeholders } = this.insertOne(this.sealed(this.stamped(input), 'create'), args);
+    const { columns, placeholders } = this.insertOne(await this.sealed(this.stamped(input), 'create'), args);
     const s = this.def.statements;
     const { rows } = await run(this.runner, fill(s.insert, columns.join(', '), placeholders.join(', '), s.columns), args);
-    const created = this.decode(rows[0]!);
+    const created = await this.decode(rows[0]!);
     await this.requireCreatedReach(created);
     this.wakeSearch(1);
     return created;
@@ -2771,10 +2772,12 @@ class TableRepository implements PlainRepository<Values> {
     if (this.orm.dialect === 'sqlite') return this.createRows(inputs);
     const order = this.insertOrder();
     const batch = Math.max(1, Math.floor(MAX_PARAMETERS / Math.max(1, order.length)));
-    const rows = inputs.map(input => {
-      const stamped = this.sealed(this.stamped(input), 'create');
-      return order.map(column => this.insertValue(stamped, column));
-    });
+    const rows = await Promise.all(
+      inputs.map(async input => {
+        const stamped = await this.sealed(this.stamped(input), 'create');
+        return order.map(column => this.insertValue(stamped, column));
+      })
+    );
     const s = this.def.statements;
     const writeChunks = async (repo: TableRepository): Promise<Values[]> => {
       const created: Values[] = [];
@@ -2783,7 +2786,7 @@ class TableRepository implements PlainRepository<Values> {
         const args: unknown[] = [];
         const { columns, tuples } = repo.insertTuples(order, chunk, args);
         const result = await run(repo.runner, fill(s.insertMany, columns.join(', '), tuples.join(', '), s.columns), args);
-        const decoded = result.rows.map(row => repo.decode(row));
+        const decoded = await Promise.all(result.rows.map(row => repo.decode(row)));
         for (const row of decoded) await repo.requireCreatedReach(row);
         created.push(...decoded);
       }
@@ -2797,12 +2800,14 @@ class TableRepository implements PlainRepository<Values> {
   /** createMany on SQLite (D182): an insert per row, in order, as one unit, which a batch holds on D1. */
   private async createRows(inputs: readonly Values[]): Promise<Values[]> {
     const s = this.def.statements;
-    const statements = inputs.map(input => {
-      const values: unknown[] = [];
-      const { columns, placeholders } = this.insertOne(this.sealed(this.stamped(input), 'create'), values);
-      return { text: fill(s.insert, columns.join(', '), placeholders.join(', '), s.columns), values };
-    });
-    const created = (await runUnit(this.runner, statements)).map(result => this.decode(result.rows[0]!));
+    const statements = await Promise.all(
+      inputs.map(async input => {
+        const values: unknown[] = [];
+        const { columns, placeholders } = this.insertOne(await this.sealed(this.stamped(input), 'create'), values);
+        return { text: fill(s.insert, columns.join(', '), placeholders.join(', '), s.columns), values };
+      })
+    );
+    const created = await Promise.all((await runUnit(this.runner, statements)).map(result => this.decode(result.rows[0]!)));
     for (const row of created) await this.requireCreatedReach(row);
     this.wakeSearch(created.length);
     return created;
@@ -2902,7 +2907,7 @@ class TableRepository implements PlainRepository<Values> {
     if (this.behaviors) return this.atomically(repo => repo.updateThroughCore(id, update, options.preconditions, fences));
     this.refusePreconditions(options.preconditions);
     const args: unknown[] = [];
-    const sets = this.setClauses(this.sealedUpdate(update, id, 'update'), args, true);
+    const sets = this.setClauses(await this.sealedUpdate(update, id, 'update'), args, true);
     if (sets.length === 0) throw new Error(`orm: update ${this.def.name}: no fields to update`);
     // Each fence the assignments advance, their stamps among them (D119).
     sets.push(...fenceBumps(this.def.fences, sets));
@@ -3157,7 +3162,7 @@ class TableRepository implements PlainRepository<Values> {
    */
   private async upsertRow(input: Values, name: string, key: UniqueKeyDefinition, update: Values, sealing: readonly TableColumn[], onlyIfChanged: boolean): Promise<UpsertResult<Values>> {
     const args: unknown[] = [];
-    const sealed = this.sealed(this.stamped(input), 'upsert');
+    const sealed = await this.sealed(this.stamped(input), 'upsert');
     const { columns, placeholders } = this.insertOne(sealed, args);
     const plain = { ...update };
     for (const column of sealing) delete plain[column.name];
@@ -3168,7 +3173,7 @@ class TableRepository implements PlainRepository<Values> {
       // they were until the core's update writes it.
       const where = this.upsertWhere([], [], true);
       const { rows } = await run(this.runner, fill(s.upsert, columns.join(', '), `(${placeholders.join(', ')})`, key.conflict, key.keep, where), args);
-      if (rows.length > 0) return { row: this.decode(rows[0]!), status: 'inserted' };
+      if (rows.length > 0) return { row: await this.decode(rows[0]!), status: 'inserted' };
       const found = await this.heldRow(name, key, sealed);
       if (onlyIfChanged) {
         const read: unknown[] = [this.encode(found[this.def.key], this.keyColumn(), 'key')];
@@ -3210,7 +3215,7 @@ class TableRepository implements PlainRepository<Values> {
     let result: UpsertResult<Values>;
     if (rows.length > 0) {
       const inserted = existed === undefined ? rows[0]![UPSERT_INSERTED] === true : !existed;
-      result = { row: this.decode(rows[0]!), status: inserted ? 'inserted' : 'updated' };
+      result = { row: await this.decode(rows[0]!), status: inserted ? 'inserted' : 'updated' };
     } else if (!onlyIfChanged && sets.length > 0) {
       throw new NotFoundError(`the ${this.def.name} row that holds the key ${name} is deleted`);
     } else {
@@ -3246,10 +3251,12 @@ class TableRepository implements PlainRepository<Values> {
     const results: UpsertResult<Values>[] = [];
     for (let start = 0; start < inputs.length; start += batch) {
       const chunk = inputs.slice(start, start + batch);
-      const cells = chunk.map(input => {
-        const sealed = this.sealed(this.stamped(input), 'upsert');
-        return order.map(column => this.insertValue(sealed, column));
-      });
+      const cells = await Promise.all(
+        chunk.map(async input => {
+          const sealed = await this.sealed(this.stamped(input), 'upsert');
+          return order.map(column => this.insertValue(sealed, column));
+        })
+      );
       const args: unknown[] = [];
       const { columns, tuples } = this.insertTuples(order, cells, args);
       // Each field takes the value the input would have inserted; through
@@ -3311,7 +3318,7 @@ class TableRepository implements PlainRepository<Values> {
           : keyText(keyColumns, keyColumns.map(column => raw[columnKey(column.column)] ?? null));
         const i = (text === undefined ? undefined : waiting.get(text)?.shift()) ?? unkeyed.shift();
         if (i === undefined) throw new Error(`orm: upsertMany of ${this.def.name} wrote a row whose ${name} no input holds`);
-        matched[i] = { row: this.decode(raw), status: raw[UPSERT_INSERTED] === true ? 'inserted' : sets.length > 0 ? 'updated' : 'unchanged' };
+        matched[i] = { row: await this.decode(raw), status: raw[UPSERT_INSERTED] === true ? 'inserted' : sets.length > 0 ? 'updated' : 'unchanged' };
       }
       // A row it did not return is one it left as it was, when fields names
       // none, only if changed or for the core to update, which it reads
@@ -3401,10 +3408,12 @@ class TableRepository implements PlainRepository<Values> {
     }[] = [];
     for (let start = 0; start < inputs.length; start += batch) {
       const chunk = inputs.slice(start, start + batch);
-      const cells = chunk.map(input => {
-        const sealed = this.sealed(this.stamped(input), 'upsert');
-        return order.map(column => this.insertValue(sealed, column));
-      });
+      const cells = await Promise.all(
+        chunk.map(async input => {
+          const sealed = await this.sealed(this.stamped(input), 'upsert');
+          return order.map(column => this.insertValue(sealed, column));
+        })
+      );
       let texts: (string | undefined)[];
       let activeIdx: number[] | undefined;
       let activeCells: { set: boolean; value?: unknown }[][];
@@ -3529,7 +3538,7 @@ class TableRepository implements PlainRepository<Values> {
           if (i === undefined) throw new Error(`orm: upsertMany of ${this.def.name} wrote a row whose ${name} no input holds`);
           if (held !== undefined) waiting.delete(text!);
           const inserted = expr ? !existedOrd.has(i) : plan.texts[i] === undefined || !existed.has(plan.texts[i]!);
-          matched[i] = { row: this.decode(raw), status: inserted ? 'inserted' : plain.length > 0 ? 'updated' : 'unchanged' };
+          matched[i] = { row: await this.decode(raw), status: inserted ? 'inserted' : plain.length > 0 ? 'updated' : 'unchanged' };
         }
       }
       // A row no statement returned is one it left as it was, when the
@@ -3549,7 +3558,7 @@ class TableRepository implements PlainRepository<Values> {
             if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
               throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${plan.start + i} is deleted`);
             }
-            matched[i] = { row: this.decode(raw), status: 'unchanged' };
+            matched[i] = { row: await this.decode(raw), status: 'unchanged' };
           }
         } else {
           const after = new Map<string, Record<string, unknown>>();
@@ -3563,7 +3572,7 @@ class TableRepository implements PlainRepository<Values> {
             if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
               throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${plan.start + i} is deleted`);
             }
-            matched[i] = { row: this.decode(raw), status: 'unchanged' };
+            matched[i] = { row: await this.decode(raw), status: 'unchanged' };
           }
         }
       }
@@ -3644,13 +3653,15 @@ class TableRepository implements PlainRepository<Values> {
     const byOrd = new Map<number, Record<string, unknown>>();
     for (const raw of rows) byOrd.set(Number(raw['_ss_ord']), raw);
     const deletedAt = this.audit('deletedAt');
-    return keys.map((_, ord) => {
-      const raw = byOrd.get(ord);
-      if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
-        throw new NotFoundError(`the ${this.def.name} row that holds the key ${name} is deleted`);
-      }
-      return this.decode(raw);
-    });
+    return Promise.all(
+      keys.map(async (_, ord) => {
+        const raw = byOrd.get(ord);
+        if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
+          throw new NotFoundError(`the ${this.def.name} row that holds the key ${name} is deleted`);
+        }
+        return this.decode(raw);
+      })
+    );
   }
 
   /**
@@ -3689,13 +3700,15 @@ class TableRepository implements PlainRepository<Values> {
       if (text !== undefined) byKey.set(text, raw);
     }
     const deletedAt = this.audit('deletedAt');
-    return keys.map(cells => {
-      const raw = byKey.get(keyText(keyColumns, cells.map(cell => cell.value))!);
-      if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
-        throw new NotFoundError(`the ${this.def.name} row that holds the key ${name} is deleted`);
-      }
-      return this.decode(raw);
-    });
+    return Promise.all(
+      keys.map(async cells => {
+        const raw = byKey.get(keyText(keyColumns, cells.map(cell => cell.value))!);
+        if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
+          throw new NotFoundError(`the ${this.def.name} row that holds the key ${name} is deleted`);
+        }
+        return this.decode(raw);
+      })
+    );
   }
 
   /**
@@ -3745,16 +3758,17 @@ class TableRepository implements PlainRepository<Values> {
       const values: (string | null)[] = sealing.map(() => null);
       const set: boolean[] = sealing.map(() => false);
       let rowChanged = false;
-      sealing.forEach((column, k) => {
+      for (let k = 0; k < sealing.length; k++) {
+        const column = sealing[k]!;
         const wanted = input[column.name] ?? null;
         const held = result.row[column.name];
         const same = wanted === null ? held === null || held === undefined : held !== null && held !== undefined && revealed(held) === revealed(wanted);
-        if (same) return;
-        values[k] = wanted === null ? null : this.seal(column, wanted, id, 'upsert');
+        if (same) continue;
+        values[k] = wanted === null ? null : await this.seal(column, wanted, id, 'upsert');
         set[k] = true;
         colUsed[k] = true;
         rowChanged = true;
-      });
+      }
       if (rowChanged) {
         const encodedKey = this.encode(id, keyCol, 'key');
         pending.push({ idx: i, encodedKey, keyStr: String(encodedKey), values, set });
@@ -3825,7 +3839,7 @@ class TableRepository implements PlainRepository<Values> {
       const { rows } = await run(this.runner, text, args);
       const byKey = new Map<string, Values>();
       for (const raw of rows) {
-        const decoded = this.decode(raw);
+        const decoded = await this.decode(raw);
         byKey.set(String(this.encode(decoded[this.def.key], keyCol, 'key')), decoded);
       }
       for (const p of sub) {
@@ -3888,8 +3902,8 @@ class TableRepository implements PlainRepository<Values> {
 
   async mergeInto(input: { readonly from: unknown; readonly into: unknown }): Promise<MergeResult> {
     const merge = this.def.merge;
-    if (this.orm.dialect === 'sqlite') throw new Error(`orm: mergeInto of ${this.def.name}: the TypeScript repositories merge on Postgres alone so far (D182)`);
     if (!merge) throw new Error(`orm: ${this.def.name} does not implement Mergeable, so its repository has no mergeInto (D147)`);
+    this.refuseOnD1('mergeInto');
     const keyColumn = this.keyColumn();
     const from = this.encode(input.from, keyColumn, 'from');
     const into = this.encode(input.into, keyColumn, 'into');
@@ -3905,7 +3919,10 @@ class TableRepository implements PlainRepository<Values> {
       const runner = repo.runner;
       // Both rows, locked in key order, so two merges of one pair wait for one another.
       const locked = await run(runner, merge.lock, [from, into]);
-      const found = locked.rows.map(row => Object.values(row as Record<string, unknown>)[0] === true);
+      const found = locked.rows.map(row => {
+        const v = Object.values(row as Record<string, unknown>)[0];
+        return v === true || v === 1;
+      });
       if (!found.includes(true)) throw new NotFoundError(`${this.def.name} ${String(input.from)} not found`);
       if (!found.includes(false)) throw new NotFoundError(`${this.def.name} ${String(input.into)} not found`);
       // Every row a step would repoint or delete is one the caller may
@@ -4121,7 +4138,7 @@ class TableRepository implements PlainRepository<Values> {
 
   /** createOne through the core, in a transaction (this repository's), with each use's create parameters by use id. */
   private async createThroughCore(input: Values, params?: Readonly<Record<string, unknown>>): Promise<Values> {
-    const stamped = this.sealed(this.stamped(input), 'create');
+    const stamped = await this.sealed(this.stamped(input), 'create');
     const keyed = stamped[this.def.key];
     const id = keyed === undefined || keyed === null || keyed === '' ? undefined : this.wireKey(keyed);
     const key = await runCreate(this.rulesHost(), this.def.name, this.coreOwn(stamped), this.caller(), { id, ownColumns: this.createColumns(stamped), params });
@@ -4170,7 +4187,7 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
     }
-    const sealed = this.sealedUpdate(update, id, 'update');
+    const sealed = await this.sealedUpdate(update, id, 'update');
     const patch = this.coreOwn(sealed);
     const ownColumns = this.updateColumns(sealed);
     const nowColumns = this.nowColumns();
@@ -4410,12 +4427,14 @@ class TableRepository implements PlainRepository<Values> {
       if (rows.length === 0) return resealed;
       for (const row of rows) {
         const held = this.encrypted.map(c => row[columnKey(c.column)] ?? null);
-        const sealed = this.encrypted.map((c, i) => {
-          const envelope = held[i];
-          if (envelope === null || ring.isCurrent(String(envelope))) return envelope;
-          const cell = this.cell(c, row[key]);
-          return ring.seal(cell, ring.open(cell, String(envelope)));
-        });
+        const sealed = await Promise.all(
+          this.encrypted.map(async (c, i) => {
+            const envelope = held[i];
+            if (envelope === null || ring.isCurrent(String(envelope))) return envelope;
+            const cell = this.cell(c, row[key]);
+            return ring.seal(cell, await ring.open(cell, String(envelope)));
+          })
+        );
         const { rowCount } = await run(this.runner, s.reseal, [...sealed, row[key], ...held]);
         resealed += rowCount;
       }
@@ -4553,7 +4572,7 @@ function readsOf(repository: TableRepository): Readonly<Record<(typeof READ_METH
   return Object.freeze(reads as Record<(typeof READ_METHODS)[number], unknown>);
 }
 
-function repositories(orm: OrmDefinition, runner: Runner, acting: Acting, keys: FieldKeyring | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, viewer: Viewer = CALLER): Record<string, unknown> {
+function repositories(orm: OrmDefinition, runner: Runner, acting: Acting, keys: FieldKeyringLike | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, viewer: Viewer = CALLER): Record<string, unknown> {
   const tables: Record<string, TableRepository> = {};
   for (const [member, def] of Object.entries(orm.tables)) {
     if (ORM_MEMBERS.includes(member)) throw new Error(`orm: the table ${def.name} would be the ORM's own member ${member}`);
@@ -4589,7 +4608,7 @@ function userOf(id: string | null | undefined): string | undefined {
  * acting as whom acting resolves to with the field keys, reads them when
  * options say so (D89).
  */
-function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: FieldKeyring | undefined) {
+function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: FieldKeyringLike | undefined) {
   return async <Row>(text: string | OrmQueryConfig, values?: readonly unknown[], options?: OrmQueryOptions): Promise<OrmQueryResult<Row>> => {
     const config = typeof text === 'string' ? { text, values: [...(values ?? [])] } : { ...text, values: [...(text.values ?? values ?? [])] };
     const decode = options?.decode;
@@ -4600,10 +4619,10 @@ function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: Field
     // The rows read as a repository reads them, with its types.
     const types = config.types ?? runner.types;
     const result = await runner.queryable.query(types === undefined ? config : { ...config, types });
-    const read: (row: Record<string, unknown>) => unknown = Array.isArray(decode)
+    const read: (row: Record<string, unknown>) => unknown | Promise<unknown> = Array.isArray(decode)
       ? row => decodeRow(row, decode as readonly RowField[])
       : row => new TableRepository(orm, decode as TableDefinition, runner, acting, keys).read(row);
-    return { rows: (result.rows as Record<string, unknown>[]).map(read) as Row[], rowCount: result.rowCount };
+    return { rows: (await Promise.all((result.rows as Record<string, unknown>[]).map(read))) as Row[], rowCount: result.rowCount };
   };
 }
 
@@ -4614,7 +4633,7 @@ function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: Field
  * acts as the transaction it is nested in, the caller (D87) and the
  * behavior caller among them.
  */
-function txOf<R>(orm: OrmDefinition, base: RunnerBase, client: OrmQueryable, acting: Acting, keys: FieldKeyring | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, depth = 0, viewer: Viewer = CALLER): OrmTx<R> {
+function txOf<R>(orm: OrmDefinition, base: RunnerBase, client: OrmQueryable, acting: Acting, keys: FieldKeyringLike | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, depth = 0, viewer: Viewer = CALLER): OrmTx<R> {
   const runner: Runner = { queryable: client, inTransaction: true, ...base };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, {
@@ -4701,14 +4720,14 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
   return ormWith<R>(pool, orm, runtime, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
 }
 
-/** The keyring of keys: read by the runtime's parseFieldKeys, or, with none, keys when it is a keyring already read. */
-function keyringOf(keys: FieldKeys, runtime: OrmRuntime): FieldKeyring {
+/** The keyring of keys: already read, read by the runtime's parseFieldKeys, or parsed via WebCrypto (./fieldcrypt-web). */
+function keyringOf(keys: FieldKeys, runtime: OrmRuntime): FieldKeyringLike {
+  if (isFieldKeyring(keys)) return keys;
   if (runtime.parseFieldKeys) return runtime.parseFieldKeys(keys);
-  if (typeof keys === 'object' && keys !== null && typeof (keys as FieldKeyring).seal === 'function' && typeof (keys as FieldKeyring).open === 'function') return keys as FieldKeyring;
-  throw new FieldEncryptionError('bad-keys', undefined, 'this entry reads no key secret (it has no node:crypto); pass a FieldKeyring, parseFieldKeys(secret) where node:crypto runs');
+  return parseWebFieldKeys(keys);
 }
 
-function ormWith<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmRuntime, acting: Acting, keys: FieldKeyring | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, viewer: Viewer = CALLER): Orm<R> {
+function ormWith<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmRuntime, acting: Acting, keys: FieldKeyringLike | undefined, rules: RulesCore | undefined, behaviorCaller: CoreCaller | undefined, viewer: Viewer = CALLER): Orm<R> {
   const runner: Runner = { queryable: pool, inTransaction: false, pool, types: runtime.types, sqlite: pool.sqlite };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, {

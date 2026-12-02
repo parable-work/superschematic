@@ -2,12 +2,13 @@ import { afterAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
+import { WebFieldKeyring, type SqlDatabase, type SqlPreparedStatement, type SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
 import { NotFoundError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS } from './row-rule.js';
 import { RulesRefusal, withRulesCore, type RulesCore, type RulesLayout } from './rules.js';
+import { SecretValue } from './secret.js';
 import { openSqlite } from './sqlite.js';
 
 /*
@@ -1071,5 +1072,381 @@ describe('expression-key upserts, batched sealing, and behavior upserts on SQLit
     } finally {
       db.close();
     }
+  });
+});
+
+describe('FTS5 trigram searchText on SQLite (D62, #642)', () => {
+  test('uses FTS5 trigram index for >=3-char terms, falls back to LIKE for <3-char terms, syncs via triggers, and preserves projection searches', async () => {
+    const db = openSqlite(join(dir, 'search-fts.sqlite'));
+    try {
+      for (const ddl of [
+        `CREATE TABLE "note" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "tag" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+        `CREATE VIRTUAL TABLE "note_search_fts" USING fts5(search_text, content='note', content_rowid='rowid', tokenize='trigram')`,
+        `CREATE TRIGGER "note_search_fts_insert" AFTER INSERT ON "note" FOR EACH ROW BEGIN INSERT INTO "note_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+        `CREATE TRIGGER "note_search_fts_update" AFTER UPDATE ON "note" FOR EACH ROW WHEN OLD."search_text" IS NOT NEW."search_text" OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO "note_search_fts" ("note_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); INSERT INTO "note_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+        `CREATE TRIGGER "note_search_fts_delete" AFTER DELETE ON "note" FOR EACH ROW BEGIN INSERT INTO "note_search_fts" ("note_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); END`,
+        `CREATE VIEW "note_view" AS SELECT "id", "title", "tag" FROM "note"`,
+        `CREATE TABLE "lineItem" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+        `CREATE VIRTUAL TABLE "lineItem_search_fts" USING fts5(search_text, content='lineItem', content_rowid='rowid', tokenize='trigram')`,
+        `CREATE TRIGGER "lineItem_search_fts_insert" AFTER INSERT ON "lineItem" FOR EACH ROW BEGIN INSERT INTO "lineItem_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+      ]) {
+        await db.prepare(ddl).run();
+      }
+
+      const executed: { sql: string; values: SqlValue[] }[] = [];
+      const tracingDb: SqlDatabase = {
+        prepare(sql: string) {
+          const stmt = db.prepare(sql);
+          const wrap = (bound: SqlPreparedStatement, values: SqlValue[]): SqlPreparedStatement => ({
+            bind: (...next: SqlValue[]) => wrap(bound.bind(...next), next),
+            first: ((col?: string) => (col === undefined ? bound.first() : bound.first(col))) as SqlPreparedStatement['first'],
+            all: async () => {
+              executed.push({ sql, values });
+              return bound.all();
+            },
+            run: () => bound.run(),
+            raw: ((opts?: { readonly columnNames?: boolean }) => bound.raw(opts as { readonly columnNames: true })) as SqlPreparedStatement['raw'],
+          });
+          return wrap(stmt, []);
+        },
+        batch: stmts => db.batch(stmts),
+        exec: sql => db.exec(sql),
+      };
+
+      const searchDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          note: {
+            name: 'Note',
+            table: 'note',
+            key: 'id',
+            search: 'note.search_text',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note.id', key: true, required: true, filter: ['eq'] },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note"."id", "note"."title", "note"."tag"',
+              getOne: 'SELECT "id", "title", "tag" FROM note WHERE id = ?1',
+              findOne: 'SELECT %s FROM note%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM note%s%s%s',
+              count: 'SELECT COUNT(*) FROM note%s',
+              insert: 'INSERT INTO note (%s) VALUES (%s) RETURNING %s',
+              update: 'UPDATE note SET %s WHERE id = ?%d',
+              returning: ' RETURNING "id", "title", "tag"',
+              delete: 'DELETE FROM note WHERE id = ?1',
+              deleteMany: 'DELETE FROM note%s',
+            },
+          },
+          noteView: {
+            name: 'NoteView',
+            table: 'note_view',
+            key: 'id',
+            search: 'note.search_text',
+            searchProbe: 'note_view.id IN (SELECT note.id FROM note%s)',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note_view.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note_view.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note_view.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note_view"."id", "note_view"."title", "note_view"."tag"',
+              findMany: 'SELECT %s FROM note_view%s%s%s',
+              count: 'SELECT COUNT(*) FROM note_view%s',
+            },
+          },
+          collapsedView: {
+            name: 'CollapsedView',
+            table: 'note_view',
+            key: 'id',
+            search: '_search.search_text',
+            searchProbe: 'note_view.id IN (SELECT _search._key FROM (SELECT base.id AS _key, COALESCE(base.search_text, \'\') AS search_text FROM note AS base) AS _search%s)',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'note_view.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'note_view.title', required: true },
+              { name: 'tag', column: 'tag', field: 'tag', qualified: 'note_view.tag', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title", "tag"',
+              qualifiedColumns: '"note_view"."id", "note_view"."title", "note_view"."tag"',
+              findMany: 'SELECT %s FROM note_view%s%s%s',
+              count: 'SELECT COUNT(*) FROM note_view%s',
+            },
+          },
+          lineItem: {
+            name: 'LineItem',
+            table: '"lineItem"',
+            key: 'id',
+            search: '"lineItem".search_text',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"lineItem".id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: '"lineItem".title', required: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: '"id", "title"',
+              qualifiedColumns: '"lineItem"."id", "lineItem"."title"',
+              findMany: 'SELECT %s FROM "lineItem"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "lineItem"%s',
+              insert: 'INSERT INTO "lineItem" (%s) VALUES (%s) RETURNING %s',
+            },
+          },
+        },
+      };
+
+      interface SearchRepos {
+        readonly note: {
+          createOne(input: { id: string; title: string; tag: string }): Promise<{ id: string; title: string; tag: string }>;
+          updateOne(id: string, update: { title?: string; tag?: string }): Promise<{ id: string; title: string; tag: string }>;
+          deleteMany(filter: { searchText?: string }): Promise<number>;
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly noteView: {
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly collapsedView: {
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+        readonly lineItem: {
+          createOne(input: { id: string; title: string }): Promise<{ id: string; title: string }>;
+          findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+        };
+      }
+
+      const orm = sqliteOrm<SearchRepos>(tracingDb, searchDef) as Orm<SearchRepos>;
+      await orm.note.createOne({ id: 'n1', title: 'Red Anvil', tag: 'tool' });
+      await orm.note.createOne({ id: 'n2', title: 'Blue Hammer', tag: 'tool' });
+      await orm.note.createOne({ id: 'n3', title: '50%_off\\ "quote" AND OR -dash foo*bar a:b', tag: 'promo' });
+      await orm.note.createOne({ id: 'n4', title: '500 off axb go', tag: 'misc' });
+      await orm.note.createOne({ id: 'n5', title: '\u{1F528}\u{1F528}\u{1F528} \u{1F44D}\u{1F3FD} \u{8D64}\u{3044}\u{5E8A}', tag: 'uni' });
+      await orm.lineItem.createOne({ id: 'li1', title: 'Quoted Table Widget' });
+
+      const ids = async (q: string) => {
+        const found = await orm.note.findMany({ searchText: q });
+        expect(found.total).toBe(found.rows.length);
+        return found.rows.map(r => r.id).sort();
+      };
+
+      executed.length = 0;
+      expect(await ids('anvil')).toEqual(['n1']);
+      const ftsRun = executed.find(e => e.sql.includes('FROM note') && e.sql.includes('note_search_fts'));
+      expect(ftsRun).toBeDefined();
+      const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${ftsRun!.sql}`).bind(...ftsRun!.values).all()).results as { detail: string }[];
+      const planText = plan.map(r => r.detail).join('\n');
+      expect(planText).toContain('note_search_fts VIRTUAL TABLE INDEX');
+      expect(planText).toContain('SEARCH note USING INTEGER PRIMARY KEY');
+
+      // Short (<3 code points) falls back to LIKE; mixed uses FTS5 + LIKE together.
+      expect(await ids('go')).toEqual(['n4']);
+      expect(await ids('a')).toEqual(['n1', 'n2', 'n3', 'n4']);
+      expect(await ids('OR')).toEqual(['n3']);
+      expect(await ids('go 500')).toEqual(['n4']);
+      // Punctuation & FTS5 operators match literally.
+      expect(await ids('AND')).toEqual(['n3']);
+      expect(await ids('50%')).toEqual(['n3']);
+      expect(await ids('a_b')).toEqual([]);
+      expect(await ids('50%_off\\')).toEqual(['n3']);
+      expect(await ids('"quote"')).toEqual(['n3']);
+      expect(await ids('-dash')).toEqual(['n3']);
+      expect(await ids('foo*bar')).toEqual(['n3']);
+      expect(await ids('a:b')).toEqual(['n3']);
+      // Unicode code point length: 2-emoji and thumbs-up+skin-tone use LIKE, 3-emoji and 3-CJK use FTS5.
+      expect(await ids('\u{1F528}\u{1F528}')).toEqual(['n5']);
+      expect(await ids('\u{1F528}\u{1F528}\u{1F528}')).toEqual(['n5']);
+      expect(await ids('\u{1F44D}\u{1F3FD}')).toEqual(['n5']);
+      expect(await ids('\u{8D64}\u{3044}\u{5E8A}')).toEqual(['n5']);
+      // Quoted table name uses "lineItem_search_fts".
+      expect((await orm.lineItem.findMany({ searchText: 'widget' })).rows.map(r => r.id)).toEqual(['li1']);
+      // Projection searchProbe works on both source-table FTS5 and collapsed _search LIKE.
+      expect((await orm.noteView.findMany({ searchText: 'anvil' })).rows.map(r => r.id)).toEqual(['n1']);
+      expect((await orm.noteView.findMany({ searchText: 'go' })).rows.map(r => r.id)).toEqual(['n4']);
+      expect((await orm.collapsedView.findMany({ searchText: 'anvil' })).rows.map(r => r.id)).toEqual(['n1']);
+
+      // Trigger sync on search-field update, non-search-field update, and delete + integrity-check.
+      await orm.note.updateOne('n1', { title: 'Green Wrench' });
+      expect(await ids('anvil')).toEqual([]);
+      expect(await ids('wrench')).toEqual(['n1']);
+      await orm.note.updateOne('n1', { tag: 'updated-tag' });
+      expect(await ids('wrench')).toEqual(['n1']);
+      expect(await orm.note.deleteMany({ searchText: 'hammer' })).toBe(1);
+      expect(await ids('hammer')).toEqual([]);
+      await db.exec(`INSERT INTO "note_search_fts" ("note_search_fts") VALUES ('integrity-check')`);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('Encrypted<T> fields and mergeInto on D1 (WebCrypto, #611)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orm-d1-crypt-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const key1 = 'AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
+  const key2 = 'ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=';
+
+  test('seals, opens, updates, decodes raw queries, and reencrypts via WebCrypto on a D1-like SqlDatabase', async () => {
+    const file = openSqlite(join(dir, 'd1-vault.sqlite'));
+    try {
+      await file.exec(`CREATE TABLE secret_note (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, extra TEXT)`);
+      // Strip beginsTransactions to simulate a Cloudflare D1 binding.
+      const d1: SqlDatabase = {
+        prepare: sql => file.prepare(sql),
+        batch: stmts => file.batch(stmts),
+        exec: sql => file.exec(sql),
+      };
+      const cols = '"id", "title", "body", "extra"';
+      const secretNoteDef = {
+        name: 'SecretNote',
+        table: 'secret_note',
+        key: 'id',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'secret_note.id', uuid: true, key: true, auto: true, required: true, sortable: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'secret_note.title', required: true, sortable: true, filter: ['eq'] },
+          { name: 'body', column: 'body', field: 'body', qualified: 'secret_note.body', required: true, encrypted: true },
+          { name: 'extra', column: 'extra', field: 'extra', qualified: 'secret_note.extra', encrypted: true },
+        ],
+        statements: {
+          columns: cols,
+          qualifiedColumns: 'secret_note.id, secret_note.title, secret_note.body, secret_note.extra',
+          selectColumn: '%s',
+          getOne: `SELECT ${cols} FROM secret_note WHERE id = ?1`,
+          getOneFields: 'SELECT %s FROM secret_note WHERE id = ?1',
+          getMany: `SELECT ${cols} FROM secret_note WHERE id IN (%s)`,
+          live: '',
+          liveWhere: '',
+          liveCondition: '',
+          findOne: 'SELECT %s FROM secret_note%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM secret_note%s%s%s',
+          count: 'SELECT count(*) AS n FROM secret_note%s',
+          page: 'SELECT %s FROM secret_note%s%s LIMIT %d',
+          pageAfterKey: 'secret_note.id %s %s',
+          pageAfter: '%s %s (SELECT %s FROM secret_note AS page_key WHERE page_key.id = %s)',
+          pageOrder: ' ORDER BY %s %s',
+          pageTiebreak: ', secret_note.id %s',
+          pageKeyExists: 'SELECT 1 FROM secret_note WHERE id = ?1',
+          insert: 'INSERT INTO secret_note (%s) VALUES (%s) RETURNING %s',
+          insertMany: 'INSERT INTO secret_note (%s) VALUES %s RETURNING %s',
+          update: 'UPDATE secret_note SET %s WHERE id = ?%d',
+          returning: ` RETURNING ${cols}`,
+          updateMany: 'UPDATE secret_note SET %s%s',
+          updatedAt: '',
+          updatedBy: '',
+          upsert: '',
+          softDelete: '',
+          softDeleteMany: '',
+          delete: 'DELETE FROM secret_note WHERE id = ?1',
+          deleteMany: 'DELETE FROM secret_note%s',
+          stale: 'SELECT id, body, extra FROM secret_note WHERE body NOT LIKE ?1 OR (extra IS NOT NULL AND extra NOT LIKE ?1) ORDER BY id LIMIT ?2',
+          reseal: 'UPDATE secret_note SET body = ?1, extra = ?2 WHERE id = ?3 AND body IS NOT DISTINCT FROM ?4 AND extra IS NOT DISTINCT FROM ?5',
+        } as TableStatements,
+        uniqueKeys: {},
+      };
+      const def: OrmDefinition = {
+        ...clockDefinition,
+        tables: { secretNote: secretNoteDef },
+      };
+      interface SecretNoteRow {
+        id: string;
+        title: string;
+        body: SecretValue<string>;
+        extra: SecretValue<string> | null;
+      }
+      interface SecretNoteRepos {
+        readonly secretNote: {
+          createOne(input: { title: string; body: string | SecretValue<string>; extra?: string | null }): Promise<SecretNoteRow>;
+          createMany(inputs: readonly { title: string; body: string; extra?: string | null }[]): Promise<SecretNoteRow[]>;
+          getOne(id: string): Promise<SecretNoteRow>;
+          getManyByIds(ids: readonly string[]): Promise<Map<string, SecretNoteRow>>;
+          findOne(filter: Record<string, unknown>): Promise<SecretNoteRow | null>;
+          findMany(filter: Record<string, unknown> | null): Promise<{ rows: SecretNoteRow[] }>;
+          findPage(filter: Record<string, unknown> | null, opts?: { limit?: number }): Promise<{ rows: SecretNoteRow[] }>;
+          updateOne(id: string, update: { title?: string; body?: string; extra?: string | null }): Promise<SecretNoteRow>;
+          reencrypt(opts?: { batch?: number }): Promise<number>;
+        };
+      }
+
+      // Open directly with a SecretValue (auto-parsed via WebCrypto, zero node:crypto).
+      const orm1 = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: new SecretValue(key1) }) as Orm<SecretNoteRepos>;
+      const first = await orm1.secretNote.createOne({ title: 'one', body: 'alpha-secret', extra: 'bonus-1' });
+      expect(first.body).toBeInstanceOf(SecretValue);
+      expect(first.body.reveal()).toBe('alpha-secret');
+      expect(first.extra?.reveal()).toBe('bonus-1');
+
+      const batch = await orm1.secretNote.createMany([
+        { title: 'two', body: 'beta-secret', extra: null },
+        { title: 'three', body: 'gamma-secret', extra: 'bonus-3' },
+      ]);
+      expect(batch.map(r => [r.title, r.body.reveal(), r.extra?.reveal() ?? null])).toEqual([
+        ['two', 'beta-secret', null],
+        ['three', 'gamma-secret', 'bonus-3'],
+      ]);
+
+      // Stored values in SQLite are v1 envelopes under key1, readable by node:crypto FieldKeyring too.
+      const rawRow = await file.prepare('SELECT id, body, extra FROM secret_note WHERE title = ?1').bind('one').first<{ id: string; body: string; extra: string }>();
+      const nodeRing1 = FieldKeyring.parse(key1);
+      expect(rawRow!.body.startsWith(`v1:${nodeRing1.currentId}:`)).toBe(true);
+      expect(rawRow!.body).not.toContain('alpha-secret');
+      expect(nodeRing1.open({ table: 'SecretNote', field: 'body', row: rawRow!.id }, rawRow!.body)).toBe('alpha-secret');
+
+      // getOne, getManyByIds, findOne, findMany, findPage, query({ decode }) all open asynchronously.
+      expect((await orm1.secretNote.getOne(first.id)).body.reveal()).toBe('alpha-secret');
+      const byIds = await orm1.secretNote.getManyByIds([first.id, batch[0]!.id]);
+      expect(byIds.get(first.id)!.body.reveal()).toBe('alpha-secret');
+      expect(byIds.get(batch[0]!.id)!.body.reveal()).toBe('beta-secret');
+      expect((await orm1.secretNote.findOne({ title: { eq: 'two' } }))!.body.reveal()).toBe('beta-secret');
+      expect((await orm1.secretNote.findMany(null)).rows.length).toBe(3);
+      expect((await orm1.secretNote.findPage(null, { limit: 2 })).rows.every(r => r.body instanceof SecretValue)).toBe(true);
+      const rawDecoded = await orm1.query<SecretNoteRow>('SELECT id, title, body, extra FROM secret_note WHERE title = ?1', ['one'], { decode: secretNoteDef });
+      expect(rawDecoded.rows[0]!.body.reveal()).toBe('alpha-secret');
+
+      // updateOne reseals under the row's key.
+      const updated = await orm1.secretNote.updateOne(first.id, { body: 'alpha-updated' });
+      expect(updated.body.reveal()).toBe('alpha-updated');
+
+      // Key rotation with WebFieldKeyring: reencrypt reseals all 3 rows under key2.
+      const rotatedRing = WebFieldKeyring.parse(`${key2},${key1}`);
+      const orm2 = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: rotatedRing }) as Orm<SecretNoteRepos>;
+      expect((await orm2.secretNote.getOne(first.id)).body.reveal()).toBe('alpha-updated');
+      expect(await orm2.secretNote.reencrypt({ batch: 2 })).toBe(3);
+      expect(await orm2.secretNote.reencrypt({ batch: 2 })).toBe(0);
+
+      // Verify raw rows now carry key2's prefix and decrypt with key2 alone.
+      const ormKey2Only = sqliteOrm<SecretNoteRepos>(d1, def, { fieldKeys: key2 }) as Orm<SecretNoteRepos>;
+      const allAfter = await ormKey2Only.secretNote.findMany(null);
+      expect(allAfter.rows.map(r => [r.title, r.body.reveal()]).sort()).toEqual([
+        ['one', 'alpha-updated'],
+        ['three', 'gamma-secret'],
+        ['two', 'beta-secret'],
+      ]);
+      const rawAfter = await file.prepare('SELECT body FROM secret_note').all<{ body: string }>();
+      expect(rawAfter.results.every(r => r.body.startsWith(`v1:${rotatedRing.currentId}:`))).toBe(true);
+    } finally {
+      file.close();
+    }
+  });
+
+  test('refuses mergeInto on D1 (no interactive transactions) before running any statement', async () => {
+    const { db: d1, ran } = recording();
+    const mergeDef: OrmDefinition = {
+      ...clockDefinition,
+      tables: {
+        note: {
+          ...clockDefinition.tables.note!,
+          merge: {
+            lock: 'SELECT ("id" = ?1) FROM "note" WHERE "id" IN (?1, ?2) ORDER BY "id"',
+            steps: [],
+          },
+        },
+      },
+    };
+    const orm = sqliteOrm<{ readonly note: { mergeInto(input: { from: string; into: string }): Promise<unknown> } }>(d1, mergeDef);
+    await expect(orm.note.mergeInto({ from: 'a', into: 'b' })).rejects.toThrow(/D1 runs no interactive transaction/);
+    expect(ran.length).toBe(0);
   });
 });

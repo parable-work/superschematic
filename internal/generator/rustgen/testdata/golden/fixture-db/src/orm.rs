@@ -42,11 +42,9 @@ use crate::types::*;
 /// A row of `Tenant`.
 ///
 /// A tenant of the platform.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TenantRow {
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(default, rename = "updatedAt")]
     pub updated_at: Option<TemporalDateTime>,
     pub id: IdentityUUID,
     /// Display name shown across the product.
@@ -54,163 +52,810 @@ pub struct TenantRow {
     pub slug: IdentitySlug,
     pub email: String,
     pub status: TenantStatus,
-    #[serde(rename = "isActive")]
     pub is_active: bool,
-    #[serde(rename = "seatCount")]
     pub seat_count: f64,
     pub metadata: GenericJSON,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for TenantRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TenantRow", 11)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("slug", &self.slug)?;
+        state.serialize_field("email", &self.email)?;
+        state.serialize_field("status", &self.status)?;
+        state.serialize_field("isActive", &self.is_active)?;
+        state.serialize_field("seatCount", &self.seat_count)?;
+        state.serialize_field("metadata", &self.metadata)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TenantRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["createdAt", "updatedAt", "id", "name", "slug", "email", "status", "isActive", "seatCount", "metadata", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "createdAt" => Ok(Field::F0),
+                    "updatedAt" => Ok(Field::F1),
+                    "id" => Ok(Field::F2),
+                    "name" => Ok(Field::F3),
+                    "slug" => Ok(Field::F4),
+                    "email" => Ok(Field::F5),
+                    "status" => Ok(Field::F6),
+                    "isActive" => Ok(Field::F7),
+                    "seatCount" => Ok(Field::F8),
+                    "metadata" => Ok(Field::F9),
+                    "_version" => Ok(Field::F10),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TenantRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TenantRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TemporalDateTime> = None;
+                let mut f_1: Option<Option<TemporalDateTime>> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<IdentityName> = None;
+                let mut f_4: Option<IdentitySlug> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<TenantStatus> = None;
+                let mut f_7: Option<bool> = None;
+                let mut f_8: Option<f64> = None;
+                let mut f_9: Option<GenericJSON> = None;
+                let mut f_10: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("name"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("slug"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("email"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("status"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("isActive"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("seatCount"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("metadata"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("name"))?;
+                let f_4 = f_4.ok_or_else(|| serde::de::Error::missing_field("slug"))?;
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("email"))?;
+                let f_6 = f_6.ok_or_else(|| serde::de::Error::missing_field("status"))?;
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("isActive"))?;
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("seatCount"))?;
+                let f_9 = f_9.ok_or_else(|| serde::de::Error::missing_field("metadata"))?;
+                let f_10 = f_10.unwrap_or_default();
+                Ok(TenantRow {
+                    created_at: f_0,
+                    updated_at: f_1,
+                    id: f_2,
+                    name: f_3,
+                    slug: f_4,
+                    email: f_5,
+                    status: f_6,
+                    is_active: f_7,
+                    seat_count: f_8,
+                    metadata: f_9,
+                    version: f_10,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TenantRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Tenant` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TenantCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// Display name shown across the product.
     pub name: IdentityName,
     pub slug: IdentitySlug,
     pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TenantStatus>,
-    #[serde(rename = "isActive", skip_serializing_if = "Option::is_none")]
     pub is_active: Option<bool>,
-    #[serde(rename = "seatCount", skip_serializing_if = "Option::is_none")]
     pub seat_count: Option<f64>,
     pub metadata: GenericJSON,
 }
 
+impl Serialize for TenantCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 4_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.status.is_some() {
+            len += 1;
+        }
+        if self.is_active.is_some() {
+            len += 1;
+        }
+        if self.seat_count.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("slug", &self.slug)?;
+        state.serialize_field("email", &self.email)?;
+        if let Some(ref value) = self.status {
+            state.serialize_field("status", value)?;
+        }
+        if let Some(ref value) = self.is_active {
+            state.serialize_field("isActive", value)?;
+        }
+        if let Some(ref value) = self.seat_count {
+            state.serialize_field("seatCount", value)?;
+        }
+        state.serialize_field("metadata", &self.metadata)?;
+        state.end()
+    }
+}
+
 /// What an update of a row of `Tenant` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TenantUpdate {
     /// Display name shown across the product.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<IdentityName>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<IdentitySlug>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TenantStatus>,
-    #[serde(rename = "isActive", skip_serializing_if = "Option::is_none")]
     pub is_active: Option<bool>,
-    #[serde(rename = "seatCount", skip_serializing_if = "Option::is_none")]
     pub seat_count: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<GenericJSON>,
+}
+
+impl Serialize for TenantUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.slug.is_some() {
+            len += 1;
+        }
+        if self.email.is_some() {
+            len += 1;
+        }
+        if self.status.is_some() {
+            len += 1;
+        }
+        if self.is_active.is_some() {
+            len += 1;
+        }
+        if self.seat_count.is_some() {
+            len += 1;
+        }
+        if self.metadata.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantUpdate", len)?;
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.slug {
+            state.serialize_field("slug", value)?;
+        }
+        if let Some(ref value) = self.email {
+            state.serialize_field("email", value)?;
+        }
+        if let Some(ref value) = self.status {
+            state.serialize_field("status", value)?;
+        }
+        if let Some(ref value) = self.is_active {
+            state.serialize_field("isActive", value)?;
+        }
+        if let Some(ref value) = self.seat_count {
+            state.serialize_field("seatCount", value)?;
+        }
+        if let Some(ref value) = self.metadata {
+            state.serialize_field("metadata", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Tenant` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TenantFilter {
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<orm::Text<IdentityName>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<orm::Text<IdentitySlug>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<orm::Text<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<orm::Text<TenantStatus>>,
-    #[serde(rename = "isActive", skip_serializing_if = "Option::is_none")]
     pub is_active: Option<orm::Equals<bool>>,
-    #[serde(rename = "seatCount", skip_serializing_if = "Option::is_none")]
     pub seat_count: Option<orm::Ordered<f64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<orm::Equals<GenericJSON>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows some TenantUser row's tenant points at, or those none does.
-    #[serde(rename = "referencedByTenantUserTenant", skip_serializing_if = "Option::is_none")]
     pub referenced_by_tenant_user_tenant: Option<orm::ReferencedBy>,
     /// The rows whose search fields hold each word of the text, in any case (D62).
-    #[serde(rename = "searchText", skip_serializing_if = "Option::is_none")]
     pub search_text: Option<String>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<TenantFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<TenantFilter>,
+}
+
+impl Serialize for TenantFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.name.is_some() {
+            len += 1;
+        }
+        if self.slug.is_some() {
+            len += 1;
+        }
+        if self.email.is_some() {
+            len += 1;
+        }
+        if self.status.is_some() {
+            len += 1;
+        }
+        if self.is_active.is_some() {
+            len += 1;
+        }
+        if self.seat_count.is_some() {
+            len += 1;
+        }
+        if self.metadata.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.referenced_by_tenant_user_tenant.is_some() {
+            len += 1;
+        }
+        if self.search_text.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantFilter", len)?;
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.name {
+            state.serialize_field("name", value)?;
+        }
+        if let Some(ref value) = self.slug {
+            state.serialize_field("slug", value)?;
+        }
+        if let Some(ref value) = self.email {
+            state.serialize_field("email", value)?;
+        }
+        if let Some(ref value) = self.status {
+            state.serialize_field("status", value)?;
+        }
+        if let Some(ref value) = self.is_active {
+            state.serialize_field("isActive", value)?;
+        }
+        if let Some(ref value) = self.seat_count {
+            state.serialize_field("seatCount", value)?;
+        }
+        if let Some(ref value) = self.metadata {
+            state.serialize_field("metadata", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.referenced_by_tenant_user_tenant {
+            state.serialize_field("referencedByTenantUserTenant", value)?;
+        }
+        if let Some(ref value) = self.search_text {
+            state.serialize_field("searchText", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// A row of `TenantUser`.
 ///
 /// A soft-deletable tenant membership.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TenantUserRow {
-    #[serde(rename = "createdAt")]
     pub created_at: TemporalDateTime,
-    #[serde(default, rename = "updatedAt")]
     pub updated_at: Option<TemporalDateTime>,
     pub id: IdentityUUID,
-    #[serde(rename = "tenantId")]
     pub tenant_id: IdentityUUID,
-    #[serde(default, rename = "displayName")]
     pub display_name: Option<String>,
-    #[serde(default, rename = "deletedAt")]
     pub deleted_at: Option<TemporalDateTime>,
-    #[serde(default, rename = "deletedBy")]
     pub deleted_by: Option<IdentityUUID>,
-    #[serde(default, rename = "_version")]
     pub version: i64,
+}
+
+impl Serialize for TenantUserRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("TenantUserRow", 8)?;
+        state.serialize_field("createdAt", &self.created_at)?;
+        state.serialize_field("updatedAt", &self.updated_at)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("tenantId", &self.tenant_id)?;
+        state.serialize_field("displayName", &self.display_name)?;
+        state.serialize_field("deletedAt", &self.deleted_at)?;
+        state.serialize_field("deletedBy", &self.deleted_by)?;
+        state.serialize_field("_version", &self.version)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TenantUserRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["createdAt", "updatedAt", "id", "tenantId", "displayName", "deletedAt", "deletedBy", "_version"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "createdAt" => Ok(Field::F0),
+                    "updatedAt" => Ok(Field::F1),
+                    "id" => Ok(Field::F2),
+                    "tenantId" => Ok(Field::F3),
+                    "displayName" => Ok(Field::F4),
+                    "deletedAt" => Ok(Field::F5),
+                    "deletedBy" => Ok(Field::F6),
+                    "_version" => Ok(Field::F7),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = TenantUserRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct TenantUserRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<TemporalDateTime> = None;
+                let mut f_1: Option<Option<TemporalDateTime>> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<IdentityUUID> = None;
+                let mut f_4: Option<Option<String>> = None;
+                let mut f_5: Option<Option<TemporalDateTime>> = None;
+                let mut f_6: Option<Option<IdentityUUID>> = None;
+                let mut f_7: Option<i64> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("updatedAt"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tenantId"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("displayName"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedAt"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("deletedBy"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_1 = f_1.unwrap_or_default();
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("tenantId"))?;
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_default();
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_default();
+                Ok(TenantUserRow {
+                    created_at: f_0,
+                    updated_at: f_1,
+                    id: f_2,
+                    tenant_id: f_3,
+                    display_name: f_4,
+                    deleted_at: f_5,
+                    deleted_by: f_6,
+                    version: f_7,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("TenantUserRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `TenantUser` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TenantUserCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
-    #[serde(rename = "tenantId")]
     pub tenant_id: IdentityUUID,
-    #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 }
 
+impl Serialize for TenantUserCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.display_name.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantUserCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("tenantId", &self.tenant_id)?;
+        if let Some(ref value) = self.display_name {
+            state.serialize_field("displayName", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `TenantUser` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TenantUserUpdate {
-    #[serde(rename = "tenantId", skip_serializing_if = "Option::is_none")]
     pub tenant_id: Option<IdentityUUID>,
     /// `Some(None)` sets the column NULL.
-    #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<Option<String>>,
+}
+
+impl Serialize for TenantUserUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.tenant_id.is_some() {
+            len += 1;
+        }
+        if self.display_name.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantUserUpdate", len)?;
+        if let Some(ref value) = self.tenant_id {
+            state.serialize_field("tenantId", value)?;
+        }
+        if let Some(ref value) = self.display_name {
+            state.serialize_field("displayName", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `TenantUser` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TenantUserFilter {
-    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<orm::Ordered<TemporalDateTime>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "tenantId", skip_serializing_if = "Option::is_none")]
     pub tenant_id: Option<orm::Equals<IdentityUUID>>,
-    #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<orm::Text<String>>,
-    #[serde(rename = "_version", skip_serializing_if = "Option::is_none")]
     pub version: Option<orm::Ordered<i64>>,
     /// The rows whose tenant is among the Tenant rows the filter finds (D90).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant: Option<Box<TenantFilter>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<TenantUserFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<TenantUserFilter>,
+}
+
+impl Serialize for TenantUserFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.created_at.is_some() {
+            len += 1;
+        }
+        if self.updated_at.is_some() {
+            len += 1;
+        }
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.tenant_id.is_some() {
+            len += 1;
+        }
+        if self.display_name.is_some() {
+            len += 1;
+        }
+        if self.version.is_some() {
+            len += 1;
+        }
+        if self.tenant.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("TenantUserFilter", len)?;
+        if let Some(ref value) = self.created_at {
+            state.serialize_field("createdAt", value)?;
+        }
+        if let Some(ref value) = self.updated_at {
+            state.serialize_field("updatedAt", value)?;
+        }
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.tenant_id {
+            state.serialize_field("tenantId", value)?;
+        }
+        if let Some(ref value) = self.display_name {
+            state.serialize_field("displayName", value)?;
+        }
+        if let Some(ref value) = self.version {
+            state.serialize_field("_version", value)?;
+        }
+        if let Some(ref value) = self.tenant {
+            state.serialize_field("tenant", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// The tables of `fixture-db` and the clauses their statements are written

@@ -16,6 +16,8 @@
 //! 1 or 0; a list and a JSON value as JSON text; a decimal through the
 //! column's NUMERIC affinity, and back as its text.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
@@ -48,6 +50,7 @@ use crate::auth::Principal;
 use crate::error::{chain, ApiError};
 use crate::queue::sqlite::{column_value, member_value, utc_timestamp};
 use crate::queue::QueueField;
+use crate::search::{fts_trigram_query, search_text_fts_table, unescape_like_pattern};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 /// What runs a table's behaviors on a SQLite connection (D103): the
@@ -948,6 +951,15 @@ impl SqliteClient<'_> {
             })
             .collect()
     }
+
+    fn prepare_statement<'s>(
+        &self,
+        table: &Table,
+        statement: &'s Statement,
+    ) -> Result<(Cow<'s, str>, Vec<SqlValue>), Error> {
+        let args = Self::params(table, statement)?;
+        Ok(rewrite_search_fts(self.connection, &statement.sql, args))
+    }
 }
 
 impl Client for SqliteClient<'_> {
@@ -957,12 +969,12 @@ impl Client for SqliteClient<'_> {
         statement: &Statement,
         extra: usize,
     ) -> Result<Vec<(Values, Vec<Value>)>, Error> {
-        let context = || format!("{}: {}", table.name, statement.sql);
+        let (sql, args) = self.prepare_statement(table, statement)?;
+        let context = || format!("{}: {sql}", table.name);
         let mut prepared = self
             .connection
-            .prepare_cached(&statement.sql)
+            .prepare_cached(&sql)
             .map_err(|err| failure(&context(), &err))?;
-        let args = Self::params(table, statement)?;
         let mut rows = prepared
             .query(params_from_iter(args))
             .map_err(|err| failure(&context(), &err))?;
@@ -997,12 +1009,12 @@ impl Client for SqliteClient<'_> {
         statement: &Statement,
         columns: &[&Column],
     ) -> Result<Vec<Vec<Value>>, Error> {
-        let context = || format!("{}: {}", table.name, statement.sql);
+        let (sql, args) = self.prepare_statement(table, statement)?;
+        let context = || format!("{}: {sql}", table.name);
         let mut prepared = self
             .connection
-            .prepare_cached(&statement.sql)
+            .prepare_cached(&sql)
             .map_err(|err| failure(&context(), &err))?;
-        let args = Self::params(table, statement)?;
         let mut rows = prepared
             .query(params_from_iter(args))
             .map_err(|err| failure(&context(), &err))?;
@@ -1026,22 +1038,22 @@ impl Client for SqliteClient<'_> {
     }
 
     async fn execute(&self, table: &Table, statement: &Statement) -> Result<u64, Error> {
-        let context = || format!("{}: {}", table.name, statement.sql);
-        let args = Self::params(table, statement)?;
+        let (sql, args) = self.prepare_statement(table, statement)?;
+        let context = || format!("{}: {sql}", table.name);
         let changed = self
             .connection
-            .prepare_cached(&statement.sql)
+            .prepare_cached(&sql)
             .and_then(|mut prepared| prepared.execute(params_from_iter(args)))
             .map_err(|err| failure(&context(), &err))?;
         Ok(changed as u64)
     }
 
     async fn scalar(&self, table: &Table, statement: &Statement) -> Result<Option<i64>, Error> {
-        let context = || format!("{}: {}", table.name, statement.sql);
-        let args = Self::params(table, statement)?;
+        let (sql, args) = self.prepare_statement(table, statement)?;
+        let context = || format!("{}: {sql}", table.name);
         let mut prepared = self
             .connection
-            .prepare_cached(&statement.sql)
+            .prepare_cached(&sql)
             .map_err(|err| failure(&context(), &err))?;
         let mut rows = prepared
             .query(params_from_iter(args))
@@ -1375,6 +1387,225 @@ impl Repositories<'_> {
     {
         super::queries::sqlite::run_page(self, name, params, page)
     }
+}
+
+/// Rewrites `<tbl>.search_text LIKE ?n ESCAPE '\'` conditions to use the
+/// table's FTS5 trigram virtual table (`"<tbl>_search_fts"`) whenever the
+/// unescaped search term has at least 3 Unicode scalar values (and no NUL
+/// byte) and the virtual table exists in `sqlite_schema` (D62, #642).
+/// Shorter terms, synthetic projection aliases (`_search`), and tables
+/// without an FTS5 index stay on `LIKE ... ESCAPE '\'`.
+fn rewrite_search_fts<'s>(
+    connection: &Connection,
+    sql: &'s str,
+    mut args: Vec<SqlValue>,
+) -> (Cow<'s, str>, Vec<SqlValue>) {
+    if !sql.contains("search_text") || !sql.contains(" LIKE ?") {
+        return (Cow::Borrowed(sql), args);
+    }
+    let bytes = sql.as_bytes();
+    let mut checked = HashMap::<String, bool>::new();
+    let mut out = String::new();
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            i = skip_single_quoted(bytes, i);
+            continue;
+        }
+        let Some((raw_table, table_name, after_table)) = read_table_ident(sql, i) else {
+            i += 1;
+            continue;
+        };
+        let Some((param_num, after_clause)) = read_search_like_clause(sql, after_table) else {
+            i = after_table;
+            continue;
+        };
+        if let Some(replacement) = try_fts_replacement(
+            connection,
+            sql,
+            raw_table,
+            &table_name,
+            param_num,
+            &mut args,
+            &mut checked,
+        ) {
+            if out.is_empty() {
+                out.reserve(sql.len() + 64);
+            }
+            out.push_str(&sql[last..i]);
+            out.push_str(&replacement);
+            last = after_clause;
+        }
+        i = after_clause;
+    }
+    if out.is_empty() {
+        return (Cow::Borrowed(sql), args);
+    }
+    out.push_str(&sql[last..]);
+    (Cow::Owned(out), args)
+}
+
+fn try_fts_replacement(
+    connection: &Connection,
+    sql: &str,
+    raw_table: &str,
+    table_name: &str,
+    param_num: usize,
+    args: &mut Vec<SqlValue>,
+    checked: &mut HashMap<String, bool>,
+) -> Option<String> {
+    if table_name.is_empty() || table_name == "_search" || param_num == 0 || param_num > args.len()
+    {
+        return None;
+    }
+    let SqlValue::Text(pattern) = &args[param_num - 1] else {
+        return None;
+    };
+    let term = unescape_like_pattern(pattern)?;
+    let fts_query = fts_trigram_query(&term)?;
+    let fts_name = search_text_fts_table(table_name);
+    let exists = *checked
+        .entry(fts_name.clone())
+        .or_insert_with(|| has_fts_table(connection, &fts_name));
+    if !exists {
+        return None;
+    }
+    let bind_num = if count_param_refs(sql, param_num) == 1 {
+        args[param_num - 1] = SqlValue::Text(fts_query);
+        param_num
+    } else {
+        args.push(SqlValue::Text(fts_query));
+        args.len()
+    };
+    let quoted_fts = format!("\"{}\"", fts_name.replace('"', "\"\""));
+    Some(format!(
+        "{raw_table}.rowid IN (SELECT rowid FROM {quoted_fts} WHERE {quoted_fts} MATCH ?{bind_num})"
+    ))
+}
+
+fn has_fts_table(connection: &Connection, fts_name: &str) -> bool {
+    let Ok(mut stmt) =
+        connection.prepare_cached("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1")
+    else {
+        return false;
+    };
+    stmt.exists([fts_name]).unwrap_or(false)
+}
+
+fn skip_single_quoted(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'\'' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b == b'_' || b == b'$' || b.is_ascii_alphanumeric()
+}
+
+fn read_quoted_ident(sql: &str, i: usize) -> Option<(&str, String, usize)> {
+    let bytes = sql.as_bytes();
+    let mut name = String::new();
+    let mut j = i + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            if j + 1 < bytes.len() && bytes[j + 1] == b'"' {
+                name.push('"');
+                j += 2;
+                continue;
+            }
+            return (!name.is_empty()).then_some((&sql[i..=j], name, j + 1));
+        }
+        let ch = sql[j..].chars().next()?;
+        name.push(ch);
+        j += ch.len_utf8();
+    }
+    None
+}
+
+fn read_table_ident(sql: &str, i: usize) -> Option<(&str, String, usize)> {
+    let bytes = sql.as_bytes();
+    let blocked =
+        i > 0 && (bytes[i - 1] == b'.' || bytes[i - 1] == b'"' || is_ident_byte(bytes[i - 1]));
+    if bytes[i] == b'"' {
+        let (raw, name, end) = read_quoted_ident(sql, i)?;
+        if blocked {
+            return Some((raw, String::new(), end));
+        }
+        return Some((raw, name, end));
+    }
+    if blocked || !(bytes[i] == b'_' || bytes[i].is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() && is_ident_byte(bytes[j]) {
+        j += 1;
+    }
+    let ident = &sql[i..j];
+    Some((ident, ident.to_owned(), j))
+}
+
+fn read_search_like_clause(sql: &str, pos: usize) -> Option<(usize, usize)> {
+    let rest = &sql[pos..];
+    let after_prefix = if let Some(r) = rest.strip_prefix(".search_text LIKE ?") {
+        pos + (rest.len() - r.len())
+    } else {
+        let r = rest.strip_prefix(".\"search_text\" LIKE ?")?;
+        pos + (rest.len() - r.len())
+    };
+    let bytes = sql.as_bytes();
+    let mut p = after_prefix;
+    while p < bytes.len() && bytes[p].is_ascii_digit() {
+        p += 1;
+    }
+    if p == after_prefix {
+        return None;
+    }
+    let param_num: usize = sql[after_prefix..p].parse().ok()?;
+    let suffix = " ESCAPE '\\'";
+    if !sql[p..].starts_with(suffix) {
+        return None;
+    }
+    Some((param_num, p + suffix.len()))
+}
+
+fn count_param_refs(sql: &str, param_num: usize) -> usize {
+    let needle = format!("?{param_num}");
+    let bytes = sql.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            i = skip_single_quoted(bytes, i);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            if let Some((_, _, end)) = read_quoted_ident(sql, i) {
+                i = end;
+                continue;
+            }
+        }
+        if bytes[i..].starts_with(needle.as_bytes()) {
+            let after = i + needle.len();
+            if after == bytes.len() || !bytes[after].is_ascii_digit() {
+                count += 1;
+                i = after;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count
 }
 
 #[cfg(test)]
@@ -2093,5 +2324,243 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(dup, Error::Invalid(_)), "{dup:?}");
+    }
+
+    fn fts5_search_fixture() -> (Connection, Definition) {
+        let mut value: Value = serde_json::from_str(NOTE).unwrap();
+        value["tables"][0]["search"] = Value::from("note.search_text");
+        value["tables"][0]["columns"] = serde_json::json!([
+            {"name": "id", "column": "id", "field": "id", "qualified": "note.id", "key": true, "required": true},
+            {"name": "title", "column": "title", "field": "title", "qualified": "note.title", "required": true},
+            {"name": "tag", "column": "tag", "field": "tag", "qualified": "note.tag", "required": true}
+        ]);
+        value["tables"][0]["statements"]["columns"] = Value::from(r#""id", "title", "tag""#);
+        value["tables"][0]["statements"]["qualifiedColumns"] =
+            Value::from(r#""note"."id", "note"."title", "note"."tag""#);
+        value["tables"][0]["statements"]["getOne"] =
+            Value::from(r#"SELECT "id", "title", "tag" FROM note WHERE id = ?1"#);
+        value["tables"][0]["statements"]["returning"] =
+            Value::from(r#" RETURNING "id", "title", "tag""#);
+        value["tables"][0]["statements"]["deleteMany"] = Value::from("DELETE FROM note%s");
+        value["tables"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "NoteView",
+            "table": "note_view",
+            "key": "id",
+            "search": "note.search_text",
+            "searchProbe": "note_view.id IN (SELECT note.id FROM note%s)",
+            "columns": [
+                {"name": "id", "column": "id", "field": "id", "qualified": "note_view.id", "key": true, "required": true},
+                {"name": "title", "column": "title", "field": "title", "qualified": "note_view.title", "required": true},
+                {"name": "tag", "column": "tag", "field": "tag", "qualified": "note_view.tag", "required": true}
+            ],
+            "statements": {
+                "columns": "\"id\", \"title\", \"tag\"",
+                "qualifiedColumns": "\"note_view\".\"id\", \"note_view\".\"title\", \"note_view\".\"tag\"",
+                "findMany": "SELECT %s FROM note_view%s%s%s",
+                "count": "SELECT COUNT(*) FROM note_view%s"
+            }
+        }));
+        value["tables"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "CollapsedView",
+            "table": "note_view",
+            "key": "id",
+            "search": "_search.search_text",
+            "searchProbe": "note_view.id IN (SELECT _search._key FROM (SELECT base.id AS _key, COALESCE(base.search_text, '') AS search_text FROM note AS base) AS _search%s)",
+            "columns": [
+                {"name": "id", "column": "id", "field": "id", "qualified": "note_view.id", "key": true, "required": true},
+                {"name": "title", "column": "title", "field": "title", "qualified": "note_view.title", "required": true},
+                {"name": "tag", "column": "tag", "field": "tag", "qualified": "note_view.tag", "required": true}
+            ],
+            "statements": {
+                "columns": "\"id\", \"title\", \"tag\"",
+                "qualifiedColumns": "\"note_view\".\"id\", \"note_view\".\"title\", \"note_view\".\"tag\"",
+                "findMany": "SELECT %s FROM note_view%s%s%s",
+                "count": "SELECT COUNT(*) FROM note_view%s"
+            }
+        }));
+        let definition = Definition::parse(&value.to_string()).unwrap();
+
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE \"note\" (\
+                    \"id\" TEXT PRIMARY KEY, \
+                    \"title\" TEXT NOT NULL, \
+                    \"tag\" TEXT NOT NULL, \
+                    \"search_text\" TEXT GENERATED ALWAYS AS (COALESCE(\"title\", '')) VIRTUAL\
+                 ); \
+                 CREATE VIRTUAL TABLE \"note_search_fts\" USING fts5(search_text, content='note', content_rowid='rowid', tokenize='trigram'); \
+                 CREATE TRIGGER \"note_search_fts_insert\" AFTER INSERT ON \"note\" FOR EACH ROW BEGIN \
+                    INSERT INTO \"note_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\"); \
+                 END; \
+                 CREATE TRIGGER \"note_search_fts_update\" AFTER UPDATE ON \"note\" FOR EACH ROW \
+                 WHEN OLD.\"search_text\" IS NOT NEW.\"search_text\" OR OLD.rowid IS NOT NEW.rowid BEGIN \
+                    INSERT INTO \"note_search_fts\" (\"note_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\"); \
+                    INSERT INTO \"note_search_fts\" (rowid, search_text) VALUES (NEW.rowid, NEW.\"search_text\"); \
+                 END; \
+                 CREATE TRIGGER \"note_search_fts_delete\" AFTER DELETE ON \"note\" FOR EACH ROW BEGIN \
+                    INSERT INTO \"note_search_fts\" (\"note_search_fts\", rowid, search_text) VALUES ('delete', OLD.rowid, OLD.\"search_text\"); \
+                 END; \
+                 CREATE VIEW \"note_view\" AS SELECT \"id\", \"title\", \"tag\" FROM \"note\";",
+            )
+            .unwrap();
+        (connection, definition)
+    }
+
+    fn assert_fts5_query_plan(connection: &Connection) {
+        let base_sql = r#"SELECT "note"."id" FROM note WHERE note.search_text LIKE ?1 ESCAPE '\'"#;
+        let (rewritten, r_args) =
+            rewrite_search_fts(connection, base_sql, vec![SqlValue::Text("%anvil%".into())]);
+        assert!(rewritten.contains("note_search_fts"), "{rewritten}");
+        assert!(rewritten.contains("MATCH ?1"), "{rewritten}");
+        let mut plan_stmt = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {rewritten}"))
+            .unwrap();
+        let plan_lines: Vec<String> = plan_stmt
+            .query_map(params_from_iter(r_args), |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let plan_text = plan_lines.join("\n");
+        assert!(
+            plan_text.contains("note_search_fts VIRTUAL TABLE INDEX"),
+            "expected FTS5 index in EXPLAIN QUERY PLAN:\n{plan_text}"
+        );
+        assert!(
+            plan_text.contains("SEARCH note USING INTEGER PRIMARY KEY"),
+            "expected rowid lookup in EXPLAIN QUERY PLAN:\n{plan_text}"
+        );
+
+        let (short_sql, _) =
+            rewrite_search_fts(connection, base_sql, vec![SqlValue::Text("%go%".into())]);
+        assert_eq!(short_sql.as_ref(), base_sql);
+    }
+
+    #[test]
+    fn search_text_uses_fts5_trigram_with_short_term_fallback_and_trigger_sync() {
+        let (connection, definition) = fts5_search_fixture();
+        let orm = Repositories::new(&connection, &definition).unwrap();
+        let notes = orm.table("Note").unwrap();
+        let seed = [
+            ("n1", "Red Anvil", "tool"),
+            ("n2", "Blue Hammer", "tool"),
+            (
+                "n3",
+                r#"50%_off\ "quote" AND OR -dash foo*bar a:b"#,
+                "promo",
+            ),
+            ("n4", "500 off axb go", "misc"),
+            (
+                "n5",
+                "\u{1f528}\u{1f528}\u{1f528} \u{1f44d}\u{1f3fd} \u{8d64}\u{3044}\u{5e8a}",
+                "uni",
+            ),
+        ];
+        for (id, title, tag) in seed {
+            let mut input = Values::new();
+            input.insert("id".to_owned(), Value::from(id));
+            input.insert("title".to_owned(), Value::from(title));
+            input.insert("tag".to_owned(), Value::from(tag));
+            notes.create_one(&input).unwrap();
+        }
+
+        assert_fts5_query_plan(&connection);
+
+        let ids = |q: &str| -> Vec<String> {
+            let filter = serde_json::json!({"searchText": q});
+            let found = notes
+                .find_many(filter.as_object(), &FindOptions::default())
+                .unwrap();
+            assert_eq!(found.total, Some(found.rows.len() as u64));
+            let mut out: Vec<String> = found
+                .rows
+                .into_iter()
+                .map(|r| r["id"].as_str().unwrap().to_owned())
+                .collect();
+            out.sort();
+            out
+        };
+
+        let cases: &[(&str, &[&str])] = &[
+            ("anvil", &["n1"]),
+            ("ANVIL red", &["n1"]),
+            ("go", &["n4"]),
+            ("a", &["n1", "n2", "n3", "n4"]),
+            ("OR", &["n3"]),
+            ("AND", &["n3"]),
+            ("50%", &["n3"]),
+            ("a_b", &[]),
+            (r"50%_off\", &["n3"]),
+            ("\"quote\"", &["n3"]),
+            ("-dash", &["n3"]),
+            ("foo*bar", &["n3"]),
+            ("a:b", &["n3"]),
+            ("go 500", &["n4"]),
+            ("\u{1f528}\u{1f528}", &["n5"]),
+            ("\u{1f528}\u{1f528}\u{1f528}", &["n5"]),
+            ("\u{1f44d}\u{1f3fd}", &["n5"]),
+            ("\u{8d64}\u{3044}\u{5e8a}", &["n5"]),
+        ];
+        for (query, want) in cases {
+            let expected: Vec<String> = want.iter().map(|s| (*s).to_owned()).collect();
+            assert_eq!(ids(query), expected, "query={query:?}");
+        }
+
+        // Projection searchProbe works with FTS5 on source table and collapsed _search LIKE.
+        let note_view = orm.table("NoteView").unwrap();
+        let collapsed_view = orm.table("CollapsedView").unwrap();
+        let f_anvil = serde_json::json!({"searchText": "anvil"});
+        let f_go = serde_json::json!({"searchText": "go"});
+        assert_eq!(
+            note_view
+                .find_many(f_anvil.as_object(), &FindOptions::default())
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        assert_eq!(
+            note_view
+                .find_many(f_go.as_object(), &FindOptions::default())
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        assert_eq!(
+            collapsed_view
+                .find_many(f_anvil.as_object(), &FindOptions::default())
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+
+        // Trigger sync on update (search field & non-search field) and delete + integrity-check.
+        let mut upd = Values::new();
+        upd.insert("title".to_owned(), Value::from("Green Wrench"));
+        notes
+            .update_one(&Value::from("n1"), &upd, &WriteOptions::default())
+            .unwrap();
+        assert!(ids("anvil").is_empty());
+        assert_eq!(ids("wrench"), vec!["n1"]);
+
+        let mut tag_upd = Values::new();
+        tag_upd.insert("tag".to_owned(), Value::from("updated"));
+        notes
+            .update_one(&Value::from("n1"), &tag_upd, &WriteOptions::default())
+            .unwrap();
+        assert_eq!(ids("wrench"), vec!["n1"]);
+
+        notes
+            .delete_one(&Value::from("n2"), &WriteOptions::default())
+            .unwrap();
+        assert!(ids("hammer").is_empty());
+
+        connection
+            .execute_batch(
+                r#"INSERT INTO "note_search_fts" ("note_search_fts") VALUES ('integrity-check');"#,
+            )
+            .unwrap();
     }
 }

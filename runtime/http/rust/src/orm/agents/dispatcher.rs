@@ -236,6 +236,10 @@ pub struct AgentRunRequest {
     /// The party's active grant, whose target is the run's scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
+    /// The channel kind an inbound message came on (`sms`, `email`), carried
+    /// onto the run's input and behavior caller (`via`) when its tools run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The run a watch, a retry, a follow-up or an approved start is of,
     /// its key in base62 as the repositories write it, whatever form the
     /// queue's column read in.
@@ -277,6 +281,7 @@ impl From<RunRequest> for AgentRunRequest {
             party: Some(RowRef::new(request.party.table, request.party.key)),
             message: Some(Value::String(request.message)),
             grant: Some(request.grant),
+            channel: request.channel,
             input: (!input.is_empty()).then_some(input),
             ..Self::default()
         }
@@ -1185,18 +1190,23 @@ impl Agents {
 
     /// The repositories of `tx` acting as `principal`: its reads and writes
     /// keep to its reach, and its behaviors' commands run with its
-    /// permissions.
+    /// permissions and, when set, the inbound channel (`via`) it came over.
     #[cfg(feature = "server")]
     pub(super) fn as_principal<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
         principal: &Principal,
+        channel: Option<&str>,
     ) -> Result<StoreRepositories<'c, PoolTransaction<'t>>> {
+        let mut caller = Caller::of(Some(principal));
+        if let Some(channel) = channel.filter(|c| !c.is_empty()) {
+            caller.channel = Some(channel.to_owned());
+        }
         let mut repositories = tx
             .repositories(self.inner.definition)?
             .acting(acting(Some(principal)))
             .with_access(AccessCaller::of(Some(principal)))
-            .with_caller(Caller::of(Some(principal)));
+            .with_caller(caller);
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
         }
@@ -1887,6 +1897,9 @@ impl Agents {
         let mut input = request.input.clone().unwrap_or_default();
         if let Some(message) = request.message.as_ref().filter(|m| !m.is_null()) {
             input.insert("message".to_owned(), message.clone());
+        }
+        if let Some(channel) = request.channel.as_deref().filter(|c| !c.is_empty()) {
+            input.insert("channel".to_owned(), Value::String(channel.to_owned()));
         }
         let party = request.party.as_ref();
         obj(json!({
@@ -3946,7 +3959,7 @@ impl Agents {
         }
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
-        let repos = self.as_principal(tx.db(), principal)?;
+        let repos = self.as_principal(tx.db(), principal, None)?;
         let table = repos.table(&target.table)?;
         let found = table
             .find_one(

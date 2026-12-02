@@ -16,8 +16,9 @@ import (
 // table in SQLite's types, with its defaults in SQLite's forms. A unique
 // constraint keeps the name Postgres gives it and becomes a unique index of
 // that name. A @searchField's search_text column keeps its expression,
-// with each field quoted as SQLite quotes it, and loses the trigram index,
-// which SQLite has no operator class for (D27, amended). SQLite keeps no
+// with each field quoted as SQLite quotes it, and gets an FTS5 trigram
+// virtual table (<table_name>_search_fts) with sync triggers in place of
+// Postgres's pg_trgm GIN index (D62, #642). SQLite keeps no
 // comments, so the model has none. A table's @enqueueOnChange (D80) is a
 // trigger per write, which holds its insert. An @optimistic table's bump,
 // which a table whose fields are behaviors takes (D103), is an AFTER UPDATE
@@ -71,6 +72,10 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 
 	ns := newPGNamespace()
 	var errs []error
+	type searchTextTable struct {
+		name, origin string
+	}
+	var searchTextTables []searchTextTable
 	for i := range out.Tables {
 		table, err := entityTable(&out.Tables[i], ns)
 		if err != nil {
@@ -82,6 +87,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 			})
 			// SQLite's keywords are not Postgres's, so every field is quoted.
 			columnNamed(table, sqlgen.SearchTextColumn).Generated = sqlgen.SearchTextExprQuoted(fields, qs)
+			searchTextTables = append(searchTextTables, searchTextTable{name: table.Name, origin: out.Tables[i].OriginalName})
 		}
 		table.Queue = queueKeyOf(schema, &out.Tables[i])
 		errs = append(errs, sqliteTable(table))
@@ -237,6 +243,14 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		fts.Reads = resolveRawSQLReads(fts.Statements, nil, m.Tables)
 		m.RawSQL = append(m.RawSQL, fts)
 	}
+	slices.SortFunc(searchTextTables, func(a, b searchTextTable) int {
+		return strings.Compare(a.name, b.name)
+	})
+	for _, st := range searchTextTables {
+		fts := searchTextFTSPiece(st.name, st.origin)
+		fts.Reads = resolveRawSQLReads(fts.Statements, nil, m.Tables)
+		m.RawSQL = append(m.RawSQL, fts)
+	}
 	for _, s := range out.RoleSeeds {
 		m.Roles = append(m.Roles, modelRole(s, s.SQLiteInsertSQL(qs), s.SQLiteUpdateSQL(qs)))
 	}
@@ -262,6 +276,21 @@ const SearchFTSPiece = "search_index_fts"
 func searchFTSPiece(index string, fold bool) *RawSQL {
 	up, down := sqlgen.SearchFTS(index, qs, fold)
 	return &RawSQL{ID: SearchFTSPiece, Origin: ir.SearchIndexTypeName, Position: ir.RawSQLAfterIndexes, Statements: up, Down: down, Checksum: sqlutil.StatementsChecksum(up)}
+}
+
+// searchTextFTSPiece is a @searchField table's FTS5 trigram index on SQLite
+// (D62, #642): its external-content FTS5 virtual table, the triggers on the
+// table that keep it in sync, and an initial rebuild statement.
+func searchTextFTSPiece(table, origin string) *RawSQL {
+	up, down := sqlgen.SearchTextFTS(table, qs)
+	return &RawSQL{
+		ID:         sqlutil.SearchTextFTSTable(table),
+		Origin:     origin,
+		Position:   ir.RawSQLAfterIndexes,
+		Statements: up,
+		Down:       down,
+		Checksum:   sqlutil.StatementsChecksum(up),
+	}
 }
 
 // sqliteRefusals lists the features of a schema the SQLite dialect does

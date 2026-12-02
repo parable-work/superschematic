@@ -158,6 +158,101 @@ describe('createInbound', () => {
     });
     expect(res.outcome).toBe('ignored');
   });
+
+  test('carries the inbound message channel on party RunRequest (#713)', async () => {
+    const convs: Record<string, unknown>[] = [];
+    const msgs: Record<string, unknown>[] = [];
+    const enqueued: { sql: string; values: unknown[] }[] = [];
+    const repo = (name: string, extra: Record<string, unknown>, rows: Record<string, unknown>[]) => ({
+      def: { name, key: 'id', ...extra },
+      findOne: async () => rows[0] ?? null,
+      findMany: async () => ({ rows }),
+      createOne: async (input: Record<string, unknown>) => {
+        const row = { id: `${name}-${rows.length + 1}`, ...input };
+        rows.push(row);
+        return row;
+      },
+      updateOne: async (id: string, patch: Record<string, unknown>) => {
+        const row = rows.find(r => r.id === id) ?? { id };
+        Object.assign(row, patch);
+        return row;
+      },
+      updateMany: async () => 0,
+    });
+    const sysOrm: Record<string, unknown> = {
+      conversation: repo('Conversation', { conversations: 'conversations' }, convs),
+      message: repo('Message', { conversations: 'messages' }, msgs),
+      identity: repo('ChannelIdentity', { notifier: 'channelIdentities' }, []),
+      grant: repo('AccessGrant', { access: 'grants' }, [
+        { id: 'grant-1', holder: 'party-1', holderKind: 'party', targetType: 'Ticket', targetId: 'ticket-1', revokedAt: null, endsAt: null },
+      ]),
+      customer: repo('Customer', { party: { title: 'name' } }, [{ id: 'party-1', name: 'Ben' }]),
+    };
+    const orm = {
+      ...sysOrm,
+      asSystem: () => sysOrm,
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          ...sysOrm,
+          asSystem: () => sysOrm,
+          query: async (sqlOrConfig: string | { text: string; values?: unknown[] }, values: unknown[] = []) => {
+            if (typeof sqlOrConfig === 'object' && sqlOrConfig !== null) {
+              enqueued.push({ sql: sqlOrConfig.text, values: sqlOrConfig.values ?? [] });
+            } else {
+              enqueued.push({ sql: sqlOrConfig, values });
+            }
+            return { rows: [], rowCount: 1 };
+          },
+        }),
+    };
+    const runs = {
+      name: 'AgentRunRequest',
+      table: 'agent_run_request_queue',
+      retries: 3,
+      backoffSeconds: 10,
+      maxBackoffSeconds: 60,
+      leaseSeconds: 60,
+      retainSeconds: 0,
+      fields: [
+        { name: 'trigger', column: 'trigger' },
+        { name: 'party', column: 'party', json: true },
+        { name: 'message', column: 'message' },
+        { name: 'grant', column: 'grant' },
+        { name: 'channel', column: 'channel' },
+      ],
+      statements: {
+        insert: 'INSERT INTO agent_run_request_queue',
+        dueIn: 'now()',
+        expire: '',
+        claim: '',
+        complete: '',
+        fail: '',
+        extend: '',
+        release: '',
+        prune: '',
+        slot: '',
+        nextDue: '',
+      },
+    };
+    const inbound = createInbound({
+      orm,
+      runs: runs as never,
+      notifier: {
+        resolveSender: async () => [
+          { id: 'ci-1', kind: 'phone', address: '+15550100002', principalKind: 'party', principal: 'party-1', trust: 'verified' },
+        ],
+        reply: async () => ({ outcome: 'unmatched' }),
+      } as never,
+    });
+    const outcome = await inbound.receive({
+      channel: 'sms',
+      from: '+15550100002',
+      body: 'Running late, there by 4.',
+    });
+    expect(outcome.outcome).toBe('run');
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.values).toContain('sms');
+  });
 });
 
 describe('matchInboundAddress', () => {

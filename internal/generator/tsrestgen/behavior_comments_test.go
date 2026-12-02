@@ -78,7 +78,9 @@ func TestWriteAPIGoldenBehaviorComments(t *testing.T) {
 		}
 	}
 	slices.Sort(paths)
-	var want []string
+	want := []string{
+		"GET /api/ticket/{id}/comments/view",
+	}
 	for _, name := range []string{"delete-message", "edit", "follow", "get-message", "list-edits", "list-messages", "list-pinned", "list-reactions", "mark-read", "pin", "post", "purge", "react", "reopen", "resolve", "unpin", "unreact"} {
 		want = append(want, "POST /api/ticket/{id}/comments/"+name)
 	}

@@ -14,7 +14,6 @@ pub use client::{
 };
 pub use errors::{ApiProblem, ClientTooOld, SDKError};
 pub use runtime::{
-    EncryptedPayloadEnvelope, EncryptedRequestOptions, ForwardedUser, MultipartBody, PublicEncryptionKey,
-    RequestHook, RequestOptions, UploadFile,
+    ForwardedUser, MultipartBody, RequestHook, RequestOptions, UploadFile,
 };
 pub use sdk::FixtureSchedulesApiSdk;

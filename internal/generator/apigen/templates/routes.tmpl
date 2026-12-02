@@ -30,6 +30,9 @@ package {{ toPackageName .SchemaName }}
 {{- end }}
 
 import (
+{{- if .HasSubscribableEndpoints }}
+	"context"
+{{- end }}
 	"encoding/json"
 	"fmt"
 	gohttp "net/http"
@@ -84,6 +87,9 @@ import (
 	runtimerouting "{{ $.Naming.HTTPRuntimeGoModule }}/routing"
 {{- if .HasServiceCallers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
+{{- end }}
+{{- if .HasSubscribableEndpoints }}
+	runtimesubscribe "{{ $.Naming.HTTPRuntimeGoModule }}/subscribe"
 {{- end }}
 {{- range .RawBodyCheckImports }}
 	{{ .Name }} "{{ .Path }}"
@@ -291,6 +297,12 @@ type Config struct {
 	// held to (D158); and the tools it serves beside its routes' (mcp.go).
 	MCP MCPOptions
 {{- end }}
+{{- if .HasSubscribableEndpoints }}
+
+	// Subscriptions is the shared SSE subscription hub for @subscribable GET
+	// operations (#696). Optional: nil creates an in-process hub for this router.
+	Subscriptions runtimesubscribe.Hub
+{{- end }}
 
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
@@ -460,6 +472,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
+{{- if .HasSubscribableEndpoints }}
+	if cfg.Subscriptions == nil {
+		cfg.Subscriptions = runtimesubscribe.NewHub()
+	}
+{{- end }}
 
 	openAPIVersion := cfg.OpenAPIVersion
 	if openAPIVersion == "" {
@@ -635,7 +652,11 @@ func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.
 				runtimeidempotency.Middleware(runtimeidempotency.Options{Store: cfg.IdempotencyStore, Operation: {{ printf "%q" .IdempotencyOperation }}, TTL: {{ .IdempotencyTTLSeconds }} * time.Second, Required: {{ .Idempotent.Required }}{{ if .Timeout }}, InFlight: {{ .Timeout }} * time.Second{{ end }}, Principal: runtimeidempotency.CallerPrincipal}),
 				{{- end }}
 				{{- if .Timeout }}
+				{{- if .Subscribable }}
+				runtimesubscribe.SkipOnEventStream(runtimemiddleware.Timeout({{ .Timeout }}*time.Second, LoggerFromContext)),
+				{{- else }}
 				runtimemiddleware.Timeout({{ .Timeout }}*time.Second, LoggerFromContext),
+				{{- end }}
 				{{- end }}
 			},
 			{{- end }}
@@ -676,14 +697,14 @@ func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.
 {{- /* routeHandler is a route's handler: the identity runtime's for a user model operation (D50), the handler factory over the ORM for a behavior operation (D103) and for a table operation (D106), behind the check for a caller when its route requires one no step of its API's checks, and the handler factory over the implementation for every other. Its data is route $ <endpoint>. */ -}}
 {{- define "routeHandler" }}
 {{- if .IdentityOperation }}identityHandler(cfg.Identity, {{ printf "%q" .IdentityOperation }})
-{{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB)
-{{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB))
-{{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB)
-{{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}})
-{{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}})
-{{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB})
-{{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound})
-{{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }})
+{{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }}))
+{{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- end }}
 {{- end }}
 
@@ -885,6 +906,10 @@ var {{ .VarName }} = {{ .Literal }}
 // table as a whole (D104), through the ORM of {{ .Database }}, which runs it
 // through the behaviors' core as a command without a row in a transaction:
 // no implementation method serves it.
+{{- else if .View }}
+// It reads {{ .Type }}'s {{ .Use }} per-reader view, {{ behaviorArticle .Behavior }} (#713),
+// through the ORM of {{ .Database }}, which runs it through the behaviors' core
+// as the caller: no implementation method serves it.
 {{- else }}
 // It runs {{ .Type }}'s {{ .Use }} {{ .Operation }}, {{ behaviorArticle .Behavior }} (D103), through the
 // ORM of {{ .Database }}, which runs it through the behaviors' core in a
@@ -920,17 +945,17 @@ var {{ .VarName }} = {{ .Literal }}
 // method of triage.go that serves it: no implementation method serves it.
 {{- end }}
 {{- if or .BehaviorOperation .ServedTable }}
-func create{{ .HandlerName }}(db orm.DatabaseInterface) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
-func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .RowFeatureOperation }}
-func create{{ .HandlerName }}(impl *{{ .RowFeatureRoutes }}) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(impl *{{ .RowFeatureRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .AccessGrantsOperation }}
-func create{{ .HandlerName }}(impl *accessGrantRoutes) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(impl *accessGrantRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .TriageOperation }}
-func create{{ .HandlerName }}(impl *triageRoutes) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(impl *triageRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else }}
-func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- end }}
 	{{- /* The predicates below mirror the MatchString call sites further down so we never emit an orphan regex declaration (Go error: "declared and not used"). */ -}}
 	{{- range .ArgQueryParams }}
@@ -1861,12 +1886,94 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation) goht
 			RespondAppError(w, {{ appErrorContext }}logger, err)
 			return
 		}
+{{- if .Subscribable }}
+
+		if runtimesubscribe.AcceptsEventStream(r.Header) {
+			pathParams := map[string]string{
+{{- range .PathParams }}
+				{{ printf "%q" .Name }}: {{ .GoName }}Str,
+{{- end }}
+			}
+			serveSubscribable(
+				w,
+				r,
+				sub,
+				subscribable{{ .HandlerName }}Config,
+				pathParams,
+				func(subCtx context.Context, subReq *gohttp.Request) (any, error) {
+					_ = subReq
+{{- if .BehaviorOperation }}
+					var result {{ .BehaviorResultGoType }}
+{{- if .BehaviorOperation.View }}
+					if err := {{ .BehaviorRunner }}(subCtx, db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, &result); err != nil {
+{{- else }}
+					if err := {{ .BehaviorRunner }}(subCtx, db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, {{ if .HasInput }}input{{ else }}nil{{ end }}, &result); err != nil {
+{{- end }}
+						return nil, err
+					}
+{{- if .OutputIsArray }}
+					if result == nil {
+						return []any{}, nil
+					}
+{{- end }}
+					return result, nil
+{{- else }}
+{{- if .ServedTable }}
+					result, err := {{ .TableFunc }}(subCtx, db{{- range .PathParams }}, {{ .GoName }}{{- end }}{{- range .ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if .Filter }}, filters{{- end }}{{- if .HasInput }}, &input, rawInput{{- end }}{{- if .Page }}, page{{- end }})
+					if err != nil {
+						return nil, err
+					}
+{{- else }}
+					result, err := impl.{{ .ShortImplName }}({{ if $.Deps.Database }}callerContext(subCtx){{ else }}subCtx{{ end }}{{- range .PathParams }}, {{ .GoName }}{{- end }}{{- range .ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if .Filter }}, filters{{- end }}{{- if .HasInput }}, &input{{- else if .ScalarArgs }}{{- range .ScalarArgs }}{{- if eq $endpointMethod "GET" }}, {{ .GoName }}{{- else }}, requestBody.{{ .GoName }}{{- end }}{{- end }}{{- end }}{{- if .HasFileUpload }}, files{{- end }}{{- if .Page }}, page{{- end }}{{- with .UnpagedSort }}, {{ .Param }}{{- end }})
+					if err != nil {
+						return nil, err
+					}
+{{- end }}
+{{- if and .Page .Page.Sort }}
+					if result, err = paging.Bind(result, page); err != nil {
+						return nil, err
+					}
+{{- end }}
+{{- if and .OutputType .OutputIsArrayOfArrays }}
+					for i, row := range result {
+						if row == nil {
+							result[i] = []{{ .OutputGoType }}{}
+						}
+					}
+{{- end }}
+{{- if .OutputIsMap }}
+					if result == nil {
+						result = {{ .GoResultType }}{}
+					}
+{{- else if and .OutputIsArray (not .Page) }}
+					if result == nil {
+						return []any{}, nil
+					}
+{{- end }}
+					return result, nil
+{{- end }}
+				},
+{{- if .BehaviorOperation }}
+				respondBehaviorError,
+{{- else if .ServedTable }}
+				respondTableError,
+{{- else }}
+				respondSubscribableAppError,
+{{- end }}
+			)
+			return
+		}
+{{- end }}
 
 		{{- if .BehaviorOperation }}
 
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result {{ .BehaviorResultGoType }}
+		{{- if .BehaviorOperation.View }}
+		if err := {{ .BehaviorRunner }}(r.Context(), db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, &result); err != nil {
+		{{- else }}
 		if err := {{ .BehaviorRunner }}(r.Context(), db.{{ .BehaviorRepositoryCall }}{{- range .PathParams }}, {{ .GoName }}{{- end }}, {{ if .HasInput }}input{{ else }}nil{{ end }}, &result); err != nil {
+		{{- end }}
 			respondBehaviorError(w, r, err)
 			return
 		}

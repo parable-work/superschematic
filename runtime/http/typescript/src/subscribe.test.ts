@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import type { Principal } from './auth.js';
@@ -5,9 +8,11 @@ import { currentCaller } from './caller.js';
 import { mountOperation, type RouterRuntimeOptions } from './hono.js';
 import type { OperationSpec } from './operation.js';
 import { createPostgresSubscriptionListener, type PostgresListenClient } from './postgres.js';
+import { extractSqliteDmlTables, openSqlite } from './sqlite.js';
 import {
   SUBSCRIPTION_NOTIFY_CHANNEL,
   acceptsEventStream,
+  attachSqliteSubscriptions,
   canonicalJson,
   createSubscriptionHub,
   hashResult,
@@ -607,5 +612,89 @@ describe('createPostgresSubscriptionListener', () => {
 
     await listener.close();
     expect(clients[1]!.ended).toBe(true);
+  });
+});
+
+describe('SQLite in-process subscriptions', () => {
+  test('extractSqliteDmlTables parses INSERT, UPDATE, DELETE, and quoted identifiers', () => {
+    expect(extractSqliteDmlTables('INSERT INTO "order" (id) VALUES (?)')).toEqual(['order']);
+    expect(extractSqliteDmlTables('UPDATE main.ticket SET status = ? WHERE id = ?')).toEqual(['ticket']);
+    expect(extractSqliteDmlTables('DELETE FROM `line_item` WHERE id = ?')).toEqual(['line_item']);
+    expect(extractSqliteDmlTables('REPLACE INTO [session] (id) VALUES (?)')).toEqual(['session']);
+    expect(extractSqliteDmlTables('SELECT * FROM "order"')).toEqual([]);
+  });
+
+  test('openSqlite onCommit and attachSqliteSubscriptions drive live SSE and ignore rollbacks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'superschematic-sqlite-sub-'));
+    const db = openSqlite(join(dir, 'app.sqlite'));
+    const hub = createSubscriptionHub();
+    const detach = attachSqliteSubscriptions(db, hub);
+    try {
+      await db.exec('CREATE TABLE "order" (id TEXT PRIMARY KEY, status TEXT NOT NULL)');
+      await db.prepare('INSERT INTO "order" (id, status) VALUES (?, ?)').bind('ord-1', 'pending').run();
+
+      const app = new Hono();
+      const spec = makeSpec(
+        {
+          watches: [{ table: 'Order', sqlTable: 'order', key: 'id' }],
+          maxStreamsPerCaller: 4,
+          minIntervalMs: 10,
+          maxLifetimeSeconds: 30,
+        },
+        {
+          path: '/api/orders/{id}',
+          pathParams: [{ name: 'id', kind: 'string', required: true }],
+          auth: { public: true, required: false, permissions: [] },
+        }
+      );
+      const options: RouterRuntimeOptions = { subscriptions: hub };
+      mountOperation(
+        app,
+        spec,
+        async (ctx, req) => {
+          const row = await db
+            .prepare('SELECT id, status FROM "order" WHERE id = ?')
+            .bind(String(req.path.id ?? ctx.pathParams.id))
+            .first<{ id: string; status: string }>();
+          return row;
+        },
+        options
+      );
+
+      const response = await app.fetch(
+        new Request('http://localhost/api/orders/ord-1', {
+          headers: { Accept: 'text/event-stream' },
+        })
+      );
+      expect(response.status).toBe(200);
+      const reader = new SseReader(response);
+
+      const first = await reader.next();
+      expect(first?.event).toBe('data');
+      expect(JSON.parse(first!.data)).toEqual({ id: 'ord-1', status: 'pending' });
+
+      // Rolled-back transaction must NOT notify subscribers.
+      await db.exec('BEGIN IMMEDIATE');
+      await db.prepare('UPDATE "order" SET status = ? WHERE id = ?').bind('aborted', 'ord-1').run();
+      await db.exec('ROLLBACK');
+
+      // Committed transaction notifies matching watch and emits updated frame.
+      await db.batch([
+        db.prepare('UPDATE "order" SET status = ? WHERE id = ?').bind('shipped', 'ord-1'),
+      ]);
+      const second = await reader.next();
+      expect(second?.event).toBe('data');
+      expect(JSON.parse(second!.data)).toEqual({ id: 'ord-1', status: 'shipped' });
+
+      hub.close();
+      const closed = await reader.next();
+      expect(closed?.event).toBe('reconnect');
+      await reader.close();
+    } finally {
+      detach();
+      hub.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

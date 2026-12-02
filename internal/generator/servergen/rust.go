@@ -612,6 +612,11 @@ type RustAPI struct {
 	// carry (D143); empty for an API whose config does not say
 	// clientVersions.
 	MinClientVersions string
+
+	// Subscriptions is the variable name of the shared SubscriptionHub passed
+	// via RouterOptions.subscriptions when this API has @subscribable GET
+	// endpoints (#696).
+	Subscriptions string
 }
 
 // RustCall is a client in an API's Deps.
@@ -730,6 +735,9 @@ func (a *RustAPI) RouterOptionsLet() string {
 		}
 		fields = append(fields, field)
 	}
+	if a.Subscriptions != "" {
+		fields = append(fields, indent+indent+"subscriptions: "+a.Subscriptions+".clone(),")
+	}
 	return indent + "let " + a.RouterOptions + " = " + a.Alias + "::RouterOptions {\n" + strings.Join(fields, "\n") + "\n" + indent + indent + ".." + a.Alias + "::RouterOptions::default()\n" + indent + "};"
 }
 
@@ -768,6 +776,12 @@ type RustDatabase struct {
 	// database's descriptor, which every API over it holds alike.
 	Store    string
 	StoreAPI string
+
+	// SubscriptionsHub and SubscriptionsListener hold the shared
+	// SubscriptionHub and its Postgres LISTEN / SQLite commit bridge when an
+	// API on this database has @subscribable GET operations (#696).
+	SubscriptionsHub      string
+	SubscriptionsListener string
 }
 
 // RustClient is an SDK client of an API called, built once for every API
@@ -813,6 +827,14 @@ type RustDocker struct {
 	// Image is what the stack adds to the image, nil when it adds
 	// nothing (D144).
 	Image *Image
+
+	// TopcoatAssets is true for a Rust app whose crate depends on topcoat
+	// directly or through a path dependency (#654): Dockerfile.rs.tmpl then
+	// installs topcoat-cli at TopcoatCLIVersion, runs `topcoat asset bundle`
+	// against the built release binary, and copies the resulting /assets
+	// directory beside /<Binary> so AssetBundle::load finds it at runtime.
+	TopcoatAssets     bool
+	TopcoatCLIVersion string
 }
 
 // rustBinaryName is the shape of a binary's name cargo builds, which the
@@ -1262,6 +1284,17 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
 		}
+		if o.HasSubscribableEndpoints() && !background && s.App == nil && api.Database != nil {
+			if api.Database.SubscriptionsHub == "" {
+				dbStem := rustStem(api.Database.Service)
+				api.Database.SubscriptionsHub = taken.take(dbStem + "_subscriptions")
+				api.Database.SubscriptionsListener = taken.take(dbStem + "_subscription_listener")
+			}
+			api.Subscriptions = api.Database.SubscriptionsHub
+			if api.RouterOptions == "" {
+				api.RouterOptions = taken.take(stem + "_router_options")
+			}
+		}
 		if api.WrapsIdentity() {
 			api.IdentityAuthenticator = taken.take(stem + "_authenticator")
 		}
@@ -1644,10 +1677,99 @@ func planRustDocker(in RustInput, s *RustServer, dir string) (*RustDocker, strin
 			return nil, why, err
 		}
 		d.Include = append(d.Include, crates...)
+		usesTopcoat, err := appUsesTopcoat(in, s)
+		if err != nil {
+			return nil, "", err
+		}
+		if usesTopcoat {
+			d.TopcoatAssets = true
+			d.TopcoatCLIVersion = TopcoatCLIVersion
+		}
 	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
 	return d, "", nil
+}
+
+// appUsesTopcoat reports whether an app crate, or any crate it reaches by
+// path through its mirror's re-based dependencies, depends on the `topcoat`
+// package (#654).
+func appUsesTopcoat(in RustInput, s *RustServer) (bool, error) {
+	if s.App == nil || in.App == nil || in.App.Implementation.Manifest == nil {
+		return false, nil
+	}
+	var rootDoc map[string]any
+	if _, err := toml.Decode(string(in.App.Implementation.Manifest), &rootDoc); err != nil {
+		return false, nil
+	}
+	if manifestDependsOnPackage(rootDoc, "topcoat") {
+		return true, nil
+	}
+	var mirror *RustMirror
+	for _, m := range s.Mirrors {
+		if m.App != "" {
+			mirror = m
+			break
+		}
+	}
+	if mirror == nil {
+		return false, nil
+	}
+	queue, err := mirror.pathDependencies(in.App.Implementation.Manifest)
+	if err != nil {
+		return false, err
+	}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		data, err := os.ReadFile(filepath.Join(dir, RustManifestFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		var doc map[string]any
+		if _, err := toml.Decode(string(data), &doc); err != nil {
+			return false, fmt.Errorf("the crate at %s, which %s reaches by path: Cargo.toml: %w", dir, mirror.what(), err)
+		}
+		if manifestDependsOnPackage(doc, "topcoat") {
+			return true, nil
+		}
+		for _, dep := range pathDependencies(doc) {
+			p := filepath.FromSlash(dep.path)
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			queue = append(queue, filepath.Clean(p))
+		}
+	}
+	return false, nil
+}
+
+// manifestDependsOnPackage reports whether doc declares a normal or build
+// dependency on the Cargo package named target (directly or renamed via
+// `package = "..."`).
+func manifestDependsOnPackage(doc map[string]any, target string) bool {
+	for _, deps := range buildDependencyTables(doc) {
+		for name, spec := range deps {
+			pkg := ""
+			if s, ok := spec.(map[string]any); ok {
+				pkg, _ = s["package"].(string)
+			}
+			if pkg == "" {
+				pkg, _, _ = strings.Cut(name, ":")
+			}
+			if pkg == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // appDockerIncludes are the crates an app's image reads that the context
@@ -1836,10 +1958,28 @@ func (s *RustServer) AnyCORS() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.CORS != "" })
 }
 
+// HasPostgresSubscriptions reports whether any Postgres database in the server
+// wires a dedicated LISTEN subscription listener (#696).
+func (s *RustServer) HasPostgresSubscriptions() bool {
+	return slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.SubscriptionsHub != "" })
+}
+
+// HasSQLiteSubscriptions reports whether any SQLite file in the server wires
+// an in-process SQLite subscription bridge (#696).
+func (s *RustServer) HasSQLiteSubscriptions() bool {
+	return slices.ContainsFunc(s.Files, func(d *RustDatabase) bool { return d.SubscriptionsHub != "" })
+}
+
+// HasSubscriptions reports whether the server wires any SSE subscription hub.
+func (s *RustServer) HasSubscriptions() bool {
+	return s.HasPostgresSubscriptions() || s.HasSQLiteSubscriptions()
+}
+
 // Closes reports whether main.rs closes anything once it stops serving or
-// running: a memory store (D75), or the wakes its enqueues sent (D145).
+// running: a memory store (D75), the wakes its enqueues sent (D145), or a
+// subscription listener (#696).
 func (s *RustServer) Closes() bool {
-	return len(s.MemoryStores) > 0 || s.SettlesWakes()
+	return len(s.MemoryStores) > 0 || s.SettlesWakes() || s.HasSubscriptions()
 }
 
 // SettlesWakes reports whether the entrypoint awaits the wakes its
@@ -1893,6 +2033,17 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string
@@ -1961,6 +2112,17 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
 	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
+	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	root := []string{"Shutdown"}
 	if s.SettlesWakes() {
@@ -2009,6 +2171,17 @@ func (s *RustServer) appUses(runtime string) []string {
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
 		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+	}
+	if s.HasSubscriptions() {
+		subUses := []string{"SubscriptionHub"}
+		if s.HasPostgresSubscriptions() {
+			subUses = append(subUses, "spawn_postgres_subscription_listener")
+		}
+		if s.HasSQLiteSubscriptions() {
+			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
+		}
+		slices.Sort(subUses)
+		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string

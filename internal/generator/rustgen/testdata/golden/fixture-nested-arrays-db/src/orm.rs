@@ -42,7 +42,7 @@ use crate::types::*;
 /// A row of `Board`.
 ///
 /// A game board whose columns are lists of lists.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoardRow {
     pub id: IdentityUUID,
     /// Cell labels, one inner list per row.
@@ -52,15 +52,152 @@ pub struct BoardRow {
     /// Walls, each a list of the points it runs through.
     pub walls: Vec<Vec<BoardPoint>>,
     /// Scores per round, one inner list per player; absent before the first round.
-    #[serde(default)]
     pub scores: Option<Vec<Vec<f64>>>,
+}
+
+impl Serialize for BoardRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("BoardRow", 5)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("labels", &self.labels)?;
+        state.serialize_field("states", &self.states)?;
+        state.serialize_field("walls", &self.walls)?;
+        state.serialize_field("scores", &self.scores)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BoardRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "labels", "states", "walls", "scores"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "labels" => Ok(Field::F1),
+                    "states" => Ok(Field::F2),
+                    "walls" => Ok(Field::F3),
+                    "scores" => Ok(Field::F4),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = BoardRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct BoardRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<Vec<Vec<String>>> = None;
+                let mut f_2: Option<Vec<Vec<CellState>>> = None;
+                let mut f_3: Option<Vec<Vec<BoardPoint>>> = None;
+                let mut f_4: Option<Option<Vec<Vec<f64>>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("labels"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("states"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("walls"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("scores"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("labels"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("states"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("walls"))?;
+                let f_4 = f_4.unwrap_or_default();
+                Ok(BoardRow {
+                    id: f_0,
+                    labels: f_1,
+                    states: f_2,
+                    walls: f_3,
+                    scores: f_4,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("BoardRow", FIELDS, StructVisitor)
+    }
 }
 
 /// What a create of a row of `Board` sets; a member left unset takes its
 /// column's default, or the schema's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoardCreate {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<IdentityUUID>,
     /// Cell labels, one inner list per row.
     pub labels: Vec<Vec<String>>,
@@ -69,39 +206,124 @@ pub struct BoardCreate {
     /// Walls, each a list of the points it runs through.
     pub walls: Vec<Vec<BoardPoint>>,
     /// Scores per round, one inner list per player; absent before the first round.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub scores: Option<Vec<Vec<f64>>>,
 }
 
+impl Serialize for BoardCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.scores.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("BoardCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("labels", &self.labels)?;
+        state.serialize_field("states", &self.states)?;
+        state.serialize_field("walls", &self.walls)?;
+        if let Some(ref value) = self.scores {
+            state.serialize_field("scores", value)?;
+        }
+        state.end()
+    }
+}
+
 /// What an update of a row of `Board` sets: each member that is `Some`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardUpdate {
     /// Cell labels, one inner list per row.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<Vec<String>>>,
     /// Cell states, one inner list per row.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub states: Option<Vec<Vec<CellState>>>,
     /// Walls, each a list of the points it runs through.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub walls: Option<Vec<Vec<BoardPoint>>>,
     /// Scores per round, one inner list per player; absent before the first round. `Some(None)` sets the column NULL.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub scores: Option<Option<Vec<Vec<f64>>>>,
+}
+
+impl Serialize for BoardUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.labels.is_some() {
+            len += 1;
+        }
+        if self.states.is_some() {
+            len += 1;
+        }
+        if self.walls.is_some() {
+            len += 1;
+        }
+        if self.scores.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("BoardUpdate", len)?;
+        if let Some(ref value) = self.labels {
+            state.serialize_field("labels", value)?;
+        }
+        if let Some(ref value) = self.states {
+            state.serialize_field("states", value)?;
+        }
+        if let Some(ref value) = self.walls {
+            state.serialize_field("walls", value)?;
+        }
+        if let Some(ref value) = self.scores {
+            state.serialize_field("scores", value)?;
+        }
+        state.end()
+    }
 }
 
 /// The rows of `Board` a read or a write finds: each member set is one
 /// condition, all of them ANDed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardFilter {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<orm::Equals<IdentityUUID>>,
     /// The rows every one of the filters finds, beside the other members (D99).
-    #[serde(rename = "allOf", skip_serializing_if = "Vec::is_empty")]
     pub all_of: Vec<BoardFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
-    #[serde(rename = "anyOf", skip_serializing_if = "Vec::is_empty")]
     pub any_of: Vec<BoardFilter>,
+}
+
+impl Serialize for BoardFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("BoardFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        state.end()
+    }
 }
 
 /// The tables of `fixture-nested-arrays-db` and the clauses their statements are written

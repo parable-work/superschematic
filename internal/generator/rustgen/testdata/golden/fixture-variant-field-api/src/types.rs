@@ -14,23 +14,150 @@ pub type StepResult = fixturevariantfielddb::StepResult;
 
 /// What a caller sets to record a step: a result its kind names no shape
 /// for is refused with the rule variant.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "CreateStepInputWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CreateStepInput {
     pub title: String,
     pub kind: StepKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<StepResult>,
+}
+
+impl Serialize for CreateStepInput {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 2_usize;
+        if self.result.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("CreateStepInput", len)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("kind", &self.kind)?;
+        if let Some(ref value) = self.result {
+            state.serialize_field("result", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CreateStepInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = CreateStepInputWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `CreateStepInput` as it is read: each variant field (D149) held as JSON, which
 /// `TryFrom` decodes as the member its sibling names.
-#[derive(Deserialize)]
 struct CreateStepInputWire {
     pub title: String,
     pub kind: StepKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for CreateStepInputWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["title", "kind", "result"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "title" => Ok(Field::F0),
+                    "kind" => Ok(Field::F1),
+                    "result" => Ok(Field::F2),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = CreateStepInputWire;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct CreateStepInputWire")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<String> = None;
+                let mut f_1: Option<StepKind> = None;
+                let mut f_2: Option<Option<serde_json::Value>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("result"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                let f_2 = f_2.unwrap_or_default();
+                Ok(CreateStepInputWire {
+                    title: f_0,
+                    kind: f_1,
+                    result: f_2,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("CreateStepInputWire", FIELDS, StructVisitor)
+    }
 }
 
 impl TryFrom<CreateStepInputWire> for CreateStepInput {
@@ -50,25 +177,164 @@ impl TryFrom<CreateStepInputWire> for CreateStepInput {
 }
 
 /// A step as the API shows it: its result in the shape its kind gives it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "StepViewWire")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepView {
     pub id: IdentityUUID,
     pub title: String,
     pub kind: StepKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<StepResult>,
+}
+
+impl Serialize for StepView {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 3_usize;
+        if self.result.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("StepView", len)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("kind", &self.kind)?;
+        if let Some(ref value) = self.result {
+            state.serialize_field("result", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StepView {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = StepViewWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `StepView` as it is read: each variant field (D149) held as JSON, which
 /// `TryFrom` decodes as the member its sibling names.
-#[derive(Deserialize)]
 struct StepViewWire {
     pub id: IdentityUUID,
     pub title: String,
     pub kind: StepKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
+}
+
+impl<'de> Deserialize<'de> for StepViewWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "kind", "result"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "kind" => Ok(Field::F2),
+                    "result" => Ok(Field::F3),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = StepViewWire;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct StepViewWire")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<StepKind> = None;
+                let mut f_3: Option<Option<serde_json::Value>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("kind"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("result"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("kind"))?;
+                let f_3 = f_3.unwrap_or_default();
+                Ok(StepViewWire {
+                    id: f_0,
+                    title: f_1,
+                    kind: f_2,
+                    result: f_3,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("StepViewWire", FIELDS, StructVisitor)
+    }
 }
 
 impl TryFrom<StepViewWire> for StepView {

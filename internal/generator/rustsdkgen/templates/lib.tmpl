@@ -7,6 +7,9 @@ pub mod errors;
 pub mod namespaces;
 pub mod runtime;
 pub mod sdk;
+{{- if .HasSubscribableEndpoints}}
+pub mod subscribe;
+{{- end}}
 {{- if .MCPDispatch}}
 pub mod tool_dispatch;
 {{- end}}
@@ -17,9 +20,11 @@ pub use client::{
 };
 pub use errors::{ApiProblem, ClientTooOld, SDKError};
 pub use runtime::{
-    EncryptedPayloadEnvelope, EncryptedRequestOptions, ForwardedUser, MultipartBody, PublicEncryptionKey,
-    RequestHook, RequestOptions, UploadFile,
+    ForwardedUser, MultipartBody, RequestHook, RequestOptions, UploadFile,
 };
+{{- if .HasEncryptedEndpoints}}
+pub use runtime::{EncryptedPayloadEnvelope, EncryptedRequestOptions, PublicEncryptionKey};
+{{- end}}
 {{- if .HasFilteredEndpoints}}
 pub use runtime::{Equals, Ordered, Text};
 {{- end}}
@@ -28,5 +33,8 @@ pub use runtime::{Page, Pager};
 {{- end}}
 {{- if .HasFileDownloads}}
 pub use runtime::FileDownload;
+{{- end}}
+{{- if .HasSubscribableEndpoints}}
+pub use subscribe::{SubscribeOptions, SubscriptionStream};
 {{- end}}
 pub use sdk::{{.SDKStructName}};

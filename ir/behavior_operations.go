@@ -130,6 +130,12 @@ type BehaviorOperation struct {
 	// table's @key field, which its result's keys are of.
 	Table bool `json:"table,omitempty" yaml:"table,omitempty"`
 
+	// View is true for a use's per-reader view operation (#713): a
+	// read-only GET route that reads the use's per-reader fields
+	// (registry.BehaviorField.PerReader: Comments' unread) through the
+	// core's read action as the caller, taking the row's key alone.
+	View bool `json:"view,omitempty" yaml:"view,omitempty"`
+
 	// Permissions are the permissions the operation checks, sorted and
 	// each once (a Workflow transition's permission, which the core checks
 	// for the moves that name it): the strings the use's config holds at

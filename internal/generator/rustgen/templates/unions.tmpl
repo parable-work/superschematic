@@ -10,14 +10,14 @@ use crate::types::*;
 {{- end}}
 {{- if .Discriminator}}
 /// Discriminated by the `{{.Discriminator}}` member field.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "{{escapeString .Discriminator}}")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum {{.Name}} {
 {{- range .Members}}
-    #[serde(rename = "{{escapeString .TagValue}}")]
     {{.Name}}({{.Name}}),
 {{- end}}
 }
+
+{{emitUnionSerialize .}}
 
 // Deserialize through a generic JSON value before selecting a variant. Direct
 // deserialization of an internally tagged newtype enum is incompatible with
@@ -51,15 +51,16 @@ impl<'de> Deserialize<'de> for {{.Name}} {
     }
 }
 {{- else}}
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum {{.Name}} {
 {{- range .Types}}
     {{.}}({{.}}),
 {{- end}}
 }
 
-// A member's derived Deserialize ignores keys the member does not declare, so
+{{emitUnionSerialize .}}
+
+// A member's Deserialize ignores keys the member does not declare, so
 // serde's untagged derive, which tries each member in turn, let the first
 // member whose required fields are present take every payload. The variant
 // is the member the structural predicate picks (validators::pick_union_member,
@@ -126,4 +127,7 @@ impl {{.Name}} {
 }
 {{- end}}
 
+{{end -}}
+{{- if hasDiscriminatedUnions .Unions}}
+{{taggedSerializerHelper}}
 {{end -}}

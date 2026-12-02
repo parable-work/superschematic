@@ -31,7 +31,7 @@ func (s *Server) planWiring(in Input) {
 		case s.BehaviorWorker() && !s.EventWorker():
 			continue
 		case s.Worker != nil && s.Worker.Runtime != "":
-		case s.Background() && !w.Builds():
+		case (s.Background() || s.App != nil) && !w.Builds():
 			continue
 		}
 		a.Wiring = w

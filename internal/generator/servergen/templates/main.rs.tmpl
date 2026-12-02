@@ -160,6 +160,15 @@ async fn run() -> Result<(), Failure> {
             .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
     );
 {{- end }}
+{{- if .SubscriptionsHub }}
+
+    // Dedicated Postgres LISTEN connection for @subscribable read operations (#696).
+    let {{ .SubscriptionsHub }} = SubscriptionHub::new();
+    let {{ .SubscriptionsListener }} = spawn_postgres_subscription_listener(
+        {{ if .LoadFromEnv }}{{ .Var }}_config.clone(){{ else }}{{ .From }}.clone(){{ end }},
+        {{ .SubscriptionsHub }}.clone(),
+    );
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Files }}
@@ -178,6 +187,15 @@ async fn run() -> Result<(), Failure> {
     let {{ .Store }}: Arc<dyn Store> = Arc::new(
         {{ .StoreAPI }}::identity::store_on_file(&{{ .Var }})
             .map_err(|err| format!("identity store of {{ .Service }}: {err}"))?,
+    );
+{{- end }}
+{{- if .SubscriptionsHub }}
+
+    // In-process SQLite commit bridge for @subscribable read operations (#696).
+    let {{ .SubscriptionsHub }} = SubscriptionHub::new();
+    let {{ .SubscriptionsListener }} = spawn_sqlite_subscription_bridge(
+        Arc::clone({{ .Var }}.wake()),
+        {{ .SubscriptionsHub }}.clone(),
     );
 {{- end }}
 {{- end }}
@@ -367,7 +385,33 @@ async fn run() -> Result<(), Failure> {
     // named by the route of the operation that takes it.
 {{ .ServerSpans }}
 {{- if .Closes }}
+{{- if .HasSubscriptions }}
+    let subscription_hubs = vec![
+{{- range .Databases }}
+{{- if .SubscriptionsHub }}
+        {{ .SubscriptionsHub }}.clone(),
+{{- end }}
+{{- end }}
+{{- range .Files }}
+{{- if .SubscriptionsHub }}
+        {{ .SubscriptionsHub }}.clone(),
+{{- end }}
+{{- end }}
+    ];
+    let served = serve(port, app, readiness, subscription_hubs).await;
+{{- range .Databases }}
+{{- if .SubscriptionsListener }}
+    {{ .SubscriptionsListener }}.close().await;
+{{- end }}
+{{- end }}
+{{- range .Files }}
+{{- if .SubscriptionsListener }}
+    {{ .SubscriptionsListener }}.close().await;
+{{- end }}
+{{- end }}
+{{- else }}
     let served = serve(port, app, readiness).await;
+{{- end }}
 {{- if .MemoryStores }}
     // Each memory store closes after the requests in flight finish.
 {{- range .MemoryStores }}
@@ -489,7 +533,16 @@ impl Signals {
 /// Serves `app` on `port` until SIGTERM or SIGINT. Then it answers /readyz
 /// 503, stops taking connections and gives the requests in flight
 /// SHUTDOWN_TIMEOUT to finish. A second signal ends the process at once.
+{{- if .HasSubscriptions }}
+async fn serve(
+    port: u16,
+    app: Router,
+    readiness: Arc<Readiness>,
+    subscription_hubs: Vec<SubscriptionHub>,
+) -> Result<(), Failure> {
+{{- else }}
 async fn serve(port: u16, app: Router, readiness: Arc<Readiness>) -> Result<(), Failure> {
+{{- end }}
     let mut signals = Signals::new()?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .await
@@ -512,6 +565,11 @@ async fn serve(port: u16, app: Router, readiness: Arc<Readiness>) -> Result<(), 
         (name, _) = signals.next() => name,
     };
     readiness.draining.store(true, Ordering::SeqCst);
+{{- if .HasSubscriptions }}
+    for hub in &subscription_hubs {
+        hub.close();
+    }
+{{- end }}
     tracing::info!(signal = name, "shutting down");
     let _ = stop.send(());
     tokio::select! {

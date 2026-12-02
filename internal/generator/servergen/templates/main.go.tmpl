@@ -204,6 +204,9 @@ func run(logger *zap.Logger) error {
 {{- end }}
 		},
 {{- end }}
+{{- if .Subscriptions }}
+		Subscriptions: {{ .Subscriptions }},
+{{- end }}
 		Logger:          {{ .Var }}Logger,
 		Implementations: {{ .Var }}Implementations,
 	})
@@ -266,6 +269,21 @@ func run(logger *zap.Logger) error {
 	// With trace export on, each request but the probes is a server span
 	// (D67).
 	handler = telemetry.Handler(handler)
+{{- if anySubscriptions .Databases }}
+	// Close SSE subscription hubs and listeners on shutdown so open streams
+	// emit event: reconnect and end cleanly before HTTP drain (#696).
+	go func() {
+		<-ctx.Done()
+{{- range .Databases }}
+{{- if .SubscriptionsListener }}
+		_ = {{ .SubscriptionsListener }}.Close()
+{{- end }}
+{{- if .SubscriptionsHub }}
+		{{ .SubscriptionsHub }}.Close()
+{{- end }}
+{{- end }}
+	}()
+{{- end }}
 	return serve(ctx, stop, logger, &draining, handler)
 }
 

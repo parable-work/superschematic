@@ -23,8 +23,8 @@ statements all known before the first goes as one batch: createMany, an
 upsert's read of its key with the upsert, an upsert of many rows. A table
 that composes behaviors upserts as on Postgres, its upsertMany a row at a
 time with upsertOne. On D1 a write whose later statement needs an earlier
-one's answer is refused by name: an upsert that seals an Encrypted<T>
-field, and runEvent.
+one's answer is refused by name: mergeInto, an upsert that seals an
+Encrypted<T> field, and runEvent.
 
 A table that composes behaviors writes its rows and runs its operations,
 deadlines and changes through the behaviors' core, as on Postgres (D186),
@@ -34,10 +34,12 @@ takes the core; with none, the rules package's is made when a behavior
 first runs, from its bundled module, which a Worker passes instead
 (initSync(wasmModule)).
 
-The SQLite repositories serve no merges yet (D147).
-createOrm(db, { fieldKeys }) takes a FieldKeyring for the Encrypted<T>
-fields (D85): parseFieldKeys(secret) of @superschematic/http-runtime/sqlite
-reads one under Bun, and a Worker, which has no node:crypto, has none yet.
+On openSqlite's file a Mergeable table's mergeInto (D147) runs in a
+transaction or savepoint as on Postgres; on D1, which runs no interactive
+transaction, mergeInto is refused.
+createOrm(db, { fieldKeys }) accepts the key secret (string or SecretValue)
+or a keyring for Encrypted<T> fields (D85) on both Bun and Cloudflare
+Workers (via WebCrypto).
 */
 import { initSync } from '../../../../../../rules/typescript/dist/index.js';
 import { sqliteOrm, withRulesCore } from '../../../../dist/d1.js';

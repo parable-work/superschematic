@@ -19,6 +19,9 @@ import (
 {{- if .HasQueryLists}}
 	"strings"
 {{- end}}
+{{- if .HasSubscribableEndpoints}}
+	"time"
+{{- end}}
 )
 
 // idempotencyKey is the context key of the key a caller names for a call
@@ -241,5 +244,21 @@ func AllItems[T any](operation string, page PageRequest, fetch func(PageRequest)
 			page.Cursor = *current.Next
 		}
 	}
+}
+{{- end}}
+{{- if .HasSubscribableEndpoints}}
+
+// SubscribeOptions configures a @subscribable SSE stream (#696).
+type SubscribeOptions struct {
+	// LastEventID is sent on the first connection so the server suppresses an
+	// unchanged initial frame and resumes sequence numbering.
+	LastEventID string
+	// RetryDelay is the initial reconnect backoff after a transient drop or
+	// 5xx response (default 250ms).
+	RetryDelay time.Duration
+	// MaxRetryDelay caps exponential reconnect backoff (default 10s).
+	MaxRetryDelay time.Duration
+	// Headers carries optional extra HTTP headers sent on each stream request.
+	Headers http.Header
 }
 {{- end}}

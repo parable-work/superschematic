@@ -93,6 +93,15 @@ use {{ .RuntimeCrateIdent }}::{
 {{- if .HasFileDownloads }}
 use {{ .RuntimeCrateIdent }}::{download_bytes_response, FileSpec};
 {{- end }}
+{{- if .HasSubscribableEndpoints }}
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::subscribe::{
+    accepts_event_stream, error_event_from_api_error, extract_subscription_payload,
+    serve_subscription, OperationSubscribable, ServeSubscriptionParams, SubscriptionCaller,
+    SubscriptionWatch, SubscriptionWatchFilter,
+};
+use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
+{{- end }}
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -146,7 +155,20 @@ fn scalar_parse(canonical: &str, text: &str) -> Result<String, Vec<schema::Valid
 pub struct RouterState {
     pub implementations: Implementations,
     pub route_gate: Option<Arc<dyn RouteGate>>,
+{{- if .HasSubscribableEndpoints }}
+    pub subscriptions: SubscriptionHub,
+{{- end }}
 }
+{{- if .HasSubscribableEndpoints }}
+
+#[cfg(feature = "server")]
+mod subscribable_configs {
+    use super::{OperationSubscribable, SubscriptionWatch, SubscriptionWatchFilter};
+{{- range .SubscribableEndpoints }}
+    pub static {{ .SubscribableConstName }}: OperationSubscribable = {{ .SubscribableConfigExpr }};
+{{- end }}
+}
+{{- end }}
 {{ if .ManualEndpoints }}
 /// Mounts every operation except those declared @manualRouteRegistration,
 /// which `build_router_with_manual_routes` mounts with the handlers a
@@ -325,6 +347,9 @@ fn mount(
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
+{{- if .HasSubscribableEndpoints }}
+        subscriptions: options.subscriptions.clone(),
+{{- end }}
     });
     let {{ if or .Endpoints .IdentityEndpoints .ManualEndpoints }}mut {{ end }}router: Router<Arc<RouterState>> = Router::new();
 {{- range .Endpoints }}
@@ -686,6 +711,10 @@ async fn run_{{ .SnakeName }}(
     // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D104): the behaviors' core
     // runs it on the table as a whole, a command without a row, on a
     // transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
+{{- else if .Behavior.View }}
+    // {{ .Behavior.Type }}'s {{ .Behavior.Use }} view, a {{ .Behavior.Behavior }} (#713): the behaviors' core
+    // reads the caller's per-reader fields on a transaction of {{ .Behavior.Database }}'s
+    // pool, as the request's caller.
 {{- else }}
     // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D103): the behaviors' core
     // runs it on a transaction of {{ .Behavior.Database }}'s pool, as the request's caller.
@@ -788,6 +817,8 @@ async fn handle_{{ .SnakeName }}(
 {{- if .PathArgs }}
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+{{- else if .Subscribable }}
+    uri: Uri,
 {{- end }}
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 {{- if .ReadsBody }}
@@ -877,6 +908,107 @@ async fn handle_{{ .SnakeName }}(
     .await
     {
         return response;
+    }
+{{- end }}
+{{- if .Subscribable }}
+    if accepts_event_stream(&headers) {
+        let last_event_id = headers
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let caller = SubscriptionCaller::from_request(
+            ctx.principal.as_ref(),
+            ctx.service_caller.as_ref(),
+            "",
+        );
+        let sub_path_params: std::collections::BTreeMap<String, String> = ctx
+            .path_params
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+{{- if or .ServiceStep .RequiresAuth }}
+        let mut recheck_builder = http::Request::builder()
+            .method(method_from_str("{{ .Method }}"))
+            .uri(uri.clone());
+        if let Some(hdrs) = recheck_builder.headers_mut() {
+            *hdrs = headers.clone();
+        }
+        let (recheck_parts, ()) = recheck_builder
+            .body(())
+            .unwrap_or_else(|_| http::Request::new(()))
+            .into_parts();
+        let recheck_parts = Arc::new(recheck_parts);
+        let recheck_state = Arc::clone(&state);
+        let recheck_auth: Option<{{ $.RuntimeCrateIdent }}::subscribe::RecheckAuthFn> =
+            Some(Box::new(move || {
+                let recheck_state = Arc::clone(&recheck_state);
+                let recheck_parts = Arc::clone(&recheck_parts);
+                Box::pin(async move {
+                    let (service_caller, principal) = check_service_and_auth(
+                        recheck_parts.as_ref(),
+{{- if .ServiceStep }}
+                        Some(recheck_state.implementations.service_authenticator.as_ref()),
+                        {{ .ServiceExpr }},
+{{- else }}
+                        None,
+                        None,
+{{- end }}
+{{- if .RequiresAuth }}
+                        Some(recheck_state.implementations.authenticator.as_ref() as &dyn Authenticator),
+                        {{ .RequiredPermsExpr }},
+                        Some({{ rustString .Name }}),
+{{- else }}
+                        None,
+                        &[],
+                        None,
+{{- end }}
+                    )
+                    .await
+                    .map_err(|err| error_event_from_api_error(&err))?;
+                    Ok(SubscriptionCaller::from_request(
+                        principal.as_ref(),
+                        service_caller.as_ref(),
+                        "",
+                    ))
+                })
+            }));
+{{- else }}
+        let _ = &uri;
+        let recheck_auth = None;
+{{- end }}
+        let run_state = Arc::clone(&state);
+        let base_ctx = ctx;
+        let run_request_id = request_id;
+        return serve_subscription(ServeSubscriptionParams {
+            config: subscribable_configs::{{ .SubscribableConstName }},
+            hub: state.subscriptions.clone(),
+            path_params: sub_path_params,
+            caller,
+            last_event_id,
+            recheck_auth,
+            run: Box::new(move |tick_caller| {
+                let run_state = Arc::clone(&run_state);
+                let mut tick_ctx = base_ctx.clone();
+                tick_ctx.principal = tick_caller.principal;
+                tick_ctx.service_caller = tick_caller.service_caller;
+{{- if .HasArgs }}
+                let tick_args = args.clone();
+{{- end }}
+                let run_request_id = run_request_id.clone();
+                Box::pin(async move {
+                    let resp = run_{{ .SnakeName }}(
+                        run_state.as_ref(),
+                        tick_ctx,
+{{- if .HasArgs }}
+                        tick_args,
+{{- end }}
+                        run_request_id.as_deref(),
+                    )
+                    .await;
+                    extract_subscription_payload(resp)
+                })
+            }),
+        });
     }
 {{- end }}
     run_{{ .SnakeName }}(
@@ -1343,6 +1475,9 @@ impl Api {
         let state = Arc::new(RouterState {
             implementations,
             route_gate: options.route_gate.clone(),
+{{- if .HasSubscribableEndpoints }}
+            subscriptions: options.subscriptions.clone(),
+{{- end }}
         });
 {{- if .MCP }}
         let mcp = mcp::direct_endpoint(&state, &options);

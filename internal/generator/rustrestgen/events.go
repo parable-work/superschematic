@@ -50,20 +50,52 @@ func (o *APIOutput) EventHandlers() []EventHandler {
 }
 
 // EmitsEvents reports whether a behavior worker of the API runs an event
-// queue (D104): src/behaviors.rs then has EventRun and the event queues'
-// functions and handlers.
+// queue (D104): src/behaviors.rs then has the event queues' functions and
+// handlers.
 func (o *APIOutput) EmitsEvents() bool {
 	return o.hasQueueOfKind(ir.BehaviorQueueEvents)
 }
 
+// HasUserEvents reports whether any behavior worker hands events to methods
+// of the API's Workers (D104): src/behaviors.rs then has EventRun.
+func (o *APIOutput) HasUserEvents() bool {
+	return len(o.EventHandlers()) > 0
+}
+
+// HasNotifierEvents reports whether any behavior worker forwards events
+// directly to the database's notifier (#713).
+func (o *APIOutput) HasNotifierEvents() bool {
+	for _, w := range o.BehaviorWorkers {
+		if w.Notifies() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasBehaviorCaller reports whether src/behaviors.rs constructs a Caller.
+func (o *APIOutput) HasBehaviorCaller() bool {
+	if o.HasBehaviorOperations() {
+		return true
+	}
+	for _, w := range o.BehaviorWorkers {
+		if w.NeedsCaller() {
+			return true
+		}
+	}
+	return false
+}
+
 // EventHandlers are the methods of the API's Workers that handle the
-// events the worker's event queue carries (D104), in its order.
+// events the worker's event queue carries (D104), in its order, omitting
+// those forwarded directly to the database's notifier (#713).
 func (w WorkerInfo) EventHandlers() []EventHandler {
 	if w.Behavior == nil || w.Behavior.EventQueue == "" {
 		return nil
 	}
-	handlers := make([]EventHandler, len(w.Behavior.Events))
-	for i, event := range w.Behavior.Events {
+	events := w.Behavior.WorkerEvents()
+	handlers := make([]EventHandler, len(events))
+	for i, event := range events {
 		handlers[i] = EventHandler{
 			BehaviorWorkerEvent: event,
 			Worker:              w.Name,
@@ -75,18 +107,65 @@ func (w WorkerInfo) EventHandlers() []EventHandler {
 	return handlers
 }
 
+// NotifierEventHandlers are the events the worker's event queue forwards
+// directly to the database's notifier (#713), in its order.
+func (w WorkerInfo) NotifierEventHandlers() []EventHandler {
+	if w.Behavior == nil || w.Behavior.EventQueue == "" {
+		return nil
+	}
+	events := w.Behavior.NotifierEvents()
+	handlers := make([]EventHandler, len(events))
+	for i, event := range events {
+		handlers[i] = EventHandler{
+			BehaviorWorkerEvent: event,
+			Worker:              w.Name,
+			Table:               w.Behavior.Table,
+			Queue:               w.Behavior.EventQueue,
+			Fn:                  rustutil.ToSnakeCase(event.Method),
+		}
+	}
+	return handlers
+}
+
+// Notifies reports whether the behavior worker forwards any event directly
+// to the database's notifier (#713).
+func (w WorkerInfo) Notifies() bool {
+	return w.Behavior != nil && w.Behavior.Notifies()
+}
+
+// NeedsWorkers reports whether the behavior worker hands any event to
+// methods of the API's Workers (#713).
+func (w WorkerInfo) NeedsWorkers() bool {
+	return w.Behavior != nil && w.Behavior.NeedsWorkers()
+}
+
+// NeedsCaller reports whether any handler of the behavior worker builds
+// the worker's Caller.
+func (w WorkerInfo) NeedsCaller() bool {
+	return w.Behavior != nil && (w.Behavior.DeadlineQueue != "" || w.Behavior.ChangeQueue != "" || w.NeedsWorkers())
+}
+
 // EventDispatchFunc is the function of src/behaviors.rs that hands an
-// event of the worker's event queue to the Workers method of its use and
-// kind (D104): problem_wake_ups_event.
+// event of the worker's event queue to the notifier and/or Workers method
+// of its use and kind (D104, #713): problem_wake_ups_event.
 func (w WorkerInfo) EventDispatchFunc() string {
 	return rustutil.ToSnakeCase(w.Name) + "_event"
 }
 
 // EventHandlerSignature is the signature of the function that runs an
-// event claimed from the worker's event queue (D104), through its opening
-// brace: it takes the API's Workers beside the pool and the claim.
-func (q BehaviorQueue) EventHandlerSignature() string {
-	return rustFn("", "pub async fn "+q.Handler, []string{"pool: &Pool", "workers: &dyn crate::Workers", "claimed: Claimed<" + q.Queue + ">"}, "Result<(), BoxError>")
+// event claimed from the worker's event queue (D104, #713), through its
+// opening brace: it takes the API's Workers and/or Notifier beside the
+// pool and the claim.
+func (w WorkerInfo) EventHandlerSignature(q BehaviorQueue) string {
+	params := []string{"pool: &Pool"}
+	if w.NeedsWorkers() {
+		params = append(params, "workers: &dyn crate::Workers")
+	}
+	if w.Notifies() {
+		params = append(params, "notifier: &Notifier")
+	}
+	params = append(params, "claimed: Claimed<"+q.Queue+">")
+	return rustFn("", "pub async fn "+q.Handler, params, "Result<(), BoxError>")
 }
 
 // SpendEventCall is the event handler's call of the adapter's spend_event

@@ -208,14 +208,14 @@ func checkOneSubscribable(schema *ir.Schema, in Input, dbName string, hasDB bool
 		return
 	}
 
-	watches, ok := resolveSubscribableWatches(schema, in.Database, dbName, dbTables, owner, op, r)
+	watches, ok := resolveSubscribableWatches(schema, in.Database, in.DatabaseQueryTables, dbName, dbTables, owner, op, r)
 	if !ok {
 		return
 	}
 	cfg.ResolvedWatches = watches
 }
 
-func resolveSubscribableWatches(schema, db *ir.Schema, dbName string, dbTables map[string]*sqlutil.TableModel, owner string, op *ir.FieldDef, r *Result) ([]ir.SubscriptionWatch, bool) {
+func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[string][]string, dbName string, dbTables map[string]*sqlutil.TableModel, owner string, op *ir.FieldDef, r *Result) ([]ir.SubscriptionWatch, bool) {
 	cfg := op.Subscribable
 	var tableNames []string
 	var primaryTableOp *ir.TableOperation
@@ -238,18 +238,31 @@ func resolveSubscribableWatches(schema, db *ir.Schema, dbName string, dbTables m
 			svc, target := splitTarget(td.Source.Target)
 			if svc == dbName {
 				if src := db.Types[target]; src != nil {
-					if src.Projection != nil {
+					switch {
+					case src.Projection != nil:
 						tableNames = projectionTables(db, target)
-					} else if src.Role == ir.RoleDBTable {
+					case src.Role == ir.RoleDBTable:
 						tableNames = []string{target}
+					case src.Role == ir.RoleQuery && src.Query != nil:
+						tableNames = queryWatchedTables(db, src, queryTablesLock)
+					default:
+						tableNames = queryWatchedTablesByRow(db, target, queryTablesLock)
 					}
 				}
+			}
+		} else if op.TypeRef.Name != "" {
+			svc, target := splitTarget(op.TypeRef.Name)
+			if svc == "" || svc == dbName {
+				if target == "" {
+					target = op.TypeRef.Name
+				}
+				tableNames = queryWatchedTablesByRow(db, target, queryTablesLock)
 			}
 		}
 	}
 
 	if len(tableNames) == 0 {
-		r.errorf("", "%s: @subscribable could not derive any watched tables; declare @tableOperation(), return a @source view of a %s table, or pass @subscribable({ watches: [Table] })", owner, dbName)
+		r.errorf("", "%s: @subscribable could not derive any watched tables; declare @tableOperation(), return a @source view of a %s table or @query row, or pass @subscribable({ watches: [Table] })", owner, dbName)
 		return nil, false
 	}
 
@@ -361,6 +374,44 @@ func projectionTables(db *ir.Schema, projName string) []string {
 	for _, join := range td.Projection.Joins {
 		if join != nil {
 			add(join.Type)
+		}
+	}
+	return out
+}
+
+// queryWatchedTables returns the DB table schema type names watched by a
+// declared @query, preferring the entries recorded in queries.lock when
+// available and falling back to scanning the query's SQL (#696).
+func queryWatchedTables(db *ir.Schema, td *ir.TypeDef, locked map[string][]string) []string {
+	if db == nil || td == nil || td.Query == nil {
+		return nil
+	}
+	if tables := locked[td.Query.Name]; len(tables) > 0 {
+		return append([]string(nil), tables...)
+	}
+	tables, err := sqlutil.QueryTableTypes(db, td)
+	if err != nil {
+		return nil
+	}
+	return tables
+}
+
+// queryWatchedTablesByRow returns the deduplicated union of DB table schema
+// type names watched by every declared @query in db whose Row type is rowType
+// (#696).
+func queryWatchedTablesByRow(db *ir.Schema, rowType string, locked map[string][]string) []string {
+	if db == nil || rowType == "" {
+		return nil
+	}
+	var out []string
+	for _, qtd := range db.Queries() {
+		if qtd == nil || qtd.Query == nil || qtd.Query.Row != rowType {
+			continue
+		}
+		for _, table := range queryWatchedTables(db, qtd, locked) {
+			if !slices.Contains(out, table) {
+				out = append(out, table)
+			}
 		}
 	}
 	return out

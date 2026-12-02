@@ -132,6 +132,18 @@ func (s ScalarValidator) HasRules() bool {
 	return false
 }
 
+// HasStrCheck reports whether this scalar emits a DOM-free `_str(&str)` check
+// usable by both `validate_<scalar>` and streaming `parse_<type>_bytes`.
+func (s ScalarValidator) HasStrCheck() bool {
+	return s.Kind == scalarString && !s.CoreParse && !s.CoreValidateJSON
+}
+
+// HasNumCheck reports whether this scalar emits a DOM-free `_num(f64)` check
+// usable by both `validate_<scalar>` and streaming `parse_<type>_bytes`.
+func (s ScalarValidator) HasNumCheck() bool {
+	return s.Kind == scalarNumber && !s.CoreValidate && !s.CoreParse && !s.CoreValidateJSON
+}
+
 // EnumValidator is validate_<enum> and validate_<enum>_required.
 type EnumValidator struct {
 	Name string
@@ -157,6 +169,11 @@ type TypeValidator struct {
 	// drops the keys the type does not declare, whatever its caller's
 	// policy.
 	AllowsUnknownFields bool
+
+	// Stream holds the single-pass zero-DOM streaming plan for
+	// parse_<type>_bytes when every field can be streamed directly; nil falls
+	// back to serde_json::from_slice + parse_<type>.
+	Stream *StreamTypeSpec
 }
 
 // CollectsErrors reports whether validate_<type> can add an error: a
@@ -270,7 +287,9 @@ type PatternStatic struct {
 type validatorInputs struct {
 	schema        *ir.Schema
 	scalars       []codegen.ScalarInfo
+	rustScalars   []ScalarInfo
 	types         []codegen.TypeInfo
+	rustTypes     []TypeInfo
 	localEnums    []codegen.EnumInfo
 	importedEnums []codegen.EnumInfo
 	// importedObjects maps an object type a dependency declares, and
@@ -301,11 +320,18 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 	}
 
 	scalarFns := map[string]string{}
+	scalarsByCheck := map[string]ScalarValidator{}
+	scalarRustTypes := map[string]string{}
+	for _, rs := range in.rustScalars {
+		scalarRustTypes[rs.CanonicalName] = rs.RustType
+	}
 	anyJSON := map[string]bool{}
 	for _, s := range in.scalars {
 		sv := buildScalarValidator(s, in.schema.Scalars[s.Name])
 		info.Scalars = append(info.Scalars, sv)
-		scalarFns[s.Name] = "scalars::" + sv.Fn
+		checkPath := "scalars::" + sv.Fn
+		scalarFns[s.Name] = checkPath
+		scalarsByCheck[checkPath] = sv
 		anyJSON[s.Name] = s.Traits.IsAnyJSON
 		info.CallsCore = info.CallsCore || sv.CoreValidate || sv.Kind == scalarStructured
 		info.ParsesCore = info.ParsesCore || sv.CoreParse
@@ -313,9 +339,12 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 	}
 
 	enumFns := map[string]string{}
+	enumsByCheck := map[string]EnumValidator{}
 	for _, e := range in.localEnums {
 		enumFns[e.Name] = validatorFnName(e.Name)
-		info.Enums = append(info.Enums, EnumValidator{Name: e.Name, Fn: enumFns[e.Name], RustPath: "crate::enums::" + e.Name})
+		ev := EnumValidator{Name: e.Name, Fn: enumFns[e.Name], RustPath: "crate::enums::" + e.Name}
+		info.Enums = append(info.Enums, ev)
+		enumsByCheck[ev.Fn] = ev
 	}
 	importedEnums := map[string]bool{}
 	for _, e := range in.importedEnums {
@@ -363,6 +392,11 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		info.ReadSource = renderRustReads(in.readModel, fns, denyUnknown)
 	}
 
+	rustTypesByName := make(map[string]*TypeInfo, len(in.rustTypes))
+	for i := range in.rustTypes {
+		rustTypesByName[in.rustTypes[i].Name] = &in.rustTypes[i]
+	}
+
 	for _, t := range in.types {
 		tv := TypeValidator{
 			Name:                t.Name,
@@ -395,7 +429,9 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 					// An imported enum is aliased in types.rs; its validator
 					// is generated here from the alias.
 					enumFns[f.Type] = validatorFnName(f.Type)
-					info.Enums = append(info.Enums, EnumValidator{Name: f.Type, Fn: enumFns[f.Type], RustPath: "crate::types::" + f.Type})
+					ev := EnumValidator{Name: f.Type, Fn: enumFns[f.Type], RustPath: "crate::types::" + f.Type}
+					info.Enums = append(info.Enums, ev)
+					enumsByCheck[ev.Fn] = ev
 				}
 				fv.Check = enumFns[f.Type]
 			case !f.IsScalar && f.Type == t.Name:
@@ -451,6 +487,7 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				tv.Defaults = append(tv.Defaults, FieldDefault{Name: f.Name, JSON: literal})
 			}
 		}
+		tv.Stream = buildStreamTypeSpec(tv, rustTypesByName[t.Name], scalarsByCheck, scalarRustTypes, enumsByCheck)
 		info.Types = append(info.Types, tv)
 	}
 	return info

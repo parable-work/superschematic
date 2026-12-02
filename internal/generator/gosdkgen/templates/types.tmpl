@@ -112,3 +112,7 @@ type EncryptedPayloadEnvelope = runtime.EncryptedPayloadEnvelope
 type UploadFile = runtime.UploadFile
 
 type MultipartBody = runtime.MultipartBody
+{{- if .HasSubscribableEndpoints}}
+
+type SubscribeOptions = runtime.SubscribeOptions
+{{- end}}

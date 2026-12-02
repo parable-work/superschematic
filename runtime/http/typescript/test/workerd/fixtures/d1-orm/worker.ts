@@ -42,12 +42,15 @@
 //     delayed message, a reply acknowledges as its sender, and a released
 //     claim is due again.
 import { DurableObject } from 'cloudflare:workers';
+import { SecretValue } from '../../../../dist/index.js';
 import {
   NotFoundError,
+  WebFieldKeyring,
   createNotifier,
   indexSearch,
   readCalendar,
   searchTables,
+  sqliteOrm,
   uuidFromDb,
   uuidToDb,
   type CoreCaller,
@@ -63,7 +66,7 @@ import { createOrm } from './records-orm.ts';
 import { createSQL } from './records-sql.ts';
 import { createOrm as createFilings } from './filings-orm.ts';
 import { createSQL as filingsSQL } from './filings-sql.ts';
-import { createOrm as createSearch } from './search-orm.ts';
+import { contractTable, createOrm as createSearch } from './search-orm.ts';
 import { createSQL as searchSQL } from './search-sql.ts';
 import { createOrm as createNotices } from './notices-orm.ts';
 import { createSQL as noticesSQL } from './notices-sql.ts';
@@ -196,6 +199,7 @@ export default {
     await filings(database('filings'), rules);
     await search(database('search'), rules);
     await notices(database('notices'));
+    await searchTextTrigram(database('search-text-trigram'));
   },
 };
 
@@ -447,4 +451,113 @@ async function search(db: SqlDatabase, rules: ReturnType<typeof initSync>): Prom
   check(!hidden.includes(`Folder:${sharedFolder}`) && !hidden.includes(`Document:${sharedDoc}`), `a folder made private hides it and its documents at once: ${JSON.stringify(hidden)}`);
   await system.note.deleteOne(noteP2 as never);
   check(!(await found(BOB, 'walnut')).includes(`Note:${noteP2}`), 'a soft delete takes the index row at once');
+
+  // Encrypted<T> on D1 inside workerd (D85, D182, #611): WebCrypto seals on
+  // write, opens on read/update/raw-decode, and reencrypt rotates keys with
+  // zero node:crypto imports.
+  const key1 = 'AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
+  const key2 = 'ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=';
+  const encOrm = createSearch(db, { user: ALICE, rules, fieldKeys: new SecretValue(key1) }).asSystem();
+  const sealedContract = (await encOrm.contract.createOne({ name: 'Sealed timber', summary: 'Encrypted terms.', terms: 'confidential-d1-terms-v1' } as never)) as { id: string; terms: { reveal(): string } | null };
+  check(sealedContract.terms?.reveal() === 'confidential-d1-terms-v1', `createOne opens Encrypted<T> on D1: ${String(sealedContract.terms?.reveal())}`);
+  const rawEnvelope = (await encOrm.query<{ terms: string }>('SELECT terms FROM contract WHERE id = ?1', [uuidToDb(sealedContract.id)])).rows[0]!.terms;
+  const ring1 = WebFieldKeyring.parse(key1);
+  check(rawEnvelope.startsWith(`v1:${ring1.currentId}:`) && !rawEnvelope.includes('confidential-d1-terms-v1'), `D1 stores ciphertext envelope: ${rawEnvelope}`);
+  const readBack = (await encOrm.contract.getOne(sealedContract.id as never)) as { terms: { reveal(): string } | null };
+  check(readBack.terms?.reveal() === 'confidential-d1-terms-v1', 'getOne decrypts Encrypted<T> on D1');
+  const updated = (await encOrm.contract.updateOne(sealedContract.id as never, { terms: 'confidential-d1-terms-v2' } as never)) as { terms: { reveal(): string } | null };
+  check(updated.terms?.reveal() === 'confidential-d1-terms-v2', 'updateOne reseals and opens Encrypted<T> on D1');
+  const decodedQuery = await encOrm.query<{ terms: { reveal(): string } | null }>('SELECT * FROM contract WHERE id = ?1', [uuidToDb(sealedContract.id)], { decode: contractTable });
+  check(decodedQuery.rows[0]!.terms?.reveal() === 'confidential-d1-terms-v2', 'query({ decode }) decrypts Encrypted<T> on D1');
+  const rotatedOrm = createSearch(db, { user: ALICE, rules, fieldKeys: `${key2},${key1}` }).asSystem();
+  const resealed = await rotatedOrm.contract.reencrypt();
+  check(resealed === 1, `reencrypt on D1 reseals stale row: ${resealed}`);
+  const key2Only = createSearch(db, { user: ALICE, rules, fieldKeys: key2 }).asSystem();
+  const afterRotate = (await key2Only.contract.getOne(sealedContract.id as never)) as { terms: { reveal(): string } | null };
+  check(afterRotate.terms?.reveal() === 'confidential-d1-terms-v2', 'key2 alone opens resealed Encrypted<T> row on D1');
+}
+
+/** @searchField FTS5 trigram index + sync triggers + <3-char fallback on workerd D1 (D62, #642). */
+async function searchTextTrigram(db: SqlDatabase): Promise<void> {
+  const statements = [
+    `CREATE TABLE "product" ("id" TEXT PRIMARY KEY, "title" TEXT NOT NULL, "search_text" TEXT GENERATED ALWAYS AS (COALESCE("title", '')) VIRTUAL)`,
+    `CREATE VIRTUAL TABLE "product_search_fts" USING fts5(search_text, content='product', content_rowid='rowid', tokenize='trigram')`,
+    `CREATE TRIGGER "product_search_fts_insert" AFTER INSERT ON "product" FOR EACH ROW BEGIN INSERT INTO "product_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+    `CREATE TRIGGER "product_search_fts_update" AFTER UPDATE ON "product" FOR EACH ROW WHEN OLD."search_text" IS NOT NEW."search_text" OR OLD.rowid IS NOT NEW.rowid BEGIN INSERT INTO "product_search_fts" ("product_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); INSERT INTO "product_search_fts" (rowid, search_text) VALUES (NEW.rowid, NEW."search_text"); END`,
+    `CREATE TRIGGER "product_search_fts_delete" AFTER DELETE ON "product" FOR EACH ROW BEGIN INSERT INTO "product_search_fts" ("product_search_fts", rowid, search_text) VALUES ('delete', OLD.rowid, OLD."search_text"); END`,
+  ];
+  for (const sql of statements) await db.prepare(sql).run();
+  const orm = sqliteOrm<{
+    readonly product: {
+      createOne(input: { id: string; title: string }): Promise<{ id: string; title: string }>;
+      updateOne(id: string, update: { title: string }): Promise<{ id: string; title: string }>;
+      deleteOne(id: string): Promise<void>;
+      findMany(filter: { searchText?: string }): Promise<{ rows: { id: string; title: string }[]; total: number }>;
+    };
+  }>(db, {
+    dialect: 'sqlite',
+    clauses: {
+      eq: '%s = ?%d', ne: '%s IS DISTINCT FROM ?%d', gt: '%s > ?%d', gte: '%s >= ?%d', lt: '%s < ?%d', lte: '%s <= ?%d',
+      ilike: "%s LIKE ?%d ESCAPE '\\'", in: '%s IN (%s)', noneOf: '(%s IN (%s)) IS NOT TRUE',
+      isNull: '%s IS NULL', isNotNull: '%s IS NOT NULL', search: "%s LIKE ?%d ESCAPE '\\'",
+      exists: 'EXISTS (%s)', notExists: 'NOT EXISTS (%s)', set: '%s = ?%d', setNull: '%s = NULL',
+      pageKey: 'page_key.%s', placeholder: '?%d', default: '', or: ' OR ', group: '(%s)',
+      where: ' WHERE ', and: ' AND ', orderBy: ' ORDER BY ', orderTerm: '%s %s', limit: ' LIMIT %d', offset: ' OFFSET %d',
+      setExcluded: '%s = EXCLUDED.%s', excluded: 'EXCLUDED.%s', changed: '(%s) IS DISTINCT FROM (%s)',
+      never: 'FALSE', null: 'NULL', notIn: '%s NOT IN (%s)',
+    },
+    defaultLimit: 100,
+    historyActorCTE: '',
+    clearHistoryActor: '',
+    tables: {
+      product: {
+        name: 'Product',
+        table: 'product',
+        key: 'id',
+        search: 'product.search_text',
+        columns: [
+          { name: 'id', column: 'id', field: 'id', qualified: 'product.id', key: true, required: true },
+          { name: 'title', column: 'title', field: 'title', qualified: 'product.title', required: true },
+        ],
+        statements: {
+          columns: '"id", "title"',
+          qualifiedColumns: '"product"."id", "product"."title"',
+          getOne: 'SELECT "id", "title" FROM product WHERE id = ?1',
+          getMany: 'SELECT "id", "title" FROM product WHERE id IN (%s)',
+          live: '', liveWhere: '', liveCondition: '',
+          findOne: 'SELECT %s FROM product%s%s LIMIT 1',
+          findMany: 'SELECT %s FROM product%s%s%s',
+          count: 'SELECT COUNT(*) FROM product%s',
+          page: 'SELECT %s FROM product%s%s LIMIT %d',
+          pageAfterKey: 'product.id %s %s',
+          pageAfter: '(%s, product.id) %s ((SELECT %s FROM product AS page_key WHERE page_key.id = %s), %s)',
+          pageOrder: ' ORDER BY %s %s', pageTiebreak: ', product.id %s',
+          pageKeyExists: 'SELECT EXISTS (SELECT 1 FROM product WHERE product.id = ?1)',
+          insert: 'INSERT INTO product (%s) VALUES (%s) RETURNING %s',
+          insertMany: 'INSERT INTO product (%s) VALUES %s RETURNING %s',
+          update: 'UPDATE product SET %s WHERE id = ?%d',
+          returning: ' RETURNING "id", "title"',
+          updateMany: 'UPDATE product SET %s%s',
+          updatedAt: '', updatedBy: '', upsert: '', softDelete: '', softDeleteMany: '',
+          delete: 'DELETE FROM product WHERE id = ?1',
+          deleteMany: 'DELETE FROM product%s',
+        },
+      },
+    },
+  });
+  await orm.product.createOne({ id: 'p1', title: 'Red Anvil 50%_off\\ "quote" AND OR' });
+  await orm.product.createOne({ id: 'p2', title: 'Blue Hammer go' });
+  const ids = async (q: string) => (await orm.product.findMany({ searchText: q })).rows.map(r => r.id).sort().join(',');
+  check((await ids('anvil')) === 'p1', 'workerd FTS5 trigram matches >=3-char term');
+  check((await ids('go')) === 'p2', 'workerd falls back to LIKE for <3-char term');
+  check((await ids('50%_off\\')) === 'p1', 'workerd matches LIKE wildcards literally');
+  check((await ids('"quote" AND OR')) === 'p1', 'workerd quotes FTS5 syntax and operators');
+  const eqp = await db.prepare('EXPLAIN QUERY PLAN SELECT "product"."id" FROM product WHERE product.rowid IN (SELECT rowid FROM "product_search_fts" WHERE "product_search_fts" MATCH ?1)').bind('"anvil"').all();
+  const eqpText = eqp.results.map(r => String((r as { detail?: unknown }).detail ?? '')).join('\n');
+  check(eqpText.includes('product_search_fts VIRTUAL TABLE INDEX'), `workerd EXPLAIN QUERY PLAN uses FTS5 trigram index: ${eqpText}`);
+  await orm.product.updateOne('p1', { title: 'Copper Wrench' });
+  check((await ids('anvil')) === '' && (await ids('wrench')) === 'p1', 'workerd update trigger keeps FTS5 trigram in sync');
+  await orm.product.deleteOne('p2');
+  check((await ids('hammer')) === '', 'workerd delete trigger removes FTS5 trigram entry');
+  await db.prepare(`INSERT INTO "product_search_fts" ("product_search_fts") VALUES ('integrity-check')`).run();
 }

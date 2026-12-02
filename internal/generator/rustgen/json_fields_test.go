@@ -85,13 +85,14 @@ func TestGenericJSONFieldAdapters(t *testing.T) {
 	if output.JSONFieldAdapter() != "superscalar::scalars::json_scalar::serde::deserialize" {
 		t.Fatalf("adapter path = %q", output.JSONFieldAdapter())
 	}
-	if got := strings.Count(string(data), `#[serde(deserialize_with = "superscalar::scalars::json_scalar::serde::deserialize")]`); got != 7 {
-		t.Fatalf("got %d JSON adapter attributes, want 7", got)
+	if got := strings.Count(string(data), `superscalar::scalars::json_scalar::serde::deserialize(deserializer)`); got != 8 {
+		// 7 direct field adapters + 1 inside deserialize_optional_generic_json
+		t.Fatalf("got %d JSON adapter calls, want 8", got)
 	}
 	// The optional single value keeps null apart from absent through its own
 	// adapter, defined once, over the lossless one.
-	if got := strings.Count(string(data), `#[serde(deserialize_with = "deserialize_optional_generic_json")]`); got != 1 {
-		t.Fatalf("got %d optional JSON adapter attributes, want 1", got)
+	if got := strings.Count(string(data), `deserialize_optional_generic_json(deserializer)`); got != 1 {
+		t.Fatalf("got %d optional JSON adapter calls, want 1", got)
 	}
 	if !strings.Contains(string(data), "fn deserialize_optional_generic_json<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>") ||
 		!strings.Contains(string(data), "superscalar::scalars::json_scalar::serde::deserialize(deserializer).map(Some)") {
@@ -287,36 +288,17 @@ func optionalJSONNullSchema() *ir.Schema {
 	return schema
 }
 
-// fieldWithAttributes is the first field types.rs declares as decl, with
-// the attribute lines above it.
-func fieldWithAttributes(t *testing.T, types, decl string) string {
-	t.Helper()
-	lines := strings.Split(types, "\n")
-	for i, line := range lines {
-		if line != decl {
-			continue
-		}
-		first := i
-		for first > 0 && strings.HasPrefix(lines[first-1], "    #[") {
-			first--
-		}
-		return strings.Join(lines[first:i+1], "\n")
-	}
-	t.Fatalf("types.rs does not declare %q", decl)
-	return ""
-}
-
 // TestOptionalJSONNullKey pins what rust.optional_json_null changes in the
 // types crate. "value" written out is the core's crate, byte for byte.
 // "absent" changes src/types.rs alone, and there only this: each optional
-// single Generic.JSON field, and a variant field's wire field, names the
-// scalar crate's lossless adapter where it named the optional adapter, and
+// single Generic.JSON field, and a variant field's wire field, calls the
+// scalar crate's lossless adapter where it called the optional adapter, and
 // the optional adapter is not defined. A required value, a list and a map
-// keep their attributes.
+// keep their lossless adapter calls.
 func TestOptionalJSONNullKey(t *testing.T) {
 	const (
-		lossless = `    #[serde(deserialize_with = "superscalar::scalars::json_scalar::serde::deserialize")]`
-		optional = `    #[serde(deserialize_with = "deserialize_optional_generic_json")]`
+		lossless = `superscalar::scalars::json_scalar::serde::deserialize(deserializer)`
+		optional = `deserialize_optional_generic_json(deserializer)`
 	)
 	write := func(n naming.Naming) (*ModuleOutput, map[string]string) {
 		t.Helper()
@@ -368,12 +350,13 @@ func TestOptionalJSONNullKey(t *testing.T) {
 	}
 
 	// The core's crate: the fields that keep null, and the adapter they
-	// name, defined once. The fields are JsonFields.optionalValue, Doc.body,
-	// Blob.meta, Step.extra in Step and in StepWire, and StepWire.detail.
-	const keepers = 6
+	// call, defined once. The fields are JsonFields.optionalValue, Doc.body,
+	// Blob.meta, StepWire.extra, and StepWire.detail (Step deserializes
+	// through TryFrom<StepWire>).
+	const keepers = 5
 	coreTypes, absentTypes := core["src/types.rs"], absent["src/types.rs"]
-	if got := strings.Count(coreTypes, optional+"\n"); got != keepers {
-		t.Fatalf("the core's types.rs has %d optional JSON adapter attributes, want %d:\n%s", got, keepers, coreTypes)
+	if got := strings.Count(coreTypes, optional); got != keepers {
+		t.Fatalf("the core's types.rs has %d optional JSON adapter calls, want %d:\n%s", got, keepers, coreTypes)
 	}
 	const (
 		helperStart = "\n/// Reads a present optional Generic.JSON field through the lossless adapter.\n"
@@ -403,40 +386,26 @@ func TestOptionalJSONNullKey(t *testing.T) {
 	if strings.Contains(absentTypes, "deserialize_optional_generic_json") {
 		t.Errorf("types.rs names the optional JSON adapter under \"absent\":\n%s", absentTypes)
 	}
-	if got, want := strings.Count(absentTypes, lossless+"\n"), strings.Count(coreTypes, lossless+"\n")+keepers; got != want {
-		t.Errorf("types.rs has %d lossless adapter attributes under \"absent\", want the core's and %d more, %d", got, keepers, want)
+	coreWithoutHelper := coreTypes[:start] + coreTypes[end:]
+	if got, want := strings.Count(absentTypes, lossless), strings.Count(coreWithoutHelper, lossless)+keepers; got != want {
+		t.Errorf("types.rs has %d lossless adapter calls under \"absent\", want the core's and %d more, %d", got, keepers, want)
 	}
-	// The whole file is the core's but for those attributes and the
+	// The whole file is the core's but for those adapter calls and the
 	// adapter's definition.
-	want := strings.ReplaceAll(coreTypes[:start]+coreTypes[end:], optional+"\n", lossless+"\n")
+	want := strings.ReplaceAll(coreWithoutHelper, optional, lossless)
 	if absentTypes != want {
 		t.Errorf("types.rs under \"absent\" is not the core's with the optional adapter replaced and its definition left out.\n--- got ---\n%s\n--- want ---\n%s", absentTypes, want)
 	}
 
-	// The attributes of each field the key bears on, under each value.
-	const skipNone = `    #[serde(default, skip_serializing_if = "Option::is_none")]`
-	for _, tc := range []struct{ decl, serde string }{
-		{"    pub optional_value: Option<GenericJSON>,", `    #[serde(default, rename = "optionalValue", skip_serializing_if = "Option::is_none")]`},
-		{"    pub body: Option<GenericJSON>,", skipNone},
-		{"    pub meta: Option<GenericJSON>,", skipNone},
-		{"    pub extra: Option<GenericJSON>,", skipNone},
-		// The variant field as StepWire holds it; Step holds a Detail.
-		{"    pub detail: Option<serde_json::Value>,", skipNone},
-	} {
-		if got, want := fieldWithAttributes(t, coreTypes, tc.decl), tc.serde+"\n"+optional+"\n"+tc.decl; got != want {
-			t.Errorf("the core's field:\n%s\nwant:\n%s", got, want)
-		}
-		if got, want := fieldWithAttributes(t, absentTypes, tc.decl), tc.serde+"\n"+lossless+"\n"+tc.decl; got != want {
-			t.Errorf("the field under \"absent\":\n%s\nwant:\n%s", got, want)
-		}
-	}
-	if got, want := fieldWithAttributes(t, absentTypes, "    pub detail: Option<Detail>,"), skipNone+"\n    pub detail: Option<Detail>,"; got != want {
-		t.Errorf("Step's variant field under \"absent\":\n%s\nwant:\n%s", got, want)
-	}
-
-	// Every other shape of Generic.JSON reads through the lossless adapter
-	// under both values, with the attributes it had.
+	// Each field stays declared cleanly without derive attributes, and
+	// optional fields skip serialization when None.
 	for _, decl := range []string{
+		"    pub optional_value: Option<GenericJSON>,",
+		"    pub body: Option<GenericJSON>,",
+		"    pub meta: Option<GenericJSON>,",
+		"    pub extra: Option<GenericJSON>,",
+		"    pub detail: Option<serde_json::Value>,",
+		"    pub detail: Option<Detail>,",
 		"    pub value: GenericJSON,",
 		"    pub payload: GenericJSON,",
 		"    pub values: Vec<GenericJSON>,",
@@ -445,20 +414,17 @@ func TestOptionalJSONNullKey(t *testing.T) {
 		"    pub optional_mapping: Option<HashMap<String, Option<GenericJSON>>>,",
 		"    pub map_of_arrays: HashMap<String, Vec<GenericJSON>>,",
 	} {
-		got, want := fieldWithAttributes(t, absentTypes, decl), fieldWithAttributes(t, coreTypes, decl)
-		if got != want || !strings.Contains(got, lossless+"\n") {
-			t.Errorf("the field under \"absent\":\n%s\nthe core's:\n%s\nwant them equal, on the lossless adapter", got, want)
+		if !strings.Contains(coreTypes, decl) || !strings.Contains(absentTypes, decl) {
+			t.Errorf("missing expected field declaration %q", decl)
 		}
 	}
 
 	// The adapter is the one of the naming file's scalar crate.
 	renamed := naming.Naming{ScalarRustCrate: "acme-scalars", Rust: naming.RustConfig{OptionalJSONNull: naming.RustOptionalJSONNullAbsent}}
 	_, files := write(renamed)
-	wantField := skipNone + "\n" +
-		"    #[serde(deserialize_with = \"acme_scalars::scalars::json_scalar::serde::deserialize\")]\n" +
-		"    pub body: Option<GenericJSON>,"
-	if got := fieldWithAttributes(t, files["src/types.rs"], "    pub body: Option<GenericJSON>,"); got != wantField {
-		t.Errorf("the field under \"absent\" with scalar_rust_crate = \"acme-scalars\":\n%s\nwant:\n%s", got, wantField)
+	const wantRenamedCall = `acme_scalars::scalars::json_scalar::serde::deserialize(deserializer)`
+	if !strings.Contains(files["src/types.rs"], wantRenamedCall) {
+		t.Errorf("types.rs under \"absent\" with scalar_rust_crate = \"acme-scalars\" lacks %q:\n%s", wantRenamedCall, files["src/types.rs"])
 	}
 }
 

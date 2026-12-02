@@ -1,12 +1,33 @@
 {
   "dialect": "sqlite",
-  "expanded": "79c06464ec0b8cffd27533e3b5f1d287a3a18de341355450350cd65802af8323",
-  "from": "afa7fe32d7e71c4eb6e50631b08195ff7eae83e8c8b2396c3c3b2910ca0d27ac",
-  "hash": "134e734ab30a6c95e6ce09f02bd1cedbafcb445ebb0b9df80bcc6cfb267545ad",
+  "expanded": "39592c06712460cabf77669007106f996bb9713b437fa01f88ab1c9c45497b6c",
+  "from": "40d3b17c6419b10bd4c8e5448986c92a29ab729908dd162a7f9b221d88cc8d50",
+  "hash": "f8ccaf5e111f8292fc19ee69741e63bd10f47c21a1201ca75413c322de734aa0",
   "service": "shop-db",
   "steps": [
     {
+      "hazards": [
+        {
+          "class": "raw-sql",
+          "id": "raw-sql:rawSql/customer_search_fts",
+          "reason": "The raw SQL customer_search_fts is no longer declared: the step runs its down; the planner cannot judge what it does.",
+          "subject": "rawSql/customer_search_fts"
+        }
+      ],
       "index": 1,
+      "op": "undoRawSQL",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"customer_search_fts_insert\"",
+        "DROP TABLE IF EXISTS \"customer_search_fts\""
+      ],
+      "subject": "rawSql/customer_search_fts",
+      "transactional": true
+    },
+    {
+      "index": 2,
       "op": "dropColumn",
       "phase": "contract",
       "statements": [
@@ -30,7 +51,7 @@
           "subject": "table/customer/column/bio"
         }
       ],
-      "index": 2,
+      "index": 3,
       "op": "dropColumn",
       "phase": "contract",
       "statements": [
@@ -40,7 +61,7 @@
       "transactional": true
     }
   ],
-  "to": "d5ee2f180926cfdeb8a7615ef2473a682a2353ae71dcfbf50ccf9a7e1d254e1f",
+  "to": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
   "toModel": null,
   "version": 1
 }

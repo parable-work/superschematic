@@ -43,13 +43,34 @@ type Lock struct {
 }
 
 // LockedQuery is a query as it verified: the hash of what was verified
-// (Hash), and the types of its parameters and its columns as Postgres
-// described them.
+// (Hash), the types of its parameters and its columns as Postgres
+// described them, and the sorted DB table schema type names its SQL reads
+// (Tables, used to derive @subscribable watches for @query operations, #696).
 type LockedQuery struct {
 	Name    string         `json:"name"`
 	Hash    string         `json:"hash"`
 	Params  []string       `json:"params"`
 	Columns []LockedColumn `json:"columns"`
+	Tables  []string       `json:"tables,omitempty"`
+}
+
+// QueryTablesMap returns a map from query name to its recorded watched DB table
+// schema type names for every query in lock that lists Tables (#696).
+func QueryTablesMap(lock *Lock) map[string][]string {
+	if lock == nil {
+		return nil
+	}
+	var out map[string][]string
+	for _, q := range lock.Queries {
+		if len(q.Tables) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string, len(lock.Queries))
+		}
+		out[q.Name] = append([]string(nil), q.Tables...)
+	}
+	return out
 }
 
 // LockedColumn is a result column as Postgres described it: its name, its
